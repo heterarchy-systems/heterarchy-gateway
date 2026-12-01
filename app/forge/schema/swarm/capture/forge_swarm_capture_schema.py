@@ -13,6 +13,7 @@ from app.forge.schema.envelope.forge_envelope_schema import (
 from app.forge.schema.types.forge_types import ForgeUUID, SwarmWorkspaceMode
 from app.shared.base_schema import StrictSchemaModel
 from app.shared.ingredient_element.forge.forge_enums import ForgeCommandOpEnum
+from app.shared.types.wire_scalar_types import Int64, UInt64
 
 
 class ForgeSwarmMemberOutputResult(StrictSchemaModel):
@@ -26,20 +27,14 @@ class ForgeSwarmMemberOutputResult(StrictSchemaModel):
     initial_tree_blake3: Annotated[str, Field(description="Initial workspace tree digest.")]
     final_tree_blake3: Annotated[str, Field(description="Final workspace tree digest.")]
     final_file_count: Annotated[
-        int,
-        Field(
-            description="Number of files in the final tree.", ge=0, le=18_446_744_073_709_551_615
-        ),
+        UInt64,
+        Field(description="Number of files in the final tree."),
     ]
     changed_paths: Annotated[list[str], Field(description="Changed workspace-relative paths.")]
     diff_digest: Annotated[str, Field(description="Hexadecimal digest of the captured diff.")]
     captured_at_ms: Annotated[
-        int,
-        Field(
-            description="Capture time in Unix milliseconds.",
-            ge=-9_223_372_036_854_775_808,
-            le=9_223_372_036_854_775_807,
-        ),
+        Int64,
+        Field(description="Capture time in Unix milliseconds."),
     ]
 
 
@@ -51,12 +46,8 @@ class ForgeSwarmMemberCaptureRequest(StrictSchemaModel):
     swarm_run_id: Annotated[ForgeUUID, Field(description="Swarm run identity.")]
     member_id: Annotated[ForgeUUID, Field(description="Swarm member identity.")]
     captured_at_ms: Annotated[
-        int,
-        Field(
-            description="Capture time in Unix milliseconds.",
-            ge=-9_223_372_036_854_775_808,
-            le=9_223_372_036_854_775_807,
-        ),
+        Int64,
+        Field(description="Capture time in Unix milliseconds."),
     ]
 
 

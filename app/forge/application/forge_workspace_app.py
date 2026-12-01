@@ -1,13 +1,12 @@
 """Typed command applications for Forge Location, Workspace, Activity, and DAG routes."""
 
-from collections.abc import Callable
 from functools import partial
 from uuid import UUID
 
 from pydantic import JsonValue
 
 from app.forge.application.forge_command_utils import (
-    execute_forge_command,
+    execute_forge_operation,
     session_actor_dto,
     workspace_scope_dto,
 )
@@ -47,7 +46,6 @@ from app.forge.schema.dag.forge_dag_schema import (
     ForgeDagSettleRequest,
     ForgeDagSettleResult,
 )
-from app.forge.schema.envelope.forge_envelope_schema import ForgeCommandRequest
 from app.forge.schema.location.forge_location_schema import (
     ForgeLocationListRequest,
     ForgeLocationListResult,
@@ -58,7 +56,6 @@ from app.forge.schema.workspace.forge_workspace_schema import (
     ForgeWorkspaceListResult,
 )
 from app.shared.api_calling_box.forge_calling import ForgeCalling
-from app.shared.base_schema import StrictSchemaModel
 from app.shared.ingredient_element.forge.forge_enums import ForgeCommandOpEnum
 
 
@@ -87,7 +84,8 @@ class ForgeWorkspaceApplication:
             Typed Source response and preserved HTTP status.
         """
         command = ForgeLocationListCommandDto()
-        result = await self._execute(
+        result = await execute_forge_operation(
+            calling=self._forge_calling,
             request=request,
             operation=ForgeCommandOpEnum.LOCATION_LIST,
             payload=command.to_dict(),
@@ -107,7 +105,8 @@ class ForgeWorkspaceApplication:
             Typed Source response and preserved HTTP status.
         """
         command = ForgeWorkspaceListCommandDto.from_payload(payload=request.payload)
-        result = await self._execute(
+        result = await execute_forge_operation(
+            calling=self._forge_calling,
             request=request,
             operation=ForgeCommandOpEnum.WORKSPACE_LIST,
             payload=command.to_dict(),
@@ -127,7 +126,8 @@ class ForgeWorkspaceApplication:
             Typed Source response and preserved HTTP status.
         """
         command = ForgeActivityListCommandDto.from_payload(payload=request.payload)
-        result = await self._execute(
+        result = await execute_forge_operation(
+            calling=self._forge_calling,
             request=request,
             operation=ForgeCommandOpEnum.ACTIVITY_LIST,
             payload=command.to_dict(),
@@ -150,7 +150,8 @@ class ForgeWorkspaceApplication:
             payload=request.payload,
             scope=workspace_scope_dto(scope=request.payload.scope),
         )
-        result = await self._execute(
+        result = await execute_forge_operation(
+            calling=self._forge_calling,
             request=request,
             operation=ForgeCommandOpEnum.DAG_READ_CURRENT,
             payload=command.to_dict(),
@@ -174,40 +175,12 @@ class ForgeWorkspaceApplication:
             scope=workspace_scope_dto(scope=request.payload.scope),
             actor=session_actor_dto(actor=request.payload.actor),
         )
-        result = await self._execute(
+        result = await execute_forge_operation(
+            calling=self._forge_calling,
             request=request,
             operation=ForgeCommandOpEnum.DAG_SETTLE,
             payload=command.to_dict(),
             parse_result=partial(_parse_dag_settle_result, request.payload),
-        )
-        return result
-
-    async def _execute[
-        PayloadSchema: StrictSchemaModel,
-        PayloadDictT,
-        ResultDictT,
-    ](
-        self,
-        request: ForgeCommandRequest[PayloadSchema],
-        operation: ForgeCommandOpEnum,
-        payload: PayloadDictT,
-        parse_result: Callable[[JsonValue], ResultDictT],
-    ) -> ForgeCommandOutcomeDto[ResultDictT]:
-        """Execute one command and retain its validated Source response.
-
-        Args:
-            request: Validated versioned command envelope.
-            operation: Operation fixed by the route and Source parser.
-            payload: Closed TypedDict operation payload.
-            parse_result: Source result parser returning an immutable DTO TypedDict.
-        Return:
-            Immutable typed Source response with its original HTTP status.
-        """
-        if ForgeCommandOpEnum(request.op) is not operation:
-            raise ValueError("Forge command operation does not match its route")
-        envelope = request.to_inner_dto(payload=payload)
-        result = await execute_forge_command(
-            calling=self._forge_calling, envelope=envelope, parse_result=parse_result
         )
         return result
 
@@ -238,8 +211,11 @@ def _parse_workspace_list_result(
         Closed Workspace result TypedDict.
     """
     response = ForgeWorkspaceListResult.model_validate(payload)
-    expected_locator_prefix = f"v1:{request.location_id}:{request.expected_revision}:"
-    if not all(entry.locator.startswith(expected_locator_prefix) for entry in response.entries):
+    expected_prefixes = (
+        f"hf1:{request.location_id}:{request.expected_revision}:",
+        f"v1:{request.location_id}:{request.expected_revision}:",
+    )
+    if not all(entry.locator.startswith(expected_prefixes) for entry in response.entries):
         raise ValueError("Forge Workspace locator escaped the requested Location revision")
     result = ForgeWorkspaceListResultDto.from_schema(result_schema=response).to_dict()
     return result

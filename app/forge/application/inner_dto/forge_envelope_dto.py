@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from uuid import UUID
 
-from pydantic import JsonValue
+from pydantic import JsonValue, TypeAdapter
 
 from app.forge.application.inner_dto.types.forge_envelope_types import (
     ForgeCommandEnvelopeDict,
@@ -22,6 +22,7 @@ from app.forge.application.inner_dto.types.forge_envelope_types import (
     ForgeWorkspaceScopeDict,
 )
 from app.forge.schema.types.forge_types import Int64
+from app.shared.filter_module.forge_filter import ForgePrincipalOptionalFilter
 from app.shared.ingredient_element.forge.forge_enums import (
     ForgeCommandOpEnum,
     ForgeErrorCodeEnum,
@@ -164,6 +165,9 @@ class ForgeWorkspaceScopeDto:
         return result
 
 
+_FORGE_PRINCIPAL_DICT_ADAPTER = TypeAdapter(ForgePrincipalDict)
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ForgePrincipalDto:
     """Immutable principal DTO excluding absent Source option fields."""
@@ -180,11 +184,15 @@ class ForgePrincipalDto:
         Return:
             Typed principal object.
         """
-        result: ForgePrincipalDict = ForgePrincipalDict(kind=self.kind.value)
-        if self.token_id is not None:
-            result["token_id"] = str(self.token_id)
-        if self.grant_id is not None:
-            result["grant_id"] = str(self.grant_id)
+        base = ForgePrincipalDict(kind=self.kind.value)
+        optional_fields = ForgePrincipalOptionalFilter(
+            token_id=self.token_id,
+            grant_id=self.grant_id,
+        ).to_body()
+        result = _FORGE_PRINCIPAL_DICT_ADAPTER.validate_python(
+            {**base, **optional_fields},
+            strict=True,
+        )
         return result
 
 

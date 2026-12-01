@@ -7,6 +7,7 @@ from pydantic import Field
 from app.forge.schema.types.forge_types import ForgeUUID, SwarmWorkspaceMode
 from app.shared.base_schema import StrictSchemaModel
 from app.shared.ingredient_element.forge.forge_enums import SwarmTargetKindEnum
+from app.shared.types.wire_scalar_types import Int64
 
 
 class ForgeSwarmStandaloneTarget(StrictSchemaModel):
@@ -27,11 +28,10 @@ class ForgeSwarmDagNodeHybridTarget(StrictSchemaModel):
     ]
     goal_id: Annotated[ForgeUUID, Field(description="Goal receiving the settled Swarm node.")]
     dag_revision: Annotated[
-        int,
+        Int64,
         Field(
             description="Expected DAG revision for hybrid materialization.",
             ge=0,
-            le=9_223_372_036_854_775_807,
         ),
     ]
     node_id: Annotated[ForgeUUID, Field(description="DAG node receiving the settled Swarm output.")]

@@ -65,7 +65,7 @@ from app.forge.schema.swarm.workspace.forge_swarm_workspace_schema import (
 )
 from app.shared.base_schema import StrictSchemaModel
 from app.shared.ingredient_element.forge.forge_enums import SwarmTargetKindEnum
-from app.shared.types.base_types import JsonObject
+from app.shared.utils.wire_type_validation import normalize_omitted_wire_fields
 
 
 def parse_workspace_provision(
@@ -80,7 +80,7 @@ def parse_workspace_provision(
     Return:
         Strict Gateway response rebuilt from the immutable result DTO.
     """
-    normalized_payload = _normalize_source_fields(payload=payload, field_names=("completed",))
+    normalized_payload = normalize_omitted_wire_fields(payload=payload, field_names=("completed",))
     response = ForgeSwarmWorkspaceReceiptResult.model_validate(normalized_payload)
     _require_echo(
         expected=ForgeSwarmMemberIdentity(
@@ -130,9 +130,9 @@ def parse_workspace_get(
     Return:
         Strict Gateway response rebuilt from the immutable result DTO.
     """
-    normalized_payload = _normalize_source_fields(payload=payload, field_names=("receipt",))
+    normalized_payload = normalize_omitted_wire_fields(payload=payload, field_names=("receipt",))
     if isinstance(normalized_payload, dict) and isinstance(normalized_payload["receipt"], dict):
-        normalized_payload["receipt"] = _normalize_source_fields(
+        normalized_payload["receipt"] = normalize_omitted_wire_fields(
             payload=normalized_payload["receipt"],
             field_names=("completed",),
         )
@@ -253,7 +253,9 @@ def parse_settle(
     Return:
         Strict Gateway response rebuilt from the result DTO.
     """
-    normalized_payload = _normalize_source_fields(payload=payload, field_names=("outbox_sequence",))
+    normalized_payload = normalize_omitted_wire_fields(
+        payload=payload, field_names=("outbox_sequence",)
+    )
     response = ForgeSwarmSettleResult.model_validate(normalized_payload)
     _require_echo(
         expected=_expected_settlement_receipt_identity(
@@ -316,7 +318,7 @@ def parse_settlement_get(
     Return:
         Strict Gateway response rebuilt from the result DTO.
     """
-    normalized_payload = _normalize_source_fields(
+    normalized_payload = normalize_omitted_wire_fields(
         payload=payload, field_names=("receipt", "outbox_entry")
     )
     response = ForgeSwarmSettlementGetResult.model_validate(normalized_payload)
@@ -459,24 +461,4 @@ def _observed_settlement_receipt_identity(
         converged_commit_oid=receipt.converged_commit_oid,
         target=receipt.target,
     )
-    return result
-
-
-def _normalize_source_fields(payload: JsonValue, field_names: tuple[str, ...]) -> JsonValue:
-    """Normalize only source-declared omitted Option fields before public validation.
-
-    Args:
-        payload: Decoded response value from Forge.
-        field_names: Exact source wire fields that use skip_serializing_if.
-    Return:
-        Copy retaining every source key with absent listed fields set to null.
-    """
-    if not isinstance(payload, dict):
-        result = payload
-        return result
-    normalized: JsonObject = {key: value for key, value in payload.items()}
-    for field_name in field_names:
-        if field_name not in normalized:
-            normalized[field_name] = None
-    result = normalized
     return result

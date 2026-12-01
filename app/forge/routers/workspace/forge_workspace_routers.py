@@ -5,6 +5,7 @@ from fastapi import APIRouter, status
 from fastapi import Response as FastAPIResponse
 
 from app.forge.application.forge_workspace_app import ForgeWorkspaceApplication
+from app.forge.application.forge_writer_lease_app import ForgeWriterLeaseApplication
 from app.forge.exceptions.forge_exceptions import FORGE_ERROR_RESPONSES, ForgeFailureEnvelope
 from app.forge.schema.activity.forge_activity_schema import (
     ForgeActivityListRequest,
@@ -18,10 +19,14 @@ from app.forge.schema.workspace.forge_workspace_schema import (
     ForgeWorkspaceListRequest,
     ForgeWorkspaceListResponse,
 )
+from app.forge.schema.writer_lease.forge_writer_lease_schema import (
+    ForgeWriterLeaseGetRequest,
+    ForgeWriterLeaseGetResponse,
+)
 from app.forge.utils.forge_route_utils import forge_http_response
 from app.shared.api_calling_box.forge_calling import ForgeCalling
 
-router = APIRouter(route_class=DishkaRoute)
+router = APIRouter(tags=["forge-workspace"], route_class=DishkaRoute)
 
 
 @router.post(
@@ -92,5 +97,29 @@ async def list_activities_route(
         request_id=request.request_id,
         response=response,
         success_model=ForgeActivityListResponse,
+    )
+    return result
+
+
+@router.post(
+    "/writer-leases/get",
+    response_model=ForgeWriterLeaseGetResponse | ForgeFailureEnvelope,
+    status_code=status.HTTP_200_OK,
+    responses=FORGE_ERROR_RESPONSES,
+)
+async def read_writer_lease_route(
+    request: ForgeWriterLeaseGetRequest,
+    response: FastAPIResponse,
+    forge_calling: FromDishka[ForgeCalling],
+) -> ForgeWriterLeaseGetResponse | ForgeFailureEnvelope:
+    """Read one exact Source Writer Lease by identity and expected revision."""
+    outcome = await ForgeWriterLeaseApplication(forge_calling=forge_calling).read_writer_lease(
+        request=request
+    )
+    result = forge_http_response(
+        outcome=outcome,
+        request_id=request.request_id,
+        response=response,
+        success_model=ForgeWriterLeaseGetResponse,
     )
     return result

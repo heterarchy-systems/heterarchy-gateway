@@ -18,6 +18,7 @@ from app.shared.base_schema import StrictSchemaModel
 from app.shared.ingredient_element.forge.forge_enums import (
     ForgeCommandOpEnum,
 )
+from app.shared.types.wire_scalar_types import Int64, UInt64
 
 
 class ForgeSwarmSettlementReceiptResult(StrictSchemaModel):
@@ -28,12 +29,8 @@ class ForgeSwarmSettlementReceiptResult(StrictSchemaModel):
     target: Annotated[ForgeSwarmTarget, Field(description="Settlement target.")]
     state: Annotated[SettlementJournalState, Field(description="Settlement journal state.")]
     settled_at_ms: Annotated[
-        int,
-        Field(
-            description="Settlement time in Unix milliseconds.",
-            ge=-9_223_372_036_854_775_808,
-            le=9_223_372_036_854_775_807,
-        ),
+        Int64,
+        Field(description="Settlement time in Unix milliseconds."),
     ]
     baseline_commit_oid: Annotated[str, Field(description="Baseline commit identity.")]
     converged_commit_oid: Annotated[str, Field(description="Converged commit identity.")]
@@ -41,8 +38,8 @@ class ForgeSwarmSettlementReceiptResult(StrictSchemaModel):
     settled_tree_blake3: Annotated[str, Field(description="Settled tree digest.")]
     converged_diff_digest: Annotated[str, Field(description="Converged diff digest.")]
     settled_file_count: Annotated[
-        int,
-        Field(description="Number of settled files.", ge=0, le=18_446_744_073_709_551_615),
+        UInt64,
+        Field(description="Number of settled files."),
     ]
     upserted_paths: Annotated[list[str], Field(description="Paths written by settlement.")]
     deleted_paths: Annotated[list[str], Field(description="Paths deleted by settlement.")]
@@ -59,8 +56,8 @@ class ForgeSwarmSettledEffectFactResult(StrictSchemaModel):
     ]
     swarm_run_id: Annotated[ForgeUUID, Field(description="Swarm run identity.")]
     settled_file_count: Annotated[
-        int,
-        Field(description="Number of settled files.", ge=0, le=18_446_744_073_709_551_615),
+        UInt64,
+        Field(description="Number of settled files."),
     ]
     settled_tree_digest: Annotated[str, Field(description="Hexadecimal settled tree digest.")]
     converged_diff_digest: Annotated[str, Field(description="Hexadecimal converged diff digest.")]
@@ -70,21 +67,15 @@ class ForgeSwarmSettledEffectFactResult(StrictSchemaModel):
         Field(description="Coordinator Session identity when available."),
     ]
     settled_at_ms: Annotated[
-        int,
-        Field(
-            description="Settlement time in Unix milliseconds.",
-            ge=-9_223_372_036_854_775_808,
-            le=9_223_372_036_854_775_807,
-        ),
+        Int64,
+        Field(description="Settlement time in Unix milliseconds."),
     ]
 
 
 class ForgeSwarmSettledOutboxEntryResult(StrictSchemaModel):
     """Effect fact outbox row created for a Swarm settlement."""
 
-    sequence: Annotated[
-        int, Field(description="Monotonic outbox sequence.", ge=0, le=18_446_744_073_709_551_615)
-    ]
+    sequence: Annotated[UInt64, Field(description="Monotonic outbox sequence.")]
     migration_id: Annotated[ForgeUUID, Field(description="Migration identity.")]
     destination_id: Annotated[ForgeUUID, Field(description="Destination identity.")]
     workspace_id: Annotated[ForgeUUID, Field(description="Workspace identity.")]
@@ -110,12 +101,8 @@ class ForgeSwarmSettleRequest(StrictSchemaModel):
         str | None, Field(description="Expected hexadecimal diff digest.")
     ]
     settled_at_ms: Annotated[
-        int,
-        Field(
-            description="Settlement time in Unix milliseconds.",
-            ge=-9_223_372_036_854_775_808,
-            le=9_223_372_036_854_775_807,
-        ),
+        Int64,
+        Field(description="Settlement time in Unix milliseconds."),
     ]
 
 
@@ -126,11 +113,9 @@ class ForgeSwarmSettleResult(StrictSchemaModel):
         ForgeSwarmSettlementReceiptResult, Field(description="Committed settlement receipt.")
     ]
     outbox_sequence: Annotated[
-        int | None,
+        UInt64 | None,
         Field(
             description="Outbox sequence, omitted by Forge when no entry was emitted.",
-            ge=0,
-            le=18_446_744_073_709_551_615,
         ),
     ]
 
@@ -145,12 +130,12 @@ class ForgeSwarmMaterializeHybridRequest(StrictSchemaModel):
     settlement_id: Annotated[ForgeUUID, Field(description="Stable settlement request identity.")]
     goal_id: Annotated[ForgeUUID, Field(description="Goal identity receiving the output.")]
     expected_goal_revision: Annotated[
-        int,
-        Field(description="Expected Goal revision.", ge=0, le=9_223_372_036_854_775_807),
+        Int64,
+        Field(description="Expected Goal revision.", ge=0),
     ]
     expected_dag_revision: Annotated[
-        int,
-        Field(description="Expected DAG revision.", ge=0, le=9_223_372_036_854_775_807),
+        Int64,
+        Field(description="Expected DAG revision.", ge=0),
     ]
     node_id: Annotated[ForgeUUID, Field(description="DAG node receiving the output.")]
     converged_commit_oid: Annotated[str, Field(description="Converged commit identity.")]
@@ -158,12 +143,8 @@ class ForgeSwarmMaterializeHybridRequest(StrictSchemaModel):
         str | None, Field(description="Expected hexadecimal diff digest.")
     ]
     settled_at_ms: Annotated[
-        int,
-        Field(
-            description="Settlement time in Unix milliseconds.",
-            ge=-9_223_372_036_854_775_808,
-            le=9_223_372_036_854_775_807,
-        ),
+        Int64,
+        Field(description="Settlement time in Unix milliseconds."),
     ]
 
 

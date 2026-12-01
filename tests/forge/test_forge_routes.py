@@ -829,3 +829,60 @@ def test_forge_dag_settle_receipt_matches_requested_identity_and_revision() -> N
 
     assert response.status_code == 502
     assert response.json()["code"] == "forge_invalid_payload"
+
+
+def test_forge_workspace_list_accepts_canonical_hf1_and_rejects_foreign_hf1_locator() -> None:
+    """Accept canonical hf1 locators for the requested location revision and reject foreign ones."""
+    request_body: dict[str, JsonValue] = {
+        "forge_api": 1,
+        "request_id": _REQUEST_ID,
+        "op": "workspace.list",
+        "payload": {"location_id": _LOCATION_ID, "expected_revision": 1},
+    }
+    valid_reply: dict[str, JsonValue] = {
+        "forge_api": 1,
+        "request_id": _REQUEST_ID,
+        "ok": True,
+        "result": {
+            "entries": [
+                {
+                    "locator": f"hf1:{_LOCATION_ID}:1:Lg",
+                    "display_name": "Forge canonical development",
+                    "workspace_id": _WORKSPACE_ID,
+                    "workspace_revision": 1,
+                },
+            ],
+        },
+    }
+    foreign_reply: dict[str, JsonValue] = {
+        "forge_api": 1,
+        "request_id": _REQUEST_ID,
+        "ok": True,
+        "result": {
+            "entries": [
+                {
+                    "locator": f"hf1:{_OTHER_LOCATION_ID}:1:Lg",
+                    "display_name": "Foreign hf1",
+                    "workspace_id": _WORKSPACE_ID,
+                    "workspace_revision": 1,
+                },
+            ],
+        },
+    }
+    with (
+        GatewayTestClientBuilder()
+        .with_route_table({("POST", "/api/v1/commands/workspace.list"): (200, valid_reply)})
+        .build_client()
+    ) as client:
+        ok_response = client.post("/forges/workspaces/list", json=request_body)
+        assert ok_response.status_code == 200
+        assert ok_response.json() == valid_reply
+
+    with (
+        GatewayTestClientBuilder()
+        .with_route_table({("POST", "/api/v1/commands/workspace.list"): (200, foreign_reply)})
+        .build_client()
+    ) as client:
+        bad_response = client.post("/forges/workspaces/list", json=request_body)
+        assert bad_response.status_code == 502
+        assert bad_response.json()["code"] == "forge_invalid_payload"

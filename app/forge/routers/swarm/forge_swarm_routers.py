@@ -33,7 +33,7 @@ from app.forge.schema.swarm.workspace.forge_swarm_workspace_schema import (
 from app.forge.utils.forge_route_utils import forge_http_response
 from app.shared.api_calling_box.forge_calling import ForgeCalling
 
-router = APIRouter(route_class=DishkaRoute)
+router = APIRouter(tags=["forge-swarm"], route_class=DishkaRoute)
 
 
 @router.post(

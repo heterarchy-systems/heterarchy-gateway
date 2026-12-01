@@ -1,12 +1,9 @@
 """Typed command applications for Forge Swarm workspace operations."""
 
-from collections.abc import Callable
 from functools import partial
 
-from pydantic import JsonValue
-
 from app.forge.application.forge_command_utils import (
-    execute_forge_command,
+    execute_forge_operation,
     session_actor_dto,
     workspace_scope_dto,
 )
@@ -32,7 +29,6 @@ from app.forge.application.inner_dto.forge_swarm_command_dto import (
     ForgeSwarmWorkspaceProvisionCommandDto,
 )
 from app.forge.application.inner_dto.types.forge_swarm_types import (
-    ForgeSwarmCommandPayloadDict,
     ForgeSwarmConvergenceResponseDict,
     ForgeSwarmMemberOutputResponseDict,
     ForgeSwarmPurgeResponseDict,
@@ -42,7 +38,6 @@ from app.forge.application.inner_dto.types.forge_swarm_types import (
     ForgeSwarmWorkspaceGetResponseDict,
     ForgeSwarmWorkspaceReceiptResponseDict,
 )
-from app.forge.schema.envelope.forge_envelope_schema import ForgeCommandRequest
 from app.forge.schema.swarm.capture.forge_swarm_capture_schema import (
     ForgeSwarmMemberCaptureCommandRequest,
 )
@@ -60,7 +55,6 @@ from app.forge.schema.swarm.workspace.forge_swarm_workspace_schema import (
     ForgeSwarmWorkspaceProvisionCommandRequest,
 )
 from app.shared.api_calling_box.forge_calling import ForgeCalling
-from app.shared.base_schema import StrictSchemaModel
 from app.shared.ingredient_element.forge.forge_enums import ForgeCommandOpEnum
 
 
@@ -94,7 +88,8 @@ class ForgeSwarmApplication:
             scope=workspace_scope_dto(scope=payload.scope).to_dict(),
             actor=session_actor_dto(actor=payload.actor),
         )
-        result = await self._execute(
+        result = await execute_forge_operation(
+            calling=self._calling,
             request=request,
             operation=ForgeCommandOpEnum.SWARM_WORKSPACE_PROVISION,
             payload=command.to_dict(),
@@ -118,7 +113,8 @@ class ForgeSwarmApplication:
             request=payload,
             scope=workspace_scope_dto(scope=payload.scope).to_dict(),
         )
-        result = await self._execute(
+        result = await execute_forge_operation(
+            calling=self._calling,
             request=request,
             operation=ForgeCommandOpEnum.SWARM_WORKSPACE_GET,
             payload=command.to_dict(),
@@ -143,7 +139,8 @@ class ForgeSwarmApplication:
             scope=workspace_scope_dto(scope=payload.scope).to_dict(),
             actor=session_actor_dto(actor=payload.actor),
         )
-        result = await self._execute(
+        result = await execute_forge_operation(
+            calling=self._calling,
             request=request,
             operation=ForgeCommandOpEnum.SWARM_MEMBER_CAPTURE,
             payload=command.to_dict(),
@@ -168,7 +165,8 @@ class ForgeSwarmApplication:
             scope=workspace_scope_dto(scope=payload.scope).to_dict(),
             actor=session_actor_dto(actor=payload.actor),
         )
-        result = await self._execute(
+        result = await execute_forge_operation(
+            calling=self._calling,
             request=request,
             operation=ForgeCommandOpEnum.SWARM_CONVERGE,
             payload=command.to_dict(),
@@ -193,7 +191,8 @@ class ForgeSwarmApplication:
             scope=workspace_scope_dto(scope=payload.scope).to_dict(),
             actor=session_actor_dto(actor=payload.actor),
         )
-        result = await self._execute(
+        result = await execute_forge_operation(
+            calling=self._calling,
             request=request,
             operation=ForgeCommandOpEnum.SWARM_SETTLE,
             payload=command.to_dict(),
@@ -218,7 +217,8 @@ class ForgeSwarmApplication:
             scope=workspace_scope_dto(scope=payload.scope).to_dict(),
             actor=session_actor_dto(actor=payload.actor),
         )
-        result = await self._execute(
+        result = await execute_forge_operation(
+            calling=self._calling,
             request=request,
             operation=ForgeCommandOpEnum.SWARM_MATERIALIZE_HYBRID,
             payload=command.to_dict(),
@@ -242,7 +242,8 @@ class ForgeSwarmApplication:
             request=payload,
             scope=workspace_scope_dto(scope=payload.scope).to_dict(),
         )
-        result = await self._execute(
+        result = await execute_forge_operation(
+            calling=self._calling,
             request=request,
             operation=ForgeCommandOpEnum.SWARM_SETTLEMENT_GET,
             payload=command.to_dict(),
@@ -267,35 +268,11 @@ class ForgeSwarmApplication:
             scope=workspace_scope_dto(scope=payload.scope).to_dict(),
             actor=session_actor_dto(actor=payload.actor),
         )
-        result = await self._execute(
+        result = await execute_forge_operation(
+            calling=self._calling,
             request=request,
             operation=ForgeCommandOpEnum.SWARM_PURGE,
             payload=command.to_dict(),
             parse_result=partial(parse_purge, payload),
-        )
-        return result
-
-    async def _execute[RequestPayload: StrictSchemaModel, ResultDict](
-        self,
-        request: ForgeCommandRequest[RequestPayload],
-        operation: ForgeCommandOpEnum,
-        payload: ForgeSwarmCommandPayloadDict,
-        parse_result: Callable[[JsonValue], ResultDict],
-    ) -> ForgeCommandOutcomeDto[ResultDict]:
-        """Execute one strict Swarm command and preserve its typed result.
-
-        Args:
-            request: Complete command request with typed request payload.
-            operation: Operation fixed by the selected public route.
-            payload: Closed TypedDict operation payload.
-            parse_result: Source-aware parser returning its closed result TypedDict.
-        Return:
-            Validated success or failure envelope preserving source status.
-        """
-        if ForgeCommandOpEnum(request.op) is not operation:
-            raise ValueError("Forge command operation does not match its route")
-        envelope = request.to_inner_dto(payload=payload)
-        result = await execute_forge_command(
-            calling=self._calling, envelope=envelope, parse_result=parse_result
         )
         return result

@@ -17,6 +17,7 @@ from app.forge.schema.swarm.identity.forge_swarm_identity_schema import (
 from app.forge.schema.types.forge_types import ForgeUUID, SwarmWorkspaceMode
 from app.shared.base_schema import StrictSchemaModel
 from app.shared.ingredient_element.forge.forge_enums import ForgeCommandOpEnum
+from app.shared.types.wire_scalar_types import Int64, UInt64
 
 
 class ForgeSwarmWorkspaceReceiptResult(StrictSchemaModel):
@@ -28,19 +29,13 @@ class ForgeSwarmWorkspaceReceiptResult(StrictSchemaModel):
     target: Annotated[ForgeSwarmTarget, Field(description="Provisioning target.")]
     worktree_path: Annotated[str, Field(description="Confined member worktree path.")]
     provisioned_at_ms: Annotated[
-        int,
-        Field(
-            description="Provision time in Unix milliseconds.",
-            ge=-9_223_372_036_854_775_808,
-            le=9_223_372_036_854_775_807,
-        ),
+        Int64,
+        Field(description="Provision time in Unix milliseconds."),
     ]
     initial_tree_blake3: Annotated[str, Field(description="Initial workspace tree digest.")]
     initial_file_count: Annotated[
-        int,
-        Field(
-            description="Number of files in the initial tree.", ge=0, le=18_446_744_073_709_551_615
-        ),
+        UInt64,
+        Field(description="Number of files in the initial tree."),
     ]
     input_commit_oid: Annotated[str, Field(description="Input commit used for provisioning.")]
     completed: Annotated[
@@ -63,12 +58,8 @@ class ForgeSwarmWorkspaceProvisionRequest(StrictSchemaModel):
         Field(description="Optional candidate commit used to seed the workspace."),
     ]
     observed_at_ms: Annotated[
-        int,
-        Field(
-            description="Observation time in Unix milliseconds.",
-            ge=-9_223_372_036_854_775_808,
-            le=9_223_372_036_854_775_807,
-        ),
+        Int64,
+        Field(description="Observation time in Unix milliseconds."),
     ]
 
 

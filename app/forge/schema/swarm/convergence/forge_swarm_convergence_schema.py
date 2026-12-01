@@ -16,6 +16,7 @@ from app.shared.ingredient_element.forge.forge_enums import (
     ForgeCommandOpEnum,
     SwarmConvergenceStatusEnum,
 )
+from app.shared.types.wire_scalar_types import Int64
 
 
 class ForgeSwarmConvergenceCandidate(StrictSchemaModel):
@@ -43,12 +44,8 @@ class ForgeSwarmConvergeRequest(StrictSchemaModel):
         Field(description="Member outputs to compare, capped at 64 entries.", max_length=64),
     ]
     observed_at_ms: Annotated[
-        int,
-        Field(
-            description="Observation time in Unix milliseconds.",
-            ge=-9_223_372_036_854_775_808,
-            le=9_223_372_036_854_775_807,
-        ),
+        Int64,
+        Field(description="Observation time in Unix milliseconds."),
     ]
 
 

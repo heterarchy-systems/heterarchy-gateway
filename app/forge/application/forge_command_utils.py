@@ -1,6 +1,6 @@
 """Typed request mapping and Source envelope validation for Forge commands."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from uuid import UUID
 
 from fastapi import status
@@ -22,11 +22,13 @@ from app.forge.exceptions.forge_exceptions import (
     ForgeSwarmWorkspaceReadback,
 )
 from app.forge.schema.envelope.forge_envelope_schema import (
+    ForgeCommandRequest,
     ForgeSessionActor,
     ForgeSuccessEnvelope,
     ForgeWorkspaceScope,
 )
 from app.shared.api_calling_box.forge_calling import ForgeCalling
+from app.shared.base_schema import StrictSchemaModel
 from app.shared.exception import ForgeExcept
 from app.shared.ingredient_element.forge.forge_enums import (
     ForgeCommandOpEnum,
@@ -34,6 +36,7 @@ from app.shared.ingredient_element.forge.forge_enums import (
     ForgePrincipalKindEnum,
     ForgeReadbackKindEnum,
 )
+from app.shared.types.base_types import JsonObject
 from app.shared.types.upstream_exchange import UpstreamJsonExchange
 from app.shared.types.wire_scalar_types import parse_wire_uuid
 
@@ -122,6 +125,42 @@ async def execute_forge_command[ResultDictT](
     return result
 
 
+async def execute_forge_operation[
+    PayloadSchema: StrictSchemaModel,
+    PayloadValueT,
+    ResultDictT,
+](
+    *,
+    calling: ForgeCalling,
+    request: ForgeCommandRequest[PayloadSchema],
+    operation: ForgeCommandOpEnum,
+    payload: Mapping[str, PayloadValueT],
+    parse_result: Callable[[JsonValue], ResultDictT],
+    mismatch_message: str = "Forge command operation does not match its route",
+) -> ForgeCommandOutcomeDto[ResultDictT]:
+    """Validate the command operation discriminator and execute one Forge operation.
+
+    Args:
+        calling: Request-scoped Forge HTTP caller.
+        request: Validated versioned Forge command envelope.
+        operation: Operation fixed by the selected route.
+        payload: Closed TypedDict operation payload.
+        parse_result: Source result parser returning an immutable DTO TypedDict.
+        mismatch_message: Error message raised when the op fails to match the route.
+    Return:
+        Immutable typed Source response preserving its original HTTP status.
+    """
+    if ForgeCommandOpEnum(request.op) is not operation:
+        raise ValueError(mismatch_message)
+    envelope = request.to_inner_dto(payload=payload)
+    result = await execute_forge_command(
+        calling=calling,
+        envelope=envelope,
+        parse_result=parse_result,
+    )
+    return result
+
+
 def validate_command_exchange[ResultDictT](
     exchange: UpstreamJsonExchange,
     envelope: ForgeCommandEnvelopeDto,
@@ -153,30 +192,35 @@ def validate_command_exchange[ResultDictT](
     return result
 
 
-def _workspace_readback(payload: JsonValue) -> ForgeSwarmWorkspaceReadback:
-    """Project the exact source workspace readback identity from a command payload."""
+def _readback_scope_and_swarm(payload: JsonValue) -> tuple[JsonObject, UUID, UUID]:
+    """Extract common scope workspace and swarm-run IDs from a Forge command payload."""
     if not isinstance(payload, dict):
         raise ValueError("Forge command payload must be an object")
     scope = ForgeWorkspaceScope.model_validate(payload["scope"])
+    result = (payload, scope.workspace_id, parse_wire_uuid(value=payload["swarm_run_id"]))
+    return result
+
+
+def _workspace_readback(payload: JsonValue) -> ForgeSwarmWorkspaceReadback:
+    """Project the exact source workspace readback identity from a command payload."""
+    object_payload, workspace_id, swarm_run_id = _readback_scope_and_swarm(payload=payload)
     result = ForgeSwarmWorkspaceReadback(
         kind=ForgeReadbackKindEnum.SWARM_WORKSPACE,
-        workspace_id=scope.workspace_id,
-        swarm_run_id=parse_wire_uuid(value=payload["swarm_run_id"]),
-        member_id=parse_wire_uuid(value=payload["member_id"]),
+        workspace_id=workspace_id,
+        swarm_run_id=swarm_run_id,
+        member_id=parse_wire_uuid(value=object_payload["member_id"]),
     )
     return result
 
 
 def _settlement_readback(payload: JsonValue) -> ForgeSwarmSettlementReadback:
     """Project the exact source settlement readback identity from a command payload."""
-    if not isinstance(payload, dict):
-        raise ValueError("Forge command payload must be an object")
-    scope = ForgeWorkspaceScope.model_validate(payload["scope"])
+    object_payload, workspace_id, swarm_run_id = _readback_scope_and_swarm(payload=payload)
     result = ForgeSwarmSettlementReadback(
         kind=ForgeReadbackKindEnum.SWARM_SETTLEMENT,
-        workspace_id=scope.workspace_id,
-        swarm_run_id=parse_wire_uuid(value=payload["swarm_run_id"]),
-        settlement_id=parse_wire_uuid(value=payload["settlement_id"]),
+        workspace_id=workspace_id,
+        swarm_run_id=swarm_run_id,
+        settlement_id=parse_wire_uuid(value=object_payload["settlement_id"]),
     )
     return result
 

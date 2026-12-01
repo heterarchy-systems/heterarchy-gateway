@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 from uuid import UUID
 
+from pydantic import TypeAdapter
+
 from app.forge.application.inner_dto.forge_envelope_dto import ForgeSessionActorDto
 from app.forge.application.inner_dto.types.forge_envelope_types import (
     ForgeSessionActorDict,
@@ -42,6 +44,7 @@ from app.forge.schema.swarm.workspace.forge_swarm_workspace_schema import (
     ForgeSwarmWorkspaceGetRequest,
     ForgeSwarmWorkspaceProvisionRequest,
 )
+from app.shared.filter_module.forge_filter import ForgeConvergenceCandidateOptionalFilter
 from app.shared.ingredient_element.forge.forge_enums import (
     SwarmTargetKindEnum,
     SwarmWorkspaceModeEnum,
@@ -261,6 +264,9 @@ class ForgeSwarmMemberCaptureCommandDto:
         return result
 
 
+_FORGE_CONVERGENCE_CANDIDATE_ADAPTER = TypeAdapter(ForgeSwarmConvergenceCandidateDict)
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ForgeSwarmConvergenceCandidateDto:
     """Immutable member output expectation used by convergence."""
@@ -277,13 +283,15 @@ class ForgeSwarmConvergenceCandidateDto:
         Return:
             Closed candidate payload with absent optional members omitted.
         """
-        result: ForgeSwarmConvergenceCandidateDict = ForgeSwarmConvergenceCandidateDict(
-            member_id=str(self.member_id)
+        base = ForgeSwarmConvergenceCandidateDict(member_id=str(self.member_id))
+        optional_fields = ForgeConvergenceCandidateOptionalFilter(
+            expected_output_commit_oid=self.expected_output_commit_oid,
+            expected_diff_digest=self.expected_diff_digest,
+        ).to_body()
+        result = _FORGE_CONVERGENCE_CANDIDATE_ADAPTER.validate_python(
+            {**base, **optional_fields},
+            strict=True,
         )
-        if self.expected_output_commit_oid is not None:
-            result["expected_output_commit_oid"] = self.expected_output_commit_oid
-        if self.expected_diff_digest is not None:
-            result["expected_diff_digest"] = self.expected_diff_digest
         return result
 
 

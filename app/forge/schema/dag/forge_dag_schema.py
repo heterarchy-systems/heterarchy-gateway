@@ -18,6 +18,7 @@ from app.forge.schema.types.forge_types import (
     Int64,
     SettlementJournalState,
     UInt64,
+    validate_found_boolean,
 )
 from app.shared.base_schema import StrictRootSchemaModel, StrictSchemaModel
 from app.shared.ingredient_element.forge.forge_enums import ForgeCommandOpEnum
@@ -74,7 +75,7 @@ class _ForgeDagCurrentResultBase(StrictSchemaModel):
 
     @model_validator(mode="before")
     @classmethod
-    def validate_found_boolean(cls, value: JsonValue) -> JsonValue:
+    def check_found_boolean(cls, value: JsonValue) -> JsonValue:
         """Reject integer aliases for the Source found boolean.
 
         Args:
@@ -82,10 +83,7 @@ class _ForgeDagCurrentResultBase(StrictSchemaModel):
         Return:
             Unmodified input with a verified boolean discriminator.
         """
-        if isinstance(value, dict) and "found" in value:
-            if type(value["found"]) is not bool:
-                raise ValueError("DAG found discriminator must be a boolean")
-        result = value
+        result = validate_found_boolean(value=value, resource="DAG")
         return result
 
 

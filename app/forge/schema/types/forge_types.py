@@ -14,16 +14,33 @@ from app.shared.ingredient_element.forge.forge_enums import (
     ForgeCommandOpEnum,
     ForgeErrorCodeEnum,
     ForgePrincipalKindEnum,
-    ForgeReadbackKindEnum,
     LocationStateEnum,
     SettlementJournalStateEnum,
-    SwarmConvergenceStatusEnum,
-    SwarmTargetKindEnum,
     SwarmWorkspaceModeEnum,
+    WriterLeaseRecoveryActionEnum,
+    WriterLeaseScopeKindEnum,
+    WriterLeaseStateEnum,
+    WriterLeaseStatusEnum,
 )
-from app.shared.types.wire_scalar_types import WireUUID, parse_wire_enum
+from app.shared.types.base_types import JsonValue
+from app.shared.types.wire_scalar_types import (
+    Int64 as WireInt64,
+)
+from app.shared.types.wire_scalar_types import (
+    UInt32 as WireUInt32,
+)
+from app.shared.types.wire_scalar_types import (
+    UInt64 as WireUInt64,
+)
+from app.shared.types.wire_scalar_types import (
+    WireUUID,
+    parse_wire_enum,
+)
 
 ForgeUUID = WireUUID
+Int64 = WireInt64
+UInt32 = WireUInt32
+UInt64 = WireUInt64
 
 type ForgeCommandOp = Annotated[
     ForgeCommandOpEnum,
@@ -36,10 +53,6 @@ type ForgeErrorCode = Annotated[
 type ForgePrincipalKind = Annotated[
     ForgePrincipalKindEnum,
     BeforeValidator(partial(parse_wire_enum, ForgePrincipalKindEnum)),
-]
-type ForgeReadbackKind = Annotated[
-    ForgeReadbackKindEnum,
-    BeforeValidator(partial(parse_wire_enum, ForgeReadbackKindEnum)),
 ]
 type LocationState = Annotated[
     LocationStateEnum,
@@ -69,19 +82,40 @@ type SwarmWorkspaceMode = Annotated[
     SwarmWorkspaceModeEnum,
     BeforeValidator(partial(parse_wire_enum, SwarmWorkspaceModeEnum)),
 ]
-type SwarmTargetKind = Annotated[
-    SwarmTargetKindEnum,
-    BeforeValidator(partial(parse_wire_enum, SwarmTargetKindEnum)),
+type WriterLeaseScopeKind = Annotated[
+    WriterLeaseScopeKindEnum,
+    BeforeValidator(partial(parse_wire_enum, WriterLeaseScopeKindEnum)),
 ]
-type SwarmConvergenceStatus = Annotated[
-    SwarmConvergenceStatusEnum,
-    BeforeValidator(partial(parse_wire_enum, SwarmConvergenceStatusEnum)),
+type WriterLeaseState = Annotated[
+    WriterLeaseStateEnum,
+    BeforeValidator(partial(parse_wire_enum, WriterLeaseStateEnum)),
+]
+type WriterLeaseStatus = Annotated[
+    WriterLeaseStatusEnum,
+    BeforeValidator(partial(parse_wire_enum, WriterLeaseStatusEnum)),
+]
+type WriterLeaseRecoveryAction = Annotated[
+    WriterLeaseRecoveryActionEnum,
+    BeforeValidator(partial(parse_wire_enum, WriterLeaseRecoveryActionEnum)),
 ]
 type SettlementJournalState = Annotated[
     SettlementJournalStateEnum,
     BeforeValidator(partial(parse_wire_enum, SettlementJournalStateEnum)),
 ]
 
-type Int64 = Annotated[int, Field(ge=-(2**63), le=2**63 - 1)]
-type UInt32 = Annotated[int, Field(ge=0, le=2**32 - 1)]
-type UInt64 = Annotated[int, Field(ge=0, le=2**64 - 1)]
+type WriterLeaseRevision = Annotated[Int64, Field(gt=0)]
+
+
+def validate_found_boolean(value: JsonValue, *, resource: str) -> JsonValue:
+    """Reject non-boolean values before a tagged `found` discriminator is matched.
+
+    Args:
+        value: Unvalidated JSON result input.
+        resource: Human-readable resource label for error messages.
+    Return:
+        Unmodified input with a verified boolean discriminator.
+    """
+    if isinstance(value, dict) and "found" in value and type(value["found"]) is not bool:
+        raise ValueError(f"{resource} found discriminator must be a boolean")
+    result = value
+    return result
