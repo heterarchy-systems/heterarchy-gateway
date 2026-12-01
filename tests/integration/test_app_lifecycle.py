@@ -1,3 +1,4 @@
+import logging
 import os
 import sys
 from pathlib import Path
@@ -18,6 +19,7 @@ def test_app_boots_across_env_modes_without_gil(
         MODULE_ENV_PAYLOADS[SettingsModule.FORGE]
         | MODULE_ENV_PAYLOADS[SettingsModule.ORCHESTRATION]
         | MODULE_ENV_PAYLOADS[SettingsModule.GATEWAY]
+        | MODULE_ENV_PAYLOADS[SettingsModule.DATABASE]
     )
     boot_modes: dict[str, ModuleEnvWorkspaceBuilder] = {
         "process_env": ModuleEnvWorkspaceBuilder(monkeypatch, tmp_path / "proc").with_process_env(
@@ -41,3 +43,70 @@ def test_app_boots_across_env_modes_without_gil(
         assert payload["status"] == "alive"
         assert isinstance(payload["request_id"], str)
         assert len(payload["request_id"]) > 0
+
+
+@pytest.mark.parametrize("database_available", [True, False])
+def test_health_probes_distinguish_process_and_database(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    database_available: bool,
+) -> None:
+    database = ":memory:" if database_available else str(tmp_path)
+    ModuleEnvWorkspaceBuilder(monkeypatch, tmp_path / "health").with_all_modules().with_process_env(
+        {"GATEWAY_DATABASE_URL": f"sqlite+aiosqlite:///{database}"},
+    ).apply()
+
+    with TestClient(create_app()) as client:
+        assert client.get("/health/live").json() == {"status": "ok"}
+        readiness = client.get("/health/ready")
+        heartbeat = client.get("/health/heartbeat")
+        expected_status = 200 if database_available else 503
+        assert readiness.status_code == heartbeat.status_code == expected_status
+        assert readiness.json() == {"status": "ready" if database_available else "not_ready"}
+        assert heartbeat.json() == {
+            **readiness.json(),
+            "checks": {"database": "ok" if database_available else "unavailable"},
+        }
+
+
+def test_access_logs_keep_failed_health_checks_and_other_requests(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    daemon_dir = tmp_path / "daemon-logs"
+    daemon_dir.mkdir()
+    (daemon_dir / "forge.log").write_text("Forge started\n", encoding="utf-8")
+    (daemon_dir / "orchestration-managed.log").write_text(
+        "Orchestration started\n", encoding="utf-8"
+    )
+    (daemon_dir / "runner.log").write_text("Runner started\n", encoding="utf-8")
+    ModuleEnvWorkspaceBuilder(monkeypatch, tmp_path / "env").with_all_modules().with_process_env(
+        {
+            "GATEWAY_RUNTIME_LOG_DIR": str(daemon_dir),
+            "GATEWAY_RUNTIME_LOG_FILE": str(tmp_path / "gateway.log"),
+            "GATEWAY_ORCHESTRATION_LOG_FILENAME": "orchestration-managed.log",
+        },
+    ).apply()
+    logger = logging.getLogger("uvicorn.access")
+    with TestClient(create_app()) as client, caplog.at_level(logging.INFO, logger=logger.name):
+        for path, code in (
+            ("/health/live", 200),
+            ("/healthz?probe=test", 200),
+            ("/health/ready", 503),
+            ("/diagnostics/daemon-logs", 200),
+        ):
+            logger.info('%s - "%s %s HTTP/%s" %d', "local", "GET", path, "1.1", code)
+        response = client.get("/diagnostics/daemon-logs", params={"tailLines": 2})
+    assert [record.getMessage() for record in caplog.records if record.name == logger.name] == [
+        'local - "GET /health/ready HTTP/1.1" 503',
+        'local - "GET /diagnostics/daemon-logs HTTP/1.1" 200',
+    ]
+    assert response.status_code == 200
+    logs = {entry["service"]: entry["lines"] for entry in response.json()["services"]}
+    assert len(logs["gateway"]) == 2
+    assert logs["gateway"][0].endswith('local - "GET /health/ready HTTP/1.1" 503')
+    assert logs["gateway"][1].endswith('local - "GET /diagnostics/daemon-logs HTTP/1.1" 200')
+    assert logs["forge"] == ["Forge started"]
+    assert logs["orchestration"] == ["Orchestration started"]
+    assert logs["runner"] == ["Runner started"]

@@ -54,7 +54,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: heterarchy-systems/heterarchy-forge
-          ref: ce90b9d144e24350023f623b75558b90fdb58436
+          ref: 0e90331766beea58d70717f09a49119df846493b
           path: heterarchy-forge
           persist-credentials: false
 
@@ -62,7 +62,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: heterarchy-systems/heterarchy-orchestration
-          ref: 46433810daa2009039a7c4daa4fd0d5be75fa425
+          ref: 101a20293960b4a129fd92581efe51be69daa518
           path: heterarchy-orchestration
           persist-credentials: false
 
@@ -70,7 +70,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: heterarchy-systems/heterarchy-broker
-          ref: 12f8345ec43d7e02fb1288350e85820f03f9e40f
+          ref: c61c9bf185399777f3791a9f6a9aaaf4a7ecb313
           path: heterarchy-broker
           persist-credentials: false
 

@@ -1,0 +1,317 @@
+"""OAuth 2.0 discovery/registration/token flows and Streamable HTTP MCP endpoint tests."""
+
+import base64
+import hashlib
+from collections.abc import Iterator
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+from fastapi.testclient import TestClient
+
+from tests.shared.gateway_test_builder import GatewayTestClientBuilder
+
+_EXPECTED_TOOLS = [
+    "heterarchy_status",
+    "heterarchy_list_teams",
+    "heterarchy_list_elections",
+    "heterarchy_list_skill_packages",
+    "heterarchy_list_schedules",
+    "heterarchy_broker_status",
+]
+
+
+@pytest.fixture
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+    """Gateway client whose console ORM persistence lives in an isolated database."""
+    monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.delenv("GATEWAY_MCP_REQUIRE_OAUTH", raising=False)
+    monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
+    with (
+        GatewayTestClientBuilder()
+        .with_database_url(f"sqlite+aiosqlite:///{tmp_path / 'console.sqlite3'}")
+        .build_client()
+    ) as test_client:
+        yield test_client
+
+
+def _pkce_pair() -> tuple[str, str]:
+    verifier = "heterarchy-verifier-0123456789-abcdefghijklmnopqrstuvwxyz"
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    return verifier, challenge
+
+
+def _register_public_client(client: TestClient, redirect_uri: str) -> str:
+    response = client.post(
+        "/oauth/register",
+        json={
+            "client_name": "Claude",
+            "redirect_uris": [redirect_uri],
+            "logo_uri": "https://example.invalid/logo.png",
+        },
+    )
+    assert response.status_code == 201
+    body = response.json()
+    assert body["token_endpoint_auth_method"] == "none"  # noqa: S105
+    assert "client_secret" not in body
+    assert body["redirect_uris"] == [redirect_uri]
+    return str(body["client_id"])
+
+
+def _authorization_code_tokens(client: TestClient) -> dict[str, str | int]:
+    redirect_uri = "https://claude.ai/api/mcp/auth_callback"
+    client_id = _register_public_client(client, redirect_uri)
+    verifier, challenge = _pkce_pair()
+    authorize = client.get(
+        "/oauth/authorize",
+        params={
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "response_type": "code",
+            "state": "xyz",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        },
+        follow_redirects=False,
+    )
+    assert authorize.status_code == 302
+    location = urlsplit(authorize.headers["location"])
+    assert f"{location.scheme}://{location.netloc}{location.path}" == redirect_uri
+    query = parse_qs(location.query)
+    assert query["state"] == ["xyz"]
+    token = client.post(
+        "/oauth/token",
+        data={
+            "grant_type": "authorization_code",
+            "code": query["code"][0],
+            "redirect_uri": redirect_uri,
+            "client_id": client_id,
+            "code_verifier": verifier,
+        },
+    )
+    assert token.status_code == 200
+    assert token.headers["cache-control"] == "no-store"
+    body = token.json()
+    assert body["token_type"] == "Bearer"  # noqa: S105
+    assert body["expires_in"] == 86400
+    assert body["scope"] == "mcp:tools mcp:read mcp:write"
+    replay = client.post(
+        "/oauth/token",
+        data={
+            "grant_type": "authorization_code",
+            "code": query["code"][0],
+            "code_verifier": verifier,
+        },
+    )
+    assert replay.status_code == 400
+    assert replay.json()["error"] == "invalid_grant"
+    return body
+
+
+def test_protected_resource_metadata_is_served_on_both_paths(client: TestClient) -> None:
+    for path in (
+        "/.well-known/oauth-protected-resource",
+        "/.well-known/oauth-protected-resource/mcp",
+    ):
+        response = client.get(path)
+        assert response.status_code == 200
+        assert response.json() == {
+            "resource": "http://testserver/mcp",
+            "authorization_servers": ["http://testserver"],
+            "bearer_methods_supported": ["header"],
+            "scopes_supported": ["mcp:tools", "mcp:read", "mcp:write"],
+            "resource_documentation": "http://testserver/docs",
+        }
+
+    proxied = client.get(
+        "/.well-known/oauth-protected-resource/mcp",
+        headers={"x-forwarded-proto": "https", "x-forwarded-host": "gw.example.com"},
+    )
+    assert proxied.json()["resource"] == "https://gw.example.com/mcp"
+    assert proxied.json()["authorization_servers"] == ["https://gw.example.com"]
+
+
+def test_authorization_server_metadata(client: TestClient) -> None:
+    for path in ("/.well-known/oauth-authorization-server", "/.well-known/openid-configuration"):
+        body = client.get(path).json()
+        assert body["issuer"] == "http://testserver"
+        assert body["authorization_endpoint"] == "http://testserver/oauth/authorize"
+        assert body["token_endpoint"] == "http://testserver/oauth/token"  # noqa: S105
+        assert body["registration_endpoint"] == "http://testserver/oauth/register"
+        assert body["code_challenge_methods_supported"] == ["S256", "plain"]
+        assert body["grant_types_supported"] == [
+            "authorization_code",
+            "client_credentials",
+            "refresh_token",
+        ]
+
+
+def test_authorization_code_pkce_and_refresh_flow(client: TestClient) -> None:
+    tokens = _authorization_code_tokens(client)
+    refreshed = client.post(
+        "/oauth/token",
+        data={"grant_type": "refresh_token", "refresh_token": str(tokens["refresh_token"])},
+    )
+    assert refreshed.status_code == 200
+    assert refreshed.json()["access_token"] != tokens["access_token"]
+    reused = client.post(
+        "/oauth/token",
+        data={"grant_type": "refresh_token", "refresh_token": str(tokens["refresh_token"])},
+    )
+    assert reused.status_code == 400
+
+
+def test_pkce_mismatch_and_foreign_redirect_are_rejected(client: TestClient) -> None:
+    redirect_uri = "http://127.0.0.1:33418/callback"
+    client_id = _register_public_client(client, redirect_uri)
+    _verifier, challenge = _pkce_pair()
+    foreign = client.get(
+        "/oauth/authorize",
+        params={"client_id": client_id, "redirect_uri": "https://evil.invalid/cb"},
+        follow_redirects=False,
+    )
+    assert foreign.status_code == 400
+    authorize = client.get(
+        "/oauth/authorize",
+        params={"client_id": client_id, "redirect_uri": redirect_uri, "code_challenge": challenge},
+        follow_redirects=False,
+    )
+    code = parse_qs(urlsplit(authorize.headers["location"]).query)["code"][0]
+    bad = client.post(
+        "/oauth/token",
+        data={"grant_type": "authorization_code", "code": code, "code_verifier": "wrong"},
+    )
+    assert bad.status_code == 400
+    assert bad.json()["error"] == "invalid_grant"
+
+
+def test_client_credentials_grant_with_json_body(client: TestClient) -> None:
+    registered = client.post(
+        "/oauth/register",
+        json={
+            "client_name": "automation",
+            "grant_types": ["client_credentials"],
+            "token_endpoint_auth_method": "client_secret_post",
+        },
+    ).json()
+    assert registered["client_secret"]
+    assert registered["client_secret_expires_at"] == 0
+    denied = client.post(
+        "/oauth/token",
+        json={
+            "grant_type": "client_credentials",
+            "client_id": registered["client_id"],
+            "client_secret": "nope",
+        },
+    )
+    assert denied.status_code == 401
+    assert denied.json()["error"] == "invalid_client"
+    granted = client.post(
+        "/oauth/token",
+        json={
+            "grant_type": "client_credentials",
+            "client_id": registered["client_id"],
+            "client_secret": registered["client_secret"],
+            "scope": "mcp:read",
+        },
+    )
+    assert granted.status_code == 200
+    assert granted.json()["scope"] == "mcp:read"
+    assert "refresh_token" not in granted.json()
+
+
+def test_mcp_initialize_tools_list_and_tools_call(client: TestClient) -> None:
+    info = client.get("/mcp").json()
+    assert info["protocol_version"] == "2025-03-26"
+    assert info["server_name"] == "heterarchy-gateway-mcp"
+    assert info["transport"] == "streamable-http"
+    assert info["tools"] == _EXPECTED_TOOLS
+    assert client.get("/mcp", headers={"accept": "text/event-stream"}).status_code == 405
+
+    init = client.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-03-26", "capabilities": {}},
+        },
+    ).json()
+    assert init == {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {"tools": {"listChanged": False}},
+            "serverInfo": {"name": "heterarchy-gateway-mcp", "version": "0.3.0"},
+            "instructions": init["result"]["instructions"],
+        },
+    }
+    notified = client.post("/mcp", json={"jsonrpc": "2.0", "method": "notifications/initialized"})
+    assert notified.status_code == 202
+    ping = client.post("/mcp", json={"jsonrpc": "2.0", "id": "p", "method": "ping"}).json()
+    assert ping == {"jsonrpc": "2.0", "id": "p", "result": {}}
+
+    listed = client.post("/mcp", json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"}).json()
+    tools = listed["result"]["tools"]
+    assert [tool["name"] for tool in tools] == _EXPECTED_TOOLS
+    assert tools[0]["inputSchema"]["type"] == "object"
+
+    teams = client.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "heterarchy_list_teams", "arguments": {"workspace_id": "ws-mcp"}},
+        },
+    ).json()
+    assert teams["result"]["isError"] is False
+    assert "Core Autonomous Team" in teams["result"]["content"][0]["text"]
+
+    for name in _EXPECTED_TOOLS:
+        called = client.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": name, "method": "tools/call", "params": {"name": name}},
+        ).json()
+        assert called["result"]["isError"] is False, called
+
+    unknown_tool = client.post(
+        "/mcp",
+        json={"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "nope"}},
+    ).json()
+    assert unknown_tool["error"]["code"] == -32602
+    unknown_method = client.post(
+        "/mcp", json={"jsonrpc": "2.0", "id": 5, "method": "resources/list"}
+    ).json()
+    assert unknown_method["error"]["code"] == -32601
+    assert "result" not in unknown_method
+
+
+def test_proxied_mcp_requires_oauth_bearer(client: TestClient) -> None:
+    proxied = {"x-forwarded-proto": "https", "x-forwarded-host": "gw.example.com"}
+    rpc = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    denied = client.post("/mcp", json=rpc, headers=proxied)
+    assert denied.status_code == 401
+    assert denied.headers["www-authenticate"] == (
+        'Bearer resource_metadata="https://gw.example.com/.well-known/oauth-protected-resource/mcp"'
+    )
+    bogus = client.post("/mcp", json=rpc, headers={"authorization": "Bearer bogus"})
+    assert bogus.status_code == 401
+
+    tokens = _authorization_code_tokens(client)
+    allowed = client.post(
+        "/mcp",
+        json=rpc,
+        headers={**proxied, "authorization": f"Bearer {tokens['access_token']}"},
+    )
+    assert allowed.status_code == 200
+    assert len(allowed.json()["result"]["tools"]) == 6
+
+    status_body = client.get("/diagnostics/console/oauth-mcp-status").json()
+    assert status_body["oauth_enabled"] is True
+    assert status_body["registered_clients_count"] == 1
+    assert status_body["active_tokens_count"] == 1
+    assert status_body["mcp_endpoint_url"] == "http://testserver/mcp"
+    assert status_body["mcp_tools"] == _EXPECTED_TOOLS

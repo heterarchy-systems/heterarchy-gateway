@@ -1,6 +1,7 @@
 """Exercise the real Source HTTP services through the local Gateway only."""
 
 import asyncio
+import os
 import time
 from pathlib import Path
 from uuid import uuid4
@@ -65,7 +66,13 @@ def _assert_worker_artifact(
     assert not isolated_worktree.is_relative_to(context.workspace_root.resolve()), (
         f"Source committed worktree {isolated_worktree} is inside the original workspace"
     )
-    assert not isolated_worktree.is_relative_to(Path("/Volumes/256.SSD/RustBuild")), (
+    configured_build_root = Path(
+        os.environ.get(
+            "GATEWAY_LIVE_RUST_BUILD_ROOT",
+            os.environ.get("HETERARCHY_RUST_BUILD_ROOT", "/Volumes/ExternalSSD/RustBuild"),
+        )
+    )
+    assert not isolated_worktree.is_relative_to(configured_build_root), (
         f"Source committed worktree {isolated_worktree} is inside the RustBuild directory"
     )
     assert (isolated_worktree / "e2e7_settled.txt").read_text() == "east-west worker output\n"

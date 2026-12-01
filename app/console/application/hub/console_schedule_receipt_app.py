@@ -1,0 +1,387 @@
+"""One-time local executor claim and scheduled occurrence receipt transitions."""
+
+from __future__ import annotations
+
+import hmac
+from uuid import uuid4
+
+from sqlalchemy import (
+    update,
+)
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.console.application.hub.console_scheduled_run_app import _occurrence_item
+from app.console.application.hub.schedule.console_schedule_intent_app import (
+    _preflight_schedule_skills,
+)
+from app.console.application.hub.schedule.console_schedule_source_app import (
+    _action_from_json,
+    _resolve_failure_report,
+    _verify_source_execution,
+)
+from app.console.database.console_hub_orm import (
+    ScheduleConfigORM,
+    ScheduledOccurrenceORM,
+    ScheduleORM,
+)
+from app.console.exceptions.console_exceptions import (
+    console_conflict_error,
+    console_forbidden_error,
+    console_invalid_error,
+    console_not_found_error,
+)
+from app.console.schema.hub.console_schedule_schema import (
+    ClaimScheduleOccurrenceRequest,
+    ClaimScheduleOccurrenceResponse,
+    ReportScheduleOccurrenceRequest,
+    ScheduledAction,
+    ScheduledOccurrenceItem,
+)
+from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
+from app.shared.ingredient_element.gateway.console_hub_enums import (
+    ScheduleOccurrenceStatusEnum,
+    ScheduleReportStatusEnum,
+)
+
+
+def _claim_result(
+    *,
+    row: ScheduledOccurrenceORM,
+    claimed: bool,
+    claim_token: str | None,
+    action: ScheduledAction | None,
+) -> ClaimScheduleOccurrenceResponse:
+    """Build the strict one-time desktop claim response."""
+    result = ClaimScheduleOccurrenceResponse(
+        claimed=claimed,
+        occurrence=_occurrence_item(row=row),
+        claim_token=claim_token,
+        action=action,
+    )
+    return result
+
+
+async def _block_waiting_occurrence(
+    *,
+    session: AsyncSession,
+    row: ScheduledOccurrenceORM,
+    error: str,
+    now_ms: int,
+) -> ClaimScheduleOccurrenceResponse:
+    """Record a proven pre-effect validation failure without granting a claim."""
+    changed_id = await session.scalar(
+        update(ScheduledOccurrenceORM)
+        .where(
+            ScheduledOccurrenceORM.occurrence_id == row.occurrence_id,
+            ScheduledOccurrenceORM.status == ScheduleOccurrenceStatusEnum.WAITING_EXECUTOR.value,
+            ScheduledOccurrenceORM.revision == row.revision,
+        )
+        .values(
+            status=ScheduleOccurrenceStatusEnum.BLOCKED.value,
+            error=error[:1_000],
+            updated_at_ms=now_ms,
+            revision=ScheduledOccurrenceORM.revision + 1,
+        )
+        .returning(ScheduledOccurrenceORM.occurrence_id)
+        .execution_options(synchronize_session=False)
+    )
+    if changed_id is not None:
+        schedule = await session.get(ScheduleORM, row.schedule_id)
+        if schedule is not None:
+            schedule.last_run_at_ms = now_ms
+            schedule.last_run_status = ScheduleOccurrenceStatusEnum.BLOCKED.value
+    await session.commit()
+    current = await session.get(
+        ScheduledOccurrenceORM,
+        row.occurrence_id,
+        populate_existing=True,
+    )
+    if current is None:
+        raise console_not_found_error(f"Schedule occurrence '{row.occurrence_id}' was not found")
+    return _claim_result(row=current, claimed=False, claim_token=None, action=None)
+
+
+async def claim_schedule_occurrence(
+    *,
+    session: AsyncSession,
+    occurrence_id: str,
+    payload: ClaimScheduleOccurrenceRequest,
+    now_ms: int,
+) -> ClaimScheduleOccurrenceResponse:
+    """Preflight skills then grant one desktop executor a dispatch transition via database CAS."""
+    row = await session.get(ScheduledOccurrenceORM, occurrence_id)
+    if row is None:
+        raise console_not_found_error(f"Schedule occurrence '{occurrence_id}' was not found")
+    if row.status != ScheduleOccurrenceStatusEnum.WAITING_EXECUTOR.value:
+        return _claim_result(row=row, claimed=False, claim_token=None, action=None)
+    config = await session.get(ScheduleConfigORM, row.schedule_id)
+    schedule = await session.get(ScheduleORM, row.schedule_id)
+    if config is None or schedule is None or not schedule.enabled:
+        return _claim_result(row=row, claimed=False, claim_token=None, action=None)
+    action = _action_from_json(action_json=row.action_json)
+    _resolved_skill_ids, skill_error = await _preflight_schedule_skills(
+        session=session,
+        schedule=schedule,
+        config=config,
+        action=action,
+    )
+    if skill_error is not None:
+        return await _block_waiting_occurrence(
+            session=session,
+            row=row,
+            error=skill_error,
+            now_ms=now_ms,
+        )
+    config_lock_id = await session.scalar(
+        update(ScheduleConfigORM)
+        .where(
+            ScheduleConfigORM.schedule_id == row.schedule_id,
+            ScheduleConfigORM.admission_revision == config.admission_revision,
+        )
+        .values(admission_revision=ScheduleConfigORM.admission_revision + 1)
+        .returning(ScheduleConfigORM.schedule_id)
+        .execution_options(synchronize_session=False)
+    )
+    if config_lock_id is None:
+        await session.commit()
+        current = await session.get(
+            ScheduledOccurrenceORM,
+            occurrence_id,
+            populate_existing=True,
+        )
+        if current is None:
+            raise console_not_found_error(f"Schedule occurrence '{occurrence_id}' was not found")
+        return _claim_result(row=current, claimed=False, claim_token=None, action=None)
+    current_schedule = await session.get(ScheduleORM, row.schedule_id)
+    if current_schedule is None or not current_schedule.enabled:
+        await session.commit()
+        current = await session.get(
+            ScheduledOccurrenceORM,
+            occurrence_id,
+            populate_existing=True,
+        )
+        if current is None:
+            raise console_not_found_error(f"Schedule occurrence '{occurrence_id}' was not found")
+        return _claim_result(row=current, claimed=False, claim_token=None, action=None)
+    claim_token = str(uuid4())
+    changed_id = await session.scalar(
+        update(ScheduledOccurrenceORM)
+        .where(
+            ScheduledOccurrenceORM.occurrence_id == occurrence_id,
+            ScheduledOccurrenceORM.status == ScheduleOccurrenceStatusEnum.WAITING_EXECUTOR.value,
+            ScheduledOccurrenceORM.revision == row.revision,
+        )
+        .values(
+            status=ScheduleOccurrenceStatusEnum.DISPATCHING.value,
+            executor_id=str(payload.executor_id),
+            claim_token=claim_token,
+            dispatch_started_at_ms=now_ms,
+            updated_at_ms=now_ms,
+            revision=ScheduledOccurrenceORM.revision + 1,
+            error=None,
+        )
+        .returning(ScheduledOccurrenceORM.occurrence_id)
+        .execution_options(synchronize_session=False)
+    )
+    if changed_id is None:
+        await session.commit()
+        current = await session.get(
+            ScheduledOccurrenceORM,
+            occurrence_id,
+            populate_existing=True,
+        )
+        if current is None:
+            raise console_not_found_error(f"Schedule occurrence '{occurrence_id}' was not found")
+        return _claim_result(row=current, claimed=False, claim_token=None, action=None)
+    await session.commit()
+    claimed_row = await session.get(
+        ScheduledOccurrenceORM,
+        occurrence_id,
+        populate_existing=True,
+    )
+    if claimed_row is None:
+        raise console_not_found_error(f"Schedule occurrence '{occurrence_id}' was not found")
+    result = _claim_result(
+        row=claimed_row,
+        claimed=True,
+        claim_token=claim_token,
+        action=action,
+    )
+    return result
+
+
+async def report_schedule_occurrence(
+    *,
+    session: AsyncSession,
+    occurrence_id: str,
+    payload: ReportScheduleOccurrenceRequest,
+    now_ms: int,
+    orchestration_calling: OrchestrationCalling | None,
+) -> ScheduledOccurrenceItem:
+    """Reconcile source evidence from the original executor with a revision CAS."""
+    row = await session.get(ScheduledOccurrenceORM, occurrence_id)
+    if row is None:
+        raise console_not_found_error(f"Schedule occurrence '{occurrence_id}' was not found")
+    claim_token = str(payload.claim_token)
+    if row.claim_token is None or not hmac.compare_digest(row.claim_token, claim_token):
+        raise console_forbidden_error(message="Schedule occurrence claim token is invalid")
+    requested_status = str(payload.status)
+    execution_id = payload.execution_id.strip() if payload.execution_id is not None else None
+    error = payload.error.strip() if payload.error is not None else None
+    if error is not None and len(error) > 1_000:
+        error = error[:1_000]
+    if (
+        row.execution_id is not None
+        and execution_id is not None
+        and row.execution_id != execution_id
+    ):
+        raise console_conflict_error("Schedule occurrence source execution ID cannot be replaced")
+    execution_id = execution_id or row.execution_id
+    if (
+        requested_status
+        in {
+            ScheduleReportStatusEnum.RUN_CREATED.value,
+            ScheduleReportStatusEnum.RUNNING.value,
+            ScheduleReportStatusEnum.COMPLETED.value,
+        }
+        and execution_id is None
+    ):
+        raise console_invalid_error(message="This schedule status requires a source execution ID")
+    if row.status in {
+        ScheduleOccurrenceStatusEnum.COMPLETED.value,
+        ScheduleOccurrenceStatusEnum.FAILED.value,
+        ScheduleOccurrenceStatusEnum.BLOCKED.value,
+    }:
+        if (
+            row.status == requested_status
+            and row.execution_id == execution_id
+            and row.error == error
+        ):
+            return _occurrence_item(row=row)
+        raise console_conflict_error("Terminal schedule occurrence receipt cannot be changed")
+    allowed_prior_states = {
+        ScheduleOccurrenceStatusEnum.DISPATCHING.value,
+        ScheduleOccurrenceStatusEnum.RUN_CREATED.value,
+        ScheduleOccurrenceStatusEnum.RUNNING.value,
+        ScheduleOccurrenceStatusEnum.DISPATCH_UNKNOWN.value,
+    }
+    if row.status not in allowed_prior_states:
+        raise console_conflict_error("Schedule occurrence is not owned by a desktop executor")
+    allowed_transitions = {
+        ScheduleOccurrenceStatusEnum.DISPATCHING.value: {
+            ScheduleReportStatusEnum.RUN_CREATED.value,
+            ScheduleReportStatusEnum.RUNNING.value,
+            ScheduleReportStatusEnum.COMPLETED.value,
+            ScheduleReportStatusEnum.FAILED.value,
+            ScheduleReportStatusEnum.BLOCKED.value,
+            ScheduleReportStatusEnum.DISPATCH_UNKNOWN.value,
+        },
+        ScheduleOccurrenceStatusEnum.RUN_CREATED.value: {
+            ScheduleReportStatusEnum.RUN_CREATED.value,
+            ScheduleReportStatusEnum.RUNNING.value,
+            ScheduleReportStatusEnum.COMPLETED.value,
+            ScheduleReportStatusEnum.FAILED.value,
+            ScheduleReportStatusEnum.DISPATCH_UNKNOWN.value,
+        },
+        ScheduleOccurrenceStatusEnum.RUNNING.value: {
+            ScheduleReportStatusEnum.RUNNING.value,
+            ScheduleReportStatusEnum.COMPLETED.value,
+            ScheduleReportStatusEnum.FAILED.value,
+            ScheduleReportStatusEnum.DISPATCH_UNKNOWN.value,
+        },
+        ScheduleOccurrenceStatusEnum.DISPATCH_UNKNOWN.value: {
+            ScheduleReportStatusEnum.RUN_CREATED.value,
+            ScheduleReportStatusEnum.RUNNING.value,
+            ScheduleReportStatusEnum.COMPLETED.value,
+            ScheduleReportStatusEnum.FAILED.value,
+            ScheduleReportStatusEnum.DISPATCH_UNKNOWN.value,
+        },
+    }
+    if requested_status not in allowed_transitions[row.status]:
+        raise console_conflict_error("Schedule occurrence report would move its state backwards")
+    if requested_status == ScheduleReportStatusEnum.BLOCKED.value and (
+        row.status != ScheduleOccurrenceStatusEnum.DISPATCHING.value
+        or row.execution_id is not None
+        or execution_id is not None
+        or error is None
+    ):
+        raise console_conflict_error(
+            "Blocked is valid only for a proven pre-effect failure with no source ID"
+        )
+    observed_revision = row.revision
+    action = _action_from_json(action_json=row.action_json)
+    if requested_status in {
+        ScheduleReportStatusEnum.RUN_CREATED.value,
+        ScheduleReportStatusEnum.RUNNING.value,
+        ScheduleReportStatusEnum.COMPLETED.value,
+    }:
+        await _verify_source_execution(
+            session=session,
+            row=row,
+            action=action,
+            execution_id=execution_id,
+            requested_status=requested_status,
+            orchestration_calling=orchestration_calling,
+        )
+        row = await session.get(ScheduledOccurrenceORM, occurrence_id, populate_existing=True)
+        if row is None:
+            raise console_not_found_error(f"Schedule occurrence '{occurrence_id}' was not found")
+        if (
+            row.revision != observed_revision
+            or row.claim_token is None
+            or not hmac.compare_digest(row.claim_token, claim_token)
+        ):
+            raise console_conflict_error("Schedule occurrence changed during source readback")
+    target_status = requested_status
+    if requested_status == ScheduleReportStatusEnum.FAILED.value:
+        target_status, error = await _resolve_failure_report(
+            session=session,
+            row=row,
+            action=action,
+            execution_id=execution_id,
+            error=error,
+            orchestration_calling=orchestration_calling,
+        )
+        row = await session.get(
+            ScheduledOccurrenceORM,
+            occurrence_id,
+            populate_existing=True,
+        )
+        if row is None:
+            raise console_not_found_error(f"Schedule occurrence '{occurrence_id}' was not found")
+        if (
+            row.revision != observed_revision
+            or row.claim_token is None
+            or not hmac.compare_digest(row.claim_token, claim_token)
+        ):
+            raise console_conflict_error("Schedule occurrence changed during source readback")
+    changed_id = await session.scalar(
+        update(ScheduledOccurrenceORM)
+        .where(
+            ScheduledOccurrenceORM.occurrence_id == occurrence_id,
+            ScheduledOccurrenceORM.revision == observed_revision,
+            ScheduledOccurrenceORM.claim_token == claim_token,
+        )
+        .values(
+            status=target_status,
+            execution_id=execution_id,
+            error=error,
+            updated_at_ms=now_ms,
+            revision=ScheduledOccurrenceORM.revision + 1,
+        )
+        .returning(ScheduledOccurrenceORM.occurrence_id)
+        .execution_options(synchronize_session=False)
+    )
+    if changed_id is None:
+        await session.rollback()
+        raise console_conflict_error("Schedule occurrence receipt raced another report")
+    schedule = await session.get(ScheduleORM, row.schedule_id)
+    if schedule is not None:
+        schedule.last_run_at_ms = now_ms
+        schedule.last_run_status = target_status
+    await session.commit()
+    updated = await session.get(ScheduledOccurrenceORM, occurrence_id, populate_existing=True)
+    if updated is None:
+        raise console_not_found_error(f"Schedule occurrence '{occurrence_id}' was not found")
+    result = _occurrence_item(row=updated)
+    return result

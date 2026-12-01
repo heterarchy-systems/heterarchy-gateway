@@ -1,0 +1,111 @@
+"""Schemas for Codex and Antigravity (agy) CLI detection and path registration."""
+
+from typing import Annotated
+
+from pydantic import Field
+
+from app.console.schema.common.console_input_schema import ConsoleInputModel
+from app.console.schema.types.console_cli_types import (
+    WireAntigravityQuotaGroup,
+    WireCliQuotaState,
+)
+from app.shared.base_schema import StrictSchemaModel
+
+
+class CliToolStatus(StrictSchemaModel):
+    """Detection and registration state of one CLI executable."""
+
+    tool: Annotated[str, Field(description="CLI tool key: codex or agy.")]
+    display_name: Annotated[str, Field(description="Human readable CLI name.")]
+    configured_path: Annotated[
+        str | None, Field(description="User-registered executable path, if any.")
+    ]
+    effective_path: Annotated[
+        str | None, Field(description="Executable path that would be used right now.")
+    ]
+    source: Annotated[
+        str,
+        Field(
+            description=(
+                "How effective_path was resolved: configured, path, login_shell, known_dir, "
+                "configured_invalid or not_found."
+            )
+        ),
+    ]
+    detected_candidates: Annotated[
+        list[str], Field(description="Every valid executable found by auto-detection.")
+    ]
+    executable_valid: Annotated[bool, Field(description="Whether effective_path is runnable.")]
+    version: Annotated[str | None, Field(description="Reported CLI version, when probed.")]
+    login_state: Annotated[str, Field(description="logged_in, logged_out or unknown (not probed).")]
+    login_detail: Annotated[str, Field(description="Short explanation of login_state.")]
+    json_stream_mode: Annotated[
+        str, Field(description="Structured JSON event mode this CLI offers.")
+    ]
+    notes: Annotated[list[str], Field(description="Operator-facing caveats.")]
+
+
+class CliSettingsResponse(StrictSchemaModel):
+    """Detection snapshot for all supported CLI tools."""
+
+    tools: Annotated[list[CliToolStatus], Field(description="Per-tool status.")]
+    detected_at_ms: Annotated[int, Field(description="Detection epoch milliseconds.", ge=0)]
+
+
+class CodexQuotaWindow(StrictSchemaModel):
+    """One provider-reported Codex account quota window."""
+
+    used_percent: Annotated[int, Field(description="Reported usage in percent.", ge=0, le=100)]
+    duration_minutes: Annotated[
+        int | None, Field(description="Window length in minutes when reported.", gt=0)
+    ]
+    resets_at_sec: Annotated[
+        int | None, Field(description="Reset Unix timestamp in seconds when reported.", ge=0)
+    ]
+
+
+class AntigravityQuotaWindow(StrictSchemaModel):
+    """One reported window for an Antigravity subscription model group."""
+
+    group: Annotated[WireAntigravityQuotaGroup, Field(description="Shared model quota group.")]
+    duration_minutes: Annotated[int, Field(description="Window duration in minutes.", gt=0)]
+    remaining_fraction: Annotated[
+        float | None,
+        Field(description="Quota fraction remaining, or null for a disabled window.", ge=0, le=1),
+    ]
+    resets_at_sec: Annotated[int | None, Field(description="Reset time as Unix seconds.", ge=0)]
+
+
+class AntigravityQuotas(StrictSchemaModel):
+    """Availability of the Antigravity CLI subscription quota."""
+
+    state: Annotated[WireCliQuotaState, Field(description="Availability of Antigravity quotas.")]
+    windows: Annotated[
+        list[AntigravityQuotaWindow], Field(description="Reported quota windows.", max_length=4)
+    ]
+
+
+class CliQuotasResponse(StrictSchemaModel):
+    """Redacted quota observation from the Gateway host's configured Codex CLI."""
+
+    codex_state: Annotated[WireCliQuotaState, Field(description="Availability of account limits.")]
+    primary: Annotated[CodexQuotaWindow | None, Field(description="Codex primary limit window.")]
+    secondary: Annotated[
+        CodexQuotaWindow | None, Field(description="Codex secondary limit window.")
+    ]
+    antigravity: Annotated[AntigravityQuotas, Field(description="Antigravity model group limits.")]
+    observed_at_ms: Annotated[
+        int, Field(description="Read completion time in Unix milliseconds.", ge=0)
+    ]
+
+
+class UpdateCliPathRequest(ConsoleInputModel):
+    """Register or clear one CLI executable path."""
+
+    tool: Annotated[
+        str, Field(description="CLI tool key: codex or agy.", min_length=1, max_length=16)
+    ]
+    path: Annotated[
+        str | None,
+        Field(description="Absolute executable path, or null to clear.", max_length=4096),
+    ] = None
