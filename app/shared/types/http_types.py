@@ -1,14 +1,61 @@
-"""Typed FastAPI response metadata shared by route families."""
+"""Typed FastAPI response metadata and HTTP status predicates shared by route families."""
 
+from collections.abc import Awaitable, Callable, MutableMapping
 from dataclasses import dataclass
 from types import UnionType
 
+from fastapi import status
 from pydantic import BaseModel
 from typing_extensions import TypedDict
 
+from app.shared.ingredient_element.gateway.sse_enums import SseMediaTypeEnum
 from app.shared.types.base_types import JsonObject
 
 type ResponseModel = type[BaseModel] | UnionType
+type SseAsgiMessageValue = str | int | bool | bytes | list[tuple[bytes, bytes]]
+type SseAsgiMessage = MutableMapping[str, SseAsgiMessageValue]
+type SseAsgiSend = Callable[[SseAsgiMessage], Awaitable[None]]
+
+_BUSY_HTTP_STATUSES: tuple[int, int] = (
+    status.HTTP_429_TOO_MANY_REQUESTS,
+    status.HTTP_503_SERVICE_UNAVAILABLE,
+)
+
+
+def is_http_2xx_success(*, status_code: int) -> bool:
+    """Return whether ``status_code`` falls in the HTTP 2xx success range.
+
+    Args:
+        status_code: Observed HTTP status code integer.
+    Return:
+        True when ``status_code`` is at least 200 and below 300.
+    """
+    result = status.HTTP_200_OK <= status_code < status.HTTP_300_MULTIPLE_CHOICES
+    return result
+
+
+def is_http_error_status(*, status_code: int) -> bool:
+    """Return whether ``status_code`` represents a 4xx or 5xx HTTP error.
+
+    Args:
+        status_code: Observed HTTP status code integer.
+    Return:
+        True when ``status_code`` is 400 or higher.
+    """
+    result = status_code >= status.HTTP_400_BAD_REQUEST
+    return result
+
+
+def is_http_busy_status(*, status_code: int) -> bool:
+    """Return whether ``status_code`` indicates transient upstream backoff or saturation.
+
+    Args:
+        status_code: Observed HTTP status code integer.
+    Return:
+        True for HTTP 429 Too Many Requests or HTTP 503 Service Unavailable.
+    """
+    result = status_code in _BUSY_HTTP_STATUSES
+    return result
 
 
 class ModelResponseMetadata(TypedDict, total=True, closed=True):
@@ -85,4 +132,47 @@ def build_response_models(
     for definition in definitions:
         metadata = dict(definition.to_dict())
         result[definition.status_code] = metadata
+    return result
+
+
+def merge_response_models(*maps: ResponseModels) -> ResponseModels:
+    """Merge multiple FastAPI response metadata maps in left-to-right order.
+
+    Args:
+        maps: Ordered ResponseModels mappings to combine.
+    Return:
+        Combined ResponseModels dictionary with later maps overriding matching keys.
+    """
+    merged: ResponseModels = {}
+    for mapping in maps:
+        merged.update(mapping)
+    result = merged
+    return result
+
+
+def build_sse_stream_responses(
+    *,
+    description: str,
+    error_responses: ResponseModels,
+) -> ResponseModels:
+    """Build OpenAPI response metadata for a 200 text/event-stream route and its error map.
+
+    Args:
+        description: OpenAPI description for the 200 SSE response.
+        error_responses: Pre-stream error response metadata map.
+    Return:
+        Combined FastAPI response metadata including 200 text/event-stream.
+    """
+    stream_ok = build_response_models(
+        definitions=(
+            ContentResponseDefinition(
+                status_code=status.HTTP_200_OK,
+                description=description,
+                content={
+                    SseMediaTypeEnum.EVENT_STREAM.value: {"schema": {"type": "string"}},
+                },
+            ),
+        )
+    )
+    result = merge_response_models(error_responses, stream_ok)
     return result

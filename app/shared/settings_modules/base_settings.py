@@ -3,9 +3,13 @@
 from pathlib import Path
 
 import httpx
-from pydantic_settings import SettingsConfigDict
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.shared.ingredient_element.gateway.settings_module_enums import SettingsModule
+
+
+class GatewayBaseSettings(BaseSettings):
+    """Shared immutable base class for module-scoped Gateway settings."""
 
 
 def settings_model_config(

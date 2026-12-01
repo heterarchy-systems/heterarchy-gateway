@@ -7,11 +7,9 @@ from pydantic import Field
 from app.shared.filter_module.base_filter import BaseFilter
 from app.shared.ingredient_element.orchestration.autonomy_enums import (
     ExecutionSnapshotQueryFieldEnum,
+    SnapshotOutputQueryFieldEnum,
 )
-from app.shared.types.wire_scalar_types import WireUUID
-
-_I64_MAX = (1 << 63) - 1
-_U32_MAX = (1 << 32) - 1
+from app.shared.types.wire_scalar_types import INT64_MAX, UINT32_MAX, UINT64_MAX, WireUUID
 
 
 class ExecutionSnapshotFilter(BaseFilter):
@@ -29,7 +27,7 @@ class ExecutionSnapshotFilter(BaseFilter):
         Field(
             description="Positive DAG revision for the exact attempt.",
             ge=1,
-            le=_I64_MAX,
+            le=INT64_MAX,
             alias=ExecutionSnapshotQueryFieldEnum.DAG_REVISION.value,
         ),
     ]
@@ -53,7 +51,7 @@ class ExecutionSnapshotFilter(BaseFilter):
             alias=ExecutionSnapshotQueryFieldEnum.ATTEMPT.value,
             description="Zero-based execution attempt number.",
             ge=0,
-            le=_U32_MAX,
+            le=UINT32_MAX,
         ),
     ]
 
@@ -70,7 +68,38 @@ class DagSettlementGovernanceFilter(BaseFilter):
         Field(
             description="Positive settled DAG revision.",
             ge=1,
-            le=_I64_MAX,
+            le=INT64_MAX,
             alias="dagRevision",
         ),
     ]
+
+
+class ExecutionSnapshotOutputStreamFilter(ExecutionSnapshotFilter):
+    """Select one verified execution snapshot attempt and its catch-up byte offset."""
+
+    from_offset: Annotated[
+        int,
+        Field(
+            alias=SnapshotOutputQueryFieldEnum.FROM_OFFSET.value,
+            description="Non-negative starting byte offset for buffered catch-up output.",
+            ge=0,
+            le=UINT64_MAX,
+        ),
+    ] = 0
+
+    def attempt_filter(self) -> ExecutionSnapshotFilter:
+        """Build the upstream 5-field attempt filter without Gateway stream offset.
+
+        Args:
+            None.
+        Return:
+            Strict ExecutionSnapshotFilter matching the Orchestration query contract.
+        """
+        result = ExecutionSnapshotFilter(
+            goalId=self.goal_id,
+            dagRevision=self.dag_revision,
+            nodeId=self.node_id,
+            assignmentId=self.assignment_id,
+            attempt=self.attempt,
+        )
+        return result

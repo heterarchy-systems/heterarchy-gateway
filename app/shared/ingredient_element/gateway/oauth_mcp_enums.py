@@ -1,0 +1,110 @@
+"""Closed OAuth 2.0 and Streamable HTTP MCP vocabularies and budgets."""
+
+from enum import IntEnum, StrEnum
+
+
+class OAuthMcpBudgetEnum(IntEnum):
+    """Time and token lifetime budgets for OAuth 2.0 and MCP flows."""
+
+    ACCESS_TOKEN_TTL_SECONDS = 86_400
+    REFRESH_TOKEN_TTL_SECONDS = 30 * 86_400
+    AUTH_CODE_TTL_MS = 600_000
+    CLIENT_ID_TOKEN_BYTES = 16
+    SECRET_TOKEN_BYTES = 32
+    AUTH_CODE_TOKEN_BYTES = 32
+    BEARER_TOKEN_BYTES = 32
+
+
+class OAuthClientAuthMethodEnum(StrEnum):
+    """Supported OAuth 2.0 token endpoint client authentication methods."""
+
+    NONE = "none"
+    CLIENT_SECRET_POST = "client_secret_post"  # noqa: S105 - OAuth RFC wire value, not a credential
+    CLIENT_SECRET_BASIC = "client_secret_basic"  # noqa: S105 - OAuth RFC wire value, not a credential
+
+
+CONFIDENTIAL_AUTH_METHODS: tuple[OAuthClientAuthMethodEnum, ...] = (
+    OAuthClientAuthMethodEnum.CLIENT_SECRET_POST,
+    OAuthClientAuthMethodEnum.CLIENT_SECRET_BASIC,
+)
+SUPPORTED_AUTH_METHODS: tuple[OAuthClientAuthMethodEnum, ...] = (
+    OAuthClientAuthMethodEnum.NONE,
+    *CONFIDENTIAL_AUTH_METHODS,
+)
+
+
+class OAuthTokenKindEnum(StrEnum):
+    """Persisted OAuth token categories in SQLite storage."""
+
+    ACCESS = "access"
+    REFRESH = "refresh"
+
+
+class OAuthGrantTypeEnum(StrEnum):
+    """Supported OAuth 2.0 grant types."""
+
+    AUTHORIZATION_CODE = "authorization_code"
+    CLIENT_CREDENTIALS = "client_credentials"
+    REFRESH_TOKEN = "refresh_token"  # noqa: S105 - OAuth RFC wire value, not a credential
+
+
+class OAuthPkceMethodEnum(StrEnum):
+    """Supported OAuth 2.0 PKCE code challenge methods."""
+
+    S256 = "S256"
+    PLAIN = "plain"
+
+
+class McpScopeEnum(StrEnum):
+    """Supported OAuth 2.0 scopes for the Streamable HTTP MCP resource."""
+
+    TOOLS = "mcp:tools"
+    READ = "mcp:read"
+    WRITE = "mcp:write"
+
+
+MCP_SCOPES: tuple[str, ...] = tuple(scope.value for scope in McpScopeEnum)
+
+
+class McpProtocolVersionEnum(StrEnum):
+    """Supported Streamable HTTP MCP protocol versions."""
+
+    V_2024_11_05 = "2024-11-05"
+    V_2025_03_26 = "2025-03-26"
+    V_2025_06_18 = "2025-06-18"
+
+
+MCP_PROTOCOL_VERSION = McpProtocolVersionEnum.V_2025_03_26.value
+MCP_SUPPORTED_PROTOCOL_VERSIONS: tuple[str, ...] = tuple(
+    ver.value for ver in McpProtocolVersionEnum
+)
+
+
+class McpRpcMethodEnum(StrEnum):
+    """JSON-RPC 2.0 method names supported by the Streamable HTTP MCP endpoint."""
+
+    INITIALIZE = "initialize"
+    NOTIFICATIONS_INITIALIZED = "notifications/initialized"
+    PING = "ping"
+    TOOLS_LIST = "tools/list"
+    TOOLS_CALL = "tools/call"
+
+
+class McpJsonRpcErrorCodeEnum(IntEnum):
+    """Standard JSON-RPC 2.0 error codes."""
+
+    PARSE_ERROR = -32700
+    INVALID_REQUEST = -32600
+    METHOD_NOT_FOUND = -32601
+    INVALID_PARAMS = -32602
+
+
+class HeterarchyMcpToolNameEnum(StrEnum):
+    """Tool names exposed by the Heterarchy Gateway Streamable HTTP MCP server."""
+
+    STATUS = "heterarchy_status"
+    LIST_TEAMS = "heterarchy_list_teams"
+    LIST_ELECTIONS = "heterarchy_list_elections"
+    LIST_SKILL_PACKAGES = "heterarchy_list_skill_packages"
+    LIST_SCHEDULES = "heterarchy_list_schedules"
+    BROKER_STATUS = "heterarchy_broker_status"

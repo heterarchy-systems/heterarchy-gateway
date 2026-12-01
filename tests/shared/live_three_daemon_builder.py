@@ -37,7 +37,12 @@ def _rust_runtime_paths(*, environ: Mapping[str, str]) -> tuple[Path, Path]:
     """
     launcher_default = _HERTERARCHY_ROOT / ".codex" / "rust-ssd"
     launcher = Path(environ.get("GATEWAY_LIVE_RUST_LAUNCHER", str(launcher_default)))
-    build_root = Path(environ.get("GATEWAY_LIVE_RUST_BUILD_ROOT", "/Volumes/256.SSD/RustBuild"))
+    raw_build_root = (
+        environ.get("GATEWAY_LIVE_RUST_BUILD_ROOT")
+        or environ.get("HETERARCHY_RUST_BUILD_ROOT")
+        or "/Volumes/ExternalSSD/RustBuild"
+    )
+    build_root = Path(raw_build_root)
     if not launcher.is_absolute():
         raise RuntimeError("GATEWAY_LIVE_RUST_LAUNCHER must be an absolute path")
     if not build_root.is_absolute():
@@ -205,8 +210,18 @@ class LiveThreeDaemonBuilder:
                 "GATEWAY_MAX_CONNECTIONS": "100",
                 "GATEWAY_MAX_KEEPALIVE_CONNECTIONS": "20",
                 "GATEWAY_TRACE_CAPACITY": "100",
+                "GATEWAY_GLOBAL_SKILL_ROOTS": "[]",
+                "GATEWAY_PLUGIN_SKILL_ROOTS": "[]",
                 "GATEWAY_HOST": "127.0.0.1",
                 "GATEWAY_PORT": str(_GATEWAY_PORT),
+                "GATEWAY_DATABASE_URL": os.environ.get(
+                    "GATEWAY_DATABASE_URL",
+                    f"sqlite+aiosqlite:///{self._fixture_root / 'console.sqlite3'}",
+                ),
+                "GATEWAY_DATABASE_POOL_SIZE": "5",
+                "GATEWAY_DATABASE_MAX_OVERFLOW": "5",
+                "GATEWAY_DATABASE_POOL_TIMEOUT_SECONDS": "5.0",
+                "GATEWAY_DATABASE_ECHO": "false",
                 "TMPDIR": str(self._fixture_root),
             }
         )

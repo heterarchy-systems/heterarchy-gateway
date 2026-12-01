@@ -8,10 +8,14 @@ import httpx
 from fastapi import status
 from pydantic import ValidationError
 
-from app.shared.diagnostics.request_trace import FailureScenario, RequestTrace
 from app.shared.exception import BaseExcept
-from app.shared.ingredient_element.gateway.request_trace_enums import UpstreamOutcome
+from app.shared.ingredient_element.gateway.request_trace_enums import (
+    FailureScenario,
+    UpstreamOutcome,
+)
+from app.shared.tracing.request_trace import RequestTrace
 from app.shared.types.base_types import JsonValue
+from app.shared.types.http_types import is_http_error_status
 from app.shared.types.json_contract import decode_json, encode_json
 from app.shared.types.upstream_exchange import (
     DEFAULT_UPSTREAM_EXCHANGE_POLICY,
@@ -108,6 +112,17 @@ class BaseCalling:
         self._trace = trace
         self._failure_scenario = failure_scenario
         self._authorization = authorization
+
+    def authorization_present(self) -> bool:
+        """Report whether this caller carries an upstream Authorization header.
+
+        Args:
+            None.
+        Return:
+            True when a non-empty Authorization header is bound to this caller.
+        """
+        present = bool(self._authorization and self._authorization.strip())
+        return present
 
     async def execute_json_exchange(
         self,
@@ -342,7 +357,7 @@ class BaseCalling:
             response = await self._send_request(
                 method=method, path=path, params=params, body=body, policy=policy
             )
-            if response.status_code >= status.HTTP_400_BAD_REQUEST:
+            if is_http_error_status(status_code=response.status_code):
                 error = response.text
         except _UpstreamRequestTooLargeError:
             error = "Upstream request body exceeded byte limit"
@@ -458,7 +473,8 @@ class BaseCalling:
         """
         content = self._encode_request_body(body=body, max_request_bytes=policy.max_request_bytes)
         headers = self._build_request_headers(body=body)
-        if policy.timeout_seconds is None:
+        request_timeout = self._resolve_request_timeout(policy=policy)
+        if request_timeout is None:
             request = self._client.build_request(
                 method,
                 f"{self._base_url}{path}",
@@ -473,13 +489,29 @@ class BaseCalling:
                 params=params,
                 content=content,
                 headers=headers,
-                timeout=httpx.Timeout(policy.timeout_seconds),
+                timeout=request_timeout,
             )
         request.headers.pop("authorization", None)
         request.headers.pop("cookie", None)
         if self._authorization is not None:
             request.headers["authorization"] = self._authorization
         return request
+
+    @staticmethod
+    def _resolve_request_timeout(policy: UpstreamExchangePolicy) -> httpx.Timeout | None:
+        """Resolve per-request httpx timeout override when bounded or explicitly unbounded.
+
+        Args:
+            policy: Request-local byte bounds and deadline policy.
+        Return:
+            Request-level httpx.Timeout or None to inherit client defaults.
+        """
+        result: httpx.Timeout | None = None
+        if policy.unbounded_read_timeout:
+            result = httpx.Timeout(connect=30.0, read=None, write=None, pool=30.0)
+        elif policy.timeout_seconds is not None:
+            result = httpx.Timeout(policy.timeout_seconds)
+        return result
 
     @staticmethod
     def _encode_request_body(

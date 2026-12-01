@@ -1,0 +1,83 @@
+"""Query filter schemas for Console governance and OAuth authorization routes."""
+
+from typing import Annotated
+
+from pydantic import Field
+
+from app.shared.filter_module.base_filter import BaseFilter
+from app.shared.ingredient_element.gateway.oauth_mcp_enums import (
+    MCP_SCOPES,
+    OAuthPkceMethodEnum,
+)
+
+
+class ConsoleGovernanceWorkspaceFilter(BaseFilter):
+    """Workspace selector query filter for Console organization governance endpoints."""
+
+    workspace_id: Annotated[
+        str,
+        Field(
+            min_length=1,
+            max_length=160,
+            description="Target workspace identifier for organization governance.",
+        ),
+    ] = "workspace-0"
+
+
+class OAuthAuthorizeQueryFilter(BaseFilter):
+    """Query parameter filter for GET /oauth/authorize (RFC 6749 + PKCE)."""
+
+    client_id: Annotated[
+        str,
+        Field(description="OAuth 2.0 client identifier.", max_length=200),
+    ] = ""
+    redirect_uri: Annotated[
+        str,
+        Field(description="Registered OAuth 2.0 redirect URI.", max_length=2048),
+    ] = ""
+    response_type: Annotated[
+        str,
+        Field(description="OAuth 2.0 response type (code).", max_length=32),
+    ] = "code"
+    state: Annotated[
+        str,
+        Field(description="Opaque client CSRF state parameter.", max_length=1024),
+    ] = ""
+    code_challenge: Annotated[
+        str,
+        Field(description="PKCE code challenge.", max_length=256),
+    ] = ""
+    code_challenge_method: Annotated[
+        str,
+        Field(description="PKCE code challenge method (S256 or plain).", max_length=16),
+    ] = OAuthPkceMethodEnum.S256.value
+    scope: Annotated[
+        str,
+        Field(description="Requested space-delimited OAuth 2.0 scopes.", max_length=400),
+    ] = " ".join(MCP_SCOPES)
+
+
+class DiscussionHarnessPresetFilter(BaseFilter):
+    """Optional preset selector filter for GET /diagnostics/console/discussion/harness."""
+
+    preset: Annotated[
+        str | None,
+        Field(
+            min_length=1,
+            max_length=64,
+            description="Optional Discussion harness preset slug.",
+        ),
+    ] = None
+
+
+class DiscussionListWorkspaceFilter(BaseFilter):
+    """Optional workspace filter for GET /diagnostics/console/discussions."""
+
+    workspace_id: Annotated[
+        str | None,
+        Field(
+            min_length=1,
+            max_length=128,
+            description="Optional Workspace identifier scoping returned discussions.",
+        ),
+    ] = None

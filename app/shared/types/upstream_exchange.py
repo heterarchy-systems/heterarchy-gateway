@@ -42,10 +42,12 @@ class UpstreamExchangePolicy:
     max_response_bytes: int
     max_request_bytes: int | None
     timeout_seconds: float | None
+    unbounded_read_timeout: bool
 
 
 DEFAULT_UPSTREAM_EXCHANGE_POLICY = UpstreamExchangePolicy(
     max_response_bytes=1_048_576,
     max_request_bytes=None,
     timeout_seconds=None,
+    unbounded_read_timeout=False,
 )

@@ -18,6 +18,8 @@ docker run --detach --platform linux/amd64 --name "$container" \
     --env GATEWAY_MAX_CONNECTIONS=100 \
     --env GATEWAY_MAX_KEEPALIVE_CONNECTIONS=20 \
     --env GATEWAY_TRACE_CAPACITY=500 \
+    --env 'GATEWAY_GLOBAL_SKILL_ROOTS=["~/.gemini/config/skills","~/.codex/skills"]' \
+    --env 'GATEWAY_PLUGIN_SKILL_ROOTS=[]' \
     --env GATEWAY_HOST=127.0.0.1 \
     --env GATEWAY_PORT=7979 \
     "$image"
@@ -27,7 +29,7 @@ for attempt in {1..30}; do
     if [[ "$health" == healthy ]]; then
         docker exec "$container" /usr/local/bin/uv run --locked --no-sync --python 3.14.7t \
             python -c 'import sys; assert sys.version_info[:3] == (3, 14, 7); assert not sys._is_gil_enabled()'
-        printf 'Gateway image runtime and /healthz verified.\n'
+        printf 'Gateway image runtime and /health/live verified.\n'
         exit 0
     fi
     state=$(docker inspect --format '{{.State.Status}}' "$container")

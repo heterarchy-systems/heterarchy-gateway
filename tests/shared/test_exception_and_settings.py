@@ -13,6 +13,7 @@ from app.shared.exception import (
     OrchestrationErrorResponse,
     OrchestrationExcept,
 )
+from app.shared.settings_modules.database_settings import DatabaseSettings
 from app.shared.settings_modules.forge_settings import ForgeSettings
 from app.shared.settings_modules.gateway_settings import (
     GatewayRuntimeSettings,
@@ -34,8 +35,15 @@ def test_settings_boundaries_reject_missing_and_invalid_inputs(
         "GATEWAY_MAX_CONNECTIONS",
         "GATEWAY_MAX_KEEPALIVE_CONNECTIONS",
         "GATEWAY_TRACE_CAPACITY",
+        "GATEWAY_GLOBAL_SKILL_ROOTS",
+        "GATEWAY_PLUGIN_SKILL_ROOTS",
         "GATEWAY_HOST",
         "GATEWAY_PORT",
+        "GATEWAY_DATABASE_URL",
+        "GATEWAY_DATABASE_POOL_SIZE",
+        "GATEWAY_DATABASE_MAX_OVERFLOW",
+        "GATEWAY_DATABASE_POOL_TIMEOUT_SECONDS",
+        "GATEWAY_DATABASE_ECHO",
     ):
         monkeypatch.delenv(env_key, raising=False)
 
@@ -47,6 +55,7 @@ def test_settings_boundaries_reject_missing_and_invalid_inputs(
             | OrchestrationSettings
             | GatewayRuntimeSettings
             | GatewayServerSettings
+            | DatabaseSettings
             | GatewaySettings,
         ],
     ] = {
@@ -54,7 +63,14 @@ def test_settings_boundaries_reject_missing_and_invalid_inputs(
         "missing_orchestration": lambda: OrchestrationSettings(_env_file=None),
         "missing_runtime": lambda: GatewayRuntimeSettings(_env_file=None),
         "missing_server": lambda: GatewayServerSettings(_env_file=None),
+        "missing_database": lambda: DatabaseSettings(_env_file=None),
         "empty_composed": lambda: GatewaySettings.model_validate({}),
+        "database_bad_scheme": lambda: (
+            GatewaySettingsBuilder().with_database_url("mysql+aiomysql://localhost/db").build()
+        ),
+        "database_pg_missing_db": lambda: (
+            GatewaySettingsBuilder().with_database_url("postgresql+asyncpg://localhost").build()
+        ),
         "forge_credentials_url": lambda: (
             GatewaySettingsBuilder()
             .with_forge_base_url("https://user:pass@forge.example.test/api/v1")
@@ -86,6 +102,17 @@ def test_settings_boundaries_reject_missing_and_invalid_inputs(
             .build()
         ),
         "blank_server_host": lambda: GatewaySettingsBuilder().with_host("   ").build_server(),
+        "blank_global_skill_root": lambda: (
+            GatewaySettingsBuilder().with_global_skill_roots(("   ",)).build()
+        ),
+        "nul_plugin_skill_root": lambda: (
+            GatewaySettingsBuilder().with_plugin_skill_roots(("/opt/skills/a\x00b",)).build()
+        ),
+        "too_many_global_skill_roots": lambda: (
+            GatewaySettingsBuilder()
+            .with_global_skill_roots(tuple(f"/opt/skills/root-{index}" for index in range(17)))
+            .build()
+        ),
     }
 
     for builder in invalid_cases.values():
@@ -157,3 +184,46 @@ def test_strict_schema_model_parses_json_datetime_and_rejects_default_factory() 
 
         class InvalidRootDefaultSchema(StrictRootSchemaModel[str | None]):
             root: Annotated[str | None, Field(description="Required nullable root value.")] = None
+
+
+def test_runner_url_defaults_env_alias_and_loopback_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("HETERARCHY_RUNNER_URL", raising=False)
+    monkeypatch.delenv("GATEWAY_RUNNER_URL", raising=False)
+    monkeypatch.delenv("ALEXANDRIA_API_URL", raising=False)
+    monkeypatch.delenv("GATEWAY_ALEXANDRIA_API_URL", raising=False)
+    default_runtime = GatewaySettingsBuilder().build_runtime()
+    assert default_runtime.runner_url == "http://127.0.0.1:8800"
+    assert default_runtime.alexandria_api_url == "http://127.0.0.1:8000"
+
+    monkeypatch.setenv("HETERARCHY_RUNNER_URL", "http://localhost:8899/")
+    monkeypatch.setenv("ALEXANDRIA_API_URL", "http://127.0.0.1:8011/")
+    env_runtime = GatewayRuntimeSettings(
+        _env_file=None,
+        failure_simulation_enabled=False,
+        http_timeout_seconds=5.0,
+        max_connections=10,
+        max_keepalive_connections=5,
+        trace_capacity=20,
+        global_skill_roots=[],
+        plugin_skill_roots=[],
+    )
+    assert env_runtime.runner_url == "http://localhost:8899"
+    assert env_runtime.alexandria_api_url == "http://127.0.0.1:8011"
+
+    for bad_url in (
+        "https://runner.example.test",
+        "http://127.0.0.1:8800/api/v1",
+        "http://user:pass@127.0.0.1:8800",
+    ):
+        with pytest.raises(ValidationError):
+            GatewaySettingsBuilder().with_runner_url(bad_url).build_runtime()
+
+    for bad_alexandria in (
+        "ftp://127.0.0.1:8000",
+        "http://127.0.0.1:8000/obsidian",
+        "http://user:pass@127.0.0.1:8000",
+    ):
+        with pytest.raises(ValidationError):
+            GatewaySettingsBuilder().with_alexandria_api_url(bad_alexandria).build_runtime()

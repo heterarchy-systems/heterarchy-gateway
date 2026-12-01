@@ -1,21 +1,71 @@
 name: heterarchy-gateway
 
+# Gateway, Forge and Orchestration run on the host.
 services:
-  gateway:
-    build:
-      context: .
-      target: runtime
-    image: heterarchy-gateway:local
-    network_mode: host
-    user: "10001:10001"
+  postgres:
+    image: postgres:17-alpine
+    container_name: heterarchy-console-postgres
     environment:
-      GATEWAY_PORT: "7979"
+      POSTGRES_DB: ${GATEWAY_POSTGRES_DB:-heterarchy_console}
+      POSTGRES_USER: ${GATEWAY_POSTGRES_USER:-heterarchy}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-${GATEWAY_POSTGRES_PASSWORD:-heterarchy}}
+    ports:
+      - "127.0.0.1:${GATEWAY_POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - console-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\"",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    restart: unless-stopped
+    networks:
+      gateway-network:
+        aliases:
+          - postgres
+          - console-postgres
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
+
+  broker:
+    build:
+      context: ../heterarchy-broker
+      dockerfile: Dockerfile
+      target: runtime
+      args:
+        VERSION: ${AGENT_BROKER_VERSION:-dev}
+        VCS_REF: ${AGENT_BROKER_VCS_REF:-local}
+    image: ${AGENT_BROKER_IMAGE:-heterarchy-broker:local}
+    container_name: heterarchy-broker
+    command:
+      - serve
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "8811"
+      - --operations-port
+      - "9811"
+      - --container-bridge-bind
+      - --state-path
+      - /var/lib/agent-broker/broker-state.json
+    ports:
+      - "127.0.0.1:${AGENT_BROKER_PORT:-8811}:8811"
+      - "127.0.0.1:${AGENT_BROKER_OPERATIONS_PORT:-9811}:9811"
+    user: "10001:10001"
     init: true
     read_only: true
     volumes:
-      - ./module_setting_envs:/module_setting_envs:ro
+      - broker-data:/var/lib/agent-broker
     tmpfs:
-      - /tmp:rw,nosuid,nodev,size=64m,mode=1777
+      - /tmp:rw,nosuid,nodev,size=32m,mode=1777
     cap_drop:
       - ALL
     security_opt:
@@ -24,9 +74,69 @@ services:
     mem_limit: 512m
     cpus: 2.0
     stop_grace_period: 15s
-    restart: "no"
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "/usr/local/bin/agentbrokerd health --host 127.0.0.1 --port 8811 --timeout-ms 2000 && bash -c 'exec 3<>/dev/tcp/127.0.0.1/9811'",
+        ]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    restart: unless-stopped
+    networks:
+      gateway-network:
+        aliases:
+          - broker
+          - agent-broker
     logging:
       driver: json-file
       options:
         max-size: "5m"
         max-file: "2"
+
+  redis:
+    image: redis:8.8.1-alpine
+    container_name: heterarchy-console-redis
+    command:
+      - redis-server
+      - --save
+      - "60"
+      - "1"
+      - --appendonly
+      - "yes"
+      - --maxmemory
+      - "64mb"
+      - --maxmemory-policy
+      - "volatile-ttl"
+    ports:
+      - "127.0.0.1:${GATEWAY_REDIS_PORT:-6379}:6379"
+    volumes:
+      - console-redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 3s
+    restart: unless-stopped
+    networks:
+      gateway-network:
+        aliases:
+          - redis
+          - console-redis
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
+
+volumes:
+  console-postgres-data:
+  console-redis-data:
+  broker-data:
+
+networks:
+  gateway-network:
+    driver: bridge

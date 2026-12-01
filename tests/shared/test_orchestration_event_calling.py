@@ -103,3 +103,53 @@ async def test_event_transport_closes_its_client_when_open_fails() -> None:
         )
 
     await caller.aclose()
+
+
+@pytest.mark.asyncio
+async def test_open_discussion_plan_handoff_stream_sends_post_headers_and_body() -> None:
+    """Verify POST plan-handoff/stream sends SSE + JSON headers, unbounded read, and single open."""
+    requests: list[httpx.Request] = []
+    stream = _TrackedEventStream()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            stream=stream,
+            request=request,
+        )
+
+    caller = OrchestrationEventCalling(
+        "http://orchestration.example.test/",
+        "Bearer disc-token",
+        10.0,
+        httpx.MockTransport(handler),
+    )
+    response = await caller.open_discussion_plan_handoff_stream(
+        session_id="disc-1",
+        body={"additionalInstructions": "Verify boundaries"},
+    )
+
+    assert response.status_code == 200
+    assert len(requests) == 1
+    req = requests[0]
+    assert req.method == "POST"
+    assert req.url.path == "/v1/discussions/disc-1/plan-handoff/stream"
+    assert req.headers["accept"] == "text/event-stream"
+    assert req.headers["accept-encoding"] == "identity"
+    assert req.headers["content-type"] == "application/json"
+    assert req.headers["authorization"] == "Bearer disc-token"
+    assert req.content == b'{"additionalInstructions":"Verify boundaries"}'
+    timeout_ext = req.extensions.get("timeout")
+    assert isinstance(timeout_ext, dict)
+    assert timeout_ext["read"] is None
+
+    with pytest.raises(RuntimeError):
+        await caller.open_discussion_plan_handoff_stream(
+            session_id="disc-1",
+            body={},
+        )
+
+    await caller.aclose()
+    assert stream.closed is True

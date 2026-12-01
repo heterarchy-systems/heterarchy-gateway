@@ -7,6 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.shared.ingredient_element.gateway.settings_module_enums import SettingsModule
+from app.shared.settings_modules.database_settings import DatabaseSettings
 from app.shared.settings_modules.forge_settings import ForgeSettings
 from app.shared.settings_modules.gateway_settings import (
     GatewayRuntimeSettings,
@@ -21,6 +22,7 @@ type SettingsModelClass = (
     | type[OrchestrationSettings]
     | type[GatewayRuntimeSettings]
     | type[GatewayServerSettings]
+    | type[DatabaseSettings]
 )
 
 _ENV_DIR = Path(__file__).resolve().parents[2] / "module_setting_envs"
@@ -62,6 +64,11 @@ def test_module_settings_isolation_and_process_env_precedence(
             MODULE_ENV_PAYLOADS[SettingsModule.GATEWAY]
             | {"GATEWAY_FORGE_BASE_URL": "https://wrong-sibling.example.test"},
         )
+        .with_module_env(
+            SettingsModule.DATABASE,
+            MODULE_ENV_PAYLOADS[SettingsModule.DATABASE]
+            | {"GATEWAY_FORGE_BASE_URL": "https://wrong-sibling.example.test"},
+        )
         .with_process_env({"GATEWAY_TRACE_CAPACITY": "900"})
         .apply()
     )
@@ -72,6 +79,10 @@ def test_module_settings_isolation_and_process_env_precedence(
     assert composed.forge.forge_base_url == "https://forge.example.test/api/v1"
     assert composed.orchestration.orchestration_base_url == "https://orchestration.example.test"
     assert composed.runtime.trace_capacity == 900
+    assert (
+        composed.database.database_url
+        == MODULE_ENV_PAYLOADS[SettingsModule.DATABASE]["GATEWAY_DATABASE_URL"]
+    )
     assert server.host == "127.0.0.1"
     assert server.port == 7979
 
@@ -85,6 +96,7 @@ def test_legacy_dotenv_and_sibling_files_do_not_satisfy_missing_module_settings(
         MODULE_ENV_PAYLOADS[SettingsModule.FORGE]
         | MODULE_ENV_PAYLOADS[SettingsModule.ORCHESTRATION]
         | MODULE_ENV_PAYLOADS[SettingsModule.GATEWAY]
+        | MODULE_ENV_PAYLOADS[SettingsModule.DATABASE]
     )
     (
         ModuleEnvWorkspaceBuilder(monkeypatch, tmp_path)
@@ -103,8 +115,13 @@ def test_legacy_dotenv_and_sibling_files_do_not_satisfy_missing_module_settings(
         "env_file",
         (tmp_path / "module_setting_envs" / "gateway_settings.env",),
     )
+    monkeypatch.setitem(
+        DatabaseSettings.model_config,
+        "env_file",
+        (tmp_path / "module_setting_envs" / "database_settings.env",),
+    )
 
-    for model in (ForgeSettings, GatewayRuntimeSettings):
+    for model in (ForgeSettings, GatewayRuntimeSettings, DatabaseSettings):
         with pytest.raises(ValidationError):
             model()
 
@@ -122,6 +139,7 @@ def test_module_env_examples_cover_exact_schema_fields_and_load(
         SettingsModule.FORGE: (ForgeSettings,),
         SettingsModule.ORCHESTRATION: (OrchestrationSettings,),
         SettingsModule.GATEWAY: (GatewayRuntimeSettings, GatewayServerSettings),
+        SettingsModule.DATABASE: (DatabaseSettings,),
     }
 
     for module, models in module_models.items():
@@ -129,9 +147,43 @@ def test_module_env_examples_cover_exact_schema_fields_and_load(
         assert example_path.is_file()
         expected_keys: set[str] = set()
         for model in models:
+            optional_settings_fields = (
+                {
+                    "broker_probe_loopback_host",
+                    "runtime_log_dir",
+                    "runtime_log_file",
+                    "orchestration_log_filename",
+                }
+                if model is GatewayRuntimeSettings
+                else set()
+            )
             assert all(
-                field.is_required() and field.default_factory is None
-                for field in model.model_fields.values()
+                (
+                    field.is_required()
+                    or (name in optional_settings_fields and field.default is None)
+                    or (
+                        model is GatewayRuntimeSettings
+                        and name == "schedule_daemon_execution_enabled"
+                        and field.default is True
+                    )
+                    or (
+                        model is GatewayRuntimeSettings
+                        and name == "runner_url"
+                        and field.default == "http://127.0.0.1:8800"
+                    )
+                    or (
+                        model is GatewayRuntimeSettings
+                        and name == "alexandria_api_url"
+                        and field.default == "http://127.0.0.1:8000"
+                    )
+                    or (
+                        model is GatewayRuntimeSettings
+                        and name == "redis_url"
+                        and field.default == "redis://127.0.0.1:6379/0"
+                    )
+                )
+                and field.default_factory is None
+                for name, field in model.model_fields.items()
             )
             expected_keys.update(f"GATEWAY_{name.upper()}" for name in model.model_fields)
             temp_env = tmp_path / f"{module}_settings.env"

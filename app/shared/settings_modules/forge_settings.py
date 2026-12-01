@@ -4,16 +4,16 @@ from typing import Annotated
 
 import httpx
 from pydantic import Field, field_validator
-from pydantic_settings import BaseSettings
 
 from app.shared.ingredient_element.gateway.settings_module_enums import SettingsModule
 from app.shared.settings_modules.base_settings import (
+    GatewayBaseSettings,
     settings_model_config,
     validate_backend_origin,
 )
 
 
-class ForgeSettings(BaseSettings):
+class ForgeSettings(GatewayBaseSettings):
     """Forge upstream settings with explicit required fields."""
 
     model_config = settings_model_config(

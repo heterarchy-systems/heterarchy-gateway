@@ -1,6 +1,6 @@
 """Closed wire vocabularies for Orchestration autonomy contracts."""
 
-from enum import StrEnum
+from enum import IntEnum, StrEnum
 
 
 class ExecutionSnapshotQueryFieldEnum(StrEnum):
@@ -40,3 +40,34 @@ class LaunchUnknownReasonEnum(StrEnum):
     EXECUTION_TIMED_OUT = "EXECUTION_TIMED_OUT"
     OWNERSHIP_MISMATCH = "OWNERSHIP_MISMATCH"
     FORCED_TERMINATION = "FORCED_TERMINATION"
+
+
+class SnapshotOutputQueryFieldEnum(StrEnum):
+    """Additional query parameter accepted by snapshot output-stream route."""
+
+    FROM_OFFSET = "fromOffset"
+
+
+class SnapshotOutputStreamEventEnum(StrEnum):
+    """SSE event names emitted by the execution-snapshot output stream."""
+
+    SNAPSHOT_PREFIX = "snapshot_prefix"
+    DELTA = "delta"
+    COMPLETED = "completed"
+
+
+class SnapshotOutputRelayItemKindEnum(StrEnum):
+    """Internal queue frame variants for the bounded snapshot output relay."""
+
+    DELTA = "delta"
+    COMPLETED = "completed"
+
+
+class SnapshotOutputStreamLimitEnum(IntEnum):
+    """Bounded resource budgets for the snapshot catch-up and tail relay."""
+
+    MAX_STREAMS = 128
+    MAX_BUFFER_BYTES = 1_048_576
+    MAX_FRAME_BYTES = 16_384
+    QUEUE_MAX_EVENTS = 64
+    SEND_TIMEOUT_MS = 30_000

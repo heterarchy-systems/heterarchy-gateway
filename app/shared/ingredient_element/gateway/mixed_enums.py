@@ -31,3 +31,17 @@ class MixedOverviewQueryKeyEnum(StrEnum):
     RELATIVE_ROOT = "relative_root"
     RUN_STATE = "run_state"
     SETTLED_ONLY = "settled_only"
+
+
+class WorkspaceSkillsQueryKeyEnum(StrEnum):
+    """Exact camelCase query keys accepted by the workspace-skills route."""
+
+    WORKSPACE_ID = "workspaceId"
+
+
+class SkillScopeEnum(StrEnum):
+    """Closed catalog origins for discovered local SKILL.md entries."""
+
+    WORKSPACE = "workspace"
+    GLOBAL = "global"
+    PLUGIN = "plugin"

@@ -9,3 +9,4 @@ class SettingsModule(StrEnum):
     GATEWAY = "gateway"
     FORGE = "forge"
     ORCHESTRATION = "orchestration"
+    DATABASE = "database"

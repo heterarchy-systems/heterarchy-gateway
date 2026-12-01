@@ -5,8 +5,13 @@
 !pyproject.toml
 !uv.lock
 !.python-version
+!alembic.ini
+!alembic/
+!alembic/**
 !app/
 !app/**
+!config/
+!config/**
 **/__pycache__/
 **/*.pyc
 **/node_modules/

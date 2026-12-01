@@ -124,7 +124,7 @@ def test_rust_runtime_paths_preserve_defaults_and_accept_ci_overrides(tmp_path: 
     default_launcher, default_build_root = _rust_runtime_paths(environ={})
     herterarchy_root = Path(__file__).resolve().parents[2].parent
     assert default_launcher == herterarchy_root / ".codex" / "rust-ssd"
-    assert default_build_root == Path("/Volumes/256.SSD/RustBuild")
+    assert default_build_root == Path("/Volumes/ExternalSSD/RustBuild")
     assert _rust_launcher_command(launcher=default_launcher) == [
         sys.executable,
         str(default_launcher),

@@ -30,7 +30,7 @@ test:
 	$(RUN) python -m pytest tests -q
 
 run: runtime
-	$(RUN) uvicorn app.bootstrap:create_app --factory --host 127.0.0.1 --port 7979 --loop asyncio --http h11 --workers 1 --limit-concurrency 100
+	$(RUN) uvicorn app.bootstrap:create_app --factory --host 127.0.0.1 --port 7979 --loop asyncio --http h11 --workers 1 --limit-concurrency 100 --timeout-graceful-shutdown 10 --no-proxy-headers
 
 check:
 	$(MAKE) runtime

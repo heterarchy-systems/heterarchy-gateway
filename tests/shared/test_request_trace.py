@@ -2,8 +2,8 @@
 
 from time import perf_counter
 
-from app.shared.diagnostics.request_trace import RequestTrace
 from app.shared.ingredient_element.gateway.request_trace_enums import UpstreamOutcome
+from app.shared.tracing.request_trace import RequestTrace
 
 
 def test_upstream_outcome_updates_only_the_latest_matching_exchange() -> None:

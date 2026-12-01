@@ -5,8 +5,9 @@ from typing import override
 import httpx
 
 from app.shared.api_calling_box.base_calling import BaseCalling
-from app.shared.diagnostics.request_trace import FailureScenario, RequestTrace
 from app.shared.exception import OrchestrationExcept
+from app.shared.ingredient_element.gateway.request_trace_enums import FailureScenario
+from app.shared.tracing.request_trace import RequestTrace
 
 
 class OrchestrationCalling(BaseCalling):

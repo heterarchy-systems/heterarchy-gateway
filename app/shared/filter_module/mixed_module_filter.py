@@ -8,12 +8,12 @@ from pydantic import Field
 
 from app.shared.filter_module.base_filter import BaseFilter
 from app.shared.ingredient_element.forge.forge_enums import SettlementJournalStateEnum
-from app.shared.ingredient_element.gateway.mixed_enums import MixedOverviewQueryKeyEnum
+from app.shared.ingredient_element.gateway.mixed_enums import (
+    MixedOverviewQueryKeyEnum,
+    WorkspaceSkillsQueryKeyEnum,
+)
 from app.shared.ingredient_element.orchestration.swarm_enums import SwarmRunStateEnum
-from app.shared.types.wire_scalar_types import WireUUID
-
-_I64_MIN = -(1 << 63)
-_I64_MAX = (1 << 63) - 1
+from app.shared.types.wire_scalar_types import INT64_MAX, INT64_MIN, WireUUID
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -52,8 +52,8 @@ class MixedSwarmOverviewFilter(BaseFilter):
         int,
         Field(
             description="Caller-observed Forge Workspace revision.",
-            ge=_I64_MIN,
-            le=_I64_MAX,
+            ge=INT64_MIN,
+            le=INT64_MAX,
             alias=MixedOverviewQueryKeyEnum.WORKSPACE_REVISION.value,
         ),
     ]
@@ -68,8 +68,8 @@ class MixedSwarmOverviewFilter(BaseFilter):
         int,
         Field(
             description="Caller-observed Forge Location revision.",
-            ge=_I64_MIN,
-            le=_I64_MAX,
+            ge=INT64_MIN,
+            le=INT64_MAX,
             alias=MixedOverviewQueryKeyEnum.EXPECTED_REVISION.value,
         ),
     ]
@@ -118,3 +118,15 @@ class MixedSwarmOverviewFilter(BaseFilter):
             _OVERVIEW_PREDICATES[key](value, observation) for key, value in active_criteria.items()
         )
         return result
+
+
+class MixedWorkspaceSkillsFilter(BaseFilter):
+    """Optional Workspace selector for reading workspace-local and global skills."""
+
+    workspace_id: Annotated[
+        WireUUID | None,
+        Field(
+            alias=WorkspaceSkillsQueryKeyEnum.WORKSPACE_ID.value,
+            description="Optional Forge Workspace UUID used to resolve project-local skills.",
+        ),
+    ] = None

@@ -7,8 +7,13 @@ class ForgeCommandOpEnum(StrEnum):
     """Forge command names exposed through the command HTTP endpoint."""
 
     LOCATION_LIST = "location.list"
+    LOCATION_REGISTER = "location.register"
     WORKSPACE_LIST = "workspace.list"
+    WORKSPACE_INVENTORY = "workspace.inventory"
+    WORKSPACE_REGISTRATION_PROBE = "workspace.registration_probe"
+    WORKSPACE_REGISTER = "workspace.register"
     ACTIVITY_LIST = "activity.list"
+    WRITER_LEASE_GET = "writer_lease.get"
     DAG_READ_CURRENT = "dag.read_current"
     DAG_SETTLE = "dag.settle"
     SWARM_WORKSPACE_PROVISION = "swarm.workspace_provision"
@@ -138,9 +143,45 @@ class ForgeReadbackKindEnum(StrEnum):
     SWARM_SETTLEMENT = "swarm_settlement"
 
 
+class WriterLeaseScopeKindEnum(StrEnum):
+    """Path-scope variants returned by a Forge Writer Lease projection."""
+
+    EXACT_PATH = "exact_path"
+    DIRECTORY_SUBTREE = "directory_subtree"
+
+
+class WriterLeaseStateEnum(StrEnum):
+    """Durable lifecycle states for Forge Writer Leases."""
+
+    ACTIVE = "active"
+    RELEASED = "released"
+
+
+class WriterLeaseStatusEnum(StrEnum):
+    """Observed Writer Lease state including expired recovery requirements."""
+
+    ACTIVE = "active"
+    EXPIRED_RECOVERY_REQUIRED = "expired_recovery_required"
+    RELEASED = "released"
+
+
+class WriterLeaseRecoveryActionEnum(StrEnum):
+    """Recovery action projected for a Forge Writer Lease."""
+
+    NONE = "none"
+    WRITER_LEASE_RECOVERY_RELEASE = "writer_lease_recovery_release"
+
+
 class ForgePrincipalKindEnum(StrEnum):
     """Authenticated principal kinds carried by Forge command DTOs."""
 
     TRUSTED_STDIO = "trusted_stdio"
     DIRECT_TOKEN = "direct_token"  # noqa: S105 - Forge wire principal kind, not a credential.
     OAUTH_GRANT = "oauth_grant"
+
+
+class WorkspaceInventoryEntryStatusEnum(StrEnum):
+    """Tagged entry status returned by Forge workspace.inventory."""
+
+    REGISTERED = "registered"
+    UNAVAILABLE = "unavailable"

@@ -6,7 +6,9 @@ Forge와 Orchestration의 HTTP 계약을 검증·전달하고 조회 결과를 �
 
 CPython **3.14.7t free-threaded**와 **uv**를 사용합니다.
 
-`module_setting_envs/`의 세 `*_settings.env.example`을 `.example` 없는 이름으로 복사하고 실행 환경에 맞게 설정합니다. 환경변수가 설정 파일보다 우선합니다. [설정 안내](module_setting_envs/README.md)
+로컬 Compose는 Broker와 PostgreSQL을 실행합니다. Gateway는 Mac 사용자 계정에서 실행하며, 설치된 Codex와 Antigravity CLI의 로그인으로 할당량을 조회합니다.
+
+`module_setting_envs/`의 `*_settings.env.example`을 `.example` 없는 이름으로 복사하고 실행 환경에 맞게 설정합니다. PostgreSQL은 Compose가 게시한 `127.0.0.1:5433`과 기존 DB 자격증명을 사용합니다. 환경변수가 설정 파일보다 우선합니다. [설정 안내](module_setting_envs/README.md)
 
 | 설정 | 로컬 실행 예시 |
 | --- | --- |
@@ -14,11 +16,13 @@ CPython **3.14.7t free-threaded**와 **uv**를 사용합니다.
 | `GATEWAY_ORCHESTRATION_BASE_URL` | `http://127.0.0.1:8798` |
 
 ```sh
+docker compose up -d postgres broker
 uv sync --locked --python 3.14.7t
+uv run --locked --python 3.14.7t alembic upgrade head
 make run
 ```
 
-Gateway는 `http://127.0.0.1:7979`에서 실행됩니다.
+Gateway는 `http://127.0.0.1:7979`에서 실행됩니다. 로컬 CLI 기능을 쓰는 데스크톱 개발 실행은 `HETERARCHY_GATEWAY_URL=http://127.0.0.1:7979`를 사용합니다. launchd로 Gateway를 이미 실행 중이면 해당 서비스를 사용합니다.
 
 ## API
 
@@ -27,10 +31,12 @@ Gateway는 `http://127.0.0.1:7979`에서 실행됩니다.
 | Forge Workspace·Activity·DAG·Swarm | `/forges` |
 | Orchestration Profile·Autonomy·Swarm·브리지·SSE | `/orchestrations` |
 | Swarm·DAG 조합 조회 | `/mixed` |
-| 상태 확인 | `/healthz` |
+| 상태 확인 | `/health/live` · `/health/ready` · `/health/heartbeat` |
 | 응답 계약 조회·검증 | `/diagnostics/contracts` |
 
 요청·응답 스키마와 전체 경로는 실행 중인 앱에서 확인합니다. [API 문서](http://127.0.0.1:7979/docs) · [OpenAPI](http://127.0.0.1:7979/openapi.json)
+
+Gateway는 기본적으로 `~/.heterarchy/runtime/logs`에서 Forge와 Orchestration 로그를 읽습니다. Orchestration 로그 파일명은 `GATEWAY_ORCHESTRATION_LOG_FILENAME`으로 지정할 수 있습니다. `GATEWAY_RUNTIME_LOG_FILE`을 지정하면 Page에서도 Gateway 로그를 조회할 수 있습니다.
 
 - Forge·Orchestration API에는 해당 backend의 `Authorization`을 전달합니다.
 - Mixed API에는 `X-Forge-Authorization`과 `X-Orchestration-Authorization`을 모두 전달합니다.

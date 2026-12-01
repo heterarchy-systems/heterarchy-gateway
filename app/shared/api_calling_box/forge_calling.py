@@ -8,10 +8,13 @@ from uuid import UUID
 import httpx
 
 from app.shared.api_calling_box.base_calling import BaseCalling
-from app.shared.diagnostics.request_trace import FailureScenario, RequestTrace
 from app.shared.exception import ForgeExcept
 from app.shared.ingredient_element.forge.forge_enums import ForgeCommandOpEnum
-from app.shared.ingredient_element.gateway.request_trace_enums import UpstreamOutcome
+from app.shared.ingredient_element.gateway.request_trace_enums import (
+    FailureScenario,
+    UpstreamOutcome,
+)
+from app.shared.tracing.request_trace import RequestTrace
 from app.shared.types.base_types import JsonValue
 from app.shared.types.upstream_exchange import UpstreamJsonExchange
 

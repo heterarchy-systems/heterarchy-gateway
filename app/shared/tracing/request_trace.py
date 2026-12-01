@@ -1,3 +1,5 @@
+"""Bounded in-memory BFF request trace recorder and snapshot store."""
+
 from collections import OrderedDict
 from threading import Lock
 from time import perf_counter
@@ -7,38 +9,14 @@ from fastapi import status as http_status_codes
 from pydantic import Field
 
 from app.shared.base_schema import StrictSchemaModel
-from app.shared.ingredient_element.gateway.request_trace_enums import (
-    ContractName,
-    FailureScenario,
-    UpstreamOutcome,
-)
+from app.shared.ingredient_element.gateway.request_trace_enums import UpstreamOutcome
 from app.shared.types.base_types import JsonValue
-
-__all__ = [
-    "ContractIssue",
-    "ContractName",
-    "ContractValidationResponse",
-    "FailureScenario",
-    "RequestTrace",
-    "TraceEvent",
-    "TraceSnapshot",
-    "TraceStore",
-]
-
-
-class ContractIssue(StrictSchemaModel):
-    loc: Annotated[list[str], Field(description="Path to the invalid field.")]
-    message: Annotated[str, Field(description="Validation failure description.")]
-    type: Annotated[str, Field(description="Pydantic validation error type.")]
-
-
-class ContractValidationResponse(StrictSchemaModel):
-    contract: Annotated[ContractName, Field(description="Public response contract validated.")]
-    valid: Annotated[bool, Field(description="Whether the JSON payload matches the contract.")]
-    errors: Annotated[list[ContractIssue], Field(description="Field-level validation errors.")]
+from app.shared.types.http_types import is_http_error_status
 
 
 class TraceEvent(StrictSchemaModel):
+    """One timed request stage or upstream HTTP exchange recorded during a request."""
+
     name: Annotated[str, Field(description="Request stage or upstream name.")]
     start_ms: Annotated[float, Field(description="Offset from BFF request start.")]
     duration_ms: Annotated[float, Field(description="Stage duration in milliseconds.")]
@@ -51,6 +29,8 @@ class TraceEvent(StrictSchemaModel):
 
 
 class TraceSnapshot(StrictSchemaModel):
+    """Immutable snapshot of a completed BFF request trace."""
+
     trace_id: Annotated[str, Field(description="Unique request trace identifier.")]
     elapsed_ms: Annotated[float, Field(description="Total request duration.")]
     bff_http_status: Annotated[int, Field(description="Final BFF response status.")]
@@ -65,6 +45,8 @@ class TraceSnapshot(StrictSchemaModel):
 
 
 class RequestTrace:
+    """Mutable per-request waterfall collector producing an immutable TraceSnapshot."""
+
     def __init__(self, trace_id: str) -> None:
         """Start a trace for one existing BFF request.
 
@@ -77,7 +59,7 @@ class RequestTrace:
         self._started = perf_counter()
         self._events: list[TraceEvent] = []
         self._raw: dict[str, JsonValue] = {}
-        self._status = 500
+        self._status = http_status_codes.HTTP_500_INTERNAL_SERVER_ERROR
         self._inner_dto: JsonValue | None = None
         self._public_response: JsonValue | None = None
 
@@ -102,7 +84,7 @@ class RequestTrace:
         Return:
             None.
         """
-        state = "success" if error is None else "failed"
+        state = UpstreamOutcome.SUCCESS.value if error is None else UpstreamOutcome.FAILED.value
         self._events.append(
             TraceEvent(
                 name=f"BFF -> {service_name}",
@@ -197,7 +179,9 @@ class RequestTrace:
         self._public_response = public_response
         elapsed_ms = (perf_counter() - self._started) * 1000
         result_status = (
-            UpstreamOutcome.SUCCESS.value if status < 400 else UpstreamOutcome.FAILED.value
+            UpstreamOutcome.FAILED.value
+            if is_http_error_status(status_code=status)
+            else UpstreamOutcome.SUCCESS.value
         )
         if status == http_status_codes.HTTP_202_ACCEPTED:
             result_status = UpstreamOutcome.UNKNOWN.value
@@ -246,6 +230,8 @@ class RequestTrace:
 
 
 class TraceStore:
+    """Thread-safe LRU-bounded in-memory retention store for request traces."""
+
     def __init__(self, capacity: int) -> None:
         """Create a bounded in-memory trace store.
 
@@ -282,4 +268,19 @@ class TraceStore:
         """
         with self._lock:
             result = self._traces.get(trace_id)
+        return result
+
+    def list_recent(self, limit: int = 25) -> list[TraceSnapshot]:
+        """Return up to limit most recent retained request traces, newest first.
+
+        Args:
+            limit: Maximum number of snapshots to return.
+        Return:
+            List of recent TraceSnapshot items ordered newest to oldest.
+        """
+        bounded = max(1, min(limit, self._capacity))
+        with self._lock:
+            snapshots = list(self._traces.values())
+        snapshots.reverse()
+        result = snapshots[:bounded]
         return result

@@ -21,8 +21,20 @@ MODULE_ENV_PAYLOADS: dict[SettingsModule, dict[str, str]] = {
         "GATEWAY_MAX_CONNECTIONS": "100",
         "GATEWAY_MAX_KEEPALIVE_CONNECTIONS": "20",
         "GATEWAY_TRACE_CAPACITY": "500",
+        "GATEWAY_GLOBAL_SKILL_ROOTS": '["~/.gemini/config/skills","~/.codex/skills"]',
+        "GATEWAY_PLUGIN_SKILL_ROOTS": "[]",
         "GATEWAY_HOST": "127.0.0.1",
         "GATEWAY_PORT": "7979",
+        "GATEWAY_BROKER_PROBE_LOOPBACK_HOST": "null",
+        "GATEWAY_RUNNER_URL": "http://127.0.0.1:8800",
+        "GATEWAY_ALEXANDRIA_API_URL": "http://127.0.0.1:8000",
+    },
+    SettingsModule.DATABASE: {
+        "GATEWAY_DATABASE_URL": "postgresql+asyncpg://heterarchy:heterarchy@127.0.0.1:5433/heterarchy_console",
+        "GATEWAY_DATABASE_POOL_SIZE": "10",
+        "GATEWAY_DATABASE_MAX_OVERFLOW": "10",
+        "GATEWAY_DATABASE_POOL_TIMEOUT_SECONDS": "10.0",
+        "GATEWAY_DATABASE_ECHO": "false",
     },
 }
 

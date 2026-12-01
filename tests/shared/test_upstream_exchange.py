@@ -20,13 +20,13 @@ from app.orchestration.application.orchestration_command_utils import (
 )
 from app.shared.api_calling_box.base_calling import _MAX_UPSTREAM_RESPONSE_BYTES
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
-from app.shared.diagnostics.request_trace import RequestTrace
 from app.shared.exception import OrchestrationExcept
 from app.shared.ingredient_element.gateway.request_trace_enums import ContractName, UpstreamOutcome
 from app.shared.ingredient_element.orchestration.realtime_enums import (
     RealtimeFrameByteLimitEnum,
     RealtimeSourceReadTimeoutSecondsEnum,
 )
+from app.shared.tracing.request_trace import RequestTrace
 from app.shared.types.base_types import JsonValue
 from app.shared.types.json_contract import encode_json
 from app.shared.types.upstream_exchange import (
@@ -536,6 +536,7 @@ def test_explicit_timeout_override_does_not_mutate_client_default() -> None:
         max_response_bytes=DEFAULT_UPSTREAM_EXCHANGE_POLICY.max_response_bytes,
         max_request_bytes=None,
         timeout_seconds=9.0,
+        unbounded_read_timeout=False,
     )
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -576,6 +577,7 @@ def test_total_exchange_deadline_closes_stream_and_marks_mutation_unknown() -> N
             max_response_bytes=DEFAULT_UPSTREAM_EXCHANGE_POLICY.max_response_bytes,
             max_request_bytes=None,
             timeout_seconds=0.01,
+            unbounded_read_timeout=False,
         )
 
         def handler(request: httpx.Request) -> httpx.Response:
