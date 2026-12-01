@@ -33,6 +33,7 @@ from app.orchestration.schema.types.swarm_types import (
 )
 from app.shared.base_schema import StrictSchemaModel
 from app.shared.types.wire_scalar_types import WireUUID
+from app.shared.utils.model_policy import require_active_model
 
 
 class SwarmMcpGrantRequestSchema(McpGrantSchema):
@@ -129,8 +130,8 @@ class FailSwarmTurnRequest(StrictSchemaModel):
     ]
 
 
-class DispatchSwarmTurnRequest(StrictSchemaModel):
-    """Dispatch and supervise one queued member turn using frozen execution inputs."""
+class _DispatchSwarmTurnBase(StrictSchemaModel):
+    """Required execution controls shared by all Swarm turn dispatch payloads."""
 
     snapshot_request_id: Annotated[
         NonNilSwarmUUID,
@@ -213,6 +214,27 @@ class DispatchSwarmTurnRequest(StrictSchemaModel):
         return result
 
 
+class DispatchSwarmTurnStandardRequest(_DispatchSwarmTurnBase):
+    """Dispatch one queued member turn with subagents omitted (normalized to disabled)."""
+
+
+class DispatchSwarmTurnWithSubagentsRequest(_DispatchSwarmTurnBase):
+    """Dispatch one queued member turn with explicit subagent policy control."""
+
+    allow_subagents: Annotated[
+        bool,
+        Field(
+            alias="allowSubagents",
+            description="Whether this node may invoke role-bounded subagents.",
+        ),
+    ]
+
+
+type DispatchSwarmTurnRequest = (
+    DispatchSwarmTurnWithSubagentsRequest | DispatchSwarmTurnStandardRequest
+)
+
+
 class SwitchSwarmMemberModelRequest(StrictSchemaModel):
     """Rebind a quota-suspended member or update its profile preference."""
 
@@ -269,6 +291,11 @@ class SwitchSwarmMemberModelRequest(StrictSchemaModel):
         )
         if not (rebind_shape or update_shape):
             raise ValueError("Model switch must match one source-supported target shape")
+        if self.new_preference is not None:
+            require_active_model(
+                model=self.new_preference.preferred_model,
+                label="newPreference.preferredModel",
+            )
         result = self
         return result
 

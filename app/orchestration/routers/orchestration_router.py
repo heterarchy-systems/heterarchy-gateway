@@ -9,6 +9,9 @@ from app.orchestration.routers.autonomy.orchestration_autonomy_routers import (
 from app.orchestration.routers.forge_bridge.orchestration_forge_bridge_routers import (
     router as forge_bridge_router,
 )
+from app.orchestration.routers.forge_dashboard.orchestration_forge_dashboard_routers import (
+    router as forge_dashboard_router,
+)
 from app.orchestration.routers.profile.orchestration_profile_routers import router as profile_router
 from app.orchestration.routers.realtime.orchestration_realtime_routers import (
     router as realtime_router,
@@ -35,4 +38,5 @@ router.include_router(swarm_turn_router)
 router.include_router(swarm_board_router)
 
 router.include_router(forge_bridge_router)
+router.include_router(forge_dashboard_router)
 router.include_router(realtime_router)

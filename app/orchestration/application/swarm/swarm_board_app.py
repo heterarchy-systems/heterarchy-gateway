@@ -43,10 +43,10 @@ from app.orchestration.schema.swarm.orchestration_swarm_board_schema import (
     PostSwarmMessageRequest,
     RecordSwarmVerdictRequest,
     SettleSwarmRequest,
-    SwarmBoardMessagesFilter,
     SwarmStallCheckRequest,
 )
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
+from app.shared.filter_module.orchestration_filter import SwarmBoardMessagesFilter
 
 
 class SwarmBoardMessageApplication:

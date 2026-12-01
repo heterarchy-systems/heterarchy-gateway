@@ -8,19 +8,18 @@ from app.orchestration.application.inner_dto.swarm.swarm_state_inner_dto import 
     SwarmVerdictDto,
     SwarmVerificationPanelDto,
 )
-from app.orchestration.application.orchestration_wire_parsers import (
-    UINT32_MAX,
+from app.shared.ingredient_element.orchestration.swarm_enums import (
+    SwarmPanelSeatKindEnum,
+    SwarmVerdictOutcomeEnum,
+)
+from app.shared.types.wire_scalar_types import UINT32_MAX, parse_wire_enum, parse_wire_uuid
+from app.shared.utils.wire_type_validation import (
     parse_wire_bool,
     parse_wire_int,
     parse_wire_object_items,
     parse_wire_str,
     require_wire_object,
 )
-from app.shared.ingredient_element.orchestration.swarm_enums import (
-    SwarmPanelSeatKindEnum,
-    SwarmVerdictOutcomeEnum,
-)
-from app.shared.types.wire_scalar_types import parse_wire_enum, parse_wire_uuid
 
 _PANEL_KEYS = (
     "panelId",

@@ -13,6 +13,7 @@ from app.orchestration.application.swarm.swarm_board_app import (
 from app.orchestration.exceptions.orchestration_exceptions import (
     ORCHESTRATION_ERROR_RESPONSES,
     OrchestrationBackendErrorResponse,
+    build_idempotent_replay_responses,
 )
 from app.orchestration.schema.swarm.orchestration_swarm_board_schema import (
     AbortSwarmRunRequest,
@@ -23,7 +24,6 @@ from app.orchestration.schema.swarm.orchestration_swarm_board_schema import (
     PostSwarmMessageResponse,
     RecordSwarmVerdictRequest,
     SettleSwarmRequest,
-    SwarmBoardMessagesFilter,
     SwarmBoardPageResponse,
     SwarmStallCheckRequest,
     SwarmStallCheckResponse,
@@ -37,21 +37,13 @@ from app.orchestration.schema.types.swarm_types import NonNilSwarmUUID
 from app.orchestration.utils.orchestration_route_utils import orchestration_http_response
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.exception import OrchestrationErrorResponse
-from app.shared.types.http_types import (
-    ResponseModelDefinition,
-    ResponseModels,
-    build_response_models,
-)
+from app.shared.filter_module.orchestration_filter import SwarmBoardMessagesFilter
 from app.shared.utils.query_validation import checked_query_filter
 
-router = APIRouter(prefix="/workspaces", route_class=DishkaRoute)
-SWARM_ERROR_RESPONSES: ResponseModels = ORCHESTRATION_ERROR_RESPONSES | build_response_models(
-    definitions=(
-        ResponseModelDefinition(
-            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-            model=OrchestrationErrorResponse,
-        ),
-    )
+router = APIRouter(
+    prefix="/workspaces",
+    tags=["orchestration-swarm-board"],
+    route_class=DishkaRoute,
 )
 
 
@@ -61,15 +53,7 @@ SWARM_ERROR_RESPONSES: ResponseModels = ORCHESTRATION_ERROR_RESPONSES | build_re
         PostSwarmMessageResponse | OrchestrationBackendErrorResponse | OrchestrationErrorResponse
     ),
     status_code=status.HTTP_201_CREATED,
-    responses=SWARM_ERROR_RESPONSES
-    | build_response_models(
-        definitions=(
-            ResponseModelDefinition(
-                status_code=status.HTTP_200_OK,
-                model=PostSwarmMessageResponse,
-            ),
-        )
-    ),
+    responses=build_idempotent_replay_responses(model=PostSwarmMessageResponse),
 )
 async def post_swarm_message_route(
     workspace_id: NonNilSwarmUUID,
@@ -108,7 +92,7 @@ async def post_swarm_message_route(
     response_model=(
         SwarmBoardPageResponse | OrchestrationBackendErrorResponse | OrchestrationErrorResponse
     ),
-    responses=SWARM_ERROR_RESPONSES,
+    responses=ORCHESTRATION_ERROR_RESPONSES,
 )
 async def read_swarm_messages_route(
     workspace_id: NonNilSwarmUUID,
@@ -153,15 +137,7 @@ async def read_swarm_messages_route(
         | OrchestrationErrorResponse
     ),
     status_code=status.HTTP_201_CREATED,
-    responses=SWARM_ERROR_RESPONSES
-    | build_response_models(
-        definitions=(
-            ResponseModelDefinition(
-                status_code=status.HTTP_200_OK,
-                model=SwarmVerificationPanelSchema,
-            ),
-        )
-    ),
+    responses=build_idempotent_replay_responses(model=SwarmVerificationPanelSchema),
 )
 async def create_swarm_panel_route(
     workspace_id: NonNilSwarmUUID,
@@ -201,15 +177,7 @@ async def create_swarm_panel_route(
     | OrchestrationBackendErrorResponse
     | OrchestrationErrorResponse,
     status_code=status.HTTP_201_CREATED,
-    responses=SWARM_ERROR_RESPONSES
-    | build_response_models(
-        definitions=(
-            ResponseModelDefinition(
-                status_code=status.HTTP_200_OK,
-                model=SwarmVerdictSchema,
-            ),
-        )
-    ),
+    responses=build_idempotent_replay_responses(model=SwarmVerdictSchema),
 )
 async def record_swarm_verdict_route(
     workspace_id: NonNilSwarmUUID,
@@ -248,7 +216,7 @@ async def record_swarm_verdict_route(
     response_model=ConvergeSwarmResponse
     | OrchestrationBackendErrorResponse
     | OrchestrationErrorResponse,
-    responses=SWARM_ERROR_RESPONSES,
+    responses=ORCHESTRATION_ERROR_RESPONSES,
 )
 async def converge_swarm_route(
     workspace_id: NonNilSwarmUUID,
@@ -287,7 +255,7 @@ async def converge_swarm_route(
     response_model=ConvergeSwarmResponse
     | OrchestrationBackendErrorResponse
     | OrchestrationErrorResponse,
-    responses=SWARM_ERROR_RESPONSES,
+    responses=ORCHESTRATION_ERROR_RESPONSES,
 )
 async def settle_swarm_route(
     workspace_id: NonNilSwarmUUID,
@@ -324,7 +292,7 @@ async def settle_swarm_route(
 @router.post(
     "/{workspace_id}/swarms/{swarm_run_id}/abort",
     response_model=SwarmRunSchema | OrchestrationBackendErrorResponse | OrchestrationErrorResponse,
-    responses=SWARM_ERROR_RESPONSES,
+    responses=ORCHESTRATION_ERROR_RESPONSES,
 )
 async def abort_swarm_route(
     workspace_id: NonNilSwarmUUID,
@@ -363,7 +331,7 @@ async def abort_swarm_route(
     response_model=SwarmStallCheckResponse
     | OrchestrationBackendErrorResponse
     | OrchestrationErrorResponse,
-    responses=SWARM_ERROR_RESPONSES,
+    responses=ORCHESTRATION_ERROR_RESPONSES,
 )
 async def check_swarm_stall_route(
     workspace_id: NonNilSwarmUUID,

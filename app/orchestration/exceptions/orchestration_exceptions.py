@@ -11,9 +11,11 @@ from app.orchestration.application.inner_dto.orchestration_outcome_dto import (
 from app.shared.base_schema import StrictSchemaModel
 from app.shared.exception import OrchestrationErrorResponse
 from app.shared.types.http_types import (
+    ResponseModel,
     ResponseModelDefinition,
     ResponseModels,
     build_response_models,
+    merge_response_models,
 )
 
 
@@ -86,3 +88,23 @@ ORCHESTRATION_ERROR_RESPONSES: ResponseModels = build_response_models(
         ),
     )
 )
+
+
+def build_idempotent_replay_responses(*, model: ResponseModel) -> ResponseModels:
+    """Build HTTP 200 replay responses merged with standard Orchestration error metadata.
+
+    Args:
+        model: Public response model returned when a 201 create route replays with 200.
+    Return:
+        Combined FastAPI response metadata dictionary.
+    """
+    replay_responses = build_response_models(
+        definitions=(
+            ResponseModelDefinition(
+                status_code=status.HTTP_200_OK,
+                model=model,
+            ),
+        )
+    )
+    result = merge_response_models(ORCHESTRATION_ERROR_RESPONSES, replay_responses)
+    return result

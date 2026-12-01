@@ -23,6 +23,7 @@ from app.shared.ingredient_element.orchestration.realtime_enums import (
     RealtimeSseEventNameEnum,
     RealtimeSseFrameKindEnum,
 )
+from app.shared.sse.sse_streaming import encode_sse_frame as encode_shared_sse_frame
 from app.shared.types.base_types import JsonValue
 from app.shared.types.json_contract import decode_json, encode_json, validate_json_object
 
@@ -55,11 +56,14 @@ def encode_event_frame(frame: RealtimeSseFrameDto) -> bytes:
         or frame.cursor is None
     ):
         raise ValueError("Realtime event frame is incomplete")
-    data = encode_json(value=validate_json_object(value=frame.event.to_dict()))
-    result = b"event: " + frame.event_name.value.encode("ascii")
-    result += b"\nid: " + frame.cursor.encode("ascii")
-    result += b"\ndata: " + data + b"\n\n"
-    return _check_wire_frame_size(frame=result)
+    data = encode_json(value=validate_json_object(value=frame.event.to_dict())).decode("utf-8")
+    result = encode_shared_sse_frame(
+        event=frame.event_name.value,
+        data=data,
+        event_id=frame.cursor,
+        max_frame_bytes=RealtimeFrameByteLimitEnum.MAX_BYTES,
+    )
+    return result
 
 
 def encode_resync_frame(frame: RealtimeSseFrameDto) -> bytes:
@@ -76,11 +80,14 @@ def encode_resync_frame(frame: RealtimeSseFrameDto) -> bytes:
         or frame.retry_ms is None
     ):
         raise ValueError("Realtime resync frame is incomplete")
-    data = encode_json(value=validate_json_object(value=frame.resync.to_dict()))
-    result = b"event: " + frame.event_name.value.encode("ascii")
-    result += b"\nretry: " + str(frame.retry_ms).encode("ascii")
-    result += b"\ndata: " + data + b"\n\n"
-    return _check_wire_frame_size(frame=result)
+    data = encode_json(value=validate_json_object(value=frame.resync.to_dict())).decode("utf-8")
+    result = encode_shared_sse_frame(
+        event=frame.event_name.value,
+        data=data,
+        retry_ms=frame.retry_ms,
+        max_frame_bytes=RealtimeFrameByteLimitEnum.MAX_BYTES,
+    )
+    return result
 
 
 def encode_comment_frame(frame: RealtimeSseFrameDto) -> bytes:

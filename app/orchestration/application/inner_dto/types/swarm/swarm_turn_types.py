@@ -67,6 +67,7 @@ class DispatchSwarmTurnRequestDict(TypedDict, total=True, closed=True):
     cleanExitOutputCommitOid: str | None
     cleanExitOutputTreeBlake3Hex: str | None
     forgeSessionId: str | None
+    allowSubagents: bool
 
 
 class SwitchSwarmMemberModelRequestDict(TypedDict, total=True, closed=True):

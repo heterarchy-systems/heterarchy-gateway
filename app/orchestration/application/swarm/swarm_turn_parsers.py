@@ -5,9 +5,6 @@ from uuid import UUID
 
 from pydantic import JsonValue
 
-from app.orchestration.application.inner_dto.orchestration_execution_dto import (
-    ExecutionPreferenceDto,
-)
 from app.orchestration.application.inner_dto.swarm.swarm_state_inner_dto import SwarmMemberDto
 from app.orchestration.application.inner_dto.swarm.swarm_turn_inner_dto import (
     DispatchedTurnDispositionDto,
@@ -22,20 +19,8 @@ from app.orchestration.application.inner_dto.types.swarm.swarm_turn_types import
     SwarmModelSwitchResponseDict,
     SwarmWakeupBatchDict,
 )
-from app.orchestration.application.orchestration_wire_parsers import (
-    INT32_MAX,
-    INT32_MIN,
-    INT64_MAX,
-    UINT64_MAX,
-    parse_wire_array,
-    parse_wire_bool,
-    parse_wire_int,
-    parse_wire_str,
-    parse_wire_str_tuple,
-    require_wire_object,
-    wire_optional,
-)
 from app.orchestration.application.swarm.swarm_state_parsers import (
+    parse_execution_preference,
     parse_swarm_board_message,
     parse_swarm_member,
 )
@@ -43,9 +28,22 @@ from app.orchestration.application.swarm.swarm_turn_snapshot_parsers import (
     parse_committed_snapshot,
     parse_launch_ledger_record,
 )
-from app.shared.ingredient_element.orchestration.profile_enums import CliEngineEnum
 from app.shared.types.threaded_mapping import threaded_map
-from app.shared.types.wire_scalar_types import parse_wire_enum, parse_wire_uuid
+from app.shared.types.wire_scalar_types import (
+    INT32_MAX,
+    INT32_MIN,
+    INT64_MAX,
+    UINT64_MAX,
+    parse_wire_uuid,
+)
+from app.shared.utils.wire_type_validation import (
+    parse_wire_array,
+    parse_wire_bool,
+    parse_wire_int,
+    parse_wire_str,
+    require_wire_object,
+    wire_optional,
+)
 
 
 def parse_claim_result(
@@ -174,7 +172,7 @@ def parse_model_switch_result(
         payload=value,
         required_keys=("member", "profileId", "profileRevision", "resolvedPreference"),
     )
-    preference = _parse_execution_preference(value=payload["resolvedPreference"])
+    preference = parse_execution_preference(value=payload["resolvedPreference"])
     response = SwarmModelSwitchInnerDto(
         member=parse_swarm_member(value=payload["member"]),
         profile_id=parse_wire_uuid(value=payload["profileId"]),
@@ -297,35 +295,6 @@ def _require_wakeup_context(
         swarm_run_id=swarm_run_id,
         member_id=member_id,
     )
-
-
-def _parse_execution_preference(value: JsonValue) -> ExecutionPreferenceDto:
-    """Parse a source execution preference and normalize nullable omissions.
-
-    Args:
-        value: Decoded Orchestration execution-preference object.
-    Return:
-        Immutable validated execution preference DTO.
-    """
-    payload = require_wire_object(
-        payload=value,
-        required_keys=("cliEngine", "preferredModel", "capabilities"),
-        optional_keys=("preferredReasoning", "rolePromptDigestHex"),
-    )
-    result = ExecutionPreferenceDto(
-        cli_engine=parse_wire_enum(enum_type=CliEngineEnum, value=payload["cliEngine"]),
-        preferred_model=parse_wire_str(value=payload["preferredModel"], label="preferredModel"),
-        preferred_reasoning=wire_optional(
-            value=payload.get("preferredReasoning"),
-            parser=partial(parse_wire_str, label="preferredReasoning"),
-        ),
-        capabilities=parse_wire_str_tuple(value=payload["capabilities"], label="capabilities"),
-        role_prompt_digest_hex=wire_optional(
-            value=payload.get("rolePromptDigestHex"),
-            parser=partial(parse_wire_str, label="rolePromptDigestHex"),
-        ),
-    )
-    return result
 
 
 def _parse_supervision(value: JsonValue) -> DispatchedTurnSupervisionDto:

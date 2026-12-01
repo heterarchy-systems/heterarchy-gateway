@@ -3,7 +3,7 @@
 from functools import partial
 from typing import Annotated
 
-from pydantic import BeforeValidator, Field
+from pydantic import BeforeValidator, Field, field_validator
 
 from app.orchestration.schema.execution.orchestration_execution_schema import (
     ExecutionPermissionsSchema,
@@ -32,11 +32,36 @@ from app.shared.ingredient_element.orchestration.autonomy_enums import (
     LaunchLedgerStatusEnum,
 )
 from app.shared.types.wire_scalar_types import WireUUID, parse_wire_enum
+from app.shared.utils.model_policy import require_active_model
 
 type LaunchLedgerStatus = Annotated[
     LaunchLedgerStatusEnum,
     BeforeValidator(partial(parse_wire_enum, LaunchLedgerStatusEnum)),
 ]
+
+
+class SnapshotOutputChunkSchema(StrictSchemaModel):
+    """One bounded, source-owned UTF-8 output range."""
+
+    snapshot_id: Annotated[
+        SnapshotUUID, Field(alias="snapshotId", description="Exact execution snapshot identity.")
+    ]
+    start_offset: Annotated[
+        UInt64, Field(alias="startOffset", description="First UTF-8 byte offset in this range.")
+    ]
+    offset: Annotated[UInt64, Field(description="Exclusive UTF-8 byte end offset.")]
+    text: Annotated[str, Field(description="Captured output in the selected byte range.")]
+    closed: Annotated[bool, Field(description="Source has drained all output at this offset.")]
+    truncated: Annotated[bool, Field(description="Whether the full stdout is unavailable.")]
+    diagnostic_text: Annotated[
+        str, Field(alias="diagnosticText", description="Bounded source stderr sample.")
+    ]
+    diagnostic_truncated: Annotated[
+        bool,
+        Field(
+            alias="diagnosticTruncated", description="Whether the stderr sample reached its cap."
+        ),
+    ]
 
 
 class PrepareExecutionSnapshotRequest(StrictSchemaModel):
@@ -138,6 +163,19 @@ class PrepareExecutionSnapshotRequest(StrictSchemaModel):
         ExecutionTimeoutsSchema,
         Field(description="Bounded execution timeout values."),
     ]
+
+    @field_validator("resolved_model")
+    @classmethod
+    def validate_resolved_model(cls, value: str) -> str:
+        """Reject retired model tokens when preparing a new execution snapshot.
+
+        Args:
+            value: Resolved model identifier supplied in the prepare command.
+        Return:
+            Validated active model identifier.
+        """
+        result = require_active_model(model=value, label="resolvedModel")
+        return result
 
 
 class ProcessOwnershipSchema(StrictSchemaModel):

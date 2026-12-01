@@ -10,12 +10,12 @@ from app.orchestration.application.profile_app import ProfileApplication
 from app.orchestration.exceptions.orchestration_exceptions import (
     ORCHESTRATION_ERROR_RESPONSES,
     OrchestrationBackendErrorResponse,
+    build_idempotent_replay_responses,
 )
 from app.orchestration.schema.profile.orchestration_profile_schema import (
     CreateProfileRequest,
     ProfileCreateResponse,
     ProfileLifecycleRequest,
-    ProfileListFilter,
     ProfileListResponse,
     ProfileMutationResponse,
     ProfileResponse,
@@ -23,31 +23,36 @@ from app.orchestration.schema.profile.orchestration_profile_schema import (
 )
 from app.orchestration.utils.orchestration_route_utils import orchestration_http_response
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
-from app.shared.types.http_types import ResponseModelDefinition, build_response_models
+from app.shared.filter_module.orchestration_filter import ProfileListFilter
 from app.shared.utils.query_validation import checked_query_filter
 
-router = APIRouter(prefix="/profiles", route_class=DishkaRoute)
+router = APIRouter(
+    prefix="/profiles",
+    tags=["orchestration-profile"],
+    route_class=DishkaRoute,
+)
 
 
 @router.post(
     "",
     response_model=ProfileCreateResponse | OrchestrationBackendErrorResponse,
     status_code=status.HTTP_201_CREATED,
-    responses=ORCHESTRATION_ERROR_RESPONSES
-    | build_response_models(
-        definitions=(
-            ResponseModelDefinition(
-                status_code=status.HTTP_200_OK,
-                model=ProfileCreateResponse,
-            ),
-        )
-    ),
+    responses=build_idempotent_replay_responses(model=ProfileCreateResponse),
 )
 async def create_profile_route(
     payload: CreateProfileRequest,
     response: Response,
     calling: FromDishka[OrchestrationCalling],
 ) -> ProfileCreateResponse | OrchestrationBackendErrorResponse:
+    """Create or idempotently replay an Agent Profile.
+
+    Args:
+        payload: Strictly validated Profile creation command.
+        response: FastAPI response carrying the upstream status code.
+        calling: Request-scoped Orchestration caller.
+    Return:
+        Typed Profile creation outcome or declared backend error.
+    """
     outcome = await ProfileApplication(orchestration_calling=calling).create_profile(
         request=payload
     )
@@ -68,6 +73,16 @@ async def list_profiles_route(
     response: Response,
     calling: FromDishka[OrchestrationCalling],
 ) -> ProfileListResponse | OrchestrationBackendErrorResponse:
+    """List bounded Agent Profiles from the Orchestration catalog.
+
+    Args:
+        request: Incoming HTTP request carrying the raw query multimap.
+        filters: Validated bounded Profile list query parameters.
+        response: FastAPI response carrying the upstream status code.
+        calling: Request-scoped Orchestration caller.
+    Return:
+        Root-array Profile list or declared backend error.
+    """
     query = checked_query_filter(request=request, filters=filters)
     outcome = await ProfileApplication(orchestration_calling=calling).fetch_profiles(filters=query)
     result = orchestration_http_response(
@@ -86,6 +101,15 @@ async def fetch_profile_route(
     response: Response,
     calling: FromDishka[OrchestrationCalling],
 ) -> ProfileResponse | OrchestrationBackendErrorResponse:
+    """Fetch one authoritative Agent Profile by its exact UUID.
+
+    Args:
+        profile_id: Agent Profile UUID selected by the public route.
+        response: FastAPI response carrying the upstream status code.
+        calling: Request-scoped Orchestration caller.
+    Return:
+        Typed Agent Profile readback or declared backend error.
+    """
     outcome = await ProfileApplication(orchestration_calling=calling).fetch_profile(
         profile_id=profile_id
     )
@@ -106,6 +130,16 @@ async def update_profile_configuration_route(
     response: Response,
     calling: FromDishka[OrchestrationCalling],
 ) -> ProfileMutationResponse | OrchestrationBackendErrorResponse:
+    """Replace mutable Agent Profile configuration at an expected revision.
+
+    Args:
+        profile_id: Agent Profile UUID selected by the public route.
+        payload: Strictly validated Profile configuration update.
+        response: FastAPI response carrying the upstream status code.
+        calling: Request-scoped Orchestration caller.
+    Return:
+        Typed Profile mutation receipt or declared backend error.
+    """
     outcome = await ProfileApplication(orchestration_calling=calling).update_profile_config(
         profile_id=profile_id, request=payload
     )
@@ -126,6 +160,16 @@ async def disable_profile_route(
     response: Response,
     calling: FromDishka[OrchestrationCalling],
 ) -> ProfileMutationResponse | OrchestrationBackendErrorResponse:
+    """Disable an Agent Profile at an expected revision.
+
+    Args:
+        profile_id: Agent Profile UUID selected by the public route.
+        payload: Strictly validated Profile lifecycle command.
+        response: FastAPI response carrying the upstream status code.
+        calling: Request-scoped Orchestration caller.
+    Return:
+        Typed Profile mutation receipt or declared backend error.
+    """
     outcome = await ProfileApplication(orchestration_calling=calling).disable_profile(
         profile_id=profile_id, request=payload
     )
@@ -146,6 +190,16 @@ async def retire_profile_route(
     response: Response,
     calling: FromDishka[OrchestrationCalling],
 ) -> ProfileMutationResponse | OrchestrationBackendErrorResponse:
+    """Retire an Agent Profile at an expected revision.
+
+    Args:
+        profile_id: Agent Profile UUID selected by the public route.
+        payload: Strictly validated Profile lifecycle command.
+        response: FastAPI response carrying the upstream status code.
+        calling: Request-scoped Orchestration caller.
+    Return:
+        Typed Profile mutation receipt or declared backend error.
+    """
     outcome = await ProfileApplication(orchestration_calling=calling).retire_profile(
         profile_id=profile_id, request=payload
     )

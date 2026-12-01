@@ -1,7 +1,5 @@
 """Typed admission failures returned before an SSE response starts."""
 
-from fastapi import status
-
 from app.orchestration.application.inner_dto.orchestration_outcome_dto import (
     OrchestrationBackendErrorDto,
 )
@@ -11,12 +9,7 @@ from app.orchestration.application.inner_dto.types.orchestration_outcome_types i
 from app.orchestration.exceptions.orchestration_exceptions import (
     ORCHESTRATION_ERROR_RESPONSES,
 )
-from app.shared.ingredient_element.orchestration.realtime_enums import RealtimeMediaTypeEnum
-from app.shared.types.http_types import (
-    ContentResponseDefinition,
-    ResponseModels,
-    build_response_models,
-)
+from app.shared.types.http_types import ResponseModels, build_sse_stream_responses
 
 
 class OrchestrationRealtimeAdmissionError(Exception):
@@ -54,17 +47,12 @@ class OrchestrationRealtimeAdmissionError(Exception):
         return result
 
 
-REALTIME_RESPONSES: ResponseModels = {
-    **ORCHESTRATION_ERROR_RESPONSES,
-    **build_response_models(
-        definitions=(
-            ContentResponseDefinition(
-                status_code=status.HTTP_200_OK,
-                description="Scoped realtime event stream.",
-                content={
-                    RealtimeMediaTypeEnum.EVENT_STREAM.value: {"schema": {"type": "string"}},
-                },
-            ),
-        )
-    ),
-}
+REALTIME_RESPONSES: ResponseModels = build_sse_stream_responses(
+    description="Scoped realtime event stream.",
+    error_responses=ORCHESTRATION_ERROR_RESPONSES,
+)
+
+SNAPSHOT_OUTPUT_STREAM_RESPONSES: ResponseModels = build_sse_stream_responses(
+    description="Execution snapshot catch-up and live output SSE stream.",
+    error_responses=ORCHESTRATION_ERROR_RESPONSES,
+)

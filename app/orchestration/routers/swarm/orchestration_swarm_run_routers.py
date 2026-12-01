@@ -9,18 +9,20 @@ from app.orchestration.application.swarm.swarm_run_app import SwarmRunApplicatio
 from app.orchestration.exceptions.orchestration_exceptions import (
     ORCHESTRATION_ERROR_RESPONSES,
     OrchestrationBackendErrorResponse,
+    build_idempotent_replay_responses,
 )
 from app.orchestration.schema.swarm.orchestration_swarm_run_schema import (
     AddSwarmMemberRequest,
     CreateSwarmChannelRequest,
     CreateSwarmRunRequest,
     CreateSwarmRunResponse,
+    ForgeCreateSwarmRunRequest,
+    ForgeCreateSwarmRunResponse,
     KillSwarmMemberRequest,
     KillSwarmMemberResponse,
     SubscribeSwarmChannelRequest,
     SubscribeSwarmChannelResponse,
     SwarmRunInspectionResponse,
-    SwarmRunListFilter,
     SwarmRunListResponse,
 )
 from app.orchestration.schema.swarm.orchestration_swarm_state_schema import (
@@ -30,25 +32,21 @@ from app.orchestration.schema.swarm.orchestration_swarm_state_schema import (
 from app.orchestration.schema.types.swarm_types import NonNilCanonicalSwarmUUID
 from app.orchestration.utils.orchestration_route_utils import orchestration_http_response
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
-from app.shared.types.http_types import (
-    ResponseModelDefinition,
-    ResponseModels,
-    build_response_models,
-)
+from app.shared.filter_module.orchestration_filter import SwarmRunListFilter
+from app.shared.types.http_types import ResponseModels
 from app.shared.utils.query_validation import checked_query_filter
 
 router = APIRouter(
     prefix="/workspaces/{workspace_id}/swarms",
+    tags=["orchestration-swarm-run"],
     route_class=DishkaRoute,
 )
 
-_CREATE_RUN_RESPONSES: ResponseModels = ORCHESTRATION_ERROR_RESPONSES | build_response_models(
-    definitions=(
-        ResponseModelDefinition(
-            status_code=status.HTTP_200_OK,
-            model=CreateSwarmRunResponse,
-        ),
-    )
+_CREATE_RUN_RESPONSES: ResponseModels = build_idempotent_replay_responses(
+    model=CreateSwarmRunResponse,
+)
+_FORGE_CREATE_RUN_RESPONSES: ResponseModels = build_idempotent_replay_responses(
+    model=ForgeCreateSwarmRunResponse,
 )
 
 
@@ -82,6 +80,41 @@ async def create_swarm_run_route(
         outcome=outcome,
         response=response,
         response_model=CreateSwarmRunResponse,
+        workspace_id=workspace_id,
+    )
+    return result
+
+
+@router.post(
+    "/forge-create",
+    response_model=ForgeCreateSwarmRunResponse | OrchestrationBackendErrorResponse,
+    responses=_FORGE_CREATE_RUN_RESPONSES,
+    status_code=status.HTTP_201_CREATED,
+)
+async def forge_create_swarm_run_route(
+    workspace_id: NonNilCanonicalSwarmUUID,
+    payload: ForgeCreateSwarmRunRequest,
+    response: Response,
+    calling: FromDishka[OrchestrationCalling],
+) -> ForgeCreateSwarmRunResponse | OrchestrationBackendErrorResponse:
+    """Create or replay one Swarm run from a Forge baseline member.
+
+    Args:
+        workspace_id: Workspace selected by the Gateway path.
+        payload: Strict Forge-backed Swarm run command.
+        response: HTTP response carrying the original source status.
+        calling: Request-scoped authenticated Orchestration caller.
+    Return:
+        Typed run result or backend rejection.
+    """
+    outcome = await SwarmRunApplication(calling=calling).forge_create_swarm_run(
+        workspace_id=workspace_id,
+        request=payload,
+    )
+    result = orchestration_http_response(
+        outcome=outcome,
+        response=response,
+        response_model=ForgeCreateSwarmRunResponse,
         workspace_id=workspace_id,
     )
     return result

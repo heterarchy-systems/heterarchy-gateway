@@ -923,6 +923,50 @@ def test_settle_requires_settled_run_and_abort_sends_empty_json_body() -> None:
     assert response.status_code == 502
 
 
+def test_abort_propagates_backend_errors_timeouts_and_foreign_run_rejection() -> None:
+    abort_source = f"/v1/workspaces/{_WORKSPACE_ID}/swarms/{_RUN_ID}/abort"
+    error_cases: dict[str, tuple[int, JsonObject]] = {
+        "not_found": (
+            404,
+            {"code": "SWARM_RUN_NOT_FOUND", "message": "Run missing", "retryable": False},
+        ),
+        "conflict": (
+            409,
+            {"code": "SWARM_RUN_ALREADY_SETTLED", "message": "Already settled", "retryable": False},
+        ),
+    }
+    for case_id, (upstream_status, body) in error_cases.items():
+        captured: list[httpx.Request] = []
+        client = _client("POST", abort_source, upstream_status, body, captured)
+        with client:
+            response = client.post(f"{_BASE_PATH}/abort", json={})
+        assert response.status_code == upstream_status, (case_id, response.text)
+        assert response.json() == body, case_id
+
+    foreign_captured: list[httpx.Request] = []
+    foreign_client = _client(
+        "POST",
+        abort_source,
+        200,
+        _run_payload(swarm_run_id=_OTHER_MESSAGE_ID),
+        foreign_captured,
+    )
+    with foreign_client:
+        foreign_response = foreign_client.post(f"{_BASE_PATH}/abort", json={})
+    assert foreign_response.status_code == 502
+    assert foreign_response.json()["code"] == "orchestration_invalid_payload"
+
+    def _timeout_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("upstream abort timeout", request=request)
+
+    timeout_client = GatewayTestClientBuilder().with_handler(_timeout_handler).build_client()
+    with timeout_client:
+        timeout_response = timeout_client.post(f"{_BASE_PATH}/abort", json={})
+    assert timeout_response.status_code == 504
+    assert timeout_response.json()["code"] == "orchestration_timeout"
+    assert timeout_response.json()["retryable"] is False
+
+
 def test_stall_check_omits_null_thresholds_and_allows_zero_nudge_limit() -> None:
     cases: dict[str, tuple[JsonObject, JsonObject]] = {
         "all_null": (

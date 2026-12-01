@@ -19,7 +19,11 @@ from app.shared.ingredient_element.orchestration.realtime_enums import (
     RealtimeHeaderNameEnum,
 )
 
-router = APIRouter(prefix="/workspaces", route_class=DishkaRoute)
+router = APIRouter(
+    prefix="/workspaces",
+    tags=["orchestration-realtime"],
+    route_class=DishkaRoute,
+)
 
 
 @router.get(

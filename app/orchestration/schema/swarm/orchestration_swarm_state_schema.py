@@ -5,6 +5,7 @@ from typing import Annotated
 from pydantic import Field
 
 from app.orchestration.schema.execution.orchestration_execution_schema import (
+    ExecutionPreferenceSchema,
     PrincipalIdentitySchema,
 )
 from app.orchestration.schema.types.orchestration_types import Int64, UInt32, UInt64
@@ -19,6 +20,7 @@ from app.orchestration.schema.types.swarm_types import (
     SwarmRoleKind,
     SwarmRunModeKind,
     SwarmRunState,
+    SwarmSnapshotAttempt,
     SwarmUInt8,
     SwarmUUID,
     SwarmVerdictOutcome,
@@ -210,6 +212,13 @@ class SwarmMemberSchema(StrictSchemaModel):
         Field(alias="memberState", description="Canonical member state."),
     ]
     identity: Annotated[SwarmMemberIdentitySchema, Field(description="Three-axis member identity.")]
+    execution_preference: Annotated[
+        ExecutionPreferenceSchema | None,
+        Field(
+            alias="executionPreference",
+            description="Authoritative SQLite CLI execution preference or null.",
+        ),
+    ]
     committed_seen_seq: Annotated[
         UInt64,
         Field(alias="committedSeenSeq", description="Highest committed board sequence seen."),
@@ -221,6 +230,20 @@ class SwarmMemberSchema(StrictSchemaModel):
     active_snapshot_id: Annotated[
         SwarmUUID | None,
         Field(alias="activeSnapshotId", description="Active execution snapshot UUID or null."),
+    ]
+    latest_snapshot_id: Annotated[
+        SwarmUUID | None,
+        Field(
+            alias="latestSnapshotId",
+            description="Latest execution snapshot UUID preserved after turn completion or null.",
+        ),
+    ]
+    latest_snapshot_attempt: Annotated[
+        SwarmSnapshotAttempt | None,
+        Field(
+            alias="latestSnapshotAttempt",
+            description="Positive execution snapshot attempt for latestSnapshotId or null.",
+        ),
     ]
     attempt_epoch: Annotated[
         UInt64, Field(alias="attemptEpoch", description="Member attempt epoch.")

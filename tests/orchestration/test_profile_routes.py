@@ -233,7 +233,7 @@ def profile_update_request_payload(
 
 def execution_preference_payload(
     *,
-    preferred_model: str = "gpt-5.6-luna",
+    preferred_model: str = "gpt-6-luna",
     capabilities: tuple[str, ...] = ("backend",),
     preferred_reasoning: str | None = None,
     role_prompt_digest_hex: str | None = None,
@@ -483,6 +483,58 @@ def test_profile_get_returns_the_direct_profile_body() -> None:
     assert response.json()["executionPreference"] is None
     assert len(captured) == 1
     assert captured[0].url.path == f"/internal/v1/agent-profiles/{_PROFILE_ID}"
+
+
+def test_profile_get_preserves_execution_preference_404_and_timeout_semantics() -> None:
+    preference: JsonValue = {
+        "cliEngine": "agy",
+        "preferredModel": "gemini-4-hydrogen",
+        "preferredReasoning": "extra",
+        "capabilities": ["planning"],
+        "rolePromptDigestHex": None,
+    }
+    captured: list[httpx.Request] = []
+    ok_client = make_client(
+        "GET",
+        f"/internal/v1/agent-profiles/{_PROFILE_ID}",
+        200,
+        profile_payload(
+            execution_preference=preference,
+            include_execution_preference=True,
+        ),
+        captured,
+    )
+    with ok_client:
+        ok_response = ok_client.get(f"/orchestrations/profiles/{_PROFILE_ID}")
+    assert ok_response.status_code == 200, ok_response.text
+    assert ok_response.json()["executionPreference"] == preference
+
+    missing_body: JsonValue = {
+        "code": "PROFILE_NOT_FOUND",
+        "message": "Agent profile was not found",
+        "retryable": False,
+    }
+    missing_client = make_client(
+        "GET",
+        f"/internal/v1/agent-profiles/{_PROFILE_ID}",
+        404,
+        missing_body,
+        [],
+    )
+    with missing_client:
+        missing_response = missing_client.get(f"/orchestrations/profiles/{_PROFILE_ID}")
+    assert missing_response.status_code == 404
+    assert missing_response.json() == missing_body
+
+    def _timeout_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("upstream profile timeout", request=request)
+
+    timeout_client = GatewayTestClientBuilder().with_handler(_timeout_handler).build_client()
+    with timeout_client:
+        timeout_response = timeout_client.get(f"/orchestrations/profiles/{_PROFILE_ID}")
+    assert timeout_response.status_code == 504
+    assert timeout_response.json()["code"] == "orchestration_timeout"
+    assert timeout_response.json()["retryable"] is True
 
 
 def test_profile_update_disable_and_retire_forward_source_contracts() -> None:
@@ -769,7 +821,7 @@ def test_profile_rejects_missing_required_nullable_fields() -> None:
             provider_family="unbound",
             execution_preference={
                 "cliEngine": "codex",
-                "preferredModel": "gpt-5.6-luna",
+                "preferredModel": "gpt-6-luna",
                 "capabilities": ["backend"],
             },
         ),
@@ -884,3 +936,80 @@ def test_profile_mutation_checks_all_source_identity_echoes() -> None:
 
         assert response.status_code == 502, case_id
         assert response.json()["code"] == "orchestration_invalid_payload", case_id
+
+
+def test_profile_routes_reject_retired_models_on_write_but_preserve_historical_reads() -> None:
+    """Reject GPT-5.x, GPT-6 Sol, and Gemini 3.8 Flash on writes while keeping active & readback intact."""
+    retired_models = (
+        "gpt-5.6-sol",
+        "gpt-5.6-terra",
+        "gpt-6-sol",
+        "gpt-6-sol-high",
+        "gemini-3.8-flash",
+        "gemini-3-8-flash-high",
+    )
+    with GatewayTestClientBuilder().build_client() as client:
+        for model in retired_models:
+            create_resp = client.post(
+                "/orchestrations/profiles",
+                json=create_request_payload(
+                    execution_preference_payload(preferred_model=model),
+                ),
+            )
+            assert create_resp.status_code == 422, ("create", model)
+            update_resp = client.put(
+                f"/orchestrations/profiles/{_PROFILE_ID}/configuration",
+                json=profile_update_request_payload(
+                    display_name="Profile update retired",
+                    preferred_model=model,
+                    preferred_reasoning=None,
+                    base_capabilities=("verification",),
+                    execution_preference=execution_preference_payload(
+                        preferred_model="gpt-6.1-sol"
+                    ),
+                ),
+            )
+            assert update_resp.status_code == 422, ("update", model)
+
+    active_models = ("gpt-6.1-sol", "gpt-6.2-sol", "gemini-4-argon")
+    for model in active_models:
+        captured: list[httpx.Request] = []
+        client = make_client(
+            "POST",
+            "/internal/v1/agent-profiles",
+            201,
+            create_outcome_payload(
+                created=True,
+                provider_family="unbound",
+                execution_preference=execution_preference_payload(preferred_model=model),
+            ),
+            captured,
+        )
+        with client:
+            ok_resp = client.post(
+                "/orchestrations/profiles",
+                json=create_request_payload(
+                    execution_preference_payload(preferred_model=model),
+                ),
+            )
+        assert ok_resp.status_code == 201, model
+        assert len(captured) == 1, model
+
+    historical_captured: list[httpx.Request] = []
+    historical_client = make_client(
+        "GET",
+        f"/internal/v1/agent-profiles/{_PROFILE_ID}",
+        200,
+        profile_payload(
+            provider_family="unbound",
+            preferred_model="gpt-5.6-sol",
+            execution_preference=execution_preference_payload(preferred_model="gpt-6-sol"),
+            include_execution_preference=True,
+        ),
+        historical_captured,
+    )
+    with historical_client:
+        read_resp = historical_client.get(f"/orchestrations/profiles/{_PROFILE_ID}")
+    assert read_resp.status_code == 200
+    assert read_resp.json()["preferredModel"] == "gpt-5.6-sol"
+    assert read_resp.json()["executionPreference"]["preferredModel"] == "gpt-6-sol"

@@ -23,14 +23,6 @@ from app.orchestration.application.orchestration_command_utils import (
     ORCHESTRATION_SWARM_EXCHANGE_POLICY,
     execute_orchestration_operation,
 )
-from app.orchestration.application.orchestration_wire_parsers import (
-    UINT64_MAX,
-    parse_wire_bool,
-    parse_wire_int,
-    parse_wire_str_tuple,
-    require_wire_object,
-    wire_optional,
-)
 from app.orchestration.application.swarm.swarm_state_parsers import parse_swarm_run
 from app.orchestration.application.swarm.swarm_verification_parsers import (
     parse_swarm_convergence_gate,
@@ -48,6 +40,14 @@ from app.shared.ingredient_element.orchestration.forge_bridge_enums import (
     ForgeBridgeFieldEnum,
 )
 from app.shared.types.wire_scalar_types import parse_wire_uuid
+from app.shared.utils.wire_type_validation import (
+    parse_wire_bool,
+    parse_wire_int,
+    parse_wire_str_tuple,
+    parse_wire_uint64,
+    require_wire_object,
+    wire_optional,
+)
 
 
 def _parse_uint64_field(value: JsonValue, field: ForgeBridgeFieldEnum) -> UInt64:
@@ -59,7 +59,7 @@ def _parse_uint64_field(value: JsonValue, field: ForgeBridgeFieldEnum) -> UInt64
     Return:
         Exact validated UInt64 integer.
     """
-    result = parse_wire_int(value=value, minimum=0, maximum=UINT64_MAX, label=field.value)
+    result = parse_wire_uint64(value=value, label=field.value)
     return result
 
 
@@ -199,9 +199,7 @@ def _parse_settle_response(
     outbox_sequence = wire_optional(
         value=source.get(ForgeBridgeFieldEnum.OUTBOX_SEQUENCE.value),
         parser=partial(
-            parse_wire_int,
-            minimum=0,
-            maximum=UINT64_MAX,
+            parse_wire_uint64,
             label=ForgeBridgeFieldEnum.OUTBOX_SEQUENCE.value,
         ),
     )

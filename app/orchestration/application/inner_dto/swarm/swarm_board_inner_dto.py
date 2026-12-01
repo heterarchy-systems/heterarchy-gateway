@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from uuid import UUID
 
+from pydantic import TypeAdapter
+
 from app.orchestration.application.inner_dto.swarm.swarm_state_inner_dto import (
     SwarmBoardMessageDto,
     SwarmConvergenceGateDto,
@@ -26,6 +28,13 @@ from app.orchestration.application.inner_dto.types.swarm.swarm_board_types impor
 )
 from app.orchestration.schema.types.orchestration_types import Int64, UInt32, UInt64
 from app.orchestration.schema.types.swarm_types import SwarmRunState, SwarmVerdictOutcomeInput
+from app.shared.filter_module.orchestration_filter import (
+    PostSwarmMessageOptionalFilter,
+    SwarmStallCheckBodyFilter,
+)
+
+_POST_SWARM_MESSAGE_REQUEST_ADAPTER = TypeAdapter(PostSwarmMessageRequestDict)
+_SWARM_STALL_CHECK_REQUEST_ADAPTER = TypeAdapter(SwarmStallCheckRequestDict)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -45,14 +54,18 @@ class PostSwarmMessageCommandDto:
         Return:
             Source-shaped typed message request.
         """
-        result = PostSwarmMessageRequestDict(
+        base = PostSwarmMessageRequestDict(
             messageId=str(self.message_id),
             body=self.body,
         )
-        if self.channel_id is not None:
-            result["channelId"] = str(self.channel_id)
-        if self.author_member_id is not None:
-            result["authorMemberId"] = str(self.author_member_id)
+        optional_fields = PostSwarmMessageOptionalFilter(
+            channel_id=self.channel_id,
+            author_member_id=self.author_member_id,
+        ).to_body()
+        result = _POST_SWARM_MESSAGE_REQUEST_ADAPTER.validate_python(
+            {**base, **optional_fields},
+            strict=True,
+        )
         return result
 
 
@@ -178,28 +191,6 @@ class AbortSwarmRunCommandDto:
         return result
 
 
-def _stall_check_request_dict(command: SwarmStallCheckCommandDto) -> SwarmStallCheckRequestDict:
-    """Build only source-present stall thresholds in a typed request body.
-
-    Args:
-        command: Immutable stall check command.
-    Return:
-        Request fields with None values omitted.
-    """
-    result = SwarmStallCheckRequestDict()
-    if command.stall_grace_ms is not None:
-        result["stallGraceMs"] = command.stall_grace_ms
-    if command.max_stall_nudges is not None:
-        result["maxStallNudges"] = command.max_stall_nudges
-    if command.max_ping_pong_streak is not None:
-        result["maxPingPongStreak"] = command.max_ping_pong_streak
-    if command.max_member_turns is not None:
-        result["maxMemberTurns"] = command.max_member_turns
-    if command.observed_at_ms is not None:
-        result["observedAtMs"] = command.observed_at_ms
-    return result
-
-
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SwarmStallCheckCommandDto:
     """Immutable input thresholds for one Swarm stall check."""
@@ -218,8 +209,14 @@ class SwarmStallCheckCommandDto:
         Return:
             Source-shaped typed stall check request.
         """
-        optional_fields = _stall_check_request_dict(command=self)
-        result = SwarmStallCheckRequestDict(**optional_fields)
+        body = SwarmStallCheckBodyFilter(
+            stall_grace_ms=self.stall_grace_ms,
+            max_stall_nudges=self.max_stall_nudges,
+            max_ping_pong_streak=self.max_ping_pong_streak,
+            max_member_turns=self.max_member_turns,
+            observed_at_ms=self.observed_at_ms,
+        ).to_body()
+        result = _SWARM_STALL_CHECK_REQUEST_ADAPTER.validate_python(body, strict=True)
         return result
 
 

@@ -2,9 +2,8 @@
 
 from functools import partial
 from typing import Annotated
-from uuid import UUID
 
-from pydantic import AfterValidator, BeforeValidator, Field
+from pydantic import BeforeValidator, Field
 
 from app.shared.ingredient_element.orchestration.principal_enums import PrincipalKindEnum
 from app.shared.ingredient_element.orchestration.profile_enums import (
@@ -14,16 +13,28 @@ from app.shared.ingredient_element.orchestration.profile_enums import (
     ProfileMutationKindEnum,
     ProfileProviderFamilyEnum,
 )
-from app.shared.types.wire_scalar_types import WireUUID, parse_wire_enum
+from app.shared.types.wire_scalar_types import (
+    Int64 as WireInt64,
+)
+from app.shared.types.wire_scalar_types import (
+    NonNilWireUUID,
+    WireUUID,
+    parse_wire_enum,
+)
+from app.shared.types.wire_scalar_types import (
+    UInt32 as WireUInt32,
+)
+from app.shared.types.wire_scalar_types import (
+    UInt64 as WireUInt64,
+)
 
 type ProfileUUID = WireUUID
 type McpGrant = WireUUID
-type Int64 = Annotated[int, Field(ge=-(2**63), le=2**63 - 1)]
-type ProfileRevision = Annotated[int, Field(ge=1, le=2**63 - 1)]
-type UInt32 = Annotated[int, Field(ge=0, le=2**32 - 1)]
-type UInt64 = Annotated[int, Field(ge=0, le=2**64 - 1)]
-type TimestampMs = Annotated[int, Field(ge=0, le=2**63 - 1)]
-type ProfileListLimit = Annotated[int, Field(ge=1, le=64)]
+Int64 = WireInt64
+type ProfileRevision = Annotated[Int64, Field(ge=1)]
+UInt32 = WireUInt32
+UInt64 = WireUInt64
+type TimestampMs = Annotated[Int64, Field(ge=0)]
 type ExecutionTimeoutMs = Annotated[int, Field(ge=1, le=86_400_000)]
 
 type ExecutionPreference = Annotated[
@@ -52,18 +63,4 @@ type PrincipalKind = Annotated[
 ]
 
 
-def _require_non_nil_profile_identity(value: UUID) -> UUID:
-    """Reject the nil UUID for a Profile projection.
-
-    Args:
-        value: Parsed Profile or creation request UUID.
-    Return:
-        Non-nil Profile identity.
-    """
-    if value.int == 0:
-        raise ValueError("Profile identities must be non-nil UUIDs")
-    result = value
-    return result
-
-
-type ProfileIdentity = Annotated[ProfileUUID, AfterValidator(_require_non_nil_profile_identity)]
+type ProfileIdentity = NonNilWireUUID

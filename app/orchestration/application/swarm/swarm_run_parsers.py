@@ -5,8 +5,12 @@ from uuid import UUID
 from fastapi import status
 from pydantic import JsonValue
 
+from app.orchestration.application.inner_dto.orchestration_execution_dto import (
+    PrincipalIdentityDto,
+)
 from app.orchestration.application.inner_dto.swarm.swarm_run_inner_dto import (
     CreateSwarmRunInnerDto,
+    ForgeCreateSwarmRunInnerDto,
     KillSwarmMemberInnerDto,
     SubscribeSwarmChannelInnerDto,
     SwarmRunInspectionInnerDto,
@@ -19,6 +23,7 @@ from app.orchestration.application.inner_dto.swarm.swarm_state_inner_dto import 
 )
 from app.orchestration.application.inner_dto.types.swarm.swarm_run_types import (
     CreateSwarmRunResponseDict,
+    ForgeCreateSwarmRunResponseDict,
     KillSwarmMemberResponseDict,
     SubscribeSwarmChannelResponseDict,
     SwarmRunInspectionResponseDict,
@@ -27,11 +32,6 @@ from app.orchestration.application.inner_dto.types.swarm.swarm_run_types import 
 from app.orchestration.application.inner_dto.types.swarm.swarm_state_types import (
     SwarmChannelDict,
     SwarmMemberDict,
-)
-from app.orchestration.application.orchestration_wire_parsers import (
-    parse_wire_array,
-    require_wire_object,
-    wire_optional,
 )
 from app.orchestration.application.swarm.swarm_state_parsers import (
     parse_swarm_channel,
@@ -44,8 +44,10 @@ from app.orchestration.application.swarm.swarm_verification_parsers import (
     parse_swarm_verdict,
     parse_swarm_verification_panel,
 )
+from app.orchestration.schema.autonomy.orchestration_autonomy_scope_schema import (
+    WorkspaceQueryScopeSchema,
+)
 from app.orchestration.schema.swarm.orchestration_swarm_run_schema import (
-    CreateSwarmRunRequest,
     SubscribeSwarmChannelResponse,
     SwarmChannelScopeIdentity,
     SwarmMemberScopeIdentity,
@@ -53,19 +55,29 @@ from app.orchestration.schema.swarm.orchestration_swarm_run_schema import (
     SwarmSubscriptionPathIdentity,
 )
 from app.shared.exception import OrchestrationExcept
+from app.shared.ingredient_element.orchestration.principal_enums import PrincipalKindEnum
 from app.shared.types.threaded_mapping import threaded_map
+from app.shared.types.wire_scalar_types import parse_wire_enum
+from app.shared.utils.wire_type_validation import (
+    parse_wire_array,
+    parse_wire_str,
+    require_wire_object,
+    wire_optional,
+)
 
 
-def validate_create_scope(workspace_id: UUID, request: CreateSwarmRunRequest) -> None:
+def validate_create_scope(
+    workspace_id: UUID,
+    scope: WorkspaceQueryScopeSchema | None,
+) -> None:
     """Match the source client's Workspace-scope request preflight.
 
     Args:
         workspace_id: Workspace selected by the Gateway path.
-        request: Strict public Swarm run command.
+        scope: Optional or required Workspace scope from a public Swarm run command.
     Return:
         None.
     """
-    scope = request.scope
     if scope is not None and (scope.workspace_id != workspace_id or scope.location_id.int == 0):
         raise OrchestrationExcept(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -78,7 +90,7 @@ def validate_create_scope(workspace_id: UUID, request: CreateSwarmRunRequest) ->
 
 def validate_create_swarm_run_status(
     status_code: int,
-    result: CreateSwarmRunResponseDict,
+    result: CreateSwarmRunResponseDict | ForgeCreateSwarmRunResponseDict,
 ) -> None:
     """Keep new-run and exact-replay source statuses paired with replay state.
 
@@ -118,6 +130,50 @@ def parse_create_swarm_run(
         channel=channel,
     )
     result = CreateSwarmRunInnerDto(run=run, main_channel=channel).to_dict()
+    return result
+
+
+def parse_forge_create_swarm_run(
+    value: JsonValue,
+    *,
+    expected_workspace_id: UUID,
+) -> ForgeCreateSwarmRunResponseDict:
+    """Parse a Forge-backed create result and its authenticated creator.
+
+    Args:
+        value: Decoded Orchestration response JSON.
+        expected_workspace_id: Workspace selected by the Gateway path.
+    Return:
+        Typed run result with the validated authenticated principal.
+    """
+    payload = require_wire_object(
+        payload=value,
+        required_keys=("run", "mainChannel", "principal"),
+        optional_keys=(),
+    )
+    run = parse_swarm_run(value=payload["run"])
+    channel = parse_swarm_channel(value=payload["mainChannel"])
+    principal_payload = require_wire_object(
+        payload=payload["principal"],
+        required_keys=("kind", "id"),
+        optional_keys=(),
+        label="Swarm create principal",
+    )
+    principal = PrincipalIdentityDto(
+        kind=parse_wire_enum(enum_type=PrincipalKindEnum, value=principal_payload["kind"]),
+        id=parse_wire_str(value=principal_payload["id"], label="Swarm create principal id"),
+    )
+    _require_run_scope(expected_workspace_id=expected_workspace_id, run=run)
+    _require_channel_scope(
+        expected_workspace_id=expected_workspace_id,
+        expected_swarm_run_id=run.swarm_run_id,
+        channel=channel,
+    )
+    result = ForgeCreateSwarmRunInnerDto(
+        run=run,
+        main_channel=channel,
+        principal=principal,
+    ).to_dict()
     return result
 
 

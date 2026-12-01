@@ -6,11 +6,17 @@ from uuid import UUID
 from typing_extensions import TypedDict
 
 from app.orchestration.application.inner_dto.types.orchestration_execution_types import (
+    ExecutionPreferenceResultDict,
     PrincipalIdentityDict,
     PrincipalIdentityResultDict,
 )
 from app.orchestration.schema.types.orchestration_types import Int64, UInt32, UInt64
-from app.orchestration.schema.types.swarm_types import SwarmDagRevision, SwarmRevision, SwarmUInt8
+from app.orchestration.schema.types.swarm_types import (
+    SwarmDagRevision,
+    SwarmRevision,
+    SwarmSnapshotAttempt,
+    SwarmUInt8,
+)
 from app.shared.ingredient_element.orchestration.swarm_enums import (
     SwarmDoorbellReasonEnum,
     SwarmMemberStateEnum,
@@ -141,9 +147,12 @@ class SwarmMemberDict(TypedDict, total=True, closed=True):
     worktreePath: str | None
     memberState: SwarmMemberStateEnum
     identity: SwarmMemberIdentityDict
+    executionPreference: ExecutionPreferenceResultDict | None
     committedSeenSeq: UInt64
     inflightTargetSeq: UInt64
     activeSnapshotId: UUID | None
+    latestSnapshotId: UUID | None
+    latestSnapshotAttempt: SwarmSnapshotAttempt | None
     attemptEpoch: UInt64
     turnsUsed: UInt64
     pingPongPeerId: UUID | None

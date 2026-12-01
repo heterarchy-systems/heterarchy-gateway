@@ -19,16 +19,6 @@ from app.orchestration.application.inner_dto.types.profile_types import (
     ProfileDict,
     ProfileMutationDict,
 )
-from app.orchestration.application.orchestration_wire_parsers import (
-    INT64_MAX,
-    parse_wire_array,
-    parse_wire_bool,
-    parse_wire_int,
-    parse_wire_str,
-    parse_wire_str_tuple,
-    require_wire_object,
-    wire_optional,
-)
 from app.orchestration.schema.profile.orchestration_profile_schema import (
     ProfileConfigurationEcho,
     ProfileExecutionPreferenceEcho,
@@ -37,6 +27,7 @@ from app.orchestration.schema.profile.orchestration_profile_schema import (
     ProfileUpdateEcho,
 )
 from app.orchestration.schema.types.orchestration_types import ProfileRevision
+from app.orchestration.schema.types.swarm_types import parse_non_zero_digest_hex
 from app.shared.ingredient_element.orchestration.profile_enums import (
     CliEngineEnum,
     ProfileCreationOriginEnum,
@@ -45,7 +36,16 @@ from app.shared.ingredient_element.orchestration.profile_enums import (
     ProfileProviderFamilyEnum,
 )
 from app.shared.types.base_types import JsonObject
-from app.shared.types.wire_scalar_types import parse_wire_enum, parse_wire_uuid
+from app.shared.types.wire_scalar_types import INT64_MAX, parse_wire_enum, parse_wire_uuid
+from app.shared.utils.wire_type_validation import (
+    parse_wire_array,
+    parse_wire_bool,
+    parse_wire_int,
+    parse_wire_str,
+    parse_wire_str_tuple,
+    require_wire_object,
+    wire_optional,
+)
 
 _PROFILE_REQUIRED_KEYS = (
     "profileId",
@@ -74,8 +74,6 @@ _EXECUTION_PREFERENCE_REQUIRED_KEYS = (
 _MAX_CAPABILITIES = 32
 _MAX_CAPABILITY_BYTES = 64
 _MAX_PROVIDER_PREFERENCE_BYTES = 128
-_ROLE_PROMPT_DIGEST_HEX_BYTES = 64
-_LOWER_HEX_DIGITS = "0123456789abcdef"
 
 
 def parse_profile_create_result(
@@ -504,7 +502,7 @@ def _validate_execution_preference(preference: ExecutionPreferenceDto) -> None:
     if _has_duplicate_values(values=preference.capabilities):
         raise ValueError("Profile execution preference contains duplicate capabilities")
     if preference.role_prompt_digest_hex is not None:
-        _validate_role_prompt_digest(value=preference.role_prompt_digest_hex)
+        parse_non_zero_digest_hex(value=preference.role_prompt_digest_hex)
 
 
 def _source_text_is_valid(value: str, maximum_bytes: int) -> bool:
@@ -531,19 +529,3 @@ def _has_duplicate_values(values: tuple[str, ...]) -> bool:
     """
     result = any(value in values[index + 1 :] for index, value in enumerate(values))
     return result
-
-
-def _validate_role_prompt_digest(value: str) -> None:
-    """Require a nonzero lowercase 64-character SHA-256 digest.
-
-    Args:
-        value: Source hexadecimal digest.
-    Return:
-        None.
-    """
-    if len(value) != _ROLE_PROMPT_DIGEST_HEX_BYTES:
-        raise ValueError("Profile role prompt digest has an invalid length")
-    if not all(character in _LOWER_HEX_DIGITS for character in value):
-        raise ValueError("Profile role prompt digest must use lowercase hexadecimal")
-    if not any(character != "0" for character in value):
-        raise ValueError("Profile role prompt digest must be nonzero")

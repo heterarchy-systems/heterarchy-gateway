@@ -38,6 +38,7 @@ from app.orchestration.schema.swarm.orchestration_swarm_turn_schema import (
     ClaimSwarmWakeupRequest,
     CompleteSwarmTurnRequest,
     DispatchSwarmTurnRequest,
+    DispatchSwarmTurnWithSubagentsRequest,
     FailSwarmTurnRequest,
     SwitchSwarmMemberModelRequest,
 )
@@ -47,34 +48,25 @@ from app.shared.ingredient_element.orchestration.swarm_enums import (
 )
 from app.shared.types.upstream_exchange import UpstreamExchangePolicy
 
-_DISPATCH_SLACK_MS = 5_000
-_MAX_DISPATCH_TIMEOUT_SECONDS = 900.0
-
 
 def build_dispatch_exchange_policy(
     request: DispatchSwarmTurnRequest,
     timeout_floor_seconds: float,
 ) -> UpstreamExchangePolicy:
-    """Build request-local bounds matching the Swarm dispatch transport.
+    """Build request-local byte bounds without a wall-clock turn execution timeout.
 
     Args:
-        request: Strictly validated dispatch request carrying the phase timeouts.
-        timeout_floor_seconds: Runtime-configured baseline HTTP timeout.
+        request: Strictly validated dispatch request.
+        timeout_floor_seconds: Unused baseline retained for caller signature stability.
     Return:
-        Policy with Swarm byte caps and the source-compatible total deadline.
+        Policy with Swarm byte caps and unbounded read/write turn wait.
     """
-    total_timeout_ms = (
-        request.timeouts.startup_timeout_ms
-        + request.timeouts.execution_timeout_ms
-        + request.timeouts.termination_grace_ms
-        + _DISPATCH_SLACK_MS
+    _ = (request, timeout_floor_seconds)
+    result = replace(
+        ORCHESTRATION_SWARM_EXCHANGE_POLICY,
+        timeout_seconds=None,
+        unbounded_read_timeout=True,
     )
-    phase_timeout_seconds = total_timeout_ms / 1000.0
-    timeout_seconds = min(
-        max(timeout_floor_seconds, phase_timeout_seconds),
-        _MAX_DISPATCH_TIMEOUT_SECONDS,
-    )
-    result = replace(ORCHESTRATION_SWARM_EXCHANGE_POLICY, timeout_seconds=timeout_seconds)
     return result
 
 
@@ -224,6 +216,11 @@ class SwarmTurnApplication:
         Return:
             Original HTTP status and typed dispatch result or backend error.
         """
+        allow_subagents = (
+            request.allow_subagents
+            if isinstance(request, DispatchSwarmTurnWithSubagentsRequest)
+            else False
+        )
         command = DispatchSwarmTurnCommandDto(
             snapshot_request_id=request.snapshot_request_id,
             snapshot_id=request.snapshot_id,
@@ -239,6 +236,7 @@ class SwarmTurnApplication:
             clean_exit_output_commit_oid=request.clean_exit_output_commit_oid,
             clean_exit_output_tree_blake3_hex=request.clean_exit_output_tree_blake3_hex,
             forge_session_id=request.forge_session_id,
+            allow_subagents=allow_subagents,
         )
         result = await execute_orchestration_operation(
             calling=self._orchestration_calling,

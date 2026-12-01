@@ -12,11 +12,13 @@ from app.orchestration.application.inner_dto.swarm.swarm_run_inner_dto import (
     AddSwarmMemberCommandDto,
     CreateSwarmChannelCommandDto,
     CreateSwarmRunCommandDto,
+    ForgeCreateSwarmRunCommandDto,
     KillSwarmMemberCommandDto,
     SubscribeSwarmChannelCommandDto,
 )
 from app.orchestration.application.inner_dto.types.swarm.swarm_run_types import (
     CreateSwarmRunResponseDict,
+    ForgeCreateSwarmRunResponseDict,
     KillSwarmMemberResponseDict,
     SubscribeSwarmChannelResponseDict,
     SwarmRunInspectionResponseDict,
@@ -34,6 +36,7 @@ from app.orchestration.application.swarm.swarm_run_parsers import (
     parse_added_member,
     parse_create_swarm_run,
     parse_created_channel,
+    parse_forge_create_swarm_run,
     parse_killed_members,
     parse_subscribe_swarm_channel,
     parse_swarm_run_inspection,
@@ -42,15 +45,18 @@ from app.orchestration.application.swarm.swarm_run_parsers import (
     validate_create_swarm_run_status,
 )
 from app.orchestration.schema.swarm.orchestration_swarm_run_schema import (
-    MAX_SWARM_RUN_LIST_SIZE,
     AddSwarmMemberRequest,
     CreateSwarmChannelRequest,
     CreateSwarmRunRequest,
+    ForgeCreateSwarmRunRequest,
     KillSwarmMemberRequest,
     SubscribeSwarmChannelRequest,
-    SwarmRunListFilter,
 )
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
+from app.shared.filter_module.orchestration_filter import (
+    MAX_SWARM_RUN_LIST_SIZE,
+    SwarmRunListFilter,
+)
 
 
 class SwarmRunApplication:
@@ -79,7 +85,7 @@ class SwarmRunApplication:
         Return:
             Source status and typed run creation result.
         """
-        validate_create_scope(workspace_id=workspace_id, request=request)
+        validate_create_scope(workspace_id=workspace_id, scope=request.scope)
         command: CreateSwarmRunCommandDto = request.to_inner_dto()
         path = f"/v1/workspaces/{workspace_id}/swarms"
         result = await execute_orchestration_operation(
@@ -87,6 +93,38 @@ class SwarmRunApplication:
             method="POST",
             path=path,
             parse_result=partial(parse_create_swarm_run, expected_workspace_id=workspace_id),
+            body=command.to_dict(),
+            result_statuses=(status.HTTP_200_OK, status.HTTP_201_CREATED),
+            validate_result_status=validate_create_swarm_run_status,
+            workspace_id=workspace_id,
+            exchange_policy=ORCHESTRATION_SWARM_EXCHANGE_POLICY,
+        )
+        return result
+
+    async def forge_create_swarm_run(
+        self,
+        workspace_id: UUID,
+        request: ForgeCreateSwarmRunRequest,
+    ) -> OrchestrationOutcomeDto[ForgeCreateSwarmRunResponseDict]:
+        """Create or replay a Swarm run from a validated Forge baseline member.
+
+        Args:
+            workspace_id: Workspace selected by the Gateway path.
+            request: Strict Forge-backed run command.
+        Return:
+            Source status and typed run creation result.
+        """
+        validate_create_scope(workspace_id=workspace_id, scope=request.scope)
+        command: ForgeCreateSwarmRunCommandDto = request.to_inner_dto()
+        path = f"/v1/workspaces/{workspace_id}/swarms/forge-create"
+        result = await execute_orchestration_operation(
+            calling=self._calling,
+            method="POST",
+            path=path,
+            parse_result=partial(
+                parse_forge_create_swarm_run,
+                expected_workspace_id=workspace_id,
+            ),
             body=command.to_dict(),
             result_statuses=(status.HTTP_200_OK, status.HTTP_201_CREATED),
             validate_result_status=validate_create_swarm_run_status,

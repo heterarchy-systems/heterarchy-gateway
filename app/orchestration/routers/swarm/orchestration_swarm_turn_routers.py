@@ -24,7 +24,11 @@ from app.orchestration.utils.orchestration_route_utils import orchestration_http
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.settings_modules.gateway_settings import GatewayRuntimeSettings
 
-router = APIRouter(prefix="/workspaces", route_class=DishkaRoute)
+router = APIRouter(
+    prefix="/workspaces",
+    tags=["orchestration-swarm-turn"],
+    route_class=DishkaRoute,
+)
 
 
 @router.post(

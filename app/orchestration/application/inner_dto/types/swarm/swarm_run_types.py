@@ -8,6 +8,9 @@ from typing_extensions import TypedDict
 from app.orchestration.application.inner_dto.types.autonomy.autonomy_scope_types import (
     WorkspaceQueryScopeDict,
 )
+from app.orchestration.application.inner_dto.types.orchestration_execution_types import (
+    PrincipalIdentityResultDict,
+)
 from app.orchestration.application.inner_dto.types.swarm.swarm_state_types import (
     SwarmChannelDict,
     SwarmChannelSubscriptionDict,
@@ -37,6 +40,24 @@ class CreateSwarmRunRequestDict(TypedDict, total=True, closed=True):
     baselineCommitOid: str
     baselineTreeBlake3Hex: str
     scope: NotRequired[WorkspaceQueryScopeDict]
+    excludedModels: NotRequired[list[str]]
+
+
+class ForgeCreateSwarmRunRequestDict(TypedDict, total=True, closed=True):
+    """Complete camelCase command for creating a Swarm run from Forge state."""
+
+    requestId: str
+    title: str
+    mode: SwarmRunModeRequestDict
+    maxMembers: UInt32
+    maxSpawnDepth: SwarmUInt8
+    maxTotalTurns: UInt64
+    requiredVerifierQuorum: UInt32
+    allowWorkerAllMention: bool
+    scope: WorkspaceQueryScopeDict
+    forgeSessionId: str
+    baselineMemberId: str
+    excludedModels: NotRequired[list[str]]
 
 
 class CreateSwarmChannelRequestDict(TypedDict, total=True, closed=True):
@@ -76,6 +97,14 @@ class CreateSwarmRunResponseDict(TypedDict, total=True, closed=True):
 
     run: SwarmRunDict
     mainChannel: SwarmChannelDict
+
+
+class ForgeCreateSwarmRunResponseDict(TypedDict, total=True, closed=True):
+    """Typed Forge-backed create result with its authenticated creator."""
+
+    run: SwarmRunDict
+    mainChannel: SwarmChannelDict
+    principal: PrincipalIdentityResultDict
 
 
 class SwarmRunListResponseDict(TypedDict, total=True, closed=True):

@@ -8,7 +8,6 @@ from uuid import UUID
 
 from pydantic import AfterValidator, BeforeValidator, Field, JsonValue
 
-from app.orchestration.schema.types.orchestration_types import Int64, UInt64
 from app.shared.ingredient_element.orchestration.swarm_enums import (
     SwarmConvergenceTargetEnum,
     SwarmDoorbellReasonEnum,
@@ -21,12 +20,22 @@ from app.shared.ingredient_element.orchestration.swarm_enums import (
     SwarmVerdictOutcomeEnum,
     SwarmWorkspaceModeEnum,
 )
-from app.shared.types.wire_scalar_types import WireUUID, parse_wire_enum, parse_wire_uuid
+from app.shared.types.wire_scalar_types import (
+    Int64,
+    UInt8,
+    UInt32,
+    UInt64,
+    WireUUID,
+    parse_wire_enum,
+    parse_wire_uuid,
+    require_non_nil_uuid,
+)
 
 type SwarmUUID = WireUUID
-type SwarmUInt8 = Annotated[int, Field(ge=0, le=255)]
+type SwarmUInt8 = UInt8
 type SwarmDagRevision = Annotated[Int64, Field(ge=1)]
 type SwarmRevision = Annotated[UInt64, Field(ge=1)]
+type SwarmSnapshotAttempt = Annotated[UInt32, Field(ge=1)]
 
 type SwarmRunModeKind = Annotated[
     SwarmRunModeEnum,
@@ -60,29 +69,6 @@ type SwarmVerdictOutcome = Annotated[
     SwarmVerdictOutcomeEnum,
     BeforeValidator(partial(parse_wire_enum, SwarmVerdictOutcomeEnum)),
 ]
-type SwarmTurnFailureDisposition = Annotated[
-    SwarmTurnFailureDispositionEnum,
-    BeforeValidator(partial(parse_wire_enum, SwarmTurnFailureDispositionEnum)),
-]
-type SwarmConvergenceTarget = Annotated[
-    SwarmConvergenceTargetEnum,
-    BeforeValidator(partial(parse_wire_enum, SwarmConvergenceTargetEnum)),
-]
-
-
-def _require_non_nil_swarm_uuid(value: UUID | JsonValue) -> UUID:
-    """Parse a source UUID and reject its nil identity.
-
-    Args:
-        value: UUID object or JSON UUID string.
-    Return:
-        Non-nil Swarm UUID.
-    """
-    parsed = parse_wire_uuid(value=value)
-    if parsed.int == 0:
-        raise ValueError("Swarm identities must be non-nil UUIDs")
-    result = parsed
-    return result
 
 
 def parse_non_zero_digest_hex(value: str | JsonValue) -> str:
@@ -220,7 +206,7 @@ def parse_swarm_commit_oid_input(value: str | JsonValue) -> str:
 
 
 type CanonicalSwarmUUID = Annotated[UUID, BeforeValidator(parse_canonical_swarm_uuid)]
-type NonNilSwarmUUID = Annotated[CanonicalSwarmUUID, AfterValidator(_require_non_nil_swarm_uuid)]
+type NonNilSwarmUUID = Annotated[CanonicalSwarmUUID, AfterValidator(require_non_nil_uuid)]
 type NonNilCanonicalSwarmUUID = NonNilSwarmUUID
 type SwarmCommitOid = Annotated[str, BeforeValidator(parse_swarm_commit_oid_input)]
 

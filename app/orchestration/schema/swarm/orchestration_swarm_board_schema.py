@@ -1,7 +1,7 @@
 """Strict schemas for Native Swarm board and convergence contracts."""
 
+from functools import partial
 from typing import Annotated, Self
-from uuid import UUID
 
 from pydantic import AfterValidator, Field, model_validator
 
@@ -30,24 +30,13 @@ from app.orchestration.schema.types.swarm_types import (
     SwarmVerdictOutcomeInput,
 )
 from app.shared.base_schema import StrictSchemaModel
-from app.shared.filter_module.base_filter import BaseFilter
 from app.shared.ingredient_element.orchestration.swarm_enums import SwarmConvergenceTargetEnum
+from app.shared.types.wire_scalar_types import WireUUID, require_non_blank_str
 
-_MAX_SWARM_BOARD_PAGE_SIZE = 128
-
-
-def _require_nonblank_text(value: str) -> str:
-    """Reject source-invalid blank text without changing the submitted value.
-
-    Args:
-        value: Strictly parsed source string.
-    Return:
-        Original nonblank source string.
-    """
-    if not value.strip():
-        raise ValueError("Swarm text fields must not be blank")
-    result = value
-    return result
+type _NonBlankSwarmText = Annotated[
+    str,
+    AfterValidator(partial(require_non_blank_str, label="Swarm text fields")),
+]
 
 
 class PostSwarmMessageRequest(StrictSchemaModel):
@@ -72,9 +61,8 @@ class PostSwarmMessageRequest(StrictSchemaModel):
         ),
     ]
     body: Annotated[
-        str,
+        _NonBlankSwarmText,
         Field(description="Nonblank message body."),
-        AfterValidator(_require_nonblank_text),
     ]
 
     def to_inner_dto(self) -> PostSwarmMessageCommandDto:
@@ -92,27 +80,6 @@ class PostSwarmMessageRequest(StrictSchemaModel):
             body=self.body,
         )
         return result
-
-
-class SwarmBoardMessagesFilter(BaseFilter):
-    """Optional query filter for bounded incremental board reads."""
-
-    since_sequence: Annotated[
-        UInt64 | None,
-        Field(description="Return messages after this sequence.", alias="sinceSequence"),
-    ] = None
-    channel_id: Annotated[
-        NonNilSwarmUUID | None,
-        Field(description="Optional channel UUID.", alias="channelId"),
-    ] = None
-    limit: Annotated[
-        int | None,
-        Field(
-            description="Maximum page size from one through 128.",
-            ge=1,
-            le=_MAX_SWARM_BOARD_PAGE_SIZE,
-        ),
-    ] = None
 
 
 class CreateSwarmVerificationPanelRequest(StrictSchemaModel):
@@ -182,9 +149,8 @@ class RecordSwarmVerdictRequest(StrictSchemaModel):
         ),
     ]
     rationale: Annotated[
-        str,
+        _NonBlankSwarmText,
         Field(description="Nonblank verifier rationale."),
-        AfterValidator(_require_nonblank_text),
     ]
 
     def to_inner_dto(self) -> RecordSwarmVerdictCommandDto:
@@ -364,11 +330,11 @@ class PostSwarmMessageResponse(StrictSchemaModel):
 
     message: Annotated[SwarmBoardMessageSchema, Field(description="Posted board message.")]
     woken_member_ids: Annotated[
-        list[UUID],
+        list[WireUUID],
         Field(description="Member UUIDs woken by the message.", alias="wokenMemberIds"),
     ]
     coalesced_doorbell_member_ids: Annotated[
-        list[UUID],
+        list[WireUUID],
         Field(
             description="Member UUIDs with coalesced doorbells.", alias="coalescedDoorbellMemberIds"
         ),
@@ -413,7 +379,7 @@ class SwarmStallCheckResponse(StrictSchemaModel):
         Field(description="Optional number of working members.", alias="workingMembers"),
     ]
     target_member_id: Annotated[
-        UUID | None,
+        WireUUID | None,
         Field(description="Optional target member UUID.", alias="targetMemberId"),
     ]
     bottleneck_reason: Annotated[

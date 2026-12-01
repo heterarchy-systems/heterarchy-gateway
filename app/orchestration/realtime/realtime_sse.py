@@ -9,7 +9,6 @@ from uuid import UUID
 
 import httpx
 from fastapi import status
-from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
 
 from app.orchestration.application.inner_dto.realtime_inner_dto import (
@@ -28,29 +27,25 @@ from app.orchestration.realtime.realtime_frame_parser import (
     encode_sse_frame,
     parse_event_cursor,
 )
-from app.orchestration.schema.types.realtime_types import (
-    RealtimeAsgiMessage,
-    RealtimeAsgiSend,
-)
 from app.shared.api_calling_box.orchestration_event_calling import (
     OrchestrationEventCalling,
 )
 from app.shared.exception import OrchestrationExcept
 from app.shared.ingredient_element.orchestration.realtime_enums import (
     RealtimeAdmissionErrorByteLimitEnum,
-    RealtimeCacheControlEnum,
     RealtimeContentEncodingEnum,
     RealtimeEventDispositionEnum,
     RealtimeFrameByteLimitEnum,
     RealtimeHeaderNameEnum,
     RealtimeMediaTypeEnum,
-    RealtimeProxyBufferingEnum,
     RealtimeQueueByteCapacityEnum,
     RealtimeQueueEventCapacityEnum,
     RealtimeSendTimeoutMsEnum,
     RealtimeSourceChunkByteLimitEnum,
     RealtimeSseFrameKindEnum,
 )
+from app.shared.sse.sse_streaming import DeadlineStreamingResponse
+from app.shared.types.http_types import SseAsgiSend, is_http_error_status
 from app.shared.types.json_contract import decode_json
 
 REALTIME_SEND_TIMEOUT_MS = RealtimeSendTimeoutMsEnum.TIMEOUT_MS
@@ -75,7 +70,7 @@ async def _cancel_and_join_task(task: asyncio.Task[None] | None) -> None:
             raise
 
 
-class SendTimeoutStreamingResponse(StreamingResponse):
+class SendTimeoutStreamingResponse(DeadlineStreamingResponse):
     """Apply a bounded deadline to every ASGI response send."""
 
     def __init__(self, relay: RealtimeStreamRelay) -> None:
@@ -87,27 +82,14 @@ class SendTimeoutStreamingResponse(StreamingResponse):
             None.
         """
         self._relay = relay
-        self._body = relay.stream()
         super().__init__(
-            self._body,
-            status_code=status.HTTP_200_OK,
-            headers=httpx.Headers(
-                (
-                    (
-                        RealtimeHeaderNameEnum.CACHE_CONTROL.value,
-                        RealtimeCacheControlEnum.NO_CACHE.value,
-                    ),
-                    (
-                        RealtimeHeaderNameEnum.X_ACCEL_BUFFERING.value,
-                        RealtimeProxyBufferingEnum.DISABLED.value,
-                    ),
-                )
-            ),
-            media_type=RealtimeMediaTypeEnum.EVENT_STREAM.value,
+            body=relay.stream(),
+            send_timeout_seconds=REALTIME_SEND_TIMEOUT_MS / 1000,
+            on_close=relay.aclose,
         )
 
     @override
-    async def stream_response(self, send: RealtimeAsgiSend) -> None:
+    async def stream_response(self, send: SseAsgiSend) -> None:
         """Send headers and every body frame under the configured deadline.
 
         Args:
@@ -115,24 +97,8 @@ class SendTimeoutStreamingResponse(StreamingResponse):
         Return:
             None.
         """
-
-        async def send_with_deadline(message: RealtimeAsgiMessage) -> None:
-            """Bound one downstream ASGI send, including a blocked body frame.
-
-            Args:
-                message: ASGI response message from StreamingResponse.
-            Return:
-                None.
-            """
-            await asyncio.wait_for(send(message), timeout=REALTIME_SEND_TIMEOUT_MS / 1000)
-
-        try:
-            await super().stream_response(send=send_with_deadline)
-        finally:
-            try:
-                await self._relay.aclose()
-            finally:
-                await self._body.aclose()
+        self._send_timeout_seconds = REALTIME_SEND_TIMEOUT_MS / 1000
+        await super().stream_response(send=send)
 
 
 class RealtimeStreamRelay:
@@ -536,7 +502,7 @@ async def open_realtime_stream(
             workspace_id=workspace_id, last_event_id=last_event_id, session_id=session_id
         )
         _require_identity_encoding(response=response, workspace_id=workspace_id)
-        if response.status_code >= status.HTTP_400_BAD_REQUEST:
+        if is_http_error_status(status_code=response.status_code):
             raise await _source_admission_error(response=response, workspace_id=workspace_id)
         if response.status_code != status.HTTP_200_OK:
             raise OrchestrationExcept(

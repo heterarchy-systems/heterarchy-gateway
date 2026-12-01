@@ -102,3 +102,16 @@ class ExecutionSnapshotQueryResponseDict(TypedDict, total=True, closed=True):
     assignmentId: str
     attempt: WorkAttempt
     record: LaunchLedgerRecordDict | None
+
+
+class PurgeExecutionSnapshotsRequestDict(TypedDict, total=True, closed=True):
+    """Closed wire request for purging retained execution snapshot outputs."""
+
+    snapshotIds: list[str]
+    swarmRunId: str | None
+
+
+class PurgeExecutionSnapshotsResponseDict(TypedDict, total=True, closed=True):
+    """Closed wire receipt reporting how many execution snapshot outputs were purged."""
+
+    purgedCount: UInt64

@@ -15,6 +15,8 @@ from app.orchestration.application.inner_dto.types.autonomy.autonomy_snapshot_ty
     LaunchLedgerStateDict,
     PrepareExecutionSnapshotRequestDict,
     ProcessOwnershipDict,
+    PurgeExecutionSnapshotsRequestDict,
+    PurgeExecutionSnapshotsResponseDict,
 )
 from app.orchestration.schema.types.autonomy_types import (
     DagRevision,
@@ -243,4 +245,45 @@ class ExecutionSnapshotQueryDto:
             attempt=self.attempt,
             record=record,
         )
+        return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PurgeExecutionSnapshotsCommandDto:
+    """Immutable source request to purge retained execution snapshot outputs."""
+
+    snapshot_ids: tuple[UUID, ...]
+    swarm_run_id: UUID | None
+
+    def to_dict(self) -> PurgeExecutionSnapshotsRequestDict:
+        """Serialize the exact camelCase purge request with explicit null when absent.
+
+        Args:
+            None.
+        Return:
+            Closed typed execution snapshot purge request.
+        """
+        swarm_run_id = str(self.swarm_run_id) if self.swarm_run_id is not None else None
+        result = PurgeExecutionSnapshotsRequestDict(
+            snapshotIds=[str(snapshot_id) for snapshot_id in self.snapshot_ids],
+            swarmRunId=swarm_run_id,
+        )
+        return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PurgeExecutionSnapshotsResultDto:
+    """Immutable source receipt for an execution snapshot output purge."""
+
+    purged_count: UInt64
+
+    def to_dict(self) -> PurgeExecutionSnapshotsResponseDict:
+        """Serialize the purged snapshot output count using source camelCase naming.
+
+        Args:
+            None.
+        Return:
+            Closed typed execution snapshot purge response.
+        """
+        result = PurgeExecutionSnapshotsResponseDict(purgedCount=self.purged_count)
         return result

@@ -126,6 +126,7 @@ class DispatchSwarmTurnCommandDto:
     clean_exit_output_commit_oid: str | None
     clean_exit_output_tree_blake3_hex: str | None
     forge_session_id: UUID | None
+    allow_subagents: bool
 
     def to_dict(self) -> DispatchSwarmTurnRequestDict:
         """Serialize all source request controls, including explicit nulls.
@@ -152,6 +153,7 @@ class DispatchSwarmTurnCommandDto:
             cleanExitOutputCommitOid=self.clean_exit_output_commit_oid,
             cleanExitOutputTreeBlake3Hex=self.clean_exit_output_tree_blake3_hex,
             forgeSessionId=forge_session_id,
+            allowSubagents=self.allow_subagents,
         )
         return result
 

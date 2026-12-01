@@ -16,6 +16,7 @@ from app.orchestration.exceptions.orchestration_exceptions import (
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.exception import OrchestrationExcept
 from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
+from app.shared.types.http_types import is_http_error_status
 from app.shared.types.json_contract import validate_json_object
 from app.shared.types.upstream_exchange import (
     DEFAULT_UPSTREAM_EXCHANGE_POLICY,
@@ -27,6 +28,7 @@ ORCHESTRATION_SWARM_EXCHANGE_POLICY = UpstreamExchangePolicy(
     max_response_bytes=2_097_152,
     max_request_bytes=131_072,
     timeout_seconds=None,
+    unbounded_read_timeout=False,
 )
 
 
@@ -100,7 +102,7 @@ def _parse_exchange[ResultDictT](
             if validate_result_status is not None:
                 validate_result_status(exchange.status_code, response)
         except (ValidationError, ValueError) as error:
-            if exchange.status_code < status.HTTP_400_BAD_REQUEST:
+            if not is_http_error_status(status_code=exchange.status_code):
                 raise _invalid_reply(workspace_id=workspace_id) from error
         else:
             result = OrchestrationOutcomeDto[ResultDictT](
@@ -112,7 +114,7 @@ def _parse_exchange[ResultDictT](
 
     try:
         error_status = HTTPStatus(exchange.status_code)
-        if error_status < HTTPStatus.BAD_REQUEST:
+        if not is_http_error_status(status_code=error_status):
             raise ValueError("Unexpected upstream response status")
         backend_error = OrchestrationBackendErrorResponse.model_validate(exchange.payload)
     except (ValidationError, ValueError) as error:

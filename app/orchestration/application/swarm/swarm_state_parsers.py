@@ -5,6 +5,7 @@ from functools import partial
 from pydantic import JsonValue
 
 from app.orchestration.application.inner_dto.orchestration_execution_dto import (
+    ExecutionPreferenceDto,
     PrincipalIdentityDto,
 )
 from app.orchestration.application.inner_dto.swarm.swarm_state_inner_dto import (
@@ -18,19 +19,10 @@ from app.orchestration.application.inner_dto.swarm.swarm_state_inner_dto import 
     SwarmRunDto,
     SwarmRunModeDto,
 )
-from app.orchestration.application.orchestration_wire_parsers import (
-    UINT8_MAX,
-    UINT32_MAX,
-    UINT64_MAX,
-    parse_wire_bool,
-    parse_wire_int,
-    parse_wire_str,
-    require_wire_object,
-    wire_optional,
-)
 from app.orchestration.schema.types.orchestration_types import UInt32, UInt64
 from app.orchestration.schema.types.swarm_types import SwarmUInt8
 from app.shared.ingredient_element.orchestration.principal_enums import PrincipalKindEnum
+from app.shared.ingredient_element.orchestration.profile_enums import CliEngineEnum
 from app.shared.ingredient_element.orchestration.swarm_enums import (
     SwarmDoorbellReasonEnum,
     SwarmMemberStateEnum,
@@ -40,7 +32,21 @@ from app.shared.ingredient_element.orchestration.swarm_enums import (
     SwarmWorkspaceModeEnum,
 )
 from app.shared.types.base_types import JsonObject
-from app.shared.types.wire_scalar_types import parse_wire_enum, parse_wire_uuid
+from app.shared.types.wire_scalar_types import (
+    UINT8_MAX,
+    UINT32_MAX,
+    UINT64_MAX,
+    parse_wire_enum,
+    parse_wire_uuid,
+)
+from app.shared.utils.wire_type_validation import (
+    parse_wire_bool,
+    parse_wire_int,
+    parse_wire_str,
+    parse_wire_str_tuple,
+    require_wire_object,
+    wire_optional,
+)
 
 _RUN_REQUIRED_KEYS = (
     "swarmRunId",
@@ -67,15 +73,19 @@ _RUN_OPTIONAL_KEYS = (
     "convergedTreeBlake3Hex",
     "convergedDiffDigestHex",
     "settlementRequestId",
+    "excludedModels",
 )
 _CHANNEL_OPTIONAL_KEYS = ("purpose", "createdByMemberId")
 _MEMBER_OPTIONAL_KEYS = (
     "parentMemberId",
     "worktreePath",
     "activeSnapshotId",
+    "latestSnapshotId",
+    "latestSnapshotAttempt",
     "pingPongPeerId",
     "lastOutputCommitOid",
     "lastOutputTreeBlake3Hex",
+    "executionPreference",
 )
 _MESSAGE_OPTIONAL_KEYS = ("authorMemberId", "authorEpoch")
 
@@ -341,6 +351,38 @@ def parse_swarm_member_identity(value: JsonValue) -> SwarmMemberIdentityDto:
     return result
 
 
+def parse_execution_preference(value: JsonValue) -> ExecutionPreferenceDto:
+    """Parse one source execution preference and normalize nullable omissions.
+
+    Args:
+        value: Decoded Orchestration execution-preference JSON object.
+    Return:
+        Immutable validated execution preference DTO.
+    """
+    payload = require_wire_object(
+        payload=value,
+        required_keys=("cliEngine", "preferredModel", "capabilities"),
+        optional_keys=("preferredReasoning", "rolePromptDigestHex"),
+        label="Swarm executionPreference",
+    )
+    result = ExecutionPreferenceDto(
+        cli_engine=parse_wire_enum(enum_type=CliEngineEnum, value=payload["cliEngine"]),
+        preferred_model=parse_wire_str(value=payload["preferredModel"], label="preferredModel"),
+        preferred_reasoning=wire_optional(
+            value=payload.get("preferredReasoning"),
+            parser=partial(parse_wire_str, label="preferredReasoning"),
+        ),
+        capabilities=parse_wire_str_tuple(value=payload["capabilities"], label="capabilities"),
+        role_prompt_digest_hex=wire_optional(
+            value=payload.get("rolePromptDigestHex"),
+            parser=partial(parse_wire_str, label="rolePromptDigestHex"),
+        ),
+    )
+    if result.preferred_model == "":
+        raise ValueError("Swarm execution preference preferredModel must be nonempty")
+    return result
+
+
 def parse_swarm_member(value: JsonValue) -> SwarmMemberDto:
     """Parse one source Swarm member projection and legal omissions.
 
@@ -371,6 +413,10 @@ def parse_swarm_member(value: JsonValue) -> SwarmMemberDto:
         ),
         optional_keys=_MEMBER_OPTIONAL_KEYS,
     )
+    execution_preference = wire_optional(
+        value=payload.get("executionPreference"),
+        parser=parse_execution_preference,
+    )
     result = SwarmMemberDto(
         member_id=parse_wire_uuid(value=payload["memberId"]),
         swarm_run_id=parse_wire_uuid(value=payload["swarmRunId"]),
@@ -388,10 +434,23 @@ def parse_swarm_member(value: JsonValue) -> SwarmMemberDto:
         ),
         member_state=parse_wire_enum(enum_type=SwarmMemberStateEnum, value=payload["memberState"]),
         identity=parse_swarm_member_identity(value=payload["identity"]),
+        execution_preference=execution_preference,
         committed_seen_seq=_uint64(payload=payload, key="committedSeenSeq"),
         inflight_target_seq=_uint64(payload=payload, key="inflightTargetSeq"),
         active_snapshot_id=wire_optional(
             value=payload.get("activeSnapshotId"), parser=parse_wire_uuid
+        ),
+        latest_snapshot_id=wire_optional(
+            value=payload.get("latestSnapshotId"), parser=parse_wire_uuid
+        ),
+        latest_snapshot_attempt=wire_optional(
+            value=payload.get("latestSnapshotAttempt"),
+            parser=partial(
+                parse_wire_int,
+                minimum=1,
+                maximum=UINT32_MAX,
+                label="latestSnapshotAttempt",
+            ),
         ),
         attempt_epoch=_uint64(payload=payload, key="attemptEpoch"),
         turns_used=_uint64(payload=payload, key="turnsUsed"),

@@ -20,7 +20,11 @@ from app.orchestration.schema.types.swarm_types import NonNilSwarmUUID
 from app.orchestration.utils.orchestration_route_utils import orchestration_http_response
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 
-router = APIRouter(prefix="/workspaces", route_class=DishkaRoute)
+router = APIRouter(
+    prefix="/workspaces",
+    tags=["orchestration-forge-bridge"],
+    route_class=DishkaRoute,
+)
 
 
 @router.post(

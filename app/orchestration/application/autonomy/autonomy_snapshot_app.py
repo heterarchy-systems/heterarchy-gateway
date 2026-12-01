@@ -4,7 +4,7 @@ from functools import partial
 from uuid import UUID
 
 from fastapi import status
-from pydantic import JsonValue, TypeAdapter
+from pydantic import JsonValue
 
 from app.orchestration.application.inner_dto.autonomy.autonomy_snapshot_inner_dto import (
     ExecutionSnapshotOutcomeDto,
@@ -13,6 +13,8 @@ from app.orchestration.application.inner_dto.autonomy.autonomy_snapshot_inner_dt
     LaunchLedgerStateDto,
     PrepareExecutionSnapshotCommandDto,
     ProcessOwnershipDto,
+    PurgeExecutionSnapshotsCommandDto,
+    PurgeExecutionSnapshotsResultDto,
 )
 from app.orchestration.application.inner_dto.orchestration_execution_dto import (
     ExecutionPermissionsDto,
@@ -24,15 +26,21 @@ from app.orchestration.application.inner_dto.orchestration_outcome_dto import (
 from app.orchestration.application.inner_dto.types.autonomy.autonomy_snapshot_types import (
     ExecutionSnapshotOutcomeResponseDict,
     ExecutionSnapshotQueryResponseDict,
+    PurgeExecutionSnapshotsResponseDict,
 )
 from app.orchestration.application.orchestration_command_utils import (
     execute_orchestration_operation,
 )
-from app.orchestration.application.orchestration_wire_parsers import require_wire_object
 from app.orchestration.schema.autonomy.orchestration_autonomy_snapshot_schema import (
     ExecutionSnapshotOutcomeResponse,
     LaunchLedgerRecordSchema,
     PrepareExecutionSnapshotRequest,
+)
+from app.orchestration.schema.execution.orchestration_execution_schema import (
+    PurgeExecutionSnapshotsByIdsRequest,
+    PurgeExecutionSnapshotsCombinedRequest,
+    PurgeExecutionSnapshotsRequest,
+    PurgeExecutionSnapshotsResponse,
 )
 from app.orchestration.schema.types.autonomy_types import DagRevision, WorkAttempt
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
@@ -41,9 +49,12 @@ from app.shared.ingredient_element.orchestration.autonomy_enums import (
     ExecutionSnapshotQueryFieldEnum,
 )
 from app.shared.types.wire_scalar_types import parse_wire_uuid
+from app.shared.utils.wire_type_validation import (
+    parse_wire_int,
+    parse_wire_uint32,
+    require_wire_object,
+)
 
-_DAG_REVISION_ADAPTER: TypeAdapter[DagRevision] = TypeAdapter(DagRevision)
-_WORK_ATTEMPT_ADAPTER: TypeAdapter[WorkAttempt] = TypeAdapter(WorkAttempt)
 _SNAPSHOT_QUERY_REQUIRED_FIELDS = tuple(
     field.value
     for field in ExecutionSnapshotQueryFieldEnum
@@ -168,17 +179,18 @@ def _parse_snapshot_query(
         value=source[ExecutionSnapshotQueryFieldEnum.WORKSPACE_ID]
     )
     observed_goal_id = parse_wire_uuid(value=source[ExecutionSnapshotQueryFieldEnum.GOAL_ID])
-    observed_dag_revision = _DAG_REVISION_ADAPTER.validate_python(
-        source[ExecutionSnapshotQueryFieldEnum.DAG_REVISION],
-        strict=True,
+    observed_dag_revision = parse_wire_int(
+        value=source[ExecutionSnapshotQueryFieldEnum.DAG_REVISION],
+        minimum=1,
+        label=ExecutionSnapshotQueryFieldEnum.DAG_REVISION,
     )
     observed_node_id = parse_wire_uuid(value=source[ExecutionSnapshotQueryFieldEnum.NODE_ID])
     observed_assignment_id = parse_wire_uuid(
         value=source[ExecutionSnapshotQueryFieldEnum.ASSIGNMENT_ID]
     )
-    observed_attempt = _WORK_ATTEMPT_ADAPTER.validate_python(
-        source[ExecutionSnapshotQueryFieldEnum.ATTEMPT],
-        strict=True,
+    observed_attempt = parse_wire_uint32(
+        value=source[ExecutionSnapshotQueryFieldEnum.ATTEMPT],
+        label=ExecutionSnapshotQueryFieldEnum.ATTEMPT,
     )
     observed_filter = ExecutionSnapshotFilter(
         goalId=observed_goal_id,
@@ -249,6 +261,45 @@ def _source_snapshot_command(
     return result
 
 
+def _source_purge_command(
+    request: PurgeExecutionSnapshotsRequest,
+) -> PurgeExecutionSnapshotsCommandDto:
+    """Normalize a strict purge union variant into the closed source command DTO.
+
+    Args:
+        request: Strictly validated snapshot purge request variant.
+    Return:
+        Immutable purge command DTO carrying normalized IDs and optional Swarm run ID.
+    """
+    if isinstance(request, PurgeExecutionSnapshotsCombinedRequest):
+        snapshot_ids = tuple(request.snapshot_ids)
+        swarm_run_id: UUID | None = request.swarm_run_id
+    elif isinstance(request, PurgeExecutionSnapshotsByIdsRequest):
+        snapshot_ids = tuple(request.snapshot_ids)
+        swarm_run_id = None
+    else:
+        snapshot_ids = ()
+        swarm_run_id = request.swarm_run_id
+    result = PurgeExecutionSnapshotsCommandDto(
+        snapshot_ids=snapshot_ids,
+        swarm_run_id=swarm_run_id,
+    )
+    return result
+
+
+def _parse_purge_result(payload: JsonValue) -> PurgeExecutionSnapshotsResponseDict:
+    """Validate source snapshot-purge receipt through the strict public response model.
+
+    Args:
+        payload: Decoded JSON value returned by Orchestration.
+    Return:
+        Closed typed purge receipt dictionary.
+    """
+    schema = PurgeExecutionSnapshotsResponse.model_validate(payload)
+    result = PurgeExecutionSnapshotsResultDto(purged_count=schema.purged_count).to_dict()
+    return result
+
+
 class AutonomySnapshotApplication:
     """Execute prepare and exact-key readback for execution snapshots."""
 
@@ -316,6 +367,31 @@ class AutonomySnapshotApplication:
             path=f"/internal/v1/workspaces/{workspace_id}/execution-snapshots",
             parse_result=partial(_parse_snapshot_query, workspace_id=workspace_id, filters=filters),
             params=filters.to_query_params(),
+            result_statuses=(status.HTTP_200_OK,),
+            workspace_id=workspace_id,
+        )
+        return result
+
+    async def purge_execution_snapshots(
+        self,
+        workspace_id: UUID,
+        request: PurgeExecutionSnapshotsRequest,
+    ) -> OrchestrationOutcomeDto[PurgeExecutionSnapshotsResponseDict]:
+        """Purge retained execution snapshot outputs by snapshot IDs and/or Swarm run ID.
+
+        Args:
+            workspace_id: Workspace identity selected by the public route.
+            request: Strictly validated execution snapshot purge request variant.
+        Return:
+            Source status and typed purge count receipt or backend error.
+        """
+        command = _source_purge_command(request=request)
+        result = await execute_orchestration_operation(
+            calling=self._orchestration_calling,
+            method="POST",
+            path=f"/internal/v1/workspaces/{workspace_id}/execution-snapshots/purge",
+            parse_result=_parse_purge_result,
+            body=command.to_dict(),
             result_statuses=(status.HTTP_200_OK,),
             workspace_id=workspace_id,
         )

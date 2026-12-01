@@ -1,8 +1,9 @@
 """Strict request and response contracts for native Swarm run operations."""
 
+from functools import partial
 from typing import Annotated, Self
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import AfterValidator, Field, JsonValue, field_validator, model_validator
 
 from app.orchestration.application.inner_dto.autonomy.autonomy_scope_inner_dto import (
     WorkspaceQueryScopeDto,
@@ -11,6 +12,7 @@ from app.orchestration.application.inner_dto.swarm.swarm_run_inner_dto import (
     AddSwarmMemberCommandDto,
     CreateSwarmChannelCommandDto,
     CreateSwarmRunCommandDto,
+    ForgeCreateSwarmRunCommandDto,
     KillSwarmMemberCommandDto,
     SubscribeSwarmChannelCommandDto,
 )
@@ -51,15 +53,68 @@ from app.orchestration.schema.types.swarm_types import (
     parse_canonical_swarm_uuid,
 )
 from app.shared.base_schema import StrictSchemaModel
-from app.shared.filter_module.base_filter import BaseFilter
 from app.shared.ingredient_element.orchestration.principal_enums import PrincipalKindEnum
 from app.shared.ingredient_element.orchestration.swarm_enums import (
     SwarmRoleKindEnum,
     SwarmRunModeEnum,
     SwarmWorkspaceModeEnum,
 )
+from app.shared.types.wire_scalar_types import require_non_blank_str
 
-MAX_SWARM_RUN_LIST_SIZE = 128
+type _NonBlankSwarmRunTitle = Annotated[
+    str,
+    AfterValidator(partial(require_non_blank_str, label="Swarm run title")),
+]
+type _NonBlankSwarmChannelName = Annotated[
+    str,
+    AfterValidator(partial(require_non_blank_str, label="Swarm channel name")),
+]
+type _NonBlankSwarmRosterName = Annotated[
+    str,
+    AfterValidator(partial(require_non_blank_str, label="Swarm member roster name")),
+]
+
+MAX_SWARM_RUN_MEMBERS = 12
+
+
+def _normalize_optional_excluded_models(value: JsonValue) -> JsonValue:
+    """Populate explicit None when optional excludedModels is omitted on run creation.
+
+    Args:
+        value: Unvalidated JSON payload.
+    Return:
+        Normalized payload with explicit excludedModels key.
+    """
+    if not isinstance(value, dict):
+        return value
+    normalized = dict(value)
+    if "excluded_models" in normalized and "excludedModels" not in normalized:
+        normalized["excludedModels"] = normalized.pop("excluded_models")
+    if "excludedModels" not in normalized:
+        normalized["excludedModels"] = None
+    result: JsonValue = normalized
+    return result
+
+
+def _clean_excluded_models(values: list[str] | None) -> tuple[str, ...]:
+    """Validate and deduplicate optional excluded model identifiers.
+
+    Args:
+        values: Optional list of excluded model identifiers.
+    Return:
+        Immutable tuple of trimmed non-blank excluded model identifiers.
+    """
+    if values is None:
+        return ()
+    cleaned: list[str] = []
+    for item in values:
+        trimmed = item.strip()
+        if not trimmed:
+            raise ValueError("Excluded model identifier must not be blank")
+        if trimmed not in cleaned:
+            cleaned.append(trimmed)
+    result = tuple(cleaned)
+    return result
 
 
 def _validate_swarm_principal_id(kind: PrincipalKindEnum, principal_id: str) -> None:
@@ -174,7 +229,7 @@ class CreateSwarmRunRequest(StrictSchemaModel):
         Field(alias="requestId", description="Canonical non-nil request UUID."),
     ]
     title: Annotated[
-        str,
+        _NonBlankSwarmRunTitle,
         Field(description="Nonblank display title for the Swarm run.", min_length=1),
     ]
     mode: Annotated[
@@ -185,8 +240,9 @@ class CreateSwarmRunRequest(StrictSchemaModel):
         UInt32,
         Field(
             alias="maxMembers",
-            description="Positive maximum roster size accepted by Orchestration.",
+            description="Positive maximum roster size accepted by Orchestration (1..12).",
             gt=0,
+            le=MAX_SWARM_RUN_MEMBERS,
         ),
     ]
     max_spawn_depth: Annotated[
@@ -223,19 +279,38 @@ class CreateSwarmRunRequest(StrictSchemaModel):
         WorkspaceQueryScopeSchema | None,
         Field(description="Optional operator-owned Workspace scope proof."),
     ]
+    excluded_models: Annotated[
+        list[str] | None,
+        Field(
+            alias="excludedModels",
+            description="Optional model or family identifiers excluded from Swarm routing.",
+        ),
+    ]
 
-    @field_validator("title")
+    @model_validator(mode="before")
     @classmethod
-    def validate_nonblank_title(cls, value: str) -> str:
-        """Reject titles the source client considers blank.
+    def normalize_optional_excluded_models(cls, value: JsonValue) -> JsonValue:
+        """Supply explicit None when optional excludedModels is omitted.
 
         Args:
-            value: Requested Swarm run title.
+            value: Unvalidated request payload.
         Return:
-            The unchanged nonblank title.
+            Normalized request payload.
         """
-        if not value.strip():
-            raise ValueError("Swarm run title must not be blank")
+        result = _normalize_optional_excluded_models(value=value)
+        return result
+
+    @field_validator("excluded_models")
+    @classmethod
+    def validate_nonblank_excluded_models(cls, value: list[str] | None) -> list[str] | None:
+        """Reject blank model identifiers in excludedModels.
+
+        Args:
+            value: Optional list of excluded model identifiers.
+        Return:
+            Validated list of excluded model identifiers or None.
+        """
+        _ = _clean_excluded_models(values=value)
         result = value
         return result
 
@@ -271,21 +346,134 @@ class CreateSwarmRunRequest(StrictSchemaModel):
             baseline_commit_oid=self.baseline_commit_oid,
             baseline_tree_blake3_hex=self.baseline_tree_blake3_hex,
             scope=scope_dto,
+            excluded_models=_clean_excluded_models(values=self.excluded_models),
         )
         return result
 
 
-class SwarmRunListFilter(BaseFilter):
-    """Optional bounded Swarm run list query."""
+class ForgeCreateSwarmRunRequest(StrictSchemaModel):
+    """Create a Swarm run from an operator-owned Forge baseline member."""
 
-    limit: Annotated[
-        int | None,
+    request_id: Annotated[
+        NonNilCanonicalSwarmUUID,
+        Field(alias="requestId", description="Canonical non-nil request UUID."),
+    ]
+    title: Annotated[
+        _NonBlankSwarmRunTitle,
+        Field(description="Nonblank display title for the Swarm run.", min_length=1),
+    ]
+    mode: Annotated[
+        SwarmRunModeRequestSchema,
+        Field(description="Discriminated standalone or DAG hybrid execution mode."),
+    ]
+    max_members: Annotated[
+        UInt32,
         Field(
-            description="Optional result count from 1 through 128.",
-            ge=1,
-            le=MAX_SWARM_RUN_LIST_SIZE,
+            alias="maxMembers",
+            description="Positive maximum roster size accepted by Orchestration (1..12).",
+            gt=0,
+            le=MAX_SWARM_RUN_MEMBERS,
         ),
-    ] = None
+    ]
+    max_spawn_depth: Annotated[
+        SwarmUInt8,
+        Field(alias="maxSpawnDepth", description="Maximum nested spawn depth."),
+    ]
+    max_total_turns: Annotated[
+        UInt64,
+        Field(alias="maxTotalTurns", description="Positive maximum total Swarm turns.", gt=0),
+    ]
+    required_verifier_quorum: Annotated[
+        UInt32,
+        Field(
+            alias="requiredVerifierQuorum",
+            description="Positive required independent verifier quorum.",
+            gt=0,
+        ),
+    ]
+    allow_worker_all_mention: Annotated[
+        bool,
+        Field(
+            alias="allowWorkerAllMention", description="Whether worker @all mentions are allowed."
+        ),
+    ]
+    scope: Annotated[
+        WorkspaceQueryScopeSchema,
+        Field(description="Required operator-owned Workspace scope proof."),
+    ]
+    forge_session_id: Annotated[
+        NonNilCanonicalSwarmUUID,
+        Field(alias="forgeSessionId", description="Canonical non-nil Forge session UUID."),
+    ]
+    baseline_member_id: Annotated[
+        NonNilCanonicalSwarmUUID,
+        Field(alias="baselineMemberId", description="Canonical non-nil baseline member UUID."),
+    ]
+    excluded_models: Annotated[
+        list[str] | None,
+        Field(
+            alias="excludedModels",
+            description="Optional model or family identifiers excluded from Swarm routing.",
+        ),
+    ]
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_optional_excluded_models(cls, value: JsonValue) -> JsonValue:
+        """Supply explicit None when optional excludedModels is omitted.
+
+        Args:
+            value: Unvalidated request payload.
+        Return:
+            Normalized request payload.
+        """
+        result = _normalize_optional_excluded_models(value=value)
+        return result
+
+    @field_validator("excluded_models")
+    @classmethod
+    def validate_nonblank_excluded_models(cls, value: list[str] | None) -> list[str] | None:
+        """Reject blank model identifiers in excludedModels.
+
+        Args:
+            value: Optional list of excluded model identifiers.
+        Return:
+            Validated list of excluded model identifiers or None.
+        """
+        _ = _clean_excluded_models(values=value)
+        result = value
+        return result
+
+    def to_inner_dto(self) -> ForgeCreateSwarmRunCommandDto:
+        """Convert the validated Forge-backed request into an immutable command.
+
+        Args:
+            None.
+        Return:
+            Complete Forge-backed Swarm run command.
+        """
+        scope = WorkspaceQueryScopeDto(
+            workspace_id=self.scope.workspace_id,
+            location_id=self.scope.location_id,
+            location_revision=self.scope.location_revision,
+            workspace_revision=self.scope.workspace_revision,
+            locator=self.scope.locator,
+        )
+        result = ForgeCreateSwarmRunCommandDto(
+            request_id=self.request_id,
+            title=self.title,
+            mode=self.mode.to_inner_dto(),
+            max_members=self.max_members,
+            max_spawn_depth=self.max_spawn_depth,
+            max_total_turns=self.max_total_turns,
+            required_verifier_quorum=self.required_verifier_quorum,
+            allow_worker_all_mention=self.allow_worker_all_mention,
+            scope=scope,
+            forge_session_id=self.forge_session_id,
+            baseline_member_id=self.baseline_member_id,
+            excluded_models=_clean_excluded_models(values=self.excluded_models),
+        )
+        return result
 
 
 class CreateSwarmChannelRequest(StrictSchemaModel):
@@ -295,7 +483,10 @@ class CreateSwarmChannelRequest(StrictSchemaModel):
         NonNilCanonicalSwarmUUID,
         Field(alias="channelId", description="Canonical non-nil channel UUID."),
     ]
-    name: Annotated[str, Field(description="Nonblank Swarm channel name.", min_length=1)]
+    name: Annotated[
+        _NonBlankSwarmChannelName,
+        Field(description="Nonblank Swarm channel name.", min_length=1),
+    ]
     purpose: Annotated[str | None, Field(description="Channel purpose, or null when absent.")]
     created_by_member_id: Annotated[
         NonNilCanonicalSwarmUUID | None,
@@ -304,21 +495,6 @@ class CreateSwarmChannelRequest(StrictSchemaModel):
             description="Canonical non-nil creating member UUID, or null for system creation.",
         ),
     ]
-
-    @field_validator("name")
-    @classmethod
-    def validate_nonblank_name(cls, value: str) -> str:
-        """Reject channel names the source client considers blank.
-
-        Args:
-            value: Requested Swarm channel name.
-        Return:
-            The unchanged nonblank channel name.
-        """
-        if not value.strip():
-            raise ValueError("Swarm channel name must not be blank")
-        result = value
-        return result
 
     def to_inner_dto(self) -> CreateSwarmChannelCommandDto:
         """Convert the validated channel request into a command DTO.
@@ -365,7 +541,7 @@ class AddSwarmMemberRequest(StrictSchemaModel):
         Field(alias="memberId", description="Canonical non-nil member UUID."),
     ]
     roster_name: Annotated[
-        str,
+        _NonBlankSwarmRosterName,
         Field(alias="rosterName", description="Nonblank stable member roster name.", min_length=1),
     ]
     role_kind: Annotated[
@@ -395,21 +571,6 @@ class AddSwarmMemberRequest(StrictSchemaModel):
         list[str],
         Field(alias="initialChannels", description="Initial channel names for the new member."),
     ]
-
-    @field_validator("roster_name")
-    @classmethod
-    def validate_nonblank_roster_name(cls, value: str) -> str:
-        """Reject roster names the source client considers blank.
-
-        Args:
-            value: Requested stable member roster name.
-        Return:
-            The unchanged nonblank roster name.
-        """
-        if not value.strip():
-            raise ValueError("Swarm member roster name must not be blank")
-        result = value
-        return result
 
     def to_inner_dto(self) -> AddSwarmMemberCommandDto:
         """Convert the validated roster request into an immutable command.
@@ -459,6 +620,20 @@ class CreateSwarmRunResponse(StrictSchemaModel):
     main_channel: Annotated[
         SwarmChannelSchema,
         Field(alias="mainChannel", description="Default main channel readback."),
+    ]
+
+
+class ForgeCreateSwarmRunResponse(StrictSchemaModel):
+    """Forge-backed run result with the authenticated creator identity."""
+
+    run: Annotated[SwarmRunSchema, Field(description="Canonical run readback.")]
+    main_channel: Annotated[
+        SwarmChannelSchema,
+        Field(alias="mainChannel", description="Default main channel readback."),
+    ]
+    principal: Annotated[
+        PrincipalIdentitySchema,
+        Field(description="Authenticated principal that created the Swarm run."),
     ]
 
 

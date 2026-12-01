@@ -1,8 +1,8 @@
 """Strict Gateway schemas for the six Agent Profile endpoints."""
 
-from typing import Annotated
+from typing import Annotated, Self
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from app.orchestration.application.inner_dto.profile_inner_dto import (
     CreateProfileCommandDto,
@@ -17,14 +17,13 @@ from app.orchestration.schema.types.orchestration_types import (
     ProfileCreationOrigin,
     ProfileIdentity,
     ProfileLifecycleState,
-    ProfileListLimit,
     ProfileMutationKind,
     ProfileProviderFamily,
     ProfileRevision,
     TimestampMs,
 )
 from app.shared.base_schema import StrictRootSchemaModel, StrictSchemaModel
-from app.shared.filter_module.base_filter import BaseFilter
+from app.shared.utils.model_policy import require_active_model
 
 
 class CreateProfileRequest(StrictSchemaModel):
@@ -52,6 +51,25 @@ class CreateProfileRequest(StrictSchemaModel):
         Field(alias="executionPreference", description="Optional reusable CLI preference."),
     ]
 
+    @model_validator(mode="after")
+    def validate_active_models(self) -> Self:
+        """Reject retired model tokens on new Agent Profile creation requests.
+
+        Args:
+            None.
+        Return:
+            Validated immutable Profile create request.
+        """
+        if self.preferred_model is not None:
+            require_active_model(model=self.preferred_model, label="preferredModel")
+        if self.execution_preference is not None:
+            require_active_model(
+                model=self.execution_preference.preferred_model,
+                label="executionPreference.preferredModel",
+            )
+        result = self
+        return result
+
     def to_inner_dto(self) -> CreateProfileCommandDto:
         """Convert the validated request to an immutable command DTO.
 
@@ -75,15 +93,6 @@ class CreateProfileRequest(StrictSchemaModel):
             execution_preference=preference,
         )
         return result
-
-
-class ProfileListFilter(BaseFilter):
-    """Optional bounded query for the Agent Profile catalogue."""
-
-    limit: Annotated[
-        ProfileListLimit | None,
-        Field(description="Optional result limit from 1 through 64."),
-    ] = None
 
 
 class ProfileResponse(StrictSchemaModel):
@@ -198,6 +207,25 @@ class UpdateProfileConfigRequest(StrictSchemaModel):
         ExecutionPreferenceSchema | None,
         Field(alias="executionPreference", description="Optional reusable CLI preference."),
     ]
+
+    @model_validator(mode="after")
+    def validate_active_models(self) -> Self:
+        """Reject retired model tokens on Agent Profile configuration updates.
+
+        Args:
+            None.
+        Return:
+            Validated immutable Profile update request.
+        """
+        if self.preferred_model is not None:
+            require_active_model(model=self.preferred_model, label="preferredModel")
+        if self.execution_preference is not None:
+            require_active_model(
+                model=self.execution_preference.preferred_model,
+                label="executionPreference.preferredModel",
+            )
+        result = self
+        return result
 
     def to_inner_dto(self) -> UpdateProfileConfigCommandDto:
         """Convert the validated configuration request to an immutable DTO.

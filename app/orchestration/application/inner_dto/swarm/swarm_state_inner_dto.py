@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from app.orchestration.application.inner_dto.orchestration_execution_dto import (
+    ExecutionPreferenceDto,
     PrincipalIdentityDto,
 )
 from app.orchestration.application.inner_dto.types.swarm.swarm_state_types import (
@@ -25,7 +26,12 @@ from app.orchestration.application.inner_dto.types.swarm.swarm_state_types impor
     SwarmVerificationPanelDict,
 )
 from app.orchestration.schema.types.orchestration_types import Int64, UInt32, UInt64
-from app.orchestration.schema.types.swarm_types import SwarmDagRevision, SwarmRevision, SwarmUInt8
+from app.orchestration.schema.types.swarm_types import (
+    SwarmDagRevision,
+    SwarmRevision,
+    SwarmSnapshotAttempt,
+    SwarmUInt8,
+)
 from app.shared.ingredient_element.orchestration.swarm_enums import (
     SwarmDoorbellReasonEnum,
     SwarmMemberStateEnum,
@@ -315,9 +321,12 @@ class SwarmMemberDto:
     worktree_path: str | None
     member_state: SwarmMemberStateEnum
     identity: SwarmMemberIdentityDto
+    execution_preference: ExecutionPreferenceDto | None
     committed_seen_seq: UInt64
     inflight_target_seq: UInt64
     active_snapshot_id: UUID | None
+    latest_snapshot_id: UUID | None
+    latest_snapshot_attempt: SwarmSnapshotAttempt | None
     attempt_epoch: UInt64
     turns_used: UInt64
     ping_pong_peer_id: UUID | None
@@ -335,6 +344,11 @@ class SwarmMemberDto:
         Return:
             Complete typed Swarm member result.
         """
+        execution_preference = (
+            self.execution_preference.to_schema_dict()
+            if self.execution_preference is not None
+            else None
+        )
         result = SwarmMemberDict(
             memberId=self.member_id,
             swarmRunId=self.swarm_run_id,
@@ -347,9 +361,12 @@ class SwarmMemberDto:
             worktreePath=self.worktree_path,
             memberState=self.member_state,
             identity=self.identity.to_dict(),
+            executionPreference=execution_preference,
             committedSeenSeq=self.committed_seen_seq,
             inflightTargetSeq=self.inflight_target_seq,
             activeSnapshotId=self.active_snapshot_id,
+            latestSnapshotId=self.latest_snapshot_id,
+            latestSnapshotAttempt=self.latest_snapshot_attempt,
             attemptEpoch=self.attempt_epoch,
             turnsUsed=self.turns_used,
             pingPongPeerId=self.ping_pong_peer_id,

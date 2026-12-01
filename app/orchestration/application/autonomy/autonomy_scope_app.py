@@ -22,7 +22,6 @@ from app.orchestration.application.inner_dto.types.autonomy.autonomy_scope_types
 from app.orchestration.application.orchestration_command_utils import (
     execute_orchestration_operation,
 )
-from app.orchestration.application.orchestration_wire_parsers import require_wire_object
 from app.orchestration.schema.autonomy.orchestration_autonomy_scope_schema import (
     RegisteredWorkspaceScopeResponse,
     WorkspaceQueryScopeSchema,
@@ -31,12 +30,20 @@ from app.orchestration.schema.autonomy.orchestration_autonomy_scope_schema impor
 from app.orchestration.schema.types.autonomy_types import UnsignedRevision
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.types.wire_scalar_types import parse_wire_uuid
+from app.shared.utils.wire_type_validation import parse_wire_array, require_wire_object
 
 _MAX_ACTIVE_SCOPE_COUNT = 64
 _MAX_LOCATOR_BYTES = 4_096
 
 
-def _scope_dto_from_schema(schema: WorkspaceQueryScopeSchema) -> WorkspaceQueryScopeDto:
+def scope_dto_from_schema(schema: WorkspaceQueryScopeSchema) -> WorkspaceQueryScopeDto:
+    """Convert a validated public scope schema into its immutable DTO.
+
+    Args:
+        schema: Validated public Workspace query scope.
+    Return:
+        Immutable Workspace query scope DTO.
+    """
     result = WorkspaceQueryScopeDto(
         workspace_id=schema.workspace_id,
         location_id=schema.location_id,
@@ -66,13 +73,12 @@ def _registered_scope_dto_from_schema(
 
 
 def _parse_scope_list(payload: JsonValue) -> list[RegisteredWorkspaceScopeDict]:
-    if not isinstance(payload, list):
-        raise ValueError("Workspace scopes response must be a root JSON array")
-    if len(payload) > _MAX_ACTIVE_SCOPE_COUNT:
+    items = parse_wire_array(value=payload, label="Workspace scopes response")
+    if len(items) > _MAX_ACTIVE_SCOPE_COUNT:
         raise ValueError("Workspace scopes response exceeds the source count bound")
     result: list[RegisteredWorkspaceScopeDict] = []
     seen_workspace_ids: set[UUID] = set()
-    for item in payload:
+    for item in items:
         schema = RegisteredWorkspaceScopeResponse.model_validate(item)
         scope = _registered_scope_dto_from_schema(schema=schema)
         if not _active_scope_record_matches(scope=scope, expected_workspace_id=schema.workspace_id):
@@ -199,7 +205,7 @@ class AutonomyScopeApplication:
         Return:
             Source status and scope response matching the submitted scope.
         """
-        scope = _scope_dto_from_schema(schema=request.scope)
+        scope = scope_dto_from_schema(schema=request.scope)
         command = WorkspaceScopeRegisterCommandDto(
             request_id=request.request_id,
             expected_revision=request.expected_revision,

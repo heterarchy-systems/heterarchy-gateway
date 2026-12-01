@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 from uuid import UUID
 
+from pydantic import TypeAdapter
+
 from app.orchestration.application.inner_dto.swarm.swarm_state_inner_dto import (
     SwarmConvergenceGateDto,
     SwarmRunDto,
@@ -17,6 +19,9 @@ from app.orchestration.application.inner_dto.types.forge_bridge_types import (
     SyncAutonomyOutboxResponseDict,
 )
 from app.orchestration.schema.types.orchestration_types import Int64, UInt32, UInt64
+from app.shared.filter_module.orchestration_filter import ForgeSettleSwarmOutboxOptionalFilter
+
+_FORGE_SETTLE_SWARM_OUTBOX_OPTIONAL_ADAPTER = TypeAdapter(ForgeSettleSwarmOutboxOptionalRequestDict)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -60,11 +65,14 @@ class ForgeSettleSwarmOutboxOptionsDto:
         Return:
             Typed optional outbox request fields.
         """
-        result = ForgeSettleSwarmOutboxOptionalRequestDict()
-        if self.migration_id is not None:
-            result["outboxMigrationId"] = str(self.migration_id)
-        if self.after_sequence is not None:
-            result["outboxAfterSequence"] = self.after_sequence
+        optional_fields = ForgeSettleSwarmOutboxOptionalFilter(
+            migration_id=self.migration_id,
+            after_sequence=self.after_sequence,
+        ).to_body()
+        result = _FORGE_SETTLE_SWARM_OUTBOX_OPTIONAL_ADAPTER.validate_python(
+            optional_fields,
+            strict=True,
+        )
         return result
 
 

@@ -3,9 +3,14 @@
 from collections.abc import Callable
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
-from pydantic import JsonValue
+from pydantic import JsonValue, TypeAdapter, ValidationError
 
+from app.orchestration.schema.execution.orchestration_execution_schema import (
+    PurgeExecutionSnapshotsRequest,
+)
+from app.shared.types.json_contract import decode_json
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder, RouteResponseTable
 
 _WORKSPACE_ID = "00000000-0000-7000-8000-000000000001"
@@ -918,3 +923,184 @@ def test_malformed_scope_result_is_rejected_as_invalid_upstream_payload() -> Non
 
     assert response.status_code == 502
     assert response.json()["code"] == "orchestration_invalid_payload"
+
+
+def test_snapshot_purge_forwards_by_ids_swarm_run_and_combined_payloads() -> None:
+    """Forward strict snapshot-purge variants and validate source purge receipts."""
+    source_path = f"/internal/v1/workspaces/{_WORKSPACE_ID}/execution-snapshots/purge"
+    public_path = f"/orchestrations/workspaces/{_WORKSPACE_ID}/execution-snapshots/purge"
+    snapshot_a = "00000000-0000-7000-8000-000000000021"
+    snapshot_b = "00000000-0000-7000-8000-000000000022"
+    swarm_run_id = "00000000-0000-7000-8000-000000000023"
+
+    valid_cases: dict[str, tuple[dict[str, JsonValue], dict[str, JsonValue], int]] = {
+        "snapshot_ids_only": (
+            {"snapshotIds": [snapshot_a, snapshot_b]},
+            {"snapshotIds": [snapshot_a, snapshot_b], "swarmRunId": None},
+            2,
+        ),
+        "swarm_run_only": (
+            {"swarmRunId": swarm_run_id},
+            {"snapshotIds": [], "swarmRunId": swarm_run_id},
+            4,
+        ),
+        "combined": (
+            {"snapshotIds": [snapshot_a], "swarmRunId": swarm_run_id},
+            {"snapshotIds": [snapshot_a], "swarmRunId": swarm_run_id},
+            5,
+        ),
+        "combined_empty_ids_with_swarm_run": (
+            {"snapshotIds": [], "swarmRunId": swarm_run_id},
+            {"snapshotIds": [], "swarmRunId": swarm_run_id},
+            1,
+        ),
+    }
+
+    for case_id, (request_body, expected_upstream, purged_count) in valid_cases.items():
+        captured: list[httpx.Request] = []
+        client = _build_client(
+            {("POST", source_path): (200, {"purgedCount": purged_count})},
+            on_match=captured.append,
+        )
+        with client:
+            response = client.post(public_path, json=request_body)
+        assert response.status_code == 200, (case_id, response.text)
+        assert response.json() == {"purgedCount": purged_count}, case_id
+        assert len(captured) == 1, case_id
+        assert captured[0].method == "POST", case_id
+        assert captured[0].url.path == source_path, case_id
+        assert decode_json(captured[0].content) == expected_upstream, case_id
+
+    for bad_reply_name, bad_reply in (
+        ("negative_count", {"purgedCount": -1}),
+        ("boolean_count", {"purgedCount": True}),
+        ("extra_field", {"purgedCount": 1, "extra": "nope"}),
+    ):
+        client = _build_client({("POST", source_path): (200, bad_reply)})
+        with client:
+            response = client.post(public_path, json={"swarmRunId": swarm_run_id})
+        assert response.status_code == 502, bad_reply_name
+        assert response.json()["code"] == "orchestration_invalid_payload", bad_reply_name
+        assert response.json()["workspace_id"] == _WORKSPACE_ID, bad_reply_name
+
+    with _build_client({}) as client:
+        valid_diag = client.post(
+            "/diagnostics/contracts/orchestration.execution_snapshot_purge/validate",
+            json={"value": {"purgedCount": 3}},
+        )
+        assert valid_diag.status_code == 200
+        assert valid_diag.json()["valid"] is True
+
+
+def test_snapshot_purge_rejects_empty_oversized_nil_and_unknown_payloads() -> None:
+    """Reject empty, null, nil-UUID, oversized, and unknown-field purge payloads pre-call."""
+    public_path = f"/orchestrations/workspaces/{_WORKSPACE_ID}/execution-snapshots/purge"
+    adapter = TypeAdapter(PurgeExecutionSnapshotsRequest)
+    nil_uuid = "00000000-0000-0000-0000-000000000000"
+    valid_uuid = "00000000-0000-7000-8000-000000000024"
+
+    invalid_cases: dict[str, dict[str, JsonValue]] = {
+        "empty_object": {},
+        "empty_snapshot_ids_only": {"snapshotIds": []},
+        "null_swarm_run": {"swarmRunId": None},
+        "empty_ids_and_null_swarm_run": {"snapshotIds": [], "swarmRunId": None},
+        "nil_snapshot_id": {"snapshotIds": [nil_uuid]},
+        "nil_swarm_run_id": {"swarmRunId": nil_uuid},
+        "malformed_snapshot_id": {"snapshotIds": ["not-a-uuid"]},
+        "oversized_snapshot_ids": {"snapshotIds": [valid_uuid] * 257},
+        "unknown_field": {"snapshotIds": [valid_uuid], "extra": True},
+    }
+
+    for case_id, payload in invalid_cases.items():
+        with pytest.raises(ValidationError):
+            adapter.validate_python(payload)
+        captured: list[httpx.Request] = []
+        client = _build_client({}, on_match=captured.append)
+        with client:
+            response = client.post(public_path, json=payload)
+        assert response.status_code == 422, case_id
+        assert captured == [], case_id
+
+
+def test_snapshot_prepare_rejects_retired_models_and_allows_active_models() -> None:
+    """Reject GPT-5.x, GPT-6 Sol, and Gemini 3.8 Flash on snapshot prepare while allowing active models."""
+    source_path = f"/internal/v1/workspaces/{_WORKSPACE_ID}/execution-snapshots"
+    public_path = f"/orchestrations/workspaces/{_WORKSPACE_ID}/execution-snapshots"
+    snapshot_id = "00000000-0000-7000-8000-000000000012"
+    base_body: dict[str, JsonValue] = {
+        "requestId": _REQUEST_ID,
+        "snapshotId": snapshot_id,
+        "goalId": _GOAL_ID,
+        "dagRevision": 2,
+        "nodeId": _NODE_ID,
+        "assignmentId": _ASSIGNMENT_ID,
+        "attempt": 0,
+        "activityId": "00000000-0000-7000-8000-000000000013",
+        "profileId": _PROFILE_ID,
+        "profileRevision": 1,
+        "resolvedEngine": "codex",
+        "resolvedModel": "gpt-6.2-sol",
+        "resolvedReasoning": None,
+        "rolePromptDigestHex": None,
+        "worktreePath": "/workspaces/autonomy/worker-1",
+        "leaseId": "00000000-0000-7000-8000-000000000014",
+        "leaseRevision": 1,
+        "leaseExpiresAtMs": 90000,
+        "mcpGrant": None,
+        "permissions": {
+            "allowWorkspaceWrite": True,
+            "allowLocalShell": True,
+            "allowNetwork": False,
+        },
+        "timeouts": {
+            "startupTimeoutMs": 5000,
+            "executionTimeoutMs": 60000,
+            "terminationGraceMs": 5000,
+        },
+    }
+    for retired_model in (
+        "gpt-5.6-sol",
+        "gpt-6-sol",
+        "gpt-6-sol-high",
+        "gemini-3.8-flash",
+        "gemini-3-8-flash-high",
+    ):
+        forwarded: list[httpx.Request] = []
+        client = _build_client({}, on_match=forwarded.append)
+        with client:
+            response = client.post(public_path, json={**base_body, "resolvedModel": retired_model})
+        assert response.status_code == 422, retired_model
+        assert forwarded == [], retired_model
+
+    source_result: dict[str, JsonValue] = {
+        "committed": True,
+        "rejectionCode": None,
+        "detail": None,
+        "record": {
+            "snapshotId": snapshot_id,
+            "workspaceId": _WORKSPACE_ID,
+            "goalId": _GOAL_ID,
+            "dagRevision": 2,
+            "nodeId": _NODE_ID,
+            "assignmentId": _ASSIGNMENT_ID,
+            "attempt": 0,
+            "state": {
+                "status": "PREPARED",
+                "ownership": None,
+                "exitCode": None,
+                "unknownReason": None,
+                "observedAtMs": None,
+            },
+            "revision": 1,
+            "updatedAtMs": 1900,
+        },
+    }
+    for active_model in ("gpt-6.1-sol", "gpt-6.2-sol", "gemini-4-argon"):
+        captured: list[httpx.Request] = []
+        client = _build_client(
+            {("POST", source_path): (200, source_result)}, on_match=captured.append
+        )
+        with client:
+            response = client.post(public_path, json={**base_body, "resolvedModel": active_model})
+        assert response.status_code == 200, active_model
+        assert len(captured) == 1, active_model

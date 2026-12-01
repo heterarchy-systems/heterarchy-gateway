@@ -13,17 +13,6 @@ from app.orchestration.application.inner_dto.orchestration_execution_dto import 
 from app.orchestration.application.inner_dto.swarm.swarm_turn_inner_dto import (
     CommittedExecutionSnapshotDto,
 )
-from app.orchestration.application.orchestration_wire_parsers import (
-    INT32_MAX,
-    INT32_MIN,
-    INT64_MAX,
-    UINT32_MAX,
-    UINT64_MAX,
-    parse_wire_int,
-    parse_wire_str,
-    require_wire_object,
-    wire_optional,
-)
 from app.orchestration.schema.autonomy.orchestration_autonomy_snapshot_schema import (
     ProcessOwnershipSchema,
 )
@@ -36,7 +25,21 @@ from app.shared.ingredient_element.orchestration.autonomy_enums import (
     LaunchLedgerStatusEnum,
     LaunchUnknownReasonEnum,
 )
-from app.shared.types.wire_scalar_types import parse_wire_enum, parse_wire_uuid
+from app.shared.types.wire_scalar_types import (
+    INT32_MAX,
+    INT32_MIN,
+    INT64_MAX,
+    UINT32_MAX,
+    UINT64_MAX,
+    parse_wire_enum,
+    parse_wire_uuid,
+)
+from app.shared.utils.wire_type_validation import (
+    parse_wire_int,
+    parse_wire_str,
+    require_wire_object,
+    wire_optional,
+)
 
 _COMMITTED_SNAPSHOT_REQUIRED_KEYS = (
     "snapshotId",

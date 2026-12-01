@@ -17,10 +17,12 @@ from app.orchestration.schema.types.orchestration_types import (
     Int64,
     McpGrant,
     PrincipalKind,
+    UInt64,
 )
 from app.shared.base_schema import StrictSchemaModel
 from app.shared.ingredient_element.orchestration.principal_enums import PrincipalKindEnum
 from app.shared.ingredient_element.orchestration.profile_enums import CliEngineEnum
+from app.shared.types.wire_scalar_types import NonNilWireUUID
 
 
 class ExecutionPreferenceSchema(StrictSchemaModel):
@@ -173,3 +175,68 @@ class McpGrantSchema(StrictSchemaModel):
             expires_at_ms=self.expires_at_ms,
         )
         return result
+
+
+class PurgeExecutionSnapshotsCombinedRequest(StrictSchemaModel):
+    """Purge retained outputs for explicit snapshot IDs and a Swarm or DAG run."""
+
+    snapshot_ids: Annotated[
+        list[NonNilWireUUID],
+        Field(
+            alias="snapshotIds",
+            max_length=256,
+            description="Bounded list of execution snapshot UUIDs to purge.",
+        ),
+    ]
+    swarm_run_id: Annotated[
+        NonNilWireUUID,
+        Field(
+            alias="swarmRunId",
+            description="Swarm or DAG run UUID whose execution snapshot outputs to purge.",
+        ),
+    ]
+
+
+class PurgeExecutionSnapshotsByIdsRequest(StrictSchemaModel):
+    """Purge retained outputs for one or more explicit execution snapshot UUIDs."""
+
+    snapshot_ids: Annotated[
+        list[NonNilWireUUID],
+        Field(
+            alias="snapshotIds",
+            min_length=1,
+            max_length=256,
+            description="Non-empty bounded list of execution snapshot UUIDs to purge.",
+        ),
+    ]
+
+
+class PurgeExecutionSnapshotsBySwarmRunRequest(StrictSchemaModel):
+    """Purge all retained execution snapshot outputs associated with a Swarm or DAG run."""
+
+    swarm_run_id: Annotated[
+        NonNilWireUUID,
+        Field(
+            alias="swarmRunId",
+            description="Swarm or DAG run UUID whose execution snapshot outputs to purge.",
+        ),
+    ]
+
+
+type PurgeExecutionSnapshotsRequest = (
+    PurgeExecutionSnapshotsCombinedRequest
+    | PurgeExecutionSnapshotsByIdsRequest
+    | PurgeExecutionSnapshotsBySwarmRunRequest
+)
+
+
+class PurgeExecutionSnapshotsResponse(StrictSchemaModel):
+    """Receipt reporting how many execution snapshot outputs were purged."""
+
+    purged_count: Annotated[
+        UInt64,
+        Field(
+            alias="purgedCount",
+            description="Number of retained execution snapshot outputs purged from RAM or disk.",
+        ),
+    ]

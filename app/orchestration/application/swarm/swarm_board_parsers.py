@@ -24,18 +24,6 @@ from app.orchestration.application.inner_dto.types.swarm.swarm_state_types impor
     SwarmVerdictDict,
     SwarmVerificationPanelDict,
 )
-from app.orchestration.application.orchestration_wire_parsers import (
-    UINT32_MAX,
-    UINT64_MAX,
-    parse_wire_array,
-    parse_wire_bool,
-    parse_wire_int,
-    parse_wire_object_items,
-    parse_wire_str,
-    parse_wire_uuid_tuple,
-    require_wire_object,
-    wire_optional,
-)
 from app.orchestration.application.swarm.swarm_state_parsers import (
     parse_swarm_board_message,
     parse_swarm_member,
@@ -46,11 +34,29 @@ from app.orchestration.application.swarm.swarm_verification_parsers import (
     parse_swarm_verdict,
     parse_swarm_verification_panel,
 )
-from app.orchestration.schema.swarm.orchestration_swarm_board_schema import SwarmBoardMessagesFilter
 from app.orchestration.schema.types.orchestration_types import UInt32
+from app.shared.filter_module.orchestration_filter import (
+    MAX_SWARM_BOARD_PAGE_SIZE,
+    SwarmBoardMessagesFilter,
+)
 from app.shared.ingredient_element.orchestration.swarm_enums import SwarmRunStateEnum
 from app.shared.types.threaded_mapping import threaded_map
-from app.shared.types.wire_scalar_types import parse_wire_enum, parse_wire_uuid
+from app.shared.types.wire_scalar_types import (
+    UINT32_MAX,
+    UINT64_MAX,
+    parse_wire_enum,
+    parse_wire_uuid,
+)
+from app.shared.utils.wire_type_validation import (
+    parse_wire_array,
+    parse_wire_bool,
+    parse_wire_int,
+    parse_wire_object_items,
+    parse_wire_str,
+    parse_wire_uuid_tuple,
+    require_wire_object,
+    wire_optional,
+)
 
 _POST_MESSAGE_REQUIRED_KEYS = (
     "message",
@@ -75,7 +81,6 @@ _STALL_OPTIONAL_KEYS = (
     "run",
     "emittedMessage",
 )
-_MAX_SWARM_BOARD_PAGE_SIZE = 128
 
 
 def _require_valid_run(run: SwarmRunDto, workspace_id: UUID, swarm_run_id: UUID) -> None:
@@ -262,7 +267,7 @@ def _validate_board_page(
     Return:
         None.
     """
-    result_limit = filters.limit if filters.limit is not None else _MAX_SWARM_BOARD_PAGE_SIZE
+    result_limit = filters.limit if filters.limit is not None else MAX_SWARM_BOARD_PAGE_SIZE
     since_sequence = filters.since_sequence if filters.since_sequence is not None else 0
     if len(page.messages) > result_limit:
         raise ValueError("Swarm board page exceeded the requested limit")

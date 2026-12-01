@@ -32,10 +32,10 @@ from app.orchestration.application.profile_parsers import (
 from app.orchestration.schema.profile.orchestration_profile_schema import (
     CreateProfileRequest,
     ProfileLifecycleRequest,
-    ProfileListFilter,
     UpdateProfileConfigRequest,
 )
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
+from app.shared.filter_module.orchestration_filter import ProfileListFilter
 from app.shared.ingredient_element.orchestration.profile_enums import (
     ProfileLifecycleStateEnum,
     ProfileMutationKindEnum,
