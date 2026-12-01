@@ -5,27 +5,75 @@ from uuid import UUID
 
 from dishka.integrations.fastapi import DishkaRoute, FromDishka
 from fastapi import APIRouter, Header, Query, Request, Response, status
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.mixed_module.exceptions.mixed_exceptions import (
     MIXED_DAG_GOVERNANCE_RESPONSES,
+    MIXED_FORGE_DISPATCH_RESPONSES,
     MIXED_SWARM_OVERVIEW_RESPONSES,
+    MIXED_WORKSPACE_SKILLS_RESPONSES,
     MixedDependencyFailureResponse,
 )
 from app.mixed_module.schema.mixed_dag_governance_schema import (
     MixedDagGovernanceRequest,
     MixedDagGovernanceResponse,
 )
+from app.mixed_module.schema.mixed_swarm_dispatch_schema import ForgeDispatchSwarmTurnRequest
 from app.mixed_module.schema.mixed_swarm_overview_schema import (
     MixedSwarmOverviewResponse,
 )
-from app.mixed_module.utils.mixed_route_utils import MixedRouteExecutor
+from app.mixed_module.schema.mixed_workspace_skills_schema import (
+    MixedWorkspaceSkillsResponse,
+)
+from app.mixed_module.utils.mixed_route_utils import MixedRouteExecutor, execute_forge_dispatch
+from app.mixed_module.utils.mixed_skills_route_utils import MixedSkillsRouteExecutor
+from app.orchestration.exceptions.orchestration_exceptions import (
+    OrchestrationBackendErrorResponse,
+)
+from app.orchestration.schema.swarm.orchestration_swarm_turn_schema import DispatchSwarmTurnResponse
+from app.orchestration.schema.types.swarm_types import NonNilSwarmUUID
 from app.shared.api_calling_box.forge_calling import ForgeCalling
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
-from app.shared.diagnostics.request_trace import FailureScenario, TraceStore
-from app.shared.filter_module.mixed_module_filter import MixedSwarmOverviewFilter
+from app.shared.filter_module.mixed_module_filter import (
+    MixedSwarmOverviewFilter,
+    MixedWorkspaceSkillsFilter,
+)
+from app.shared.ingredient_element.gateway.request_trace_enums import FailureScenario
 from app.shared.settings_modules.gateway_settings import GatewayRuntimeSettings
+from app.shared.tracing.request_trace import TraceStore
 
 router = APIRouter(prefix="/mixed", tags=["mixed-module"], route_class=DishkaRoute)
+
+
+@router.post(
+    "/workspaces/{workspace_id}/swarms/{swarm_run_id}/members/{member_id}/forge-dispatch",
+    response_model=DispatchSwarmTurnResponse
+    | OrchestrationBackendErrorResponse
+    | MixedDependencyFailureResponse,
+    responses=MIXED_FORGE_DISPATCH_RESPONSES,
+)
+async def mixed_forge_dispatch_swarm_route(
+    workspace_id: NonNilSwarmUUID,
+    swarm_run_id: NonNilSwarmUUID,
+    member_id: NonNilSwarmUUID,
+    payload: ForgeDispatchSwarmTurnRequest,
+    response: Response,
+    forge_calling: FromDishka[ForgeCalling],
+    orchestration_calling: FromDishka[OrchestrationCalling],
+    runtime_settings: FromDishka[GatewayRuntimeSettings],
+) -> DispatchSwarmTurnResponse | OrchestrationBackendErrorResponse | MixedDependencyFailureResponse:
+    """Dispatch one CLI turn after resolving the current Forge lease."""
+    result = await execute_forge_dispatch(
+        forge_calling=forge_calling,
+        orchestration_calling=orchestration_calling,
+        runtime_settings=runtime_settings,
+        response=response,
+        workspace_id=workspace_id,
+        swarm_run_id=swarm_run_id,
+        member_id=member_id,
+        payload=payload,
+    )
+    return result
 
 
 @router.get(
@@ -111,6 +159,59 @@ async def mixed_dag_governance_route(
         response=response,
         workspace_id=workspace_id,
         request=request,
+        failure_scenario=failure_scenario,
+    )
+    return result
+
+
+@router.get(
+    "/workspace-skills",
+    response_model=MixedWorkspaceSkillsResponse | MixedDependencyFailureResponse,
+    status_code=status.HTTP_200_OK,
+    responses=MIXED_WORKSPACE_SKILLS_RESPONSES,
+)
+async def mixed_workspace_skills_route(
+    request: Request,
+    filters: Annotated[MixedWorkspaceSkillsFilter, Query()],
+    response: Response,
+    forge_calling: FromDishka[ForgeCalling],
+    runtime_settings: FromDishka[GatewayRuntimeSettings],
+    trace_store: FromDishka[TraceStore],
+    session: FromDishka[AsyncSession],
+    forge_authorization: Annotated[
+        str | None,
+        Header(alias="X-Forge-Authorization"),
+    ] = None,
+    failure_scenario: Annotated[
+        FailureScenario | None,
+        Header(alias="X-BFF-Failure"),
+    ] = None,
+) -> MixedWorkspaceSkillsResponse | MixedDependencyFailureResponse:
+    """Return read-only SKILL.md frontmatter metadata for workspace and global skills.
+
+    Args:
+        request: Incoming HTTP request retaining raw query parameters.
+        filters: Optional ``workspaceId`` query selector.
+        response: HTTP response carrying trace and preserved failure status.
+        forge_calling: Request-scoped Forge caller when resolving a workspace root.
+        runtime_settings: Configured safe global/plugin skill roots and deadlines.
+        trace_store: Bounded request trace storage.
+        session: Open async console database session for local Console project lookup.
+        forge_authorization: Optional ``X-Forge-Authorization`` (required for non-Console Forge workspaces).
+        failure_scenario: Optional development failure injection scenario.
+    Return:
+        Validated skills catalog or preserved dependency failure response.
+    """
+    result = await MixedSkillsRouteExecutor(
+        forge_calling=forge_calling,
+        runtime_settings=runtime_settings,
+        trace_store=trace_store,
+        session=session,
+    ).execute_workspace_skills(
+        request=request,
+        response=response,
+        filters=filters,
+        forge_authorization=forge_authorization,
         failure_scenario=failure_scenario,
     )
     return result

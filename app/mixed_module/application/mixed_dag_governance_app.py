@@ -1,6 +1,5 @@
 """Request-owned Forge DAG and Orchestration governance composition."""
 
-import asyncio
 from uuid import UUID
 
 from fastapi import status
@@ -24,18 +23,13 @@ from app.mixed_module.application.inner_dto.mixed_dependency_failure_inner_dto i
     MixedDependencyFailureSetDto,
 )
 from app.mixed_module.application.mixed_application_utils import (
-    completed_task_result,
-    dependency_errors,
-    dependency_failure_set,
     forge_gateway_failure,
     orchestration_gateway_failure,
     require_forge_success,
     require_orchestration_success,
+    run_mixed_fanout_pair,
 )
-from app.mixed_module.exceptions.mixed_exceptions import (
-    MixedDependencyFailureError,
-    MixedRequestContextError,
-)
+from app.mixed_module.exceptions.mixed_exceptions import MixedRequestContextError
 from app.mixed_module.schema.mixed_dag_governance_schema import (
     MixedDagGovernanceRequest,
 )
@@ -170,31 +164,19 @@ class MixedDagGovernanceApplication:
             goalId=request.governance_query.goal_id,
             dagRevision=request.governance_query.dag_revision,
         )
-        failures: tuple[MixedDependencyFailureError, ...] = ()
-        forge_task: (
-            asyncio.Task[ForgeCommandSuccessEnvelopeDto[ForgeDagCurrentResultDict]] | None
-        ) = None
-        governance_task: asyncio.Task[DagSettlementGovernanceResponseDict] | None = None
-        try:
-            async with asyncio.TaskGroup() as task_group:
-                forge_task = task_group.create_task(
-                    _fetch_forge_current_dag(calling=self._forge_calling, request=forge_request)
-                )
-                governance_task = task_group.create_task(
-                    _fetch_governance(
-                        calling=self._orchestration_calling,
-                        workspace_id=workspace_id,
-                        filters=governance_filter,
-                    )
-                )
-        except* MixedDependencyFailureError as errors:
-            failures = dependency_errors(errors=errors)
-        if failures:
-            result = dependency_failure_set(errors=failures)
-            return result
+        fanout = await run_mixed_fanout_pair(
+            left=_fetch_forge_current_dag(calling=self._forge_calling, request=forge_request),
+            right=_fetch_governance(
+                calling=self._orchestration_calling,
+                workspace_id=workspace_id,
+                filters=governance_filter,
+            ),
+        )
+        if isinstance(fanout, MixedDependencyFailureSetDto):
+            failure_result: MixedDagGovernanceInnerDto | MixedDependencyFailureSetDto = fanout
+            return failure_result
 
-        forge_result = completed_task_result(task=forge_task)
-        governance_result = completed_task_result(task=governance_task)
+        forge_result, governance_result = fanout
         result = MixedDagGovernanceInnerDto(
             workspace_id=workspace_id,
             goal_id=forge_request.payload.goal_id,

@@ -10,6 +10,7 @@ from app.mixed_module.application.inner_dto.mixed_dependency_failure_inner_dto i
     MixedDependencyFailureDto,
 )
 from app.orchestration.exceptions.orchestration_exceptions import (
+    ORCHESTRATION_ERROR_RESPONSES,
     OrchestrationBackendErrorResponse,
 )
 from app.shared.base_schema import BackendReadError, StrictSchemaModel
@@ -26,6 +27,7 @@ from app.shared.types.http_types import (
     ResponseModelDefinition,
     ResponseModels,
     build_response_models,
+    merge_response_models,
 )
 
 
@@ -281,10 +283,75 @@ def _mixed_error_responses(*, not_found_model: ResponseModel) -> ResponseModels:
     return result
 
 
+_MIXED_BACKEND_FAILURE_STATUSES = (
+    status.HTTP_400_BAD_REQUEST,
+    status.HTTP_401_UNAUTHORIZED,
+    status.HTTP_403_FORBIDDEN,
+    status.HTTP_404_NOT_FOUND,
+    status.HTTP_409_CONFLICT,
+    status.HTTP_429_TOO_MANY_REQUESTS,
+    status.HTTP_500_INTERNAL_SERVER_ERROR,
+    status.HTTP_503_SERVICE_UNAVAILABLE,
+)
+_MIXED_GATEWAY_FAILURE_STATUSES = (
+    status.HTTP_413_CONTENT_TOO_LARGE,
+    status.HTTP_502_BAD_GATEWAY,
+    status.HTTP_504_GATEWAY_TIMEOUT,
+)
+
 MIXED_SWARM_OVERVIEW_RESPONSES: ResponseModels = _mixed_error_responses(
     not_found_model=MixedDependencyFailureResponse | MixedHttpDetailResponse,
 )
 
 MIXED_DAG_GOVERNANCE_RESPONSES: ResponseModels = _mixed_error_responses(
     not_found_model=MixedDependencyFailureResponse,
+)
+
+MIXED_FORGE_DISPATCH_RESPONSES: ResponseModels = merge_response_models(
+    ORCHESTRATION_ERROR_RESPONSES,
+    build_response_models(
+        definitions=(
+            ResponseModelDefinition(
+                status_code=status.HTTP_202_ACCEPTED,
+                model=MixedDependencyFailureResponse,
+            ),
+            *(
+                ResponseModelDefinition(
+                    status_code=status_code,
+                    model=OrchestrationBackendErrorResponse | MixedDependencyFailureResponse,
+                )
+                for status_code in _MIXED_BACKEND_FAILURE_STATUSES
+            ),
+            *(
+                ResponseModelDefinition(
+                    status_code=status_code,
+                    model=OrchestrationErrorResponse | MixedDependencyFailureResponse,
+                )
+                for status_code in _MIXED_GATEWAY_FAILURE_STATUSES
+            ),
+            ContentResponseDefinition(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                description="Mixed source rejection or FastAPI request validation error.",
+                content=_VALIDATION_ERROR_CONTENT,
+            ),
+            ResponseModelDefinition(
+                status_code="default",
+                model=OrchestrationBackendErrorResponse | MixedDependencyFailureResponse,
+            ),
+        )
+    ),
+)
+
+MIXED_WORKSPACE_SKILLS_RESPONSES: ResponseModels = merge_response_models(
+    _mixed_error_responses(
+        not_found_model=MixedDependencyFailureResponse | MixedHttpDetailResponse,
+    ),
+    build_response_models(
+        definitions=(
+            ResponseModelDefinition(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                model=MixedDependencyFailureResponse | MixedHttpDetailResponse,
+            ),
+        )
+    ),
 )

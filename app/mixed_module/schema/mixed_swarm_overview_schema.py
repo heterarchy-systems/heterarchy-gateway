@@ -1,7 +1,6 @@
 """Strict public contract for the Mixed Native Swarm overview."""
 
 from typing import Annotated
-from uuid import UUID
 
 from pydantic import Field, model_validator
 
@@ -13,17 +12,18 @@ from app.orchestration.schema.swarm.orchestration_swarm_run_schema import (
     SwarmRunScopeIdentity,
 )
 from app.shared.base_schema import StrictSchemaModel
+from app.shared.types.wire_scalar_types import WireUUID
 
 
 class MixedSwarmOverviewResponse(StrictSchemaModel):
     """Two independently validated source projections for one Swarm run."""
 
     workspace_id: Annotated[
-        UUID,
+        WireUUID,
         Field(alias="workspaceId", description="Workspace identity in both projections."),
     ]
     swarm_run_id: Annotated[
-        UUID,
+        WireUUID,
         Field(alias="swarmRunId", description="Swarm run identity in both projections."),
     ]
     forge: Annotated[

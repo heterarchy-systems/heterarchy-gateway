@@ -1,6 +1,5 @@
 """Request-owned Orchestration and Forge Swarm overview composition."""
 
-import asyncio
 from uuid import UUID
 
 from fastapi import status
@@ -29,15 +28,12 @@ from app.mixed_module.application.inner_dto.mixed_swarm_overview_inner_dto impor
     MixedSwarmOverviewInnerDto,
 )
 from app.mixed_module.application.mixed_application_utils import (
-    completed_task_result,
-    dependency_errors,
-    dependency_failure_set,
     forge_gateway_failure,
     orchestration_gateway_failure,
     require_forge_success,
     require_orchestration_success,
+    run_mixed_fanout_pair,
 )
-from app.mixed_module.exceptions.mixed_exceptions import MixedDependencyFailureError
 from app.orchestration.application.inner_dto.types.swarm.swarm_run_types import (
     SwarmRunInspectionResponseDict,
 )
@@ -196,31 +192,19 @@ class MixedSwarmOverviewApplication:
         forge_request = _forge_settlement_request(
             workspace_id=workspace_id, swarm_run_id=swarm_run_id, filters=filters
         )
-        failures: tuple[MixedDependencyFailureError, ...] = ()
-        forge_task: (
-            asyncio.Task[ForgeCommandSuccessEnvelopeDto[ForgeSwarmSettlementGetResponseDict]] | None
-        ) = None
-        orchestration_task: asyncio.Task[SwarmRunInspectionResponseDict] | None = None
-        try:
-            async with asyncio.TaskGroup() as task_group:
-                forge_task = task_group.create_task(
-                    _fetch_forge_settlement(calling=self._forge_calling, request=forge_request)
-                )
-                orchestration_task = task_group.create_task(
-                    _fetch_orchestration_inspection(
-                        calling=self._orchestration_calling,
-                        workspace_id=workspace_id,
-                        swarm_run_id=swarm_run_id,
-                    )
-                )
-        except* MixedDependencyFailureError as errors:
-            failures = dependency_errors(errors=errors)
-        if failures:
-            result = dependency_failure_set(errors=failures)
+        fanout = await run_mixed_fanout_pair(
+            left=_fetch_forge_settlement(calling=self._forge_calling, request=forge_request),
+            right=_fetch_orchestration_inspection(
+                calling=self._orchestration_calling,
+                workspace_id=workspace_id,
+                swarm_run_id=swarm_run_id,
+            ),
+        )
+        if isinstance(fanout, MixedDependencyFailureSetDto):
+            result: MixedSwarmOverviewInnerDto | MixedDependencyFailureSetDto = fanout
             return result
 
-        forge_result = completed_task_result(task=forge_task)
-        orchestration_result = completed_task_result(task=orchestration_task)
+        forge_result, orchestration_result = fanout
         receipt = forge_result.result["receipt"]
         settlement_state = (
             SettlementJournalStateEnum(receipt["state"]) if receipt is not None else None

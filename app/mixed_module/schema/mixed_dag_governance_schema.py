@@ -1,7 +1,6 @@
 """Strict request and response contracts for Mixed DAG governance reads."""
 
 from typing import Annotated
-from uuid import UUID
 
 from pydantic import Field, model_validator
 
@@ -22,12 +21,12 @@ class MixedDagGovernanceIdentitySchema(StrictSchemaModel):
     """Comparable Workspace, Goal, and caller request identity."""
 
     workspace_id: Annotated[
-        UUID,
+        WireUUID,
         Field(alias="workspaceId", description="Workspace identity."),
     ]
-    goal_id: Annotated[UUID, Field(alias="goalId", description="Goal identity.")]
+    goal_id: Annotated[WireUUID, Field(alias="goalId", description="Goal identity.")]
     forge_request_id: Annotated[
-        UUID,
+        WireUUID,
         Field(alias="forgeRequestId", description="Caller Forge request identity."),
     ]
 
@@ -76,15 +75,15 @@ class MixedDagGovernanceResponse(StrictSchemaModel):
     """Independent Forge current and Orchestration governance observations."""
 
     workspace_id: Annotated[
-        UUID,
+        WireUUID,
         Field(alias="workspaceId", description="Workspace identity selected by the path."),
     ]
     goal_id: Annotated[
-        UUID,
+        WireUUID,
         Field(alias="goalId", description="Goal identity selected by the caller."),
     ]
     forge_request_id: Annotated[
-        UUID,
+        WireUUID,
         Field(alias="forgeRequestId", description="Original Forge command request identity."),
     ]
     forge: Annotated[
