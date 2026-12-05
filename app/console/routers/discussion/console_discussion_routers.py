@@ -25,7 +25,7 @@ from app.console.schema.discussion.console_discussion_schema import (
     UpdateDiscussionRequest,
 )
 from app.console.utils.cli_utils import ensure_local_cli_chat_request
-from app.console.utils.notification_recovery_utils import extract_recipient_id_from_headers
+from app.console.utils.notification_recovery_utils import local_notification_recipient_id
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.api_calling_box.orchestration_event_calling import OrchestrationEventCalling
 from app.shared.filter_module.console_filter import (
@@ -43,7 +43,7 @@ router = APIRouter(
 )
 
 
-def _discussion_recipient_context(*, request: Request) -> tuple[str | None, str | None]:
+def _discussion_recipient_context(*, request: Request) -> tuple[str, str | None]:
     """Extract recipient scope and explicit caller authorization from Discussion HTTP requests.
 
     Args:
@@ -53,10 +53,7 @@ def _discussion_recipient_context(*, request: Request) -> tuple[str | None, str 
     """
     orch_auth = request.headers.get("x-orchestration-authorization")
     bearer_auth = request.headers.get("authorization")
-    recipient_id = extract_recipient_id_from_headers(
-        orchestration_authorization=orch_auth,
-        authorization=bearer_auth,
-    )
+    recipient_id = local_notification_recipient_id()
     raw = orch_auth if orch_auth is not None and orch_auth.strip() else bearer_auth
     cleaned_auth = raw.strip() if raw is not None and raw.strip() else None
     pair = (recipient_id, cleaned_auth)

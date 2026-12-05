@@ -130,6 +130,7 @@ def _apply_live_event_to_snapshot_keys(
 def _build_snapshot_sse_frame(
     *,
     items: list[ConsoleNotificationItem],
+    revision: int,
     redis_connected: bool,
     max_bytes: int,
 ) -> bytes:
@@ -144,6 +145,7 @@ def _build_snapshot_sse_frame(
     """
     event = ConsoleNotificationPubSubEvent(
         kind=ConsoleNotificationEventKindEnum.SNAPSHOT,
+        revision=revision,
         timestampMs=now_epoch_ms(),
         redisConnected=redis_connected,
         item=None,
@@ -222,6 +224,7 @@ async def _iter_notification_pubsub_sse(
         snapshot_taken_ms = now_epoch_ms()
         yield _build_snapshot_sse_frame(
             items=snapshot_res.items,
+            revision=last_seen_rev,
             redis_connected=snapshot_res.redis_connected,
             max_bytes=max_bytes,
         )
@@ -250,7 +253,7 @@ async def _iter_notification_pubsub_sse(
                         timeout_seconds=connect_timeout,
                         redis_pool=active_pool,
                     )
-                    if remote_rev > last_seen_rev:
+                    if remote_rev != last_seen_rev:
                         (
                             resync_res,
                             last_seen_rev,
@@ -259,6 +262,7 @@ async def _iter_notification_pubsub_sse(
                         snapshot_keys = {(item.id, item.created_at_ms) for item in resync_res.items}
                         yield _build_snapshot_sse_frame(
                             items=resync_res.items,
+                            revision=last_seen_rev,
                             redis_connected=resync_res.redis_connected,
                             max_bytes=max_bytes,
                         )
@@ -269,10 +273,28 @@ async def _iter_notification_pubsub_sse(
                 try:
                     parsed = ConsoleNotificationPubSubEvent.model_validate_json(raw_payload)
                 except ValueError:
-                    yield encode_sse_frame(
-                        event="notification",
-                        data=raw_payload,
-                        max_frame_bytes=max_bytes,
+                    resync_res, last_seen_rev = await pooled_app.list_notifications_with_revision()
+                    snapshot_taken_ms = now_epoch_ms()
+                    snapshot_keys = {(item.id, item.created_at_ms) for item in resync_res.items}
+                    yield _build_snapshot_sse_frame(
+                        items=resync_res.items,
+                        revision=last_seen_rev,
+                        redis_connected=resync_res.redis_connected,
+                        max_bytes=max_bytes,
+                    )
+                    continue
+
+                if parsed.revision <= last_seen_rev:
+                    continue
+                if parsed.revision > last_seen_rev + 1:
+                    resync_res, last_seen_rev = await pooled_app.list_notifications_with_revision()
+                    snapshot_taken_ms = now_epoch_ms()
+                    snapshot_keys = {(item.id, item.created_at_ms) for item in resync_res.items}
+                    yield _build_snapshot_sse_frame(
+                        items=resync_res.items,
+                        revision=last_seen_rev,
+                        redis_connected=resync_res.redis_connected,
+                        max_bytes=max_bytes,
                     )
                     continue
 
@@ -289,20 +311,7 @@ async def _iter_notification_pubsub_sse(
                     continue
 
                 _apply_live_event_to_snapshot_keys(parsed=parsed, snapshot_keys=snapshot_keys)
-                try:
-                    last_seen_rev = max(
-                        last_seen_rev,
-                        await read_notification_revision(
-                            endpoint=endpoint,
-                            namespace=namespace,
-                            timeout_seconds=connect_timeout,
-                            redis_pool=active_pool,
-                        ),
-                    )
-                except Exception:
-                    _LOGGER.debug(
-                        "Skipping notification revision refresh after transient Redis error"
-                    )
+                last_seen_rev = parsed.revision
                 yield encode_sse_frame(
                     event="notification",
                     data=raw_payload,

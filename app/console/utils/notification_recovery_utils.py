@@ -3,6 +3,7 @@
 import hashlib
 import json
 import logging
+import os
 import uuid
 from dataclasses import dataclass
 
@@ -56,6 +57,7 @@ class NotificationPersistOutcome:
     persisted: bool
     suppressed: bool
     pubsub_published: bool
+    committed_revision: int | None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -84,43 +86,15 @@ def notification_store_unavailable_error(*, detail: str) -> BaseExcept:
     return error
 
 
-def resolve_recipient_id_from_authorization(*, authorization: str | None) -> str | None:
-    """Derive a one-way opaque recipient identifier from a caller authorization header.
+def local_notification_recipient_id() -> str:
+    """Return a stable Redis recipient scope for the local OS account.
 
     Args:
-        authorization: Optional Authorization or X-Orchestration-Authorization header value.
+        None.
     Return:
-        Opaque ``rcpt-{sha256[:16]}`` identifier, or None for default unscoped local mode.
+        Stable ``osuid-{uid}`` namespace independent of API credential rotation.
     """
-    if authorization is None:
-        return None
-    normalized = authorization.strip()
-    if not normalized:
-        return None
-    digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:16]
-    recipient_id = f"rcpt-{digest}"
-    return recipient_id
-
-
-def extract_recipient_id_from_headers(
-    *,
-    orchestration_authorization: str | None,
-    authorization: str | None,
-) -> str | None:
-    """Resolve the recipient scope from explicit request authorization headers.
-
-    Args:
-        orchestration_authorization: Optional ``X-Orchestration-Authorization`` header.
-        authorization: Optional ``Authorization`` header.
-    Return:
-        Opaque recipient identifier when an explicit caller credential is present, else None.
-    """
-    selected = (
-        orchestration_authorization
-        if orchestration_authorization is not None and orchestration_authorization.strip()
-        else authorization
-    )
-    recipient_id = resolve_recipient_id_from_authorization(authorization=selected)
+    recipient_id = f"osuid-{os.getuid()}"
     return recipient_id
 
 
@@ -135,18 +109,11 @@ def build_recipient_namespace(
     Return:
         Immutable NotificationRecipientNamespace isolating keys and Pub/Sub channel.
     """
-    cleaned = recipient_id.strip() if recipient_id is not None and recipient_id.strip() else None
-    if cleaned is None:
-        default_ns = NotificationRecipientNamespace(
-            recipient_id=None,
-            index_key=ConsoleNotificationRedisEnum.INDEX_KEY.value,
-            item_key_prefix=ConsoleNotificationRedisEnum.ITEM_KEY_PREFIX.value,
-            tombstone_key_prefix=ConsoleNotificationRedisEnum.TOMBSTONE_KEY_PREFIX.value,
-            cleared_at_key=ConsoleNotificationRedisEnum.CLEARED_AT_KEY.value,
-            revision_key=ConsoleNotificationRedisEnum.REVISION_KEY.value,
-            pubsub_channel=ConsoleNotificationRedisEnum.PUBSUB_CHANNEL.value,
-        )
-        return default_ns
+    cleaned = (
+        recipient_id.strip()
+        if recipient_id is not None and recipient_id.strip()
+        else local_notification_recipient_id()
+    )
     base_prefix = f"{ConsoleNotificationRedisEnum.RECIPIENT_PREFIX.value}{cleaned}:"
     scoped_ns = NotificationRecipientNamespace(
         recipient_id=cleaned,
@@ -600,6 +567,7 @@ async def persist_notification_atomically(
             persisted=False,
             suppressed=True,
             pubsub_published=False,
+            committed_revision=None,
         )
 
     item_key = item_redis_key(notification_id=notif_id, namespace=resolved_ns)
@@ -624,6 +592,7 @@ async def persist_notification_atomically(
     event_kind: ConsoleNotificationEventKindEnum | None = None
     persisted = False
     suppressed_flag = False
+    committed_revision: int | None = None
 
     try:
         for _attempt in range(int(ConsoleNotificationBudgetEnum.CAS_MAX_RETRIES)):
@@ -717,18 +686,23 @@ async def persist_notification_atomically(
                     ("ZSCORE", resolved_ns.index_key, merged.id),
                     ("EXPIRE", resolved_ns.index_key, retention_sec),
                     ("INCR", resolved_ns.revision_key),
-                    ("EXPIRE", resolved_ns.revision_key, retention_sec),
+                    ("PERSIST", resolved_ns.revision_key),
                     ("EXEC",),
                 )
             )
             exec_reply = tx_replies[-1] if tx_replies else None
             if exec_reply is None:
                 continue
-            if not isinstance(exec_reply, list) or len(exec_reply) < 5:
+            if not isinstance(exec_reply, list) or len(exec_reply) < 8:
                 raise notification_store_unavailable_error(
                     detail="Notification Redis transaction failed to commit"
                 )
             retained_score = exec_reply[4]
+            committed_revision = _parse_optional_non_negative_int(value=exec_reply[6])
+            if committed_revision is None:
+                raise notification_store_unavailable_error(
+                    detail="Notification Redis transaction returned no commit revision"
+                )
             if retained_score is None:
                 await session.execute_command(parts=("DEL", item_key))
                 committed_item = merged
@@ -764,8 +738,13 @@ async def persist_notification_atomically(
         )
     pubsub_published = False
     if publish_pubsub and persisted and event_kind is not None:
+        if committed_revision is None:
+            raise notification_store_unavailable_error(
+                detail="Notification Redis commit revision was not retained"
+            )
         event = ConsoleNotificationPubSubEvent(
             kind=event_kind,
+            revision=committed_revision,
             timestampMs=now_ms,
             redisConnected=True,
             item=committed_item,
@@ -785,6 +764,7 @@ async def persist_notification_atomically(
         persisted=persisted,
         suppressed=suppressed_flag,
         pubsub_published=pubsub_published,
+        committed_revision=committed_revision,
     )
     return outcome
 
@@ -841,7 +821,6 @@ async def mark_single_item_read_atomically(
     resolved_ns = namespace if namespace is not None else build_recipient_namespace()
     item_key = item_redis_key(notification_id=notification_id, namespace=resolved_ns)
     tomb_key = tombstone_redis_key(key_suffix=notification_id, namespace=resolved_ns)
-    retention_sec = str(int(ConsoleNotificationBudgetEnum.RETENTION_SECONDS))
 
     try:
         session = await open_redis_session(endpoint=endpoint, timeout_seconds=timeout_seconds)
@@ -851,6 +830,7 @@ async def mark_single_item_read_atomically(
         ) from error
 
     updated_item: ConsoleNotificationItem | None = None
+    committed_revision: int | None = None
     try:
         for _attempt in range(int(ConsoleNotificationBudgetEnum.CAS_MAX_RETRIES)):
             read_replies = await session.execute_pipeline(
@@ -878,13 +858,24 @@ async def mark_single_item_read_atomically(
                     ("MULTI",),
                     ("SET", item_key, candidate.model_dump_json(by_alias=True), "PX", ttl_ms),
                     ("INCR", resolved_ns.revision_key),
-                    ("EXPIRE", resolved_ns.revision_key, retention_sec),
+                    ("PERSIST", resolved_ns.revision_key),
                     ("EXEC",),
                 )
             )
-            if tx_replies and tx_replies[-1] is not None:
-                updated_item = candidate
-                break
+            exec_reply = tx_replies[-1] if tx_replies else None
+            if exec_reply is None:
+                continue
+            if not isinstance(exec_reply, list) or len(exec_reply) < 2:
+                raise notification_store_unavailable_error(
+                    detail="Notification mark-read transaction returned an invalid commit"
+                )
+            committed_revision = _parse_optional_non_negative_int(value=exec_reply[1])
+            if committed_revision is None:
+                raise notification_store_unavailable_error(
+                    detail="Notification mark-read transaction returned no commit revision"
+                )
+            updated_item = candidate
+            break
         else:
             raise notification_store_unavailable_error(
                 detail="Notification mark-read conflicted past retry budget"
@@ -900,9 +891,14 @@ async def mark_single_item_read_atomically(
 
     if updated_item is None:
         return False
+    if committed_revision is None:
+        raise notification_store_unavailable_error(
+            detail="Notification mark-read commit revision was not retained"
+        )
 
     event = ConsoleNotificationPubSubEvent(
         kind=ConsoleNotificationEventKindEnum.UPDATED,
+        revision=committed_revision,
         timestampMs=now_ms,
         redisConnected=True,
         item=updated_item,
@@ -938,7 +934,7 @@ async def mark_all_unread_atomically(
         Remaining unread notification count (0 when completed).
     """
     resolved_ns = namespace if namespace is not None else build_recipient_namespace()
-    retention_sec = str(int(ConsoleNotificationBudgetEnum.RETENTION_SECONDS))
+    committed_revision: int | None = None
     try:
         session = await open_redis_session(endpoint=endpoint, timeout_seconds=timeout_seconds)
     except (OSError, TimeoutError, RedisRespError, ValueError) as error:
@@ -977,12 +973,23 @@ async def mark_all_unread_atomically(
                         ("MULTI",),
                         ("SET", item_key, candidate.model_dump_json(by_alias=True), "PX", ttl_ms),
                         ("INCR", resolved_ns.revision_key),
-                        ("EXPIRE", resolved_ns.revision_key, retention_sec),
+                        ("PERSIST", resolved_ns.revision_key),
                         ("EXEC",),
                     )
                 )
-                if tx_replies and tx_replies[-1] is not None:
-                    break
+                exec_reply = tx_replies[-1] if tx_replies else None
+                if exec_reply is None:
+                    continue
+                if not isinstance(exec_reply, list) or len(exec_reply) < 2:
+                    raise notification_store_unavailable_error(
+                        detail="Notification mark-all-read transaction returned an invalid commit"
+                    )
+                committed_revision = _parse_optional_non_negative_int(value=exec_reply[1])
+                if committed_revision is None:
+                    raise notification_store_unavailable_error(
+                        detail="Notification mark-all-read transaction returned no commit revision"
+                    )
+                break
     except BaseExcept:
         raise
     except (OSError, TimeoutError, RedisRespError, ValueError, Exception) as error:
@@ -992,8 +999,11 @@ async def mark_all_unread_atomically(
     finally:
         await session.aclose()
 
+    if committed_revision is None:
+        return 0
     event = ConsoleNotificationPubSubEvent(
         kind=ConsoleNotificationEventKindEnum.READ_ALL,
+        revision=committed_revision,
         timestampMs=now_ms,
         redisConnected=True,
         item=None,
@@ -1031,6 +1041,7 @@ async def delete_notification_with_tombstone(
     resolved_ns = namespace if namespace is not None else build_recipient_namespace()
     ttl_sec = str(int(ConsoleNotificationBudgetEnum.RETENTION_SECONDS))
     item_key = item_redis_key(notification_id=cleaned_id, namespace=resolved_ns)
+    committed_revision: int | None = None
 
     try:
         session = await open_redis_session(endpoint=endpoint, timeout_seconds=timeout_seconds)
@@ -1076,13 +1087,24 @@ async def delete_notification_with_tombstone(
                     ("DEL", item_key),
                     ("ZREM", resolved_ns.index_key, cleaned_id),
                     ("INCR", resolved_ns.revision_key),
-                    ("EXPIRE", resolved_ns.revision_key, ttl_sec),
+                    ("PERSIST", resolved_ns.revision_key),
                     ("EXEC",),
                 )
             )
             tx_replies = await session.execute_pipeline(commands=tuple(tx_commands))
-            if tx_replies and tx_replies[-1] is not None:
-                break
+            exec_reply = tx_replies[-1] if tx_replies else None
+            if exec_reply is None:
+                continue
+            if not isinstance(exec_reply, list) or not exec_reply:
+                raise notification_store_unavailable_error(
+                    detail="Notification delete transaction returned an invalid commit"
+                )
+            committed_revision = _parse_optional_non_negative_int(value=exec_reply[-2])
+            if committed_revision is None:
+                raise notification_store_unavailable_error(
+                    detail="Notification delete transaction returned no commit revision"
+                )
+            break
         else:
             raise notification_store_unavailable_error(
                 detail="Notification delete conflicted past retry budget"
@@ -1096,8 +1118,13 @@ async def delete_notification_with_tombstone(
     finally:
         await session.aclose()
 
+    if committed_revision is None:
+        raise notification_store_unavailable_error(
+            detail="Notification delete commit revision was not retained"
+        )
     event = ConsoleNotificationPubSubEvent(
         kind=ConsoleNotificationEventKindEnum.DELETED,
+        revision=committed_revision,
         timestampMs=now_ms,
         redisConnected=True,
         item=None,
@@ -1132,6 +1159,7 @@ async def clear_all_notifications_with_tombstones(
     resolved_ns = namespace if namespace is not None else build_recipient_namespace()
     index_key = resolved_ns.index_key
     ttl_sec = str(int(ConsoleNotificationBudgetEnum.RETENTION_SECONDS))
+    committed_revision: int | None = None
 
     try:
         session = await open_redis_session(endpoint=endpoint, timeout_seconds=timeout_seconds)
@@ -1205,13 +1233,24 @@ async def clear_all_notifications_with_tombstones(
                 (
                     ("DEL", *keys_to_delete),
                     ("INCR", resolved_ns.revision_key),
-                    ("EXPIRE", resolved_ns.revision_key, ttl_sec),
+                    ("PERSIST", resolved_ns.revision_key),
                     ("EXEC",),
                 )
             )
             tx_replies = await session.execute_pipeline(commands=tuple(tombstone_commands))
-            if tx_replies and tx_replies[-1] is not None:
-                break
+            exec_reply = tx_replies[-1] if tx_replies else None
+            if exec_reply is None:
+                continue
+            if not isinstance(exec_reply, list) or not exec_reply:
+                raise notification_store_unavailable_error(
+                    detail="Notification clear-all transaction returned an invalid commit"
+                )
+            committed_revision = _parse_optional_non_negative_int(value=exec_reply[-2])
+            if committed_revision is None:
+                raise notification_store_unavailable_error(
+                    detail="Notification clear-all transaction returned no commit revision"
+                )
+            break
         else:
             raise notification_store_unavailable_error(
                 detail="Notification clear-all conflicted past retry budget"
@@ -1225,8 +1264,13 @@ async def clear_all_notifications_with_tombstones(
     finally:
         await session.aclose()
 
+    if committed_revision is None:
+        raise notification_store_unavailable_error(
+            detail="Notification clear-all commit revision was not retained"
+        )
     event = ConsoleNotificationPubSubEvent(
         kind=ConsoleNotificationEventKindEnum.CLEARED,
+        revision=committed_revision,
         timestampMs=now_ms,
         redisConnected=True,
         item=None,

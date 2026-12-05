@@ -156,20 +156,30 @@ async def _load_active_items_and_revision(
     Return:
         Tuple ``(active_items, durable_revision)``.
     """
-    items = await _load_active_items(
-        endpoint=endpoint,
-        namespace=namespace,
-        now_ms=now_ms,
-        redis_pool=redis_pool,
+    for _attempt in range(int(ConsoleNotificationBudgetEnum.CAS_MAX_RETRIES)):
+        revision_before = await read_notification_revision(
+            endpoint=endpoint,
+            namespace=namespace,
+            timeout_seconds=_command_timeout_seconds(),
+            redis_pool=redis_pool,
+        )
+        items = await _load_active_items(
+            endpoint=endpoint,
+            namespace=namespace,
+            now_ms=now_ms,
+            redis_pool=redis_pool,
+        )
+        revision_after = await read_notification_revision(
+            endpoint=endpoint,
+            namespace=namespace,
+            timeout_seconds=_command_timeout_seconds(),
+            redis_pool=redis_pool,
+        )
+        if revision_before == revision_after:
+            return items, revision_after
+    raise notification_store_unavailable_error(
+        detail="Notification Redis snapshot changed past retry budget"
     )
-    revision = await read_notification_revision(
-        endpoint=endpoint,
-        namespace=namespace,
-        timeout_seconds=_command_timeout_seconds(),
-        redis_pool=redis_pool,
-    )
-    pair = (items, revision)
-    return pair
 
 
 async def _count_unread_after_mutation(

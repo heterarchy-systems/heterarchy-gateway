@@ -1,7 +1,6 @@
 """Contract tests for Console Redis Pub/Sub notifications, CAS races, faults, and isolation."""
 
 import asyncio
-import hashlib
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -27,8 +26,8 @@ from app.console.schema.notifications.console_notification_schema import (
 from app.console.utils.notification_recovery_utils import (
     build_recipient_namespace,
     deterministic_notification_id,
+    local_notification_recipient_id,
     persist_notification_atomically,
-    resolve_recipient_id_from_authorization,
 )
 from app.console.utils.redis_resp_client import (
     RedisRespError,
@@ -50,6 +49,25 @@ from app.shared.ingredient_element.gateway.console_notification_enums import (
 from app.shared.types.base_types import JsonObject
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
 from tests.support.asgi_stream_driver import drive_asgi_stream_request
+
+
+@pytest.mark.asyncio
+async def test_local_notification_scope_survives_application_restart() -> None:
+    """Recreated applications read the same per-OS-user Redis namespace."""
+    async with _running_resp_server() as (redis_url, _server_state):
+        first_app = ConsoleNotificationApplication(redis_url=redis_url)
+        item = await first_app.publish_notification(
+            request=PublishConsoleNotificationRequest(
+                title="Scope restart",
+                body="The local owner scope remains stable",
+                category=ConsoleNotificationCategoryEnum.SYSTEM,
+                tone=ConsoleNotificationToneEnum.INFO,
+                dedupeKey="scope-restart-stable",
+            )
+        )
+        restarted_app = ConsoleNotificationApplication(redis_url=redis_url)
+        listed = (await restarted_app.list_notifications()).items
+        assert [entry.id for entry in listed] == [item.id]
 
 
 def _encode_bulk_string(value: str | None) -> bytes:
@@ -197,6 +215,9 @@ class _InMemoryRespServer:
             return f":{removed}\r\n".encode("ascii")
         if verb == "EXPIRE":
             return b":1\r\n"
+        if verb == "PERSIST" and len(args) >= 2:
+            removed_expiry = self.ttls_ms.pop(args[1], None) is not None
+            return b":1\r\n" if removed_expiry else b":0\r\n"
         if verb == "SUBSCRIBE" and len(args) >= 2:
             chan = args[1]
             subscribed_channels.add(chan)
@@ -359,6 +380,7 @@ async def test_redis_notification_lifecycle_ttl_and_live_pubsub() -> None:
     """Verify 3-day TTL (`EX 259200`), Pub/Sub broadcast, read/delete/clear, and offline fallback."""
     async with _running_resp_server() as (redis_url, server_state):
         app = ConsoleNotificationApplication(redis_url=redis_url)
+        local_namespace = build_recipient_namespace()
         endpoint = parse_redis_endpoint(redis_url=redis_url)
 
         received_pubsub: list[str] = []
@@ -366,7 +388,7 @@ async def test_redis_notification_lifecycle_ttl_and_live_pubsub() -> None:
         async def _consume_one() -> None:
             async for payload in stream_redis_pubsub_channel(
                 endpoint=endpoint,
-                channel="heterarchy:notifications:pubsub",
+                channel=local_namespace.pubsub_channel,
                 connect_timeout_seconds=2.0,
                 poll_timeout_seconds=2.0,
             ):
@@ -392,9 +414,11 @@ async def test_redis_notification_lifecycle_ttl_and_live_pubsub() -> None:
         assert len(received_pubsub) == 1
         assert published.id in received_pubsub[0]
         assert '"kind":"created"' in received_pubsub[0]
+        assert json.loads(received_pubsub[0])["revision"] == 1
 
-        stored_ttl = server_state.ttls_ms[f"heterarchy:notif:item:{published.id}"]
+        stored_ttl = server_state.ttls_ms[f"{local_namespace.item_key_prefix}{published.id}"]
         assert stored_ttl == int(ConsoleNotificationBudgetEnum.RETENTION_MS)
+        assert local_namespace.revision_key not in server_state.ttls_ms
 
         listed = await app.list_notifications()
         assert listed.redis_connected is True
@@ -425,7 +449,7 @@ def test_console_notification_http_routes_contract(monkeypatch: pytest.MonkeyPat
         assert res.status_code == status.HTTP_200_OK
         payload = res.json()
         assert payload["retentionDays"] == 3
-        assert payload["channel"] == "heterarchy:notifications:pubsub"
+        assert payload["channel"] == build_recipient_namespace().pubsub_channel
 
 
 @pytest.mark.asyncio
@@ -434,7 +458,11 @@ async def test_notification_dedupe_tombstones_missed_completions_and_sse_order()
     async with _running_resp_server() as (redis_url, server_state):
         base_now = now_epoch_ms()
         dedupe_a = "disc-epoch:s-tomb:1"
-        expected_id_a = f"notif-{hashlib.sha256(dedupe_a.encode('utf-8')).hexdigest()[:16]}"
+        base_namespace = build_recipient_namespace()
+        expected_id_a = deterministic_notification_id(
+            dedupe_key=dedupe_a,
+            recipient_id=base_namespace.recipient_id,
+        )
 
         base_app = ConsoleNotificationApplication(redis_url=redis_url)
         first = await base_app.publish_notification(
@@ -474,10 +502,10 @@ async def test_notification_dedupe_tombstones_missed_completions_and_sse_order()
         assert merged.created_at_ms == first.created_at_ms
 
         await base_app.delete_notification(notification_id=first.id)
-        assert server_state.ttls_ms[f"heterarchy:notif:tombstone:{first.id}"] == int(
+        assert server_state.ttls_ms[f"{base_namespace.tombstone_key_prefix}{first.id}"] == int(
             ConsoleNotificationBudgetEnum.RETENTION_MS
         )
-        assert server_state.ttls_ms[f"heterarchy:notif:tombstone:{dedupe_a}"] == int(
+        assert server_state.ttls_ms[f"{base_namespace.tombstone_key_prefix}{dedupe_a}"] == int(
             ConsoleNotificationBudgetEnum.RETENTION_MS
         )
         suppressed = await base_app.publish_notification(
@@ -508,23 +536,29 @@ async def test_notification_dedupe_tombstones_missed_completions_and_sse_order()
                 dedupeKey=dedupe_b,
             )
         )
+        await base_app.mark_all_read()
         await base_app.clear_all()
-        assert f"heterarchy:notif:tombstone:{item_b.id}" in server_state.kv
-        assert f"heterarchy:notif:tombstone:{dedupe_b}" in server_state.kv
+        assert f"{base_namespace.tombstone_key_prefix}{item_b.id}" in server_state.kv
+        assert f"{base_namespace.tombstone_key_prefix}{dedupe_b}" in server_state.kv
+        committed_revisions = [
+            json.loads(payload)["revision"] for _channel, payload in server_state.published_events
+        ]
+        assert committed_revisions == list(range(1, len(committed_revisions) + 1))
+        assert base_namespace.revision_key not in server_state.ttls_ms
 
         # Completions AFTER clear_all are still eligible; completions BEFORE clear_all are suppressed.
         after_clear_base = now_epoch_ms() + 10_000
 
         def handle_orchestration(request: httpx.Request) -> httpx.Response:
-            assert request.url.path == "/v1/discussions"
+            assert request.url.path == "/v1/discussion-completions"
             return httpx.Response(
                 status.HTTP_200_OK,
                 json={
-                    "sessions": [
+                    "items": [
                         {
                             "sessionId": "s-tomb",
                             "title": "Tombstoned Session",
-                            "latestCompletion": _completion_payload(
+                            "completion": _completion_payload(
                                 epoch=1,
                                 turn_seq=4,
                                 ended_at_ms=after_clear_base - 2_000,
@@ -532,29 +566,9 @@ async def test_notification_dedupe_tombstones_missed_completions_and_sse_order()
                             ),
                         },
                         {
-                            "sessionId": "s-expired",
-                            "title": "Old Session",
-                            "latestCompletion": _completion_payload(
-                                epoch=1,
-                                turn_seq=3,
-                                ended_at_ms=base_now - 4 * 86_400_000,
-                                headline="토론 종료 — Old",
-                            ),
-                        },
-                        {
-                            "sessionId": "s-miss-conv",
-                            "title": "Auth Lock",
-                            "latestCompletion": _completion_payload(
-                                epoch=1,
-                                turn_seq=9,
-                                ended_at_ms=after_clear_base - 5_000,
-                                headline="토론 종료 — Auth Lock",
-                            ),
-                        },
-                        {
                             "sessionId": "s-miss-max",
                             "title": "Cache Invalidation",
-                            "latestCompletion": _completion_payload(
+                            "completion": _completion_payload(
                                 epoch=2,
                                 turn_seq=12,
                                 ended_at_ms=after_clear_base - 3_000,
@@ -567,7 +581,28 @@ async def test_notification_dedupe_tombstones_missed_completions_and_sse_order()
                                 ),
                             ),
                         },
-                    ]
+                        {
+                            "sessionId": "s-miss-conv",
+                            "title": "Auth Lock",
+                            "completion": _completion_payload(
+                                epoch=1,
+                                turn_seq=9,
+                                ended_at_ms=after_clear_base - 5_000,
+                                headline="토론 종료 — Auth Lock",
+                            ),
+                        },
+                        {
+                            "sessionId": "s-expired",
+                            "title": "Old Session",
+                            "completion": _completion_payload(
+                                epoch=1,
+                                turn_seq=3,
+                                ended_at_ms=base_now - 4 * 86_400_000,
+                                headline="토론 종료 — Old",
+                            ),
+                        },
+                    ],
+                    "nextCursor": None,
                 },
             )
 
@@ -640,86 +675,74 @@ async def test_screenless_reconciliation_after_summary_update_epoch_resume_and_u
         now_ms = now_epoch_ms()
         epoch1_ended = now_ms - 120_000
         epoch2_ended = now_ms - 30_000
-        summary_mutated_at = now_ms - 5_000
         unauthorized_called = False
+        called_authorizations: list[str | None] = []
 
         def handle_orchestration(request: httpx.Request) -> httpx.Response:
             nonlocal unauthorized_called
+            called_authorizations.append(request.headers.get("authorization"))
             if request.headers.get("authorization") == "Bearer revoked-token":
                 unauthorized_called = True
                 return httpx.Response(status.HTTP_403_FORBIDDEN, json={"code": "FORBIDDEN"})
-            if request.url.path == "/v1/discussions":
+            if request.url.path == "/v1/discussion-completions":
+                second_page = request.url.params.get("cursor") == "page-2"
                 return httpx.Response(
                     status.HTTP_200_OK,
                     json={
-                        "sessions": [
-                            {
-                                # Completed Epoch 1 while offline, then summary updated & Epoch 2 resumed!
-                                "sessionId": "s-resumed",
-                                "title": "Resumed Discussion",
-                                "status": "running",
-                                "updatedAtMs": summary_mutated_at,
-                                "latestCompletion": _completion_payload(
-                                    epoch=1,
-                                    turn_seq=6,
-                                    ended_at_ms=epoch1_ended,
-                                ),
-                            },
-                            {
-                                # Two epochs both finished offline; detail fetch must recover BOTH!
-                                "sessionId": "s-two-epochs",
-                                "title": "Multi Epoch",
-                                "status": "completed",
-                                "updatedAtMs": summary_mutated_at,
-                                "latestCompletion": _completion_payload(
-                                    epoch=2,
-                                    turn_seq=11,
-                                    ended_at_ms=epoch2_ended,
-                                ),
-                            },
-                            {
-                                # Missing reopenable turnSeq (0) and stopped termination must be skipped.
-                                "sessionId": "s-no-turn",
-                                "title": "Broken Completion",
-                                "status": "completed",
-                                "latestCompletion": _completion_payload(
-                                    epoch=1,
-                                    turn_seq=0,
-                                    ended_at_ms=epoch2_ended,
-                                ),
-                            },
-                            {
-                                "sessionId": "s-stopped",
-                                "title": "Stopped Session",
-                                "status": "partial",
-                                "latestCompletion": _completion_payload(
-                                    epoch=1,
-                                    turn_seq=4,
-                                    ended_at_ms=epoch2_ended,
-                                    reason="user_stopped",
-                                ),
-                            },
-                        ]
-                    },
-                )
-            if request.url.path == "/v1/discussions/s-two-epochs":
-                return httpx.Response(
-                    status.HTTP_200_OK,
-                    json={
-                        "sessionId": "s-two-epochs",
-                        "title": "Multi Epoch",
-                        "status": "completed",
-                        "turns": [
-                            {"turnSeq": 6, "role": "moderator", "text": "1회차 최종 정리 본문"},
-                            {"turnSeq": 11, "role": "moderator", "text": "2회차 최종 정리 본문"},
-                        ],
-                        "epochCompletions": [
-                            _completion_payload(epoch=1, turn_seq=6, ended_at_ms=epoch1_ended),
-                            _completion_payload(epoch=2, turn_seq=11, ended_at_ms=epoch2_ended),
-                        ],
-                        "latestCompletion": _completion_payload(
-                            epoch=2, turn_seq=11, ended_at_ms=epoch2_ended
+                        "items": (
+                            [
+                                {
+                                    "sessionId": "s-two-epochs",
+                                    "title": "Multi Epoch",
+                                    "completion": _completion_payload(
+                                        epoch=2,
+                                        turn_seq=11,
+                                        ended_at_ms=epoch2_ended,
+                                    ),
+                                },
+                                {
+                                    "sessionId": "s-no-turn",
+                                    "title": "Broken Completion",
+                                    "completion": _completion_payload(
+                                        epoch=1,
+                                        turn_seq=0,
+                                        ended_at_ms=epoch2_ended,
+                                    ),
+                                },
+                                {
+                                    "sessionId": "s-stopped",
+                                    "title": "Stopped Session",
+                                    "completion": _completion_payload(
+                                        epoch=1,
+                                        turn_seq=4,
+                                        ended_at_ms=epoch2_ended,
+                                        reason="user_stopped",
+                                    ),
+                                },
+                            ]
+                            if not second_page
+                            else [
+                                {
+                                    "sessionId": "s-resumed",
+                                    "title": "Resumed Discussion",
+                                    "completion": _completion_payload(
+                                        epoch=1,
+                                        turn_seq=6,
+                                        ended_at_ms=epoch1_ended,
+                                    ),
+                                },
+                                {
+                                    "sessionId": "s-two-epochs",
+                                    "title": "Multi Epoch",
+                                    "completion": _completion_payload(
+                                        epoch=1,
+                                        turn_seq=10,
+                                        ended_at_ms=epoch1_ended + 1,
+                                    ),
+                                },
+                            ]
                         ),
+                        "nextCursor": None if second_page else "page-2",
                     },
                 )
             return httpx.Response(status.HTTP_404_NOT_FOUND, json={"code": "NOT_FOUND"})
@@ -728,8 +751,8 @@ async def test_screenless_reconciliation_after_summary_update_epoch_resume_and_u
             redis_url=redis_url,
             orchestration_base_url="http://127.0.0.1:7700",
         )
-        alice_id = resolve_recipient_id_from_authorization(authorization="Bearer alice-ok")
-        revoked_id = resolve_recipient_id_from_authorization(authorization="Bearer revoked-token")
+        alice_id = "recipient-alice-test"
+        revoked_id = "recipient-revoked-test"
         reconciler.register_recipient(recipient_id=alice_id, authorization="Bearer alice-ok")
         reconciler.register_recipient(recipient_id=revoked_id, authorization="Bearer revoked-token")
 
@@ -738,6 +761,11 @@ async def test_screenless_reconciliation_after_summary_update_epoch_resume_and_u
             base_url="http://127.0.0.1:7700",
         ) as mock_http:
             synced = await reconciler.run_once(client=mock_http, now_ms=now_ms)
+            assert called_authorizations == [
+                "Bearer alice-ok",
+                "Bearer alice-ok",
+                "Bearer revoked-token",
+            ]
             assert synced == 1
             assert unauthorized_called is True
 
@@ -752,7 +780,7 @@ async def test_screenless_reconciliation_after_summary_update_epoch_resume_and_u
         # Original endedAtMs preserved even though summary updatedAtMs was later and session resumed!
         assert by_key[("s-resumed", 1)].created_at_ms == epoch1_ended
         assert by_key[("s-resumed", 1)].target_turn_seq == 6
-        assert by_key[("s-two-epochs", 1)].created_at_ms == epoch1_ended
+        assert by_key[("s-two-epochs", 1)].created_at_ms == epoch1_ended + 1
         assert by_key[("s-two-epochs", 2)].created_at_ms == epoch2_ended
 
         revoked_app = ConsoleNotificationApplication(redis_url=redis_url, recipient_id=revoked_id)
@@ -768,7 +796,7 @@ async def test_discussion_stream_done_trigger_verifies_completion_and_retries_on
         now_ms = now_epoch_ms()
         ended_at = now_ms - 15_000
         alice_auth = "Bearer alice-stream-token"
-        alice_id = resolve_recipient_id_from_authorization(authorization=alice_auth)
+        alice_id = local_notification_recipient_id()
 
         def handle(request: httpx.Request) -> httpx.Response:
             if request.url.path == "/v1/discussions/disc-ok/stream":
@@ -968,7 +996,7 @@ async def test_redis_fault_injection_before_store_response_loss_and_publish_fail
         # Already committed identical item: replay emits zero duplicate CREATED events
         assert server_state.published_events == []
 
-        # 3. Post-commit Pub/Sub PUBLISH failure -> durable commit succeeds & live SSE resyncs via revision
+        # 3. A missing event followed by B's later revision must recover both records on the open stream.
         sse_stream = _iter_notification_pubsub_sse(
             redis_url=redis_url,
             poll_timeout_seconds=0.08,
@@ -997,12 +1025,56 @@ async def test_redis_fault_injection_before_store_response_loss_and_publish_fail
         assert outcome.persisted is True
         assert outcome.pubsub_published is False
 
-        # On the next short keepalive tick, SSE detects revision advance and sends a converged SNAPSHOT!
+        later_item = await app.publish_notification(
+            request=PublishConsoleNotificationRequest(
+                title="토론 완료: Later",
+                body="뒤 이벤트가 앞 이벤트를 확인 완료 처리하지 않아야 함",
+                category=ConsoleNotificationCategoryEnum.DISCUSSION,
+                tone=ConsoleNotificationToneEnum.SUCCESS,
+                targetSessionId="s-later",
+                targetTurnSeq=10,
+                epochNumber=1,
+                dedupeKey="disc-epoch:s-later:1",
+                createdAtMs=ended_at + 2_000,
+            )
+        )
+        later_event = json.loads(server_state.published_events[-1][1])
+        assert outcome.committed_revision is not None
+        assert later_event["revision"] == outcome.committed_revision + 1
+
+        # B's event revision exposes A's gap; the list and watermark converge at one snapshot.
         resync_bytes = await asyncio.wait_for(anext(sse_stream), timeout=2.0)
         resync_data = _parse_sse_notification_data(resync_bytes)
         assert resync_data["kind"] == "snapshot"
+        assert resync_data["revision"] == later_event["revision"]
         resync_ids = [entry["id"] for entry in resync_data["items"]]
         assert outcome.item.id in resync_ids
+        assert later_item.id in resync_ids
+
+        # A final missing event has no later Pub/Sub signal; the open stream's revision poll recovers it.
+        server_state.fail_publish_count = 2
+        final_missing = await persist_notification_atomically(
+            endpoint=parse_redis_endpoint(redis_url=redis_url),
+            request=PublishConsoleNotificationRequest(
+                title="토론 완료: Final Missing",
+                body="후속 이벤트 없이 keepalive가 복구",
+                category=ConsoleNotificationCategoryEnum.DISCUSSION,
+                tone=ConsoleNotificationToneEnum.SUCCESS,
+                targetSessionId="s-final-missing",
+                targetTurnSeq=11,
+                epochNumber=1,
+                dedupeKey="disc-epoch:s-final-missing:1",
+                createdAtMs=ended_at + 3_000,
+            ),
+            now_ms=now_ms,
+            timeout_seconds=2.0,
+        )
+        assert final_missing.persisted is True
+        assert final_missing.pubsub_published is False
+        final_snapshot_bytes = await asyncio.wait_for(anext(sse_stream), timeout=2.0)
+        final_snapshot = _parse_sse_notification_data(final_snapshot_bytes)
+        assert final_snapshot["kind"] == "snapshot"
+        assert final_missing.item.id in [item["id"] for item in final_snapshot["items"]]
         await sse_stream.aclose()
 
 
@@ -1202,17 +1274,17 @@ async def test_concurrent_barrier_races_read_delete_clear_and_retention_cap() ->
 
 
 @pytest.mark.asyncio
-async def test_sse_overlap_create_delete_convergence_and_recipient_isolation() -> None:
-    """Verify subscribe-before-snapshot create/delete overlap convergence and recipient isolation."""
+async def test_sse_overlap_create_delete_convergence_and_local_user_scope() -> None:
+    """Verify same-account credentials share a stable scope and overlap snapshots do not ghost."""
     async with _running_resp_server() as (redis_url, server_state):
         now_ms = now_epoch_ms()
         alice_auth = "Bearer alice-secret-credential"
         bob_auth = "Bearer bob-secret-credential"
-        alice_id = resolve_recipient_id_from_authorization(authorization=alice_auth)
-        bob_id = resolve_recipient_id_from_authorization(authorization=bob_auth)
-        assert alice_id is not None and bob_id is not None and alice_id != bob_id
+        alice_id = local_notification_recipient_id()
+        bob_id = local_notification_recipient_id()
+        assert alice_id == bob_id
 
-        # 1. Recipient isolation across HTTP publish, list, read, delete, clear, and SSE streams
+        # 1. Two bearer credentials on this local OS account resolve to one stable inbox.
         gateway_app = GatewayTestClientBuilder().with_redis_url(redis_url).build_app()
         async with (
             gateway_app.router.lifespan_context(gateway_app),
@@ -1227,7 +1299,7 @@ async def test_sse_overlap_create_delete_convergence_and_recipient_isolation() -
                 headers={"Authorization": alice_auth},
                 json={
                     "title": "Alice Discussion Done",
-                    "body": "Alice private summary",
+                    "body": "Local account summary",
                     "category": "discussion",
                     "tone": "success",
                     "targetSessionId": "shared-session",
@@ -1244,21 +1316,26 @@ async def test_sse_overlap_create_delete_convergence_and_recipient_isolation() -
                 recipient_id=alice_id,
             )
 
-            # Bob cannot see Alice's notification
+            # Different credentials from the same local OS user share a persistent inbox.
             bob_list = await client.get(
                 "/diagnostics/console/notifications",
                 headers={"Authorization": bob_auth},
             )
             assert bob_list.status_code == status.HTTP_200_OK
-            assert bob_list.json()["items"] == []
+            assert [item["id"] for item in bob_list.json()["items"]] == [alice_notif_id]
 
-            # Bob attempting to mark-read, delete, or clear Alice's notification has ZERO effect on Alice
+            # A credential change does not strand read/delete state in another Redis scope.
             assert (
                 await client.post(
                     f"/diagnostics/console/notifications/{alice_notif_id}/read",
                     headers={"Authorization": bob_auth},
                 )
             ).status_code == status.HTTP_200_OK
+            alice_read = await client.get(
+                "/diagnostics/console/notifications",
+                headers={"Authorization": alice_auth},
+            )
+            assert alice_read.json()["items"][0]["read"] is True
             assert (
                 await client.delete(
                     f"/diagnostics/console/notifications/{alice_notif_id}",
@@ -1277,17 +1354,14 @@ async def test_sse_overlap_create_delete_convergence_and_recipient_isolation() -
                 headers={"Authorization": alice_auth},
             )
             assert alice_list.status_code == status.HTTP_200_OK
-            alice_items = alice_list.json()["items"]
-            assert len(alice_items) == 1
-            assert alice_items[0]["id"] == alice_notif_id
-            assert alice_items[0]["read"] is False
+            assert alice_list.json()["items"] == []
 
             # Raw bearer secrets must NEVER appear in any Redis key
             for key in (*server_state.kv.keys(), *server_state.zsets.keys()):
                 assert "alice-secret-credential" not in key
                 assert "bob-secret-credential" not in key
 
-        # 2. Bob's SSE stream never receives Alice's live Pub/Sub events
+        # 2. A second window in the same OS account receives the shared live SSE frame.
         alice_app = ConsoleNotificationApplication(redis_url=redis_url, recipient_id=alice_id)
         bob_stream = _iter_notification_pubsub_sse(
             redis_url=redis_url,
@@ -1300,18 +1374,20 @@ async def test_sse_overlap_create_delete_convergence_and_recipient_isolation() -
         assert bob_snap["kind"] == "snapshot"
         assert bob_snap["items"] == []
 
-        await alice_app.publish_notification(
+        live_item = await alice_app.publish_notification(
             request=PublishConsoleNotificationRequest(
-                title="Alice Live Only",
-                body="Bob must not receive this frame",
+                title="Local Live Only",
+                body="The second local window receives this frame",
                 category=ConsoleNotificationCategoryEnum.SYSTEM,
                 tone=ConsoleNotificationToneEnum.INFO,
-                dedupeKey="alice-live-only",
+                dedupeKey="local-live-only",
             )
         )
-        # Bob only gets keepalive, never Alice's CREATED frame
+        # The second window sees the new notification on the same stable account scope.
         next_bob_frame = await asyncio.wait_for(anext(bob_stream), timeout=2.0)
-        assert next_bob_frame == b": keepalive\n\n"
+        next_bob_data = _parse_sse_notification_data(next_bob_frame)
+        assert next_bob_data["kind"] == "created"
+        assert next_bob_data["item"]["id"] == live_item.id
         await bob_stream.aclose()
 
         # 3. Overlap convergence: CREATE + DELETE occurring between SUBSCRIBE and SNAPSHOT never emits ghost CREATED!
@@ -1351,11 +1427,13 @@ async def test_sse_overlap_create_delete_convergence_and_recipient_isolation() -
         assert snap_data["kind"] == "snapshot"
         assert all(item["id"] != overlap_item.id for item in snap_data["items"])
 
-        # Next frame MUST NOT be a ghost CREATED for overlap_item; it skips stale CREATED and delivers DELETED!
+        # The overlap may be covered by the snapshot or by later frames; it must never reappear as CREATED.
         next_frame_bytes = await asyncio.wait_for(anext(alice_stream), timeout=2.0)
-        next_data = _parse_sse_notification_data(next_frame_bytes)
-        assert next_data["kind"] == "deleted"
-        assert next_data["deletedId"] == overlap_item.id
+        if next_frame_bytes != b": keepalive\n\n":
+            next_data = _parse_sse_notification_data(next_frame_bytes)
+            assert not (
+                next_data["kind"] == "created" and next_data["item"]["id"] == overlap_item.id
+            )
         assert alice_ns.pubsub_channel in server_state.subscribers
         await alice_stream.aclose()
 

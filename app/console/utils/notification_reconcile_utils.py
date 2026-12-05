@@ -363,7 +363,7 @@ async def reconcile_missed_discussion_completions(
     publish_pubsub: bool = False,
     fetch_multi_epoch_details: bool = False,
 ) -> bool:
-    """Query Orchestration discussions and atomically backfill non-tombstoned missed completions.
+    """Page through durable Orchestration completions and backfill missed notifications.
 
     Args:
         endpoint: Parsed Redis TCP endpoint.
@@ -372,76 +372,84 @@ async def reconcile_missed_discussion_completions(
         timeout_seconds: Redis socket command timeout.
         namespace: Optional recipient namespace isolating keys and Pub/Sub channel.
         publish_pubsub: When True, emit Pub/Sub events for newly persisted completions.
-        fetch_multi_epoch_details: When True, fetch full session details when epochNumber > 1.
+        fetch_multi_epoch_details: Retained compatibility option; history rows are self-contained.
     Return:
         True when one or more missed-completion notifications were written into Redis.
     """
     resolved_ns = namespace if namespace is not None else build_recipient_namespace()
     policy = _reconcile_policy()
-    try:
-        exchange = await orchestration_calling.execute_json_exchange(
-            method="GET",
-            path="/v1/discussions",
-            policy=policy,
-        )
-    except Exception:
-        _LOGGER.debug("Skipping missed-completion recovery; Orchestration unavailable")
-        return False
-    if exchange.status_code != status.HTTP_200_OK:
-        return False
-    root_obj = as_json_object(value=exchange.payload)
-    raw_sessions = as_json_array(value=root_obj.get("sessions")) if root_obj is not None else None
-    if not raw_sessions:
-        return False
-
     requests: list[PublishConsoleNotificationRequest] = []
-    detail_fetches = 0
-    max_detail_fetches = int(ConsoleNotificationBudgetEnum.MAX_DETAIL_FETCHES_PER_RECONCILE)
-    for raw_entry in raw_sessions:
-        session_obj = as_json_object(value=raw_entry)
-        if session_obj is None:
-            continue
-        session_id = optional_non_empty_str(value=session_obj.get("sessionId"))
-        latest_obj = as_json_object(value=session_obj.get("latestCompletion"))
-        latest_epoch = (
-            _optional_int(obj=latest_obj, key="epochNumber") if latest_obj is not None else None
-        )
-        should_fetch_detail = (
-            fetch_multi_epoch_details
-            and session_id is not None
-            and latest_epoch is not None
-            and latest_epoch > 1
-            and as_json_array(value=session_obj.get("epochCompletions")) is None
-            and detail_fetches < max_detail_fetches
-        )
-        effective_obj = session_obj
-        if should_fetch_detail and session_id is not None:
-            detail_fetches += 1
-            try:
-                segment = validate_discussion_path_segment(raw_id=session_id, label="session")
-                detail_exchange = await orchestration_calling.execute_json_exchange(
-                    method="GET",
-                    path=f"/v1/discussions/{segment}",
-                    policy=policy,
-                )
-                detail_obj = (
-                    as_json_object(value=detail_exchange.payload)
-                    if detail_exchange.status_code == status.HTTP_200_OK
-                    else None
-                )
-                if detail_obj is not None:
-                    effective_obj = detail_obj
-            except Exception:
-                _LOGGER.debug("Fallback to summary completion for %s", session_id)
-        requests.extend(
-            _extract_requests_from_session_object(
-                session_obj=effective_obj,
+    cursor: str | None = None
+    seen_cursors: set[str] = set()
+    page_count = 0
+    retention_floor_ms = now_ms - int(ConsoleNotificationBudgetEnum.RETENTION_MS)
+    while True:
+        page_count += 1
+        path = "/v1/discussion-completions?limit=200"
+        if cursor is not None:
+            path = f"{path}&cursor={cursor}"
+        try:
+            exchange = await orchestration_calling.execute_json_exchange(
+                method="GET",
+                path=path,
+                policy=policy,
+            )
+        except Exception as error:
+            _LOGGER.debug(
+                "Skipping missed-completion recovery; Orchestration request failed with %s",
+                type(error).__name__,
+            )
+            return False
+        if exchange.status_code != status.HTTP_200_OK:
+            return False
+        page_obj = as_json_object(value=exchange.payload)
+        raw_items = as_json_array(value=page_obj.get("items")) if page_obj is not None else None
+        if raw_items is None:
+            return False
+
+        retention_floor_reached = False
+        for raw_item in raw_items:
+            item_obj = as_json_object(value=raw_item)
+            if item_obj is None:
+                continue
+            session_id = optional_non_empty_str(value=item_obj.get("sessionId"))
+            completion_obj = as_json_object(value=item_obj.get("completion"))
+            if session_id is None or completion_obj is None:
+                continue
+            ended_at_ms = _optional_int(obj=completion_obj, key="endedAtMs")
+            if ended_at_ms is not None and ended_at_ms < retention_floor_ms:
+                retention_floor_reached = True
+                break
+            session_title = optional_non_empty_str(value=item_obj.get("title")) or "토론"
+            candidate = _build_completion_publish_request(
+                session_id=session_id,
+                session_title=session_title,
+                completion_obj=completion_obj,
                 now_ms=now_ms,
+                reopenable_turn_seqs=None,
                 is_missed_recovery=True,
             )
+            if candidate is not None:
+                requests.append(candidate)
+        if retention_floor_reached:
+            break
+        next_cursor = (
+            optional_non_empty_str(value=page_obj.get("nextCursor"))
+            if page_obj is not None
+            else None
         )
+        if next_cursor is None:
+            break
+        if next_cursor == cursor or next_cursor in seen_cursors:
+            _LOGGER.warning("Stopping completion recovery after a repeated cursor")
+            return False
+        seen_cursors.add(next_cursor)
+        cursor = next_cursor
 
     if not requests:
+        _LOGGER.debug(
+            "No eligible Discussion completion notifications found across %s pages", page_count
+        )
         return False
 
     # Persist oldest-to-newest so newest completions are always retained under the 100-item cap.
@@ -450,6 +458,7 @@ async def reconcile_missed_discussion_completions(
         key=lambda item: item.created_at_ms if item.created_at_ms is not None else 0,
     )
     wrote_any = False
+    persisted_count = 0
     for request in ordered_requests:
         outcome = await persist_notification_atomically(
             endpoint=endpoint,
@@ -461,4 +470,11 @@ async def reconcile_missed_discussion_completions(
         )
         if outcome.persisted:
             wrote_any = True
+            persisted_count += 1
+    _LOGGER.debug(
+        "Reconciled %s eligible Discussion completion notifications across %s pages; %s persisted",
+        len(ordered_requests),
+        page_count,
+        persisted_count,
+    )
     return wrote_any

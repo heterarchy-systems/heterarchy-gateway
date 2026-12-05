@@ -240,6 +240,13 @@ class ConsoleNotificationPubSubEvent(StrictSchemaModel):
         ConsoleNotificationEventKindEnum,
         Field(description="Notification lifecycle event kind."),
     ]
+    revision: Annotated[
+        int,
+        Field(
+            description="Exact durable recipient revision committed by this event or snapshot.",
+            ge=0,
+        ),
+    ]
     timestamp_ms: Annotated[
         int,
         Field(

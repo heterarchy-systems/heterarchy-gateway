@@ -42,7 +42,7 @@ from app.console.utils.discussion_citation_utils import (
     read_workspace_source_snippet,
     verify_workspace_citations,
 )
-from app.console.utils.notification_recovery_utils import extract_recipient_id_from_headers
+from app.console.utils.notification_recovery_utils import local_notification_recipient_id
 from app.shared.api_calling_box.alexandria_calling import AlexandriaCalling
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.api_calling_box.orchestration_event_calling import OrchestrationEventCalling
@@ -229,10 +229,7 @@ async def extension_decision_discussion_route(
     if result.status == DiscussionStatusEnum.COMPLETED and result.latest_completion is not None:
         orch_auth = request.headers.get("x-orchestration-authorization")
         bearer_auth = request.headers.get("authorization")
-        recipient_id = extract_recipient_id_from_headers(
-            orchestration_authorization=orch_auth,
-            authorization=bearer_auth,
-        )
+        recipient_id = local_notification_recipient_id()
         raw_auth = orch_auth if orch_auth is not None and orch_auth.strip() else bearer_auth
         cleaned_auth = raw_auth.strip() if raw_auth is not None and raw_auth.strip() else None
         await reconciler.reconcile_session_now(
