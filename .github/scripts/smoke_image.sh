@@ -57,6 +57,7 @@ for attempt in {1..45}; do
 done
 
 docker inspect --format '{{json .State}}' "$container" >&2 || true
+docker exec "$container" sh -c 'for p in /proc/[0-9]*/cmdline; do printf "%s: " "$p"; tr "\0" " " < "$p"; echo; done' >&2 || true
 docker logs "$container" >&2
 printf 'Gateway image health check failed.\n' >&2
 exit 1
