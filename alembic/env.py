@@ -6,7 +6,7 @@ import asyncio
 from logging.config import fileConfig
 
 from sqlalchemy import pool, text
-from sqlalchemy.engine import Connection
+from sqlalchemy.engine import Connection, make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from alembic import context
@@ -41,17 +41,16 @@ def run_migrations_offline() -> None:
 
 
 def do_run_migrations(connection: Connection) -> None:
-    """Run migrations inside an active synchronous connection bridge."""
-    if connection.dialect.name == "postgresql":
-        connection.execute(
-            text(
-                """
-                CREATE TABLE IF NOT EXISTS alembic_version (
-                    version_num VARCHAR(255) NOT NULL PRIMARY KEY
-                )
-                """
+    """Run migrations inside an active synchronous PostgreSQL connection bridge."""
+    connection.execute(
+        text(
+            """
+            CREATE TABLE IF NOT EXISTS alembic_version (
+                version_num VARCHAR(255) NOT NULL PRIMARY KEY
             )
+            """
         )
+    )
     context.configure(connection=connection, target_metadata=target_metadata)
     with context.begin_transaction():
         context.run_migrations()
@@ -59,8 +58,20 @@ def do_run_migrations(connection: Connection) -> None:
 
 async def run_async_migrations() -> None:
     """Create an async engine from DatabaseSettings and apply migrations."""
-    database_url = DatabaseSettings().database_url
-    connectable = create_async_engine(database_url, poolclass=pool.NullPool)
+    parsed = make_url(DatabaseSettings().database_url)
+    raw_search_path = parsed.query.get("search_path")
+    search_path = raw_search_path if isinstance(raw_search_path, str) else None
+    engine_url = (
+        parsed.difference_update_query(["search_path"]) if search_path is not None else parsed
+    )
+    connect_args: dict[str, dict[str, str]] = (
+        {"server_settings": {"search_path": search_path}} if search_path is not None else {}
+    )
+    connectable = create_async_engine(
+        engine_url,
+        poolclass=pool.NullPool,
+        connect_args=connect_args,
+    )
     async with connectable.begin() as connection:
         await connection.run_sync(do_run_migrations)
     await connectable.dispose()
@@ -69,4 +80,8 @@ async def run_async_migrations() -> None:
 if context.is_offline_mode():
     run_migrations_offline()
 else:
-    asyncio.run(run_async_migrations())
+    injected_connection = config.attributes.get("connection")
+    if isinstance(injected_connection, Connection):
+        do_run_migrations(injected_connection)
+    else:
+        asyncio.run(run_async_migrations())

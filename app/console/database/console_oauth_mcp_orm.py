@@ -1,4 +1,4 @@
-"""SQLAlchemy ORM models for Console OAuth 2.0 clients, codes, and tokens."""
+"""SQLAlchemy ORM models for Console OAuth 2.0 clients and bearer tokens."""
 
 from sqlalchemy import BigInteger, Boolean, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
@@ -19,22 +19,6 @@ class OAuthClientORM(ConsoleOrmBase):
     token_endpoint_auth_method: Mapped[str] = mapped_column(String(64), nullable=False)
     client_secret_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     client_id_issued_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
-
-
-class OAuthCodeORM(ConsoleOrmBase):
-    """Single-use PKCE-bound OAuth 2.0 authorization code."""
-
-    __tablename__ = "oauth_codes"
-
-    code_sha256: Mapped[str] = mapped_column(String(64), primary_key=True)
-    client_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
-    redirect_uri: Mapped[str] = mapped_column(Text, nullable=False)
-    scope: Mapped[str] = mapped_column(Text, nullable=False)
-    code_challenge: Mapped[str] = mapped_column(String(256), nullable=False)
-    code_challenge_method: Mapped[str] = mapped_column(String(32), nullable=False)
-    expires_at_ms: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
-    used: Mapped[bool] = mapped_column(Boolean, nullable=False)
-    created_at_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
 
 class OAuthTokenORM(ConsoleOrmBase):

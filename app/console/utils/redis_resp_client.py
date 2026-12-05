@@ -1,224 +1,39 @@
-"""Minimal strictly typed asyncio RESP2 client for Redis commands and Pub/Sub."""
+"""Minimal strictly typed asyncio RESP2 client for Console notification commands and Pub/Sub."""
 
 import asyncio
-import time
 from collections.abc import AsyncIterator, Sequence
-from dataclasses import dataclass
-from typing import Final
-from urllib.parse import unquote, urlsplit
 
-import anyio
+from app.shared.redis.redis_pool import RedisConnectionPool
+from app.shared.redis.resp_wire import (
+    WRITER_CLOSE_TIMEOUT_SECONDS,
+    RedisEndpoint,
+    RedisRespError,
+    RespValue,
+    bounded_close_timeout,
+    close_stream_writer,
+    close_writer_after_handshake_failure,
+    encode_resp_command,
+    parse_redis_endpoint,
+    read_resp_frame,
+)
 
-type RespValue = str | int | list[RespValue] | None
-
-WRITER_CLOSE_TIMEOUT_SECONDS: Final[float] = 0.5
-
-
-class RedisRespError(Exception):
-    """Raised when Redis returns an error frame or TCP transport fails."""
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class RedisEndpoint:
-    """Parsed TCP connection parameters from a redis:// URL."""
-
-    host: str
-    port: int
-    db_index: int
-    password: str | None
-
-
-def parse_redis_endpoint(*, redis_url: str) -> RedisEndpoint:
-    """Parse a redis:// URL into host, port, logical DB index, and optional password.
-
-    Args:
-        redis_url: Validated redis:// URL string.
-    Return:
-        Immutable RedisEndpoint configuration.
-    """
-    parsed = urlsplit(redis_url.strip())
-    host = parsed.hostname or "127.0.0.1"
-    port = parsed.port if parsed.port is not None else 6379
-    raw_path = parsed.path.lstrip("/").strip()
-    db_index = int(raw_path) if raw_path.isdigit() else 0
-    password = unquote(parsed.password) if parsed.password is not None else None
-    result = RedisEndpoint(
-        host=host,
-        port=port,
-        db_index=db_index,
-        password=password,
-    )
-    return result
-
-
-def encode_resp_command(*, parts: Sequence[str]) -> bytes:
-    """Encode one Redis command sequence into a binary RESP2 array frame.
-
-    Args:
-        parts: Command verb followed by string arguments.
-    Return:
-        UTF-8 RESP2 wire bytes.
-    """
-    chunks: list[bytes] = [f"*{len(parts)}\r\n".encode("ascii")]
-    for part in parts:
-        encoded = part.encode("utf-8")
-        chunks.append(f"${len(encoded)}\r\n".encode("ascii"))
-        chunks.append(encoded)
-        chunks.append(b"\r\n")
-    result = b"".join(chunks)
-    return result
-
-
-async def _read_crlf_line(*, reader: asyncio.StreamReader) -> bytes:
-    """Read a single CRLF-terminated RESP header line.
-
-    Args:
-        reader: Connected asyncio StreamReader.
-    Return:
-        Line payload stripped of trailing CRLF.
-    """
-    raw = await reader.readuntil(b"\r\n")
-    if len(raw) < 2 or not raw.endswith(b"\r\n"):
-        raise RedisRespError("Truncated RESP line from Redis")
-    result = raw[:-2]
-    return result
-
-
-async def read_resp_frame(*, reader: asyncio.StreamReader) -> RespValue:
-    """Read and decode a single RESP2 frame from Redis.
-
-    Args:
-        reader: Connected asyncio StreamReader.
-    Return:
-        Decoded RespValue (str, int, None, or nested list).
-    """
-    line = await _read_crlf_line(reader=reader)
-    if not line:
-        raise RedisRespError("Empty RESP frame from Redis")
-    prefix = line[:1]
-    payload = line[1:]
-    if prefix == b"+":
-        return payload.decode("utf-8", errors="replace")
-    if prefix == b"-":
-        raise RedisRespError(payload.decode("utf-8", errors="replace"))
-    if prefix == b":":
-        return int(payload.decode("ascii"))
-    if prefix == b"$":
-        length = int(payload.decode("ascii"))
-        if length < 0:
-            return None
-        body = await reader.readexactly(length + 2)
-        return body[:-2].decode("utf-8", errors="replace")
-    if prefix == b"*":
-        count = int(payload.decode("ascii"))
-        if count < 0:
-            return None
-        items: list[RespValue] = []
-        for _ in range(count):
-            items.append(await read_resp_frame(reader=reader))
-        return items
-    raise RedisRespError(f"Unsupported RESP frame prefix: {prefix!r}")
-
-
-def _bounded_close_timeout(*, timeout_seconds: float) -> float:
-    """Clamp a writer close timeout to the positive WRITER_CLOSE_TIMEOUT_SECONDS ceiling.
-
-    Args:
-        timeout_seconds: Caller-provided operation timeout in seconds.
-    Return:
-        Positive bounded wait_closed timeout in seconds.
-    """
-    if timeout_seconds <= 0.0:
-        return WRITER_CLOSE_TIMEOUT_SECONDS
-    result = min(timeout_seconds, WRITER_CLOSE_TIMEOUT_SECONDS)
-    return result
-
-
-async def close_stream_writer(
-    *,
-    writer: asyncio.StreamWriter | None,
-    timeout_seconds: float = WRITER_CLOSE_TIMEOUT_SECONDS,
-) -> None:
-    """Idempotently close a StreamWriter and await ``wait_closed()`` within a time bound.
-
-    Safe to call multiple times or with ``None``. Uses an owned task + ``anyio.CancelScope``
-    shield + re-cancellation deferral loop so disconnects and re-cancellations still finish
-    and join ``wait_closed()`` up to ``timeout_seconds``, then re-propagate any observed
-    re-cancellation. Joining a non-cooperative task cannot enforce an absolute wall-clock
-    upper bound.
-
-    Args:
-        writer: StreamWriter to close, or None when no socket was handed over.
-        timeout_seconds: Bounded wait budget for ``writer.wait_closed()`` in seconds.
-    Return:
-        None.
-    """
-    if writer is None:
-        return
-    try:
-        if not writer.is_closing():
-            writer.close()
-    except OSError:
-        return
-
-    bounded_timeout = _bounded_close_timeout(timeout_seconds=timeout_seconds)
-    deadline = time.monotonic() + bounded_timeout
-    pending_cancel: asyncio.CancelledError | None = None
-    wait_task: asyncio.Task[None] = asyncio.create_task(writer.wait_closed())
-    try:
-        with anyio.CancelScope(shield=True):
-            while not wait_task.done():
-                remaining = deadline - time.monotonic()
-                if remaining <= 0.0:
-                    break
-                try:
-                    await asyncio.wait({wait_task}, timeout=remaining)
-                except asyncio.CancelledError as cancel_error:
-                    if pending_cancel is None:
-                        pending_cancel = cancel_error
-    finally:
-        if not wait_task.done():
-            wait_task.cancel()
-            with anyio.CancelScope(shield=True):
-                while not wait_task.done():
-                    try:
-                        await asyncio.wait({wait_task})
-                    except asyncio.CancelledError as cancel_error:
-                        if pending_cancel is None:
-                            pending_cancel = cancel_error
-
-    if not wait_task.cancelled():
-        task_error = wait_task.exception()
-        if isinstance(task_error, BaseException) and not isinstance(task_error, Exception):
-            raise task_error
-        # Expected socket teardown errors (OSError/TimeoutError) are safe to ignore on close.
-
-    if pending_cancel is not None:
-        raise pending_cancel
-
-
-async def _close_writer_after_handshake_failure(
-    *,
-    writer: asyncio.StreamWriter,
-    original_error: BaseException,
-    timeout_seconds: float,
-) -> None:
-    """Close an acquired writer and preserve the original handshake exception.
-
-    Args:
-        writer: Newly opened StreamWriter owned by the acquirer until return.
-        original_error: Original exception or CancelledError that interrupted handshake.
-        timeout_seconds: Handshake timeout used to bound ``wait_closed()``.
-    Return:
-        None, or re-raises ``original_error`` after the writer close attempt completes.
-    """
-    try:
-        await close_stream_writer(
-            writer=writer,
-            timeout_seconds=_bounded_close_timeout(timeout_seconds=timeout_seconds),
-        )
-    except asyncio.CancelledError:
-        raise original_error from None
+__all__ = [
+    "WRITER_CLOSE_TIMEOUT_SECONDS",
+    "RedisEndpoint",
+    "RedisRespError",
+    "RedisSession",
+    "RespValue",
+    "_open_authenticated_socket",
+    "close_stream_writer",
+    "encode_resp_command",
+    "execute_redis_pipeline",
+    "iter_pubsub_messages",
+    "open_pubsub_subscription",
+    "open_redis_session",
+    "parse_redis_endpoint",
+    "read_resp_frame",
+    "stream_redis_pubsub_channel",
+]
 
 
 async def _open_authenticated_socket(
@@ -251,7 +66,7 @@ async def _open_authenticated_socket(
             await asyncio.wait_for(writer.drain(), timeout=timeout_seconds)
             await asyncio.wait_for(read_resp_frame(reader=reader), timeout=timeout_seconds)
     except BaseException as error:
-        await _close_writer_after_handshake_failure(
+        await close_writer_after_handshake_failure(
             writer=writer,
             original_error=error,
             timeout_seconds=timeout_seconds,
@@ -333,7 +148,7 @@ class RedisSession:
         """
         await close_stream_writer(
             writer=self._writer,
-            timeout_seconds=_bounded_close_timeout(timeout_seconds=self._timeout_seconds),
+            timeout_seconds=bounded_close_timeout(timeout_seconds=self._timeout_seconds),
         )
 
 
@@ -367,18 +182,29 @@ async def execute_redis_pipeline(
     endpoint: RedisEndpoint,
     commands: Sequence[Sequence[str]],
     timeout_seconds: float,
+    redis_pool: RedisConnectionPool | None = None,
 ) -> list[RespValue]:
     """Execute one or more Redis commands in a single pipelined TCP exchange.
+
+    Reuses ``redis_pool`` when supplied for the matching endpoint; otherwise opens and closes
+    an ephemeral RedisSession.
 
     Args:
         endpoint: Target Redis TCP endpoint.
         commands: Sequence of Redis command argument tuples.
         timeout_seconds: Bounded socket timeout in seconds.
+        redis_pool: Optional shared RedisConnectionPool for socket reuse.
     Return:
         List of decoded RESP replies matching each command in order.
     """
     if not commands:
         return []
+    if redis_pool is not None and redis_pool.config.endpoint == endpoint:
+        pooled_replies = await redis_pool.execute_pipeline(
+            commands=commands,
+            timeout_seconds=timeout_seconds,
+        )
+        return pooled_replies
     session = await open_redis_session(endpoint=endpoint, timeout_seconds=timeout_seconds)
     try:
         replies = await session.execute_pipeline(commands=commands)
@@ -455,7 +281,7 @@ async def open_pubsub_subscription(
         )
         _validate_subscribe_confirmation(frame=ack, channel=channel)
     except BaseException as error:
-        await _close_writer_after_handshake_failure(
+        await close_writer_after_handshake_failure(
             writer=writer,
             original_error=error,
             timeout_seconds=connect_timeout_seconds,
@@ -539,5 +365,5 @@ async def stream_redis_pubsub_channel(
     finally:
         await close_stream_writer(
             writer=writer,
-            timeout_seconds=_bounded_close_timeout(timeout_seconds=connect_timeout_seconds),
+            timeout_seconds=bounded_close_timeout(timeout_seconds=connect_timeout_seconds),
         )

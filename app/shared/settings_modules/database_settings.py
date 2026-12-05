@@ -1,5 +1,6 @@
 """Immutable PostgreSQL database configuration read from database_settings.env."""
 
+import re
 from typing import Annotated
 
 from pydantic import Field, field_validator
@@ -12,30 +13,35 @@ from app.shared.settings_modules.base_settings import (
     settings_model_config,
 )
 
-_SUPPORTED_DB_SCHEMES: tuple[str, str] = ("postgresql+asyncpg://", "sqlite+aiosqlite://")
+_REQUIRED_DB_SCHEME = "postgresql+asyncpg://"
+_PG_IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}\Z")
 
 
 def _normalize_database_url(*, raw: str) -> str:
-    """Validate an async SQLAlchemy database URL for Gateway persistence.
+    """Validate an async PostgreSQL SQLAlchemy database URL for Gateway persistence.
 
     Args:
         raw: Raw configured database URL string.
     Return:
-        Normalized non-empty URL using postgresql+asyncpg or sqlite+aiosqlite.
+        Normalized non-empty URL using the postgresql+asyncpg driver.
     """
     normalized = raw.strip()
     if not normalized or "\x00" in normalized or "\n" in normalized or "\r" in normalized:
         raise ValueError("Gateway database URL must be a non-empty single-line string")
-    if not normalized.startswith(_SUPPORTED_DB_SCHEMES):
-        raise ValueError(
-            "Gateway database URL must use the postgresql+asyncpg:// or sqlite+aiosqlite:// driver"
-        )
+    if not normalized.startswith(_REQUIRED_DB_SCHEME):
+        raise ValueError("Gateway database URL must use the postgresql+asyncpg:// driver")
     try:
         parsed = make_url(normalized)
     except ArgumentError as error:
         raise ValueError(f"Gateway database URL is invalid: {error}") from error
-    if parsed.drivername == "postgresql+asyncpg" and (not parsed.host or not parsed.database):
+    if not parsed.host or not parsed.database:
         raise ValueError("PostgreSQL database URL must include a host and database name")
+    if "search_path" in parsed.query:
+        raw_search_path = parsed.query["search_path"]
+        if not isinstance(raw_search_path, str) or not _PG_IDENTIFIER_PATTERN.fullmatch(
+            raw_search_path
+        ):
+            raise ValueError("PostgreSQL search_path must be a single valid identifier")
     result = normalized
     return result
 

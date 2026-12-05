@@ -1,0 +1,381 @@
+"""Live PostgreSQL 17 integration tests for Alembic migrations, JSONB, pooling, and Console ORM."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+from alembic.config import Config
+from alembic.migration import MigrationContext
+from pydantic import ValidationError
+from sqlalchemy import inspect, select, text
+from sqlalchemy.engine import Connection, make_url
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import AsyncAdaptedQueuePool
+
+from alembic import command
+from app.console.database.console_chat_orm import ChatMessageORM, ChatTurnReceiptORM
+from app.console.database.console_db_engine import ConsoleDatabase, _ensure_console_schema_sync
+from app.console.database.console_hub_orm import (
+    BrokerSettingsORM,
+    ConsoleItemMetaORM,
+    ConsoleProjectORM,
+    ScheduleConfigORM,
+    ScheduledOccurrenceORM,
+    ScheduleORM,
+    SkillPackageORM,
+)
+from app.console.database.console_oauth_mcp_orm import OAuthClientORM
+from app.console.database.console_orm_base import ConsoleOrmBase
+from app.shared.settings_modules.database_settings import DatabaseSettings
+from tests.shared.gateway_test_builder import GatewaySettingsBuilder
+from tests.shared.postgres_test_schema import default_test_database_url
+
+_EXPECTED_JSONB_COLUMNS: dict[str, tuple[str, ...]] = {
+    "chat_messages": ("attached_skills",),
+    "skill_packages": ("skill_ids",),
+    "schedule_configs": ("skill_ids_json", "package_skill_ids_json"),
+    "scheduled_occurrences": ("skill_ids_json",),
+    "oauth_clients": ("redirect_uris", "grant_types", "response_types"),
+}
+
+_GATEWAY_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _resolve_live_postgres_settings() -> DatabaseSettings | None:
+    """Build PostgreSQL DatabaseSettings targeting the dedicated test database only."""
+    try:
+        settings = (
+            GatewaySettingsBuilder().with_database_url(default_test_database_url()).build_database()
+        )
+    except ValidationError:
+        return None
+    return settings
+
+
+async def _require_live_postgres() -> DatabaseSettings:
+    """Return validated live PostgreSQL settings or skip cleanly when offline."""
+    settings = _resolve_live_postgres_settings()
+    if settings is None:
+        pytest.skip("PostgreSQL DatabaseSettings is not configured in this environment")
+    probe_db = ConsoleDatabase.from_settings(settings=settings)
+    try:
+        await probe_db.check_connection()
+    except Exception as error:
+        pytest.skip(f"Live PostgreSQL server is unreachable: {error}")
+    finally:
+        await probe_db.dispose()
+    return settings
+
+
+def _run_alembic_with_connection(
+    *,
+    connection: Connection,
+    action: str,
+    target: str,
+) -> None:
+    """Execute Alembic upgrade/downgrade directly on a schema-pinned PostgreSQL connection."""
+    alembic_cfg = Config(str(_GATEWAY_ROOT / "alembic.ini"))
+    alembic_cfg.set_main_option("script_location", str(_GATEWAY_ROOT / "alembic"))
+    alembic_cfg.attributes["connection"] = connection
+    if action == "upgrade":
+        command.upgrade(alembic_cfg, target)
+    else:
+        command.downgrade(alembic_cfg, target)
+
+
+def _inspect_schema_parity(
+    connection: Connection,
+    *,
+    schema_name: str,
+) -> tuple[set[str], dict[str, dict[str, str]], dict[str, set[str]], str | None]:
+    """Inspect tables, column SQL types, index names, and Alembic revision in one schema."""
+    inspector = inspect(connection)
+    tables = set(inspector.get_table_names(schema=schema_name))
+    column_types: dict[str, dict[str, str]] = {}
+    index_names: dict[str, set[str]] = {}
+    for table_name in tables:
+        if table_name == "alembic_version":
+            continue
+        column_types[table_name] = {
+            column["name"]: str(column["type"]).upper()
+            for column in inspector.get_columns(table_name, schema=schema_name)
+        }
+        index_names[table_name] = {
+            index["name"]
+            for index in inspector.get_indexes(table_name, schema=schema_name)
+            if index["name"] is not None
+        }
+    context = MigrationContext.configure(connection)
+    current_rev = context.get_current_revision()
+    return tables, column_types, index_names, current_rev
+
+
+@pytest.mark.asyncio
+async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
+    """Verify Alembic head/downgrade, JSONB types, pool config, and ORM CRUD on live PostgreSQL 17."""
+    settings = await _require_live_postgres()
+
+    # 1. Verify ConsoleDatabase async pool bounds and pre-ping against live Postgres settings.
+    pooled_db = ConsoleDatabase.from_settings(settings=settings)
+    try:
+        await pooled_db.check_connection()
+        engine = pooled_db._engine
+        pool = engine.pool
+        assert isinstance(pool, AsyncAdaptedQueuePool)
+        assert pool.size() == settings.database_pool_size
+        assert pool._max_overflow == settings.database_max_overflow
+        assert pool._timeout == settings.database_pool_timeout_seconds
+        assert pool._pre_ping is True
+        assert pool._recycle == 1800
+        parsed = make_url(settings.database_url)
+        assert pooled_db.display_target() == parsed.render_as_string(hide_password=True)
+    finally:
+        await pooled_db.dispose()
+
+    # 2. Verify fresh Alembic upgrade -> parity -> _ensure_console_schema_sync -> CRUD -> downgrade
+    # inside a disposable PostgreSQL schema without touching public data.
+    schema_name = f"gw_pg_test_{uuid4().hex[:12]}"
+    admin_engine = create_async_engine(settings.database_url)
+    isolated_engine = create_async_engine(
+        settings.database_url,
+        pool_size=2,
+        max_overflow=1,
+        pool_timeout=5.0,
+        pool_pre_ping=True,
+        connect_args={"server_settings": {"search_path": schema_name}},
+    )
+    try:
+        async with admin_engine.begin() as admin_conn:
+            await admin_conn.execute(text(f'CREATE SCHEMA "{schema_name}"'))
+
+        # Apply Alembic migrations from scratch inside the isolated schema using a connection bridge.
+        def _run_upgrade(sync_conn: Connection) -> None:
+            sync_conn.execute(
+                text(
+                    "CREATE TABLE IF NOT EXISTS alembic_version "
+                    "(version_num VARCHAR(255) NOT NULL PRIMARY KEY)"
+                )
+            )
+            _run_alembic_with_connection(
+                connection=sync_conn,
+                action="upgrade",
+                target="head",
+            )
+
+        async with isolated_engine.begin() as conn:
+            await conn.run_sync(_run_upgrade)
+            tables, col_types, idx_names, current_rev = await conn.run_sync(
+                lambda sync_conn: _inspect_schema_parity(sync_conn, schema_name=schema_name)
+            )
+
+        expected_tables = set(ConsoleOrmBase.metadata.tables.keys())
+        assert expected_tables.issubset(tables)
+        assert current_rev == "0003_console_projects_meta"
+
+        for table_name, table in ConsoleOrmBase.metadata.tables.items():
+            expected_cols = {col.name for col in table.columns}
+            assert expected_cols == set(col_types[table_name].keys()), table_name
+            expected_indexes = {idx.name for idx in table.indexes if idx.name is not None}
+            assert expected_indexes.issubset(idx_names[table_name]), table_name
+
+        for table_name, jsonb_cols in _EXPECTED_JSONB_COLUMNS.items():
+            for col_name in jsonb_cols:
+                assert col_types[table_name][col_name] == "JSONB", (table_name, col_name)
+
+        # Verify _ensure_console_schema_sync is completely idempotent on top of Alembic head.
+        async with isolated_engine.begin() as conn:
+            await conn.run_sync(_ensure_console_schema_sync)
+
+        # Verify real PostgreSQL 17 ORM CRUD, JSONB persistence, and unique/check constraints.
+        session_factory = async_sessionmaker(
+            bind=isolated_engine,
+            class_=AsyncSession,
+            expire_on_commit=False,
+        )
+        async with session_factory() as session:
+            session.add(
+                ChatMessageORM(
+                    message_id="pg-msg-1",
+                    thread_id="pg-thread-1",
+                    workspace_id="ws-1",
+                    role="user",
+                    content="hello postgres 17",
+                    model_id="gpt-6.2-astra",
+                    effect="high",
+                    fast_mode=False,
+                    attached_skills=["codegraph-operator", "codebase-refactor-guardian"],
+                    created_at_ms=1_700_000_000_001,
+                )
+            )
+            session.add(
+                ChatTurnReceiptORM(
+                    turn_id="pg-turn-1",
+                    thread_id="pg-thread-1",
+                    workspace_id="ws-1",
+                    execution_status="completed",
+                    error_code=None,
+                    created_at_ms=1_700_000_000_002,
+                )
+            )
+            session.add(
+                ConsoleProjectORM(
+                    project_id="pg-proj-1",
+                    display_name="PG Test Project",
+                    host_path=str(_GATEWAY_ROOT / "pg-test-project"),
+                    created_at_ms=1_700_000_000_001,
+                    updated_at_ms=1_700_000_000_001,
+                )
+            )
+            session.add(
+                ConsoleItemMetaORM(
+                    item_kind="chat",
+                    item_id="pg-thread-1",
+                    workspace_id="ws-1",
+                    custom_title="PG Thread",
+                    is_favorite=True,
+                    is_deleted=False,
+                    parent_item_id="pg-proj-1",
+                    execution_mode="chat",
+                    updated_at_ms=1_700_000_000_003,
+                )
+            )
+            session.add(
+                SkillPackageORM(
+                    package_id="pg-pack-1",
+                    display_name="PG Pack",
+                    description="PostgreSQL JSONB round-trip check",
+                    skill_ids=["skill-a", "skill-b"],
+                    updated_at_ms=1_700_000_000_004,
+                )
+            )
+            session.add(
+                ScheduleORM(
+                    schedule_id="pg-sched-1",
+                    title="Nightly",
+                    workspace_id="ws-1",
+                    workspace_name="ws-1",
+                    prompt_text="check health",
+                    cron_expression="0 0 * * *",
+                    frequency_label="daily",
+                    skill_package_id="pg-pack-1",
+                    enabled=True,
+                    last_run_at_ms=None,
+                    last_run_status=None,
+                    created_at_ms=1_700_000_000_005,
+                )
+            )
+            session.add(
+                ScheduleConfigORM(
+                    schedule_id="pg-sched-1",
+                    trigger_json='{"kind":"cron"}',
+                    action_json='{"kind":"chat"}',
+                    skill_ids_json=["skill-a"],
+                    package_skill_ids_json=["skill-b"],
+                    next_run_at_ms=1_700_000_060_000,
+                    admission_revision=1,
+                    created_at_ms=1_700_000_000_005,
+                )
+            )
+            session.add(
+                ScheduledOccurrenceORM(
+                    occurrence_id="pg-occ-1",
+                    schedule_id="pg-sched-1",
+                    trigger_key="2026-12-04T00:00Z",
+                    action_json='{"kind":"chat"}',
+                    workspace_id="ws-1",
+                    workspace_name="ws-1",
+                    prompt_text="check health",
+                    skill_ids_json=["skill-a", "skill-b"],
+                    execution_kind="chat",
+                    status="pending",
+                    due_at_ms=1_700_000_060_000,
+                    created_at_ms=1_700_000_000_006,
+                    updated_at_ms=1_700_000_000_006,
+                    revision=1,
+                    executor_id=None,
+                    claim_token=None,
+                    dispatch_started_at_ms=None,
+                    execution_id=None,
+                    error=None,
+                )
+            )
+            public_client_auth_method = "none"
+            session.add(
+                OAuthClientORM(
+                    client_id="pg-client-1",
+                    client_name="PG OAuth Client",
+                    redirect_uris=["http://127.0.0.1:8080/cb"],
+                    grant_types=["authorization_code"],
+                    response_types=["code"],
+                    token_endpoint_auth_method=public_client_auth_method,
+                    client_secret_sha256=None,
+                    client_id_issued_at=1_700_000_000,
+                )
+            )
+            await session.commit()
+
+        async with session_factory() as verify_session:
+            msg = await verify_session.scalar(
+                select(ChatMessageORM).where(ChatMessageORM.message_id == "pg-msg-1")
+            )
+            assert msg is not None
+            assert msg.attached_skills == ["codegraph-operator", "codebase-refactor-guardian"]
+            meta = await verify_session.get(ConsoleItemMetaORM, ("chat", "pg-thread-1"))
+            assert meta is not None
+            assert meta.parent_item_id == "pg-proj-1"
+            assert meta.execution_mode == "chat"
+
+        # Verify singleton CHECK constraint on broker_settings enforces fail-closed behavior.
+        async with session_factory() as bad_session:
+            bad_session.add(
+                BrokerSettingsORM(
+                    settings_id=2,
+                    mode="single_node",
+                    broker_address="127.0.0.1:8811",
+                    operations_address="127.0.0.1:9811",
+                    cluster_nodes_json="[]",
+                    tls_enabled=False,
+                    quorum_size=1,
+                    fencing_epoch=1,
+                    probed_at_ms=1,
+                    updated_at_ms=1,
+                )
+            )
+            with pytest.raises(IntegrityError):
+                await bad_session.commit()
+            await bad_session.rollback()
+
+        # Verify clean downgrade to base drops every ORM table, then re-upgrade to head succeeds.
+        async with isolated_engine.begin() as conn:
+            await conn.run_sync(
+                lambda sync_conn: _run_alembic_with_connection(
+                    connection=sync_conn,
+                    action="downgrade",
+                    target="base",
+                )
+            )
+            remaining_tables, _, _, downgraded_rev = await conn.run_sync(
+                lambda sync_conn: _inspect_schema_parity(sync_conn, schema_name=schema_name)
+            )
+            assert remaining_tables == {"alembic_version"}
+            assert downgraded_rev is None
+            await conn.run_sync(
+                lambda sync_conn: _run_alembic_with_connection(
+                    connection=sync_conn,
+                    action="upgrade",
+                    target="head",
+                )
+            )
+            restored_tables, _, _, restored_rev = await conn.run_sync(
+                lambda sync_conn: _inspect_schema_parity(sync_conn, schema_name=schema_name)
+            )
+            assert expected_tables.issubset(restored_tables)
+            assert restored_rev == "0003_console_projects_meta"
+    finally:
+        await isolated_engine.dispose()
+        async with admin_engine.begin() as admin_conn:
+            await admin_conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema_name}" CASCADE'))
+        await admin_engine.dispose()

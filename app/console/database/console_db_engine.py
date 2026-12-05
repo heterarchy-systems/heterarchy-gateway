@@ -1,7 +1,6 @@
 """Async SQLAlchemy engine, session factory, schema initialization, and meta helpers."""
 
 import asyncio
-from pathlib import Path
 
 from sqlalchemy import inspect, select, text
 from sqlalchemy.engine import Connection, make_url
@@ -11,7 +10,6 @@ from sqlalchemy.ext.asyncio import (
     async_sessionmaker,
     create_async_engine,
 )
-from sqlalchemy.pool import StaticPool
 from sqlalchemy.sql.elements import TextClause
 
 from app.console.database import (  # noqa: F401 - register ORM tables on ConsoleOrmBase metadata
@@ -24,20 +22,18 @@ from app.console.database.console_hub_orm import HubMetaORM
 from app.console.database.console_orm_base import ConsoleOrmBase
 from app.shared.settings_modules.database_settings import DatabaseSettings
 
-_CONSOLE_ITEM_METADATA_COLUMN_MIGRATIONS: tuple[tuple[str, TextClause, TextClause], ...] = (
+_CONSOLE_ITEM_METADATA_COLUMN_MIGRATIONS: tuple[tuple[str, TextClause], ...] = (
     (
         "parent_item_id",
         text(
             "ALTER TABLE console_item_metadata ADD COLUMN IF NOT EXISTS parent_item_id VARCHAR(200)"
         ),
-        text("ALTER TABLE console_item_metadata ADD COLUMN parent_item_id VARCHAR(200)"),
     ),
     (
         "execution_mode",
         text(
             "ALTER TABLE console_item_metadata ADD COLUMN IF NOT EXISTS execution_mode VARCHAR(32)"
         ),
-        text("ALTER TABLE console_item_metadata ADD COLUMN execution_mode VARCHAR(32)"),
     ),
 )
 
@@ -50,17 +46,19 @@ def _ensure_console_schema_sync(connection: Connection) -> None:
     Return:
         None.
     """
-    ConsoleOrmBase.metadata.create_all(connection)
     inspector = inspect(connection)
+    existing_tables = set(inspector.get_table_names())
+    expected_tables = set(ConsoleOrmBase.metadata.tables.keys())
+    if not expected_tables.issubset(existing_tables):
+        ConsoleOrmBase.metadata.create_all(connection)
     existing_columns = {column["name"] for column in inspector.get_columns("console_item_metadata")}
-    is_postgres = connection.dialect.name == "postgresql"
-    for column_name, pg_ddl, generic_ddl in _CONSOLE_ITEM_METADATA_COLUMN_MIGRATIONS:
+    for column_name, pg_ddl in _CONSOLE_ITEM_METADATA_COLUMN_MIGRATIONS:
         if column_name not in existing_columns:
-            connection.execute(pg_ddl if is_postgres else generic_ddl)
+            connection.execute(pg_ddl)
 
 
 def _build_async_engine(*, settings: DatabaseSettings) -> tuple[AsyncEngine, str]:
-    """Build the configured AsyncEngine and credential-redacted display URL.
+    """Build the configured PostgreSQL AsyncEngine and credential-redacted display URL.
 
     Args:
         settings: Validated DatabaseSettings instance.
@@ -69,32 +67,23 @@ def _build_async_engine(*, settings: DatabaseSettings) -> tuple[AsyncEngine, str
     """
     parsed = make_url(settings.database_url)
     display_target = parsed.render_as_string(hide_password=True)
-    if parsed.drivername.startswith("sqlite"):
-        db_file = parsed.database or ""
-        if db_file == ":memory:":
-            engine = create_async_engine(
-                settings.database_url,
-                echo=settings.database_echo,
-                connect_args={"check_same_thread": False},
-                poolclass=StaticPool,
-            )
-            return (engine, display_target)
-        if db_file:
-            Path(db_file).expanduser().parent.mkdir(parents=True, exist_ok=True)
-        engine = create_async_engine(
-            settings.database_url,
-            echo=settings.database_echo,
-            connect_args={"check_same_thread": False},
-        )
-        return (engine, display_target)
-
+    raw_search_path = parsed.query.get("search_path")
+    search_path = raw_search_path if isinstance(raw_search_path, str) else None
+    engine_url = (
+        parsed.difference_update_query(["search_path"]) if search_path is not None else parsed
+    )
+    connect_args: dict[str, dict[str, str]] = (
+        {"server_settings": {"search_path": search_path}} if search_path is not None else {}
+    )
     engine = create_async_engine(
-        settings.database_url,
+        engine_url,
         echo=settings.database_echo,
         pool_size=settings.database_pool_size,
         max_overflow=settings.database_max_overflow,
         pool_timeout=settings.database_pool_timeout_seconds,
+        pool_recycle=1800,
         pool_pre_ping=True,
+        connect_args=connect_args,
     )
     return (engine, display_target)
 

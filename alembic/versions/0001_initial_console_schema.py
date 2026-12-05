@@ -19,8 +19,8 @@ down_revision: str | Sequence[str] | None = None
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
-_JSON_TYPE = sa.JSON().with_variant(postgresql.JSONB(), "postgresql")
-_BIGINT_PK_TYPE = sa.BigInteger().with_variant(sa.Integer(), "sqlite")
+_JSON_TYPE = postgresql.JSONB()
+_BIGINT_PK_TYPE = sa.BigInteger()
 
 
 def upgrade() -> None:
