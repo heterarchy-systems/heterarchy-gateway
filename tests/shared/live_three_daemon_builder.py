@@ -14,11 +14,12 @@ from uuid import uuid4
 
 import asyncpg
 import httpx
-from sqlalchemy.engine import make_url
+from sqlalchemy.engine import URL, make_url
 
 from app.shared.types.json_contract import decode_json
 from tests.shared.postgres_test_schema import (
     IsolatedPostgresSchema,
+    default_test_database_url,
     default_test_redis_url,
 )
 
@@ -26,6 +27,8 @@ _DEFAULT_ORCHESTRATION_TEST_DATABASE_URL = (
     "postgresql://heterarchy:heterarchy@127.0.0.1:5433/heterarchy_orchestration_test"
 )
 _ORCHESTRATION_SCHEMA_PATTERN = re.compile(r"^t_orch_[0-9a-f]{12}\Z")
+_ORCHESTRATION_DATABASE_PATTERN = re.compile(r"^[a-z0-9_]+_test\Z")
+_LOOPBACK_DB_HOSTS: tuple[str, ...] = ("127.0.0.1", "localhost", "::1")
 
 _GATEWAY_ROOT = Path(__file__).resolve().parents[2]
 _CI_WORKFLOW = _GATEWAY_ROOT / ".github" / "workflows" / "ci.yml"
@@ -580,6 +583,59 @@ def _orchestration_test_base_url() -> str:
     return raw or _DEFAULT_ORCHESTRATION_TEST_DATABASE_URL
 
 
+async def _connect_or_provision_orchestration_test_db(
+    *,
+    parsed: URL,
+    admin_dsn: str,
+) -> asyncpg.Connection:
+    """Connect to the Orchestration test database, provisioning it on loopback if missing.
+
+    Args:
+        parsed: Normalized SQLAlchemy URL for the Orchestration test database.
+        admin_dsn: Rendered PostgreSQL DSN without ``search_path`` overrides.
+    Return:
+        Open asyncpg connection targeting the Orchestration test database.
+    """
+    try:
+        return await asyncpg.connect(admin_dsn)
+    except asyncpg.InvalidCatalogNameError:
+        target_db = parsed.database or ""
+        host = (parsed.host or "").lower()
+        if (
+            not _ORCHESTRATION_DATABASE_PATTERN.fullmatch(target_db)
+            or host not in _LOOPBACK_DB_HOSTS
+        ):
+            raise
+        gateway_db = make_url(default_test_database_url()).database
+        maintenance_dbs: list[str] = []
+        if gateway_db and gateway_db != target_db:
+            maintenance_dbs.append(gateway_db)
+        if "postgres" not in maintenance_dbs and target_db != "postgres":
+            maintenance_dbs.append("postgres")
+        provisioned = False
+        for maintenance_db in maintenance_dbs:
+            maint_dsn = parsed.set(
+                drivername="postgresql",
+                database=maintenance_db,
+            ).render_as_string(hide_password=False)
+            try:
+                maint_conn = await asyncpg.connect(maint_dsn)
+            except asyncpg.PostgresError:
+                continue
+            try:
+                await maint_conn.execute(f'CREATE DATABASE "{target_db}"')
+                provisioned = True
+                break
+            except asyncpg.DuplicateDatabaseError:
+                provisioned = True
+                break
+            finally:
+                await maint_conn.close()
+        if not provisioned:
+            raise
+        return await asyncpg.connect(admin_dsn)
+
+
 async def _create_orchestration_test_schema() -> tuple[str, str, str]:
     """Create one ephemeral schema in ``heterarchy_orchestration_test`` and return its scoped URL.
 
@@ -600,7 +656,10 @@ async def _create_orchestration_test_schema() -> tuple[str, str, str]:
         .update_query_dict({"options": f"-c search_path={schema_name}"})
         .render_as_string(hide_password=False)
     )
-    conn = await asyncpg.connect(admin_dsn)
+    conn = await _connect_or_provision_orchestration_test_db(
+        parsed=parsed,
+        admin_dsn=admin_dsn,
+    )
     try:
         await conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{schema_name}"')
     finally:

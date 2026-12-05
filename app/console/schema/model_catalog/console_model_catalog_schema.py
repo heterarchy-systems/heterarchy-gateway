@@ -15,8 +15,9 @@ from app.shared.utils.model_policy import (
 )
 
 _BAKED_EFFORT_SUFFIXES: tuple[str, ...] = ("-low", "-medium", "-high", "-xhigh", "-max", "-extra")
-_MULTI_EFFECT_BASE_PROVIDERS: frozenset[CliEngineEnum] = frozenset(
-    {CliEngineEnum.AGY, CliEngineEnum.CLAUDE}
+_MULTI_EFFECT_BASE_PROVIDERS: tuple[CliEngineEnum, ...] = (
+    CliEngineEnum.AGY,
+    CliEngineEnum.CLAUDE,
 )
 
 

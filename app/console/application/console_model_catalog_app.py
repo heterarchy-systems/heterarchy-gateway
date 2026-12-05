@@ -12,11 +12,9 @@ from app.shared.api_calling_box.orchestration_calling import OrchestrationCallin
 from app.shared.exception import OrchestrationExcept
 from app.shared.utils.model_policy import NATIVE_RUNNER_EFFORTS
 
-_RETRYABLE_UNAVAILABLE_CODES: frozenset[str] = frozenset(
-    {
-        "orchestration_transport_error",
-        "orchestration_timeout",
-    }
+_RETRYABLE_UNAVAILABLE_CODES: tuple[str, ...] = (
+    "orchestration_transport_error",
+    "orchestration_timeout",
 )
 
 

@@ -162,13 +162,11 @@ def with_broker_probed_at(
     return result
 
 
-_FORBIDDEN_BROKER_HOSTNAMES: frozenset[str] = frozenset(
-    {
-        "metadata",
-        "metadata.google.internal",
-        "metadata.goog",
-        "instance-data",
-    }
+_FORBIDDEN_BROKER_HOSTNAMES: tuple[str, ...] = (
+    "metadata",
+    "metadata.google.internal",
+    "metadata.goog",
+    "instance-data",
 )
 
 

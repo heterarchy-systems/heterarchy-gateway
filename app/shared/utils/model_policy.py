@@ -8,8 +8,8 @@ from app.shared.ingredient_element.orchestration.profile_enums import (
 )
 
 _EFFECT_KEY_PATTERN = re.compile(r"[a-z][a-z0-9_]{0,31}")
-_PROVIDER_PREFIX_TOKENS: frozenset[str] = frozenset(engine.value for engine in CliEngineEnum)
-NATIVE_RUNNER_EFFORTS: frozenset[str] = frozenset(effort.value for effort in RunnerEffortEnum)
+_PROVIDER_PREFIX_TOKENS: tuple[str, ...] = tuple(engine.value for engine in CliEngineEnum)
+NATIVE_RUNNER_EFFORTS: tuple[str, ...] = tuple(effort.value for effort in RunnerEffortEnum)
 _RETIRED_EXACT_IDENTITIES: tuple[str, ...] = (
     "gpt-5",
     "gpt-6-sol",

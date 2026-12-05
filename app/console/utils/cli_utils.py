@@ -62,7 +62,7 @@ _FORWARDED_REQUEST_HEADERS: Final[tuple[str, ...]] = (
     "x-original-host",
     "via",
 )
-_LOOPBACK_HOST_NAMES: Final[frozenset[str]] = frozenset({"localhost", "127.0.0.1", "::1"})
+_LOOPBACK_HOST_NAMES: Final[tuple[str, ...]] = ("localhost", "127.0.0.1", "::1")
 _ASGI_TEST_TRANSPORT_PORT: Final[int] = 123
 
 

@@ -7,12 +7,14 @@ import os
 import stat
 import tomllib
 from pathlib import Path
+from typing import Never
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import httpx
 import pytest
 from fastapi import status
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.oauth_mcp.console_mcp_tools_app import call_mcp_tool
 from app.console.utils.chat_context_utils import (
@@ -478,11 +480,16 @@ async def test_oauth_hardening_escalation_open_redirect_binding_rate_limit_and_t
     assert OAuthRedisKeyEnum.RATE_LIMIT_AUTHORIZE_PREFIX.value == "oauth:authorize:"
 
     # 9. MCP tool errors never leak raw internal exception messages (M3).
-    class _ExplodingSession:
-        async def scalar(self, *_args: object, **_kwargs: object) -> None:
-            raise RuntimeError("secret-pg-password-leak-internal-sql")
+    async def _exploding_read(*, session: AsyncSession) -> Never:
+        _ = session
+        raise RuntimeError("secret-pg-password-leak-internal-sql")
 
-    async with httpx.AsyncClient() as http_client:
+    monkeypatch.setattr(
+        "app.console.application.oauth_mcp.console_mcp_tools_app.read_skill_package_items",
+        _exploding_read,
+    )
+
+    async with httpx.AsyncClient() as http_client, AsyncSession() as db_session:
         calling = OrchestrationCalling(
             client=http_client,
             base_url="http://127.0.0.1:8798",
@@ -490,7 +497,7 @@ async def test_oauth_hardening_escalation_open_redirect_binding_rate_limit_and_t
         tool_result = await call_mcp_tool(
             name="heterarchy_list_skill_packages",
             arguments={},
-            session=_ExplodingSession(),  # type: ignore[arg-type]
+            session=db_session,
             orchestration_calling=calling,
         )
         assert tool_result.is_error is True

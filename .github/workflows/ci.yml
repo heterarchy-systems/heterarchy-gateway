@@ -47,6 +47,7 @@ jobs:
     env:
       GATEWAY_LIVE_RUST_LAUNCHER: ${{ github.workspace }}/heterarchy-gateway/.github/scripts/rust_ci.sh
       GATEWAY_TEST_DATABASE_URL: postgresql+asyncpg://heterarchy:heterarchy@127.0.0.1:5433/heterarchy_console_test
+      HETERARCHY_ORCHESTRATION_TEST_DATABASE_URL: postgresql://heterarchy:heterarchy@127.0.0.1:5433/heterarchy_orchestration_test
       GATEWAY_TEST_REDIS_URL: redis://127.0.0.1:6379/0
     steps:
       - name: Checkout Gateway
@@ -87,7 +88,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: heterarchy-systems/heterarchy-orchestration
-          ref: c715848f14317ce7e4766f7d2af5a7af8dc8f991
+          ref: d6c4f0191e9d49f34067482a71f6542d7d470f4f
           path: heterarchy-orchestration
           persist-credentials: false
 
