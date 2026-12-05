@@ -88,7 +88,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: heterarchy-systems/heterarchy-orchestration
-          ref: d6c4f0191e9d49f34067482a71f6542d7d470f4f
+          ref: 3a1b998f1efe3ea558a7b70e6ca72cb47a13b566
           path: heterarchy-orchestration
           persist-credentials: false
 

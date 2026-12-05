@@ -23,11 +23,13 @@ COPY --from=python-build /app/.venv /app/.venv
 COPY pyproject.toml uv.lock .python-version alembic.ini ./
 COPY alembic alembic
 COPY app app
-ENV UV_NO_CACHE=1 \
+ENV HOME=/tmp \
+    PATH="/app/.venv/bin:$PATH" \
+    UV_NO_CACHE=1 \
     UV_PYTHON_DOWNLOADS=never
 USER 10001:10001
-RUN uv run --locked --no-sync --python 3.14.7t python -c "import sys; assert sys.version_info[:3] == (3, 14, 7) and not sys._is_gil_enabled()"
+RUN /app/.venv/bin/python -c "import sys; assert sys.version_info[:3] == (3, 14, 7) and not sys._is_gil_enabled()"
 STOPSIGNAL SIGTERM
-HEALTHCHECK --interval=10s --timeout=3s --start-period=15s --retries=3 \
-    CMD uv run --locked --no-sync --python 3.14.7t python -c "import httpx; httpx.get('http://127.0.0.1:7979/health/live', timeout=2, trust_env=False).raise_for_status()"
-CMD ["sh", "-c", "uv run --locked --no-sync --python 3.14.7t python -c 'import sys; assert sys.version_info[:3] == (3, 14, 7) and not sys._is_gil_enabled()' && uv run --locked --no-sync --python 3.14.7t alembic upgrade head && exec uv run --locked --no-sync --python 3.14.7t uvicorn app.bootstrap:create_app --factory --host \"${GATEWAY_HOST:-0.0.0.0}\" --port \"${GATEWAY_PORT:-7979}\" --loop asyncio --http h11 --workers 1 --limit-concurrency 100 --timeout-graceful-shutdown 10"]
+HEALTHCHECK --interval=3s --timeout=5s --start-period=5s --retries=6 \
+    CMD /app/.venv/bin/python -c "import httpx; httpx.get('http://127.0.0.1:7979/health/live', timeout=2, trust_env=False).raise_for_status()"
+CMD ["sh", "-c", "/app/.venv/bin/python -c 'import sys; assert sys.version_info[:3] == (3, 14, 7) and not sys._is_gil_enabled()' && /app/.venv/bin/alembic upgrade head && exec /app/.venv/bin/uvicorn app.bootstrap:create_app --factory --host \"${GATEWAY_HOST:-0.0.0.0}\" --port \"${GATEWAY_PORT:-7979}\" --loop asyncio --http h11 --workers 1 --limit-concurrency 100 --timeout-graceful-shutdown 10"]
