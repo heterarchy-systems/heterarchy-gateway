@@ -23,7 +23,6 @@ COPY --from=python-build /app/.venv /app/.venv
 COPY pyproject.toml uv.lock .python-version alembic.ini ./
 COPY alembic alembic
 COPY app app
-COPY config config
 ENV UV_NO_CACHE=1 \
     UV_PYTHON_DOWNLOADS=never
 USER 10001:10001

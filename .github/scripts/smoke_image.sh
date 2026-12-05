@@ -10,9 +10,25 @@ image=$1
 container="gateway-image-smoke-${GITHUB_RUN_ID:-local}-$$"
 trap 'docker rm --force "$container" >/dev/null 2>&1 || true' EXIT
 
-docker run --detach --platform linux/amd64 --name "$container" \
+net_args=()
+smoke_host="host.docker.internal"
+if [[ "$(uname -s)" == "Linux" ]]; then
+    net_args=(--network host)
+    smoke_host="127.0.0.1"
+else
+    net_args=(--add-host=host.docker.internal:host-gateway)
+fi
+
+docker run --detach --platform linux/amd64 "${net_args[@]}" --name "$container" \
     --env GATEWAY_FORGE_BASE_URL=http://127.0.0.1:8797/api/v1 \
     --env GATEWAY_ORCHESTRATION_BASE_URL=http://127.0.0.1:8798 \
+    --env GATEWAY_DATABASE_URL="${GATEWAY_SMOKE_DATABASE_URL:-postgresql+asyncpg://heterarchy:heterarchy@${smoke_host}:5433/heterarchy_console_test}" \
+    --env GATEWAY_DATABASE_POOL_SIZE=5 \
+    --env GATEWAY_DATABASE_MAX_OVERFLOW=5 \
+    --env GATEWAY_DATABASE_POOL_TIMEOUT_SECONDS=5.0 \
+    --env GATEWAY_DATABASE_ECHO=false \
+    --env GATEWAY_REDIS_URL="${GATEWAY_SMOKE_REDIS_URL:-redis://${smoke_host}:6379/0}" \
+    --env GATEWAY_SCHEDULE_DAEMON_EXECUTION_ENABLED=false \
     --env GATEWAY_FAILURE_SIMULATION_ENABLED=false \
     --env GATEWAY_HTTP_TIMEOUT_SECONDS=10.0 \
     --env GATEWAY_MAX_CONNECTIONS=100 \
@@ -21,7 +37,7 @@ docker run --detach --platform linux/amd64 --name "$container" \
     --env 'GATEWAY_GLOBAL_SKILL_ROOTS=["~/.gemini/config/skills","~/.codex/skills"]' \
     --env 'GATEWAY_PLUGIN_SKILL_ROOTS=[]' \
     --env GATEWAY_HOST=127.0.0.1 \
-    --env GATEWAY_PORT=7979 \
+    --env GATEWAY_PORT="${GATEWAY_SMOKE_PORT:-7979}" \
     "$image"
 
 for attempt in {1..30}; do

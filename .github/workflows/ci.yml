@@ -141,6 +141,29 @@ jobs:
     name: Verify and publish Gateway image
     needs: check
     runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: heterarchy
+          POSTGRES_PASSWORD: heterarchy
+          POSTGRES_DB: heterarchy_console_test
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd="pg_isready -U heterarchy -d heterarchy_console_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=12
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=10
     permissions:
       contents: read
       packages: write

@@ -10,8 +10,6 @@
 !alembic/**
 !app/
 !app/**
-!config/
-!config/**
 **/__pycache__/
 **/*.pyc
 **/node_modules/
