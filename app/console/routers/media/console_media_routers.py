@@ -1,7 +1,7 @@
 """HTTP routes for staging and safely serving Console raster media attachments."""
 
 from dishka.integrations.fastapi import DishkaRoute
-from fastapi import APIRouter, status
+from fastapi import APIRouter, Depends, status
 from fastapi.responses import FileResponse
 
 from app.console.application.console_media_app import ConsoleMediaApplication
@@ -10,11 +10,13 @@ from app.console.schema.media.console_media_schema import (
     StageConsoleMediaRequest,
     StageConsoleMediaResponse,
 )
+from app.console.utils.cli_utils import ensure_local_cli_chat_request
 
 router = APIRouter(
     prefix="/diagnostics/console",
     tags=["console-media"],
     route_class=DishkaRoute,
+    dependencies=[Depends(ensure_local_cli_chat_request)],
 )
 
 _MEDIA_SECURITY_HEADERS: dict[str, str] = {

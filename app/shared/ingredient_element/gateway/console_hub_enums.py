@@ -11,6 +11,7 @@ class ConsoleBrokerBudgetEnum(IntEnum):
     DEFAULT_QUORUM_SIZE = 2
     DEFAULT_FENCING_EPOCH = 1
     REQUIRED_CLUSTER_NODES = 3
+    PROBE_CACHE_TTL_SECONDS = 10
 
 
 class BrokerTopologyModeEnum(StrEnum):
@@ -49,6 +50,15 @@ class AntigravityQuotaGroupEnum(StrEnum):
 
     GEMINI = "gemini"
     CLAUDE_GPT_OSS = "claude_gpt_oss"
+
+
+class ClaudeQuotaBucketEnum(StrEnum):
+    """Model quota buckets reported by Claude Code CLI `/usage`."""
+
+    ALL_MODELS = "all_models"
+    FABLE = "fable"
+    SONNET = "sonnet"
+    OPUS = "opus"
 
 
 class CliResolutionSourceEnum(StrEnum):
@@ -144,30 +154,6 @@ class ScheduleExecutionKindEnum(StrEnum):
     SWARM = "swarm"
 
 
-class ScheduleSwarmRunNullableWireFieldEnum(StrEnum):
-    """Optional run fields normalized when older Rust projections omit nulls."""
-
-    HYBRID_TARGET = "hybridTarget"
-    CONVERGED_COMMIT_OID = "convergedCommitOid"
-    CONVERGED_TREE_BLAKE3_HEX = "convergedTreeBlake3Hex"
-    CONVERGED_DIFF_DIGEST_HEX = "convergedDiffDigestHex"
-    SETTLEMENT_REQUEST_ID = "settlementRequestId"
-
-
-class ScheduleSwarmMemberNullableWireFieldEnum(StrEnum):
-    """Optional member fields normalized when older Rust projections omit nulls."""
-
-    PARENT_MEMBER_ID = "parentMemberId"
-    WORKTREE_PATH = "worktreePath"
-    EXECUTION_PREFERENCE = "executionPreference"
-    ACTIVE_SNAPSHOT_ID = "activeSnapshotId"
-    LATEST_SNAPSHOT_ID = "latestSnapshotId"
-    LATEST_SNAPSHOT_ATTEMPT = "latestSnapshotAttempt"
-    PING_PONG_PEER_ID = "pingPongPeerId"
-    LAST_OUTPUT_COMMIT_OID = "lastOutputCommitOid"
-    LAST_OUTPUT_TREE_BLAKE3_HEX = "lastOutputTreeBlake3Hex"
-
-
 class ScheduleBudgetEnum(IntEnum):
     """Polling, cron-search, and durable schedule occurrence limits."""
 
@@ -235,6 +221,15 @@ class ConsoleHubBudgetEnum(IntEnum):
     SCHEMA_PREVIEW_TOOL_COUNT = 4
     SCHEMA_COMPACT_TOOL_THRESHOLD = 3
     SCHEDULE_ID_HEX_LENGTH = 10
+    MCP_DISCOVERY_CACHE_TTL_SECONDS = 45
+    MCP_FINGERPRINT_MAX_ENTRIES = 1_024
+
+
+class ConsoleCacheKeyPrefixEnum(StrEnum):
+    """Logical Redis cache key prefixes owned by Console probes and discovery."""
+
+    BROKER_READ = "console:broker:read:"
+    MCP_DISCOVERY = "mcp:discovery:"
 
 
 class ConsoleRuntimeMetaKeyEnum(StrEnum):

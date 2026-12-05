@@ -49,13 +49,19 @@ class _UpstreamSyncRecorder:
                 json={
                     "codexBinary": body.get("codexBinary", "codex"),
                     "agyBinary": body.get("agyBinary", "agy"),
+                    "claudeBinary": body.get("claudeBinary", "claude"),
                     "jsonStream": True,
                 },
             )
         if request.method == "GET" and request.url.path == "/internal/v1/cli-config":
             return httpx.Response(
                 status.HTTP_200_OK,
-                json={"codexBinary": "codex", "agyBinary": "agy", "jsonStream": True},
+                json={
+                    "codexBinary": "codex",
+                    "agyBinary": "agy",
+                    "claudeBinary": "claude",
+                    "jsonStream": True,
+                },
             )
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
 
@@ -86,12 +92,7 @@ def _build_runtime_client(
     monkeypatch.delenv("GATEWAY_MCP_REQUIRE_OAUTH", raising=False)
     monkeypatch.delenv("HETERARCHY_EXCLUDED_BUILD_ROOT", raising=False)
     monkeypatch.delenv("HETERARCHY_RUST_BUILD_ROOT", raising=False)
-    return (
-        GatewayTestClientBuilder()
-        .with_database_url(f"sqlite+aiosqlite:///{tmp_path / 'runtime-settings.sqlite3'}")
-        .with_handler(recorder.handle)
-        .build_client()
-    )
+    return GatewayTestClientBuilder().with_handler(recorder.handle).build_client()
 
 
 def test_runtime_settings_lifecycle_updates_oauth_mcp_origins_and_enforces_build_root(
@@ -101,6 +102,7 @@ def test_runtime_settings_lifecycle_updates_oauth_mcp_origins_and_enforces_build
     """Verify default loopback state, domain/build-root activation, upstream sync, and clearing."""
     recorder = _UpstreamSyncRecorder()
     allowed_agy = _write_executable(tmp_path / "allowed-bin", "agy")
+    allowed_claude = _write_executable(tmp_path / "allowed-bin", "claude")
     forbidden_dir = tmp_path / "ExternalSSD" / "RustBuild"
     forbidden_codex = _write_executable(forbidden_dir / "bin", "codex")
 
@@ -134,13 +136,19 @@ def test_runtime_settings_lifecycle_updates_oauth_mcp_origins_and_enforces_build
             assert loopback_status.json()["oauth_enabled"] is False
             assert loopback_status.json()["mcp_endpoint_url"] == f"http://{loopback_host}/mcp"
 
-        # Register an allowed CLI override first to verify runtime-settings PUT preserves it.
+        # Register allowed CLI overrides first to verify runtime-settings PUT preserves them.
         cli_reg = client.post(
             "/diagnostics/console/cli/path",
             headers=_LOOPBACK_HEADERS,
             json={"tool": "agy", "path": str(allowed_agy)},
         )
         assert cli_reg.status_code == status.HTTP_200_OK
+        claude_reg = client.post(
+            "/diagnostics/console/cli/path",
+            headers=_LOOPBACK_HEADERS,
+            json={"tool": "claude", "path": str(allowed_claude)},
+        )
+        assert claude_reg.status_code == status.HTTP_200_OK
 
         # 2) Configure bare public_domain + excluded_build_root with trailing slash.
         updated = client.put(
@@ -165,15 +173,18 @@ def test_runtime_settings_lifecycle_updates_oauth_mcp_origins_and_enforces_build
         assert recorder.runner_puts[-1] == {
             "codex_path": None,
             "agy_path": str(allowed_agy),
+            "claude_path": str(allowed_claude),
             "excluded_build_root": expected_root,
         }
         assert recorder.orchestration_puts[-1] == {"excludedBuildRoot": expected_root}
 
-        # Subsequent CLI read_settings preserves excluded_build_root across Runner & Orchestration.
+        # Subsequent CLI read_settings preserves excluded_build_root and forwards claudeBinary.
         cli_read = client.get("/diagnostics/console/cli", headers=_LOOPBACK_HEADERS)
         assert cli_read.status_code == status.HTTP_200_OK
         assert recorder.runner_puts[-1]["excluded_build_root"] == expected_root
+        assert recorder.runner_puts[-1]["claude_path"] == str(allowed_claude)
         assert recorder.orchestration_puts[-1]["excludedBuildRoot"] == expected_root
+        assert recorder.orchestration_puts[-1]["claudeBinary"] == "claude"
 
         # Loopback oauth-mcp-status and all OAuth/MCP discovery routes advertise public_domain.
         active_oauth = client.get(
@@ -279,6 +290,7 @@ def test_runtime_settings_lifecycle_updates_oauth_mcp_origins_and_enforces_build
         assert recorder.runner_puts[-1] == {
             "codex_path": None,
             "agy_path": str(allowed_agy),
+            "claude_path": str(allowed_claude),
             "excluded_build_root": None,
         }
         assert recorder.orchestration_puts[-1] == {"excludedBuildRoot": ""}

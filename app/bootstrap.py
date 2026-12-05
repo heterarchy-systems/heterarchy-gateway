@@ -11,10 +11,12 @@ from pathlib import Path
 import httpx
 from dishka import AsyncContainer, Provider, Scope, make_async_container, provide
 from dishka.integrations.fastapi import FastapiProvider, setup_dishka
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.types import ASGIApp, Receive, Send
+from starlette.types import Scope as AsgiScope
 
 from app.console.application.hub.console_project_lock_registry import (
     KeyedProjectLockRegistry,
@@ -28,6 +30,7 @@ from app.console.application.runtime.console_runtime_settings_app import (
 )
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.routers.console_router import router as console_router
+from app.console.utils.cli_utils import is_direct_local_request
 from app.console.utils.runtime_settings_utils import reset_runtime_settings_cache
 from app.contract_catalog import create_contract_catalog
 from app.diagnostics.application.diagnostics_app import (
@@ -55,6 +58,9 @@ from app.shared.health.health_router import create_health_router
 from app.shared.ingredient_element.orchestration.autonomy_enums import (
     SnapshotOutputStreamLimitEnum,
 )
+from app.shared.redis.redis_coordination import RedisCoordinationStore
+from app.shared.redis.redis_pool import RedisConnectionPool
+from app.shared.redis.redis_store import RedisCacheStore
 from app.shared.settings_modules.database_settings import DatabaseSettings
 from app.shared.settings_modules.forge_settings import ForgeSettings
 from app.shared.settings_modules.gateway_settings import (
@@ -68,6 +74,68 @@ from app.shared.utils.file_safety import read_bounded_utf8_text
 _LOCAL_FALLBACK_BEARER_MAX_BYTES = 16_384
 _DEFAULT_FORGE_CREDENTIAL_FILE = "forge-api.token"
 _DEFAULT_OPERATOR_CREDENTIAL_FILE = "operator.token"
+_PUBLIC_INGRESS_EXACT_PATHS: frozenset[str] = frozenset(
+    {
+        "/health/live",
+        "/health/ready",
+        "/health/heartbeat",
+        "/.well-known/oauth-protected-resource",
+        "/.well-known/oauth-protected-resource/mcp",
+        "/.well-known/oauth-authorization-server",
+        "/.well-known/openid-configuration",
+        "/oauth/register",
+        "/oauth/authorize",
+        "/oauth/token",
+        "/mcp",
+    }
+)
+
+
+def _is_public_ingress_allowed(*, request: Request) -> bool:
+    """Report whether an incoming HTTP request is permitted under public-ingress lockdown.
+
+    Args:
+        request: Incoming FastAPI HTTP request.
+    Return:
+        True for direct local loopback requests or exact public OAuth/MCP/health paths.
+    """
+    if is_direct_local_request(request=request):
+        return True
+    result = request.url.path in _PUBLIC_INGRESS_EXACT_PATHS
+    return result
+
+
+class _PublicIngressGuardMiddleware:
+    """Pure ASGI ingress guard blocking non-loopback/forwarded access to local-only routes."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        """Bind the downstream ASGI application.
+
+        Args:
+            app: Wrapped FastAPI/Starlette ASGI application.
+        Return:
+            None.
+        """
+        self._app = app
+
+    async def __call__(self, scope: AsgiScope, receive: Receive, send: Send) -> None:
+        """Enforce direct-loopback confinement for all non-public HTTP routes.
+
+        Args:
+            scope: ASGI connection scope mapping.
+            receive: ASGI receive callable.
+            send: ASGI send callable.
+        Return:
+            None.
+        """
+        if scope["type"] == "http" and not _is_public_ingress_allowed(request=Request(scope=scope)):
+            denied = JSONResponse(
+                status_code=status.HTTP_403_FORBIDDEN,
+                content={"detail": "Route is restricted to direct local loopback access."},
+            )
+            await denied(scope, receive, send)
+            return
+        await self._app(scope, receive, send)
 
 
 class SharedProvider(Provider):
@@ -202,6 +270,54 @@ class SharedProvider(Provider):
             max_keepalive_connections=runtime_settings.max_keepalive_connections,
         ):
             yield client
+
+    @provide(scope=Scope.APP)
+    async def provide_redis_pool(
+        self,
+        runtime_settings: GatewayRuntimeSettings,
+    ) -> AsyncIterator[RedisConnectionPool]:
+        """Provide the lifespan-owned bounded async RESP2 Redis socket pool.
+
+        Args:
+            runtime_settings: Bound GatewayRuntimeSettings supplying the Redis endpoint URL.
+        Return:
+            Async iterator yielding and cleanly closing the shared RedisConnectionPool.
+        """
+        pool = RedisConnectionPool(redis_url=runtime_settings.redis_url)
+        try:
+            yield pool
+        finally:
+            await pool.aclose()
+
+    @provide(scope=Scope.APP)
+    def provide_redis_cache_store(
+        self,
+        redis_pool: RedisConnectionPool,
+    ) -> RedisCacheStore:
+        """Provide the application-scoped typed Redis cache and single-flight store.
+
+        Args:
+            redis_pool: Shared lifespan-owned RedisConnectionPool.
+        Return:
+            Configured RedisCacheStore instance.
+        """
+        store = RedisCacheStore(pool=redis_pool)
+        return store
+
+    @provide(scope=Scope.APP)
+    def provide_redis_coordination_store(
+        self,
+        redis_pool: RedisConnectionPool,
+    ) -> RedisCoordinationStore:
+        """Provide the application-scoped atomic Redis secret and rate-limit store.
+
+        Args:
+            redis_pool: Shared lifespan-owned RedisConnectionPool.
+        Return:
+            Configured RedisCoordinationStore instance.
+        """
+        store = RedisCoordinationStore(pool=redis_pool)
+        return store
 
     @provide(scope=Scope.APP)
     def provide_trace_store(self, runtime_settings: GatewayRuntimeSettings) -> TraceStore:
@@ -569,6 +685,8 @@ def _forwarded_authorization(request: Request, mixed_header_name: str) -> str | 
         authorization = request.headers.get("authorization")
     if authorization is not None and authorization.strip():
         return authorization
+    if not is_direct_local_request(request=request):
+        return None
     token_filename = (
         _DEFAULT_FORGE_CREDENTIAL_FILE
         if mixed_header_name == "x-forge-authorization"
@@ -715,6 +833,7 @@ def create_app(
             await app_container.close()
 
     fastapi_app = FastAPI(title="Heterarchy Gateway BFF", lifespan=lifespan)
+    fastapi_app.add_middleware(_PublicIngressGuardMiddleware)
     fastapi_app.add_exception_handler(ForgeExcept, _handle_forge_exception)
     fastapi_app.add_exception_handler(OrchestrationExcept, _handle_orchestration_exception)
     fastapi_app.add_exception_handler(BaseExcept, _handle_base_exception)

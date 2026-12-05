@@ -7,6 +7,7 @@ from typing import Self
 import pytest
 
 from app.shared.ingredient_element.gateway.settings_module_enums import SettingsModule
+from tests.shared.postgres_test_schema import default_test_database_url
 
 MODULE_ENV_PAYLOADS: dict[SettingsModule, dict[str, str]] = {
     SettingsModule.FORGE: {
@@ -30,7 +31,7 @@ MODULE_ENV_PAYLOADS: dict[SettingsModule, dict[str, str]] = {
         "GATEWAY_ALEXANDRIA_API_URL": "http://127.0.0.1:8000",
     },
     SettingsModule.DATABASE: {
-        "GATEWAY_DATABASE_URL": "postgresql+asyncpg://heterarchy:heterarchy@127.0.0.1:5433/heterarchy_console",
+        "GATEWAY_DATABASE_URL": default_test_database_url(),
         "GATEWAY_DATABASE_POOL_SIZE": "10",
         "GATEWAY_DATABASE_MAX_OVERFLOW": "10",
         "GATEWAY_DATABASE_POOL_TIMEOUT_SECONDS": "10.0",

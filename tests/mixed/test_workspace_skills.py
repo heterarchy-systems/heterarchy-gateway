@@ -515,7 +515,6 @@ def test_workspace_skills_falls_back_to_console_project_when_absent_from_forge_i
 
     client = (
         GatewayTestClientBuilder()
-        .with_database_url(f"sqlite+aiosqlite:///{tmp_path / 'console-skills.sqlite3'}")
         .with_global_skill_roots((str(global_root),))
         .with_plugin_skill_roots(())
         .with_handler(
@@ -668,7 +667,6 @@ def test_workspace_skills_isolates_unrelated_unavailable_forge_locations(
 
     client = (
         GatewayTestClientBuilder()
-        .with_database_url(f"sqlite+aiosqlite:///{tmp_path / 'isolated-skills.sqlite3'}")
         .with_global_skill_roots(())
         .with_plugin_skill_roots(())
         .with_handler(multi_location_handler)

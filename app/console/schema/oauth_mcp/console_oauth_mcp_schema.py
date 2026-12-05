@@ -82,7 +82,7 @@ class OAuthClientRegistrationRequest(ConsoleInputModel):
     )
     redirect_uris: Annotated[
         tuple[Annotated[str, Field(max_length=2048)], ...],
-        Field(description="Registered OAuth redirect URIs."),
+        Field(description="Registered OAuth redirect URIs.", max_length=32),
     ] = ()
     grant_types: Annotated[tuple[str, ...], Field(description="Allowed OAuth grant types.")] = (
         OAuthGrantTypeEnum.AUTHORIZATION_CODE.value,

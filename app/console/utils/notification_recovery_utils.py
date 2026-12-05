@@ -27,6 +27,7 @@ from app.shared.ingredient_element.gateway.console_notification_enums import (
     ConsoleNotificationEventKindEnum,
     ConsoleNotificationRedisEnum,
 )
+from app.shared.redis.redis_pool import RedisConnectionPool
 from app.shared.types.base_types import JsonObject
 
 _LOGGER = logging.getLogger(__name__)
@@ -310,6 +311,7 @@ async def read_notification_revision(
     endpoint: RedisEndpoint,
     namespace: NotificationRecipientNamespace,
     timeout_seconds: float,
+    redis_pool: RedisConnectionPool | None = None,
 ) -> int:
     """Read the monotonic durable mutation revision for one recipient namespace.
 
@@ -317,6 +319,7 @@ async def read_notification_revision(
         endpoint: Parsed Redis TCP endpoint.
         namespace: Target recipient namespace.
         timeout_seconds: Redis socket command timeout.
+        redis_pool: Optional shared RedisConnectionPool for socket reuse.
     Return:
         Non-negative integer revision (0 when key does not exist).
     """
@@ -324,6 +327,7 @@ async def read_notification_revision(
         endpoint=endpoint,
         commands=(("GET", namespace.revision_key),),
         timeout_seconds=timeout_seconds,
+        redis_pool=redis_pool,
     )
     raw_value = replies[0] if replies else None
     parsed = _parse_optional_non_negative_int(value=raw_value)
@@ -338,6 +342,7 @@ async def load_item_store_state(
     dedupe_key: str | None,
     namespace: NotificationRecipientNamespace,
     timeout_seconds: float,
+    redis_pool: RedisConnectionPool | None = None,
 ) -> NotificationItemStoreState:
     """Read tombstone, clear-all watermark, and item durability state in one Redis round-trip.
 
@@ -347,6 +352,7 @@ async def load_item_store_state(
         dedupe_key: Optional deduplication key.
         namespace: Target recipient namespace.
         timeout_seconds: Redis socket command timeout.
+        redis_pool: Optional shared RedisConnectionPool for socket reuse.
     Return:
         NotificationItemStoreState snapshot from Redis.
     """
@@ -361,6 +367,7 @@ async def load_item_store_state(
         endpoint=endpoint,
         commands=(("MGET", *keys),),
         timeout_seconds=timeout_seconds,
+        redis_pool=redis_pool,
     )
     first_reply = replies[0] if replies else None
     if not isinstance(first_reply, list) or len(first_reply) < 3:
@@ -375,37 +382,6 @@ async def load_item_store_state(
         item=decode_notification_item(raw_json=raw_item) if isinstance(raw_item, str) else None,
     )
     return state
-
-
-async def load_tombstones_and_item(
-    *,
-    endpoint: RedisEndpoint,
-    notif_id: str,
-    dedupe_key: str,
-    timeout_seconds: float,
-    namespace: NotificationRecipientNamespace | None = None,
-) -> tuple[bool, ConsoleNotificationItem | None]:
-    """Check 3-day tombstones and any already-persisted item for a deduplicated publish.
-
-    Args:
-        endpoint: Parsed Redis TCP endpoint.
-        notif_id: Deterministic notification ID.
-        dedupe_key: Normalized deduplication key.
-        timeout_seconds: Redis socket command timeout.
-        namespace: Optional recipient namespace; defaults to unscoped local namespace.
-    Return:
-        Tuple ``(is_tombstoned, existing_item)``.
-    """
-    resolved_ns = namespace if namespace is not None else build_recipient_namespace()
-    state = await load_item_store_state(
-        endpoint=endpoint,
-        notif_id=notif_id,
-        dedupe_key=dedupe_key,
-        namespace=resolved_ns,
-        timeout_seconds=timeout_seconds,
-    )
-    result = (state.tombstoned, state.item)
-    return result
 
 
 async def publish_pubsub_event_best_effort(

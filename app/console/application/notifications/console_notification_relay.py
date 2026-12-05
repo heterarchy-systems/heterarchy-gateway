@@ -31,6 +31,7 @@ from app.shared.ingredient_element.gateway.console_notification_enums import (
     ConsoleNotificationBudgetEnum,
     ConsoleNotificationEventKindEnum,
 )
+from app.shared.redis.redis_pool import RedisConnectionPool
 from app.shared.sse.sse_streaming import (
     SSE_KEEPALIVE_BYTES,
     DeadlineStreamingResponse,
@@ -65,6 +66,7 @@ async def _should_suppress_stale_overlap_create(
     endpoint: RedisEndpoint,
     namespace: NotificationRecipientNamespace,
     timeout_seconds: float,
+    redis_pool: RedisConnectionPool | None = None,
 ) -> bool:
     """Suppress a CREATED frame from the subscribe-to-snapshot overlap window if already deleted.
 
@@ -74,6 +76,7 @@ async def _should_suppress_stale_overlap_create(
         endpoint: Parsed Redis TCP endpoint.
         namespace: Target recipient namespace.
         timeout_seconds: Redis socket command timeout.
+        redis_pool: Optional shared RedisConnectionPool for socket reuse.
     Return:
         True when the overlapped CREATED item was deleted or cleared before SNAPSHOT; False else.
     """
@@ -90,6 +93,7 @@ async def _should_suppress_stale_overlap_create(
             dedupe_key=parsed.item.dedupe_key,
             namespace=namespace,
             timeout_seconds=timeout_seconds,
+            redis_pool=redis_pool,
         )
     except OSError, TimeoutError, ValueError, Exception:
         return False
@@ -160,6 +164,7 @@ async def _iter_notification_pubsub_sse(
     orchestration_calling: OrchestrationCalling | None = None,
     recipient_id: str | None = None,
     poll_timeout_seconds: float | None = None,
+    redis_pool: RedisConnectionPool | None = None,
 ) -> AsyncIterator[bytes]:
     """Subscribe to Redis Pub/Sub BEFORE taking the 3-day snapshot, then stream converged frames.
 
@@ -168,6 +173,7 @@ async def _iter_notification_pubsub_sse(
         orchestration_calling: Optional Orchestration client for missed-completion recovery.
         recipient_id: Optional opaque recipient scope isolating Redis keys and Pub/Sub channel.
         poll_timeout_seconds: Optional keepalive/resync poll interval override for tests.
+        redis_pool: Optional shared RedisConnectionPool reused for revision keepalive polls.
     Return:
         Async iterator of encoded UTF-8 SSE frames and keepalive comments.
     """
@@ -182,6 +188,17 @@ async def _iter_notification_pubsub_sse(
     )
     max_bytes = int(ConsoleNotificationBudgetEnum.SSE_MAX_FRAME_BYTES)
 
+    owned_pool: RedisConnectionPool | None = None
+    active_pool = redis_pool
+    if active_pool is None:
+        owned_pool = RedisConnectionPool(
+            redis_url=redis_url,
+            max_size=2,
+            connect_timeout_seconds=connect_timeout,
+            command_timeout_seconds=connect_timeout,
+        )
+        active_pool = owned_pool
+
     reader: asyncio.StreamReader | None = None
     writer: asyncio.StreamWriter | None = None
     try:
@@ -191,16 +208,16 @@ async def _iter_notification_pubsub_sse(
                 channel=channel,
                 connect_timeout_seconds=connect_timeout,
             )
-        except OSError, TimeoutError, ValueError, Exception:
+        except Exception:
             reader = None
             writer = None
 
-        app = ConsoleNotificationApplication(
+        initial_app = ConsoleNotificationApplication(
             redis_url=redis_url,
             orchestration_calling=orchestration_calling,
             recipient_id=recipient_id,
         )
-        snapshot_res, last_seen_rev = await app.list_notifications_with_revision()
+        snapshot_res, last_seen_rev = await initial_app.list_notifications_with_revision()
 
         snapshot_taken_ms = now_epoch_ms()
         yield _build_snapshot_sse_frame(
@@ -211,6 +228,12 @@ async def _iter_notification_pubsub_sse(
         if reader is None or writer is None or not snapshot_res.redis_connected:
             return
 
+        pooled_app = ConsoleNotificationApplication(
+            redis_url=redis_url,
+            orchestration_calling=orchestration_calling,
+            recipient_id=recipient_id,
+            redis_pool=active_pool,
+        )
         snapshot_keys = {(item.id, item.created_at_ms) for item in snapshot_res.items}
         try:
             async for raw_payload in iter_pubsub_messages(
@@ -225,9 +248,13 @@ async def _iter_notification_pubsub_sse(
                         endpoint=endpoint,
                         namespace=namespace,
                         timeout_seconds=connect_timeout,
+                        redis_pool=active_pool,
                     )
                     if remote_rev > last_seen_rev:
-                        resync_res, last_seen_rev = await app.list_notifications_with_revision()
+                        (
+                            resync_res,
+                            last_seen_rev,
+                        ) = await pooled_app.list_notifications_with_revision()
                         snapshot_taken_ms = now_epoch_ms()
                         snapshot_keys = {(item.id, item.created_at_ms) for item in resync_res.items}
                         yield _build_snapshot_sse_frame(
@@ -257,6 +284,7 @@ async def _iter_notification_pubsub_sse(
                     endpoint=endpoint,
                     namespace=namespace,
                     timeout_seconds=connect_timeout,
+                    redis_pool=active_pool,
                 ):
                     continue
 
@@ -268,9 +296,10 @@ async def _iter_notification_pubsub_sse(
                             endpoint=endpoint,
                             namespace=namespace,
                             timeout_seconds=connect_timeout,
+                            redis_pool=active_pool,
                         ),
                     )
-                except OSError, TimeoutError, ValueError, Exception:
+                except Exception:
                     _LOGGER.debug(
                         "Skipping notification revision refresh after transient Redis error"
                     )
@@ -279,13 +308,17 @@ async def _iter_notification_pubsub_sse(
                     data=raw_payload,
                     max_frame_bytes=max_bytes,
                 )
-        except OSError, TimeoutError, ValueError, Exception:
+        except Exception:
             return
     finally:
-        await close_stream_writer(
-            writer=writer,
-            timeout_seconds=min(connect_timeout, WRITER_CLOSE_TIMEOUT_SECONDS),
-        )
+        try:
+            await close_stream_writer(
+                writer=writer,
+                timeout_seconds=min(connect_timeout, WRITER_CLOSE_TIMEOUT_SECONDS),
+            )
+        finally:
+            if owned_pool is not None:
+                await owned_pool.aclose()
 
 
 def open_notification_pubsub_response(
@@ -293,6 +326,7 @@ def open_notification_pubsub_response(
     redis_url: str,
     orchestration_calling: OrchestrationCalling | None = None,
     recipient_id: str | None = None,
+    redis_pool: RedisConnectionPool | None = None,
 ) -> DeadlineStreamingResponse:
     """Create a bounded text/event-stream response subscribed to Redis Pub/Sub.
 
@@ -300,6 +334,7 @@ def open_notification_pubsub_response(
         redis_url: Configured redis:// endpoint URL.
         orchestration_calling: Optional Orchestration client for missed-completion recovery.
         recipient_id: Optional opaque recipient scope isolating Redis keys and Pub/Sub channel.
+        redis_pool: Optional shared RedisConnectionPool reused for revision keepalive polls.
     Return:
         DeadlineStreamingResponse streaming live notification events.
     """
@@ -309,6 +344,7 @@ def open_notification_pubsub_response(
             redis_url=redis_url,
             orchestration_calling=orchestration_calling,
             recipient_id=recipient_id,
+            redis_pool=redis_pool,
         ),
         send_timeout_seconds=send_timeout,
     )

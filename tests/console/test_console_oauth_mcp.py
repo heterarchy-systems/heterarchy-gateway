@@ -23,15 +23,11 @@ _EXPECTED_TOOLS = [
 
 @pytest.fixture
 def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
-    """Gateway client whose console ORM persistence lives in an isolated database."""
+    """Gateway client with isolated PostgreSQL persistence and isolated Redis PKCE store."""
     monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.delenv("GATEWAY_MCP_REQUIRE_OAUTH", raising=False)
     monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
-    with (
-        GatewayTestClientBuilder()
-        .with_database_url(f"sqlite+aiosqlite:///{tmp_path / 'console.sqlite3'}")
-        .build_client()
-    ) as test_client:
+    with GatewayTestClientBuilder().with_test_redis().build_client() as test_client:
         yield test_client
 
 

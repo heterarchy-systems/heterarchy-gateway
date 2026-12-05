@@ -68,8 +68,24 @@ def test_settings_boundaries_reject_missing_and_invalid_inputs(
         "database_bad_scheme": lambda: (
             GatewaySettingsBuilder().with_database_url("mysql+aiomysql://localhost/db").build()
         ),
+        "database_sqlite_memory_rejected": lambda: (
+            GatewaySettingsBuilder().with_database_url("sqlite+aiosqlite:///:memory:").build()
+        ),
+        "database_sqlite_file_rejected": lambda: (
+            GatewaySettingsBuilder()
+            .with_database_url("sqlite+aiosqlite:///tmp/console.sqlite3")
+            .build()
+        ),
         "database_pg_missing_db": lambda: (
             GatewaySettingsBuilder().with_database_url("postgresql+asyncpg://localhost").build()
+        ),
+        "database_pg_invalid_search_path": lambda: (
+            GatewaySettingsBuilder()
+            .with_database_url(
+                "postgresql+asyncpg://heterarchy:heterarchy@127.0.0.1:5433/"
+                "heterarchy_console_test?search_path=bad;drop"
+            )
+            .build()
         ),
         "forge_credentials_url": lambda: (
             GatewaySettingsBuilder()

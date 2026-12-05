@@ -18,11 +18,36 @@ jobs:
     if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: heterarchy
+          POSTGRES_PASSWORD: heterarchy
+          POSTGRES_DB: heterarchy_console_test
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd="pg_isready -U heterarchy -d heterarchy_console_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=12
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=10
     defaults:
       run:
         working-directory: heterarchy-gateway
     env:
       GATEWAY_LIVE_RUST_LAUNCHER: ${{ github.workspace }}/heterarchy-gateway/.github/scripts/rust_ci.sh
+      GATEWAY_TEST_DATABASE_URL: postgresql+asyncpg://heterarchy:heterarchy@127.0.0.1:5433/heterarchy_console_test
+      GATEWAY_TEST_REDIS_URL: redis://127.0.0.1:6379/0
     steps:
       - name: Checkout Gateway
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -54,7 +79,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: heterarchy-systems/heterarchy-forge
-          ref: 0e90331766beea58d70717f09a49119df846493b
+          ref: 7522e09350c96efc836a82623ac06ec52619a895
           path: heterarchy-forge
           persist-credentials: false
 
@@ -62,7 +87,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: heterarchy-systems/heterarchy-orchestration
-          ref: a4dedb33c0bcedbe65407b2f8493b48b03a1ced1
+          ref: c715848f14317ce7e4766f7d2af5a7af8dc8f991
           path: heterarchy-orchestration
           persist-credentials: false
 

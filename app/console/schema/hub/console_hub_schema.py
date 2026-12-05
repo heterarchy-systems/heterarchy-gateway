@@ -1,5 +1,6 @@
 """Schemas for console MCP connections, skills, skill packages, schedules, and item metadata."""
 
+from pathlib import Path
 from typing import Annotated
 
 from pydantic import Field, field_validator
@@ -80,6 +81,29 @@ class UpsertMcpConnectionRequest(StrictSchemaModel):
         str,
         Field(description="Target client scope: both, codex, or antigravity."),
     ]
+
+    @field_validator(
+        "id",
+        "name",
+        "description",
+        "transport",
+        "endpoint",
+        "auth_kind",
+        "target",
+    )
+    @classmethod
+    def reject_mcp_control_chars(cls, value: str) -> str:
+        """Reject NUL, newline, and ASCII control characters across MCP connection fields.
+
+        Args:
+            value: Raw field text supplied by the Console client.
+        Return:
+            Original validated string free of control characters.
+        """
+        cleaned = reject_control_chars(value=value, allow_newlines=False, label="MCP field")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+            raise ValueError("MCP connection fields must not contain ASCII control characters")
+        return cleaned
 
 
 class ClientSkillItem(StrictSchemaModel):
@@ -282,6 +306,8 @@ class UpsertConsoleProjectRequest(ConsoleInputModel):
             ValueError: Path contains control characters or is not absolute.
         """
         cleaned = require_clean_absolute_path(value=value, label="host_path")
+        if ".." in Path(cleaned).parts:
+            raise ValueError("host_path must not contain '..' traversal segments")
         trimmed = cleaned.rstrip("/\\")
         result = trimmed if trimmed else cleaned[:1]
         return result

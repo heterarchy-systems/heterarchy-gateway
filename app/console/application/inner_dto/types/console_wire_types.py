@@ -35,6 +35,7 @@ class OrchestrationCliConfigWireDict(TypedDict, total=True, closed=True):
 
     codexBinary: str
     agyBinary: str
+    claudeBinary: str
     jsonStream: bool
     excludedBuildRoot: str | None
 
@@ -66,6 +67,7 @@ class RunnerCliConfigWireDict(TypedDict, total=True, closed=True):
 
     codex_path: str | None
     agy_path: str | None
+    claude_path: str | None
     excluded_build_root: str | None
 
 

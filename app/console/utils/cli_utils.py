@@ -28,10 +28,12 @@ _MACHO_ELF_MAGICS: Final[tuple[bytes, ...]] = (
 CLI_BINARY_NAMES: Final[dict[str, tuple[str, ...]]] = {
     ConsoleCliProviderEnum.CODEX.value: ("codex",),
     ConsoleCliProviderEnum.AGY.value: ("agy", "antigravity"),
+    ConsoleCliProviderEnum.CLAUDE.value: ("claude",),
 }
 CLI_DISPLAY_NAMES: Final[dict[str, str]] = {
     ConsoleCliProviderEnum.CODEX.value: "Codex CLI",
     ConsoleCliProviderEnum.AGY.value: "Antigravity CLI (agy)",
+    ConsoleCliProviderEnum.CLAUDE.value: "Claude Code CLI (claude)",
 }
 CLI_JSON_MODES: Final[dict[str, str]] = {
     ConsoleCliProviderEnum.CODEX.value: (
@@ -42,51 +44,141 @@ CLI_JSON_MODES: Final[dict[str, str]] = {
         "--print=<prompt> "
         "(init / step_update[thinking·plan·agent_response] / result 이벤트)"
     ),
+    ConsoleCliProviderEnum.CLAUDE.value: (
+        "claude -p --output-format stream-json --verbose "
+        "(system / assistant / rate_limit_event / result)"
+    ),
 }
 
 
-def ensure_local_cli_chat_request(request: Request) -> None:
-    """Allow CLI execution only through the local console origin and direct loopback peer.
+_FORWARDED_REQUEST_HEADERS: Final[tuple[str, ...]] = (
+    "forwarded",
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+    "x-real-ip",
+    "cf-connecting-ip",
+    "true-client-ip",
+    "x-original-host",
+    "via",
+)
+_LOOPBACK_HOST_NAMES: Final[frozenset[str]] = frozenset({"localhost", "127.0.0.1", "::1"})
+_ASGI_TEST_TRANSPORT_PORT: Final[int] = 123
+
+
+def is_in_process_test_peer(*, request: Request) -> bool:
+    """Report whether the ASGI client tuple originates from an in-process test transport.
 
     Args:
-        request: Incoming console chat or CLI request.
+        request: Incoming FastAPI request.
+    Return:
+        True for Starlette TestClient (``testclient``) or httpx ASGITransport (``127.0.0.1:123``).
+    """
+    if request.client is None:
+        return False
+    peer_host = request.client.host
+    if peer_host == "testclient":
+        return True
+    result = peer_host == "127.0.0.1" and request.client.port == _ASGI_TEST_TRANSPORT_PORT
+    return result
+
+
+def is_loopback_peer_request(*, request: Request) -> bool:
+    """Report whether the immediate TCP peer is a local loopback address or in-process test client.
+
+    Args:
+        request: Incoming FastAPI request.
+    Return:
+        True when the direct peer IP is loopback or an in-process test transport.
+    """
+    if is_in_process_test_peer(request=request):
+        return True
+    peer_host = request.client.host if request.client is not None else ""
+    try:
+        is_loopback = ipaddress.ip_address(peer_host).is_loopback
+    except ValueError:
+        is_loopback = False
+    return is_loopback
+
+
+def request_has_forwarded_headers(*, request: Request) -> bool:
+    """Report whether the request carries any reverse-proxy or tunnel forwarding header.
+
+    Args:
+        request: Incoming FastAPI request.
+    Return:
+        True when any recognized forwarding header is non-empty.
+    """
+    result = any(request.headers.get(header) for header in _FORWARDED_REQUEST_HEADERS)
+    return result
+
+
+def is_direct_local_request(*, request: Request) -> bool:
+    """Report whether the request is a direct non-forwarded loopback call to a local Host.
+
+    Args:
+        request: Incoming FastAPI request.
+    Return:
+        True only for direct loopback/test peers with a local Host header and zero proxy headers.
+    """
+    if not is_loopback_peer_request(request=request):
+        return False
+    if request_has_forwarded_headers(request=request):
+        return False
+    raw_host_header = request.headers.get("host")
+    host = (
+        urlsplit(f"//{raw_host_header}").hostname
+        if raw_host_header is not None
+        else request.url.hostname
+    )
+    if host is None:
+        return False
+    lowered_host = host.lower()
+    if lowered_host in _LOOPBACK_HOST_NAMES:
+        return True
+    result = lowered_host == "testserver" and is_in_process_test_peer(request=request)
+    return result
+
+
+def is_trusted_local_origin(*, request: Request) -> bool:
+    """Report whether the browser Origin header (when present) is a local loopback origin.
+
+    Args:
+        request: Incoming FastAPI request.
+    Return:
+        True when Origin is absent or targets http(s) on localhost, 127.0.0.1, or ::1.
+    """
+    origin = request.headers.get("origin")
+    if origin is None:
+        return True
+    if origin == "null":
+        return False
+    origin_parts = urlsplit(origin)
+    result = (
+        origin_parts.scheme in {"http", "https"}
+        and origin_parts.hostname is not None
+        and origin_parts.hostname.lower() in _LOOPBACK_HOST_NAMES
+    )
+    return result
+
+
+def ensure_local_cli_chat_request(request: Request) -> None:
+    """Allow local Console and CLI routes only from direct non-forwarded loopback origins.
+
+    Args:
+        request: Incoming Console, Diagnostics, or CLI request.
     Return:
         None when the direct local request is trusted.
     Raises:
         HTTPException: Request is remote, forwarded, or targets a non-local origin.
     """
-    peer_host = request.client.host if request.client is not None else ""
-    is_test_client = peer_host == "testclient"
-    try:
-        is_loopback_peer = ipaddress.ip_address(peer_host).is_loopback
-    except ValueError:
-        is_loopback_peer = False
-
-    forwarded_headers = ("forwarded", "x-forwarded-for", "x-forwarded-host", "x-real-ip")
-    has_forwarded_peer = any(request.headers.get(header) for header in forwarded_headers)
-    host = urlsplit(f"//{request.headers.get('host', '')}").hostname
-    is_local_host = host in {"localhost", "127.0.0.1", "::1", "testserver"}
-
-    origin = request.headers.get("origin")
-    if origin is None:
-        is_local_origin = True
-    elif origin == "null":
-        is_local_origin = False
-    else:
-        origin_parts = urlsplit(origin)
-        is_local_origin = origin_parts.scheme in {"http", "https"} and origin_parts.hostname in {
-            "localhost",
-            "127.0.0.1",
-            "::1",
-        }
-
-    if not (is_loopback_peer or is_test_client) or not is_local_host or not is_local_origin:
-        raise console_forbidden_error(
-            message="Local CLI chat is available only from the trusted local console."
-        )
-    if has_forwarded_peer:
+    if request_has_forwarded_headers(request=request):
         raise console_forbidden_error(
             message="Forwarded requests cannot invoke a locally authenticated CLI."
+        )
+    if not is_direct_local_request(request=request) or not is_trusted_local_origin(request=request):
+        raise console_forbidden_error(
+            message="Local CLI chat is available only from the trusted local console."
         )
 
 
@@ -169,7 +261,12 @@ __all__ = [
     "append_cli_sync_note",
     "effective_forbidden_build_roots",
     "ensure_local_cli_chat_request",
+    "is_direct_local_request",
+    "is_in_process_test_peer",
+    "is_loopback_peer_request",
     "is_runnable_file",
+    "is_trusted_local_origin",
     "is_under_forbidden_build_root",
     "looks_like_native_or_script",
+    "request_has_forwarded_headers",
 ]

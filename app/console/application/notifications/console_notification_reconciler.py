@@ -12,10 +12,7 @@ from app.console.utils.notification_reconcile_utils import (
     reconcile_missed_discussion_completions,
     reconcile_session_completion,
 )
-from app.console.utils.notification_recovery_utils import (
-    build_recipient_namespace,
-    resolve_recipient_id_from_authorization,
-)
+from app.console.utils.notification_recovery_utils import build_recipient_namespace
 from app.console.utils.redis_resp_client import parse_redis_endpoint
 from app.console.utils.time_utils import now_epoch_ms
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
@@ -487,25 +484,3 @@ class ConsoleNotificationReconciler:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
-
-
-def resolve_tracking_recipient(
-    *,
-    explicit_recipient_id: str | None,
-    forwarded_authorization: str | None,
-) -> tuple[str | None, str | None]:
-    """Normalize recipient scope and forwarded authorization for reconciler registration.
-
-    Args:
-        explicit_recipient_id: Recipient ID derived from explicit caller headers, or None.
-        forwarded_authorization: Effective authorization header (explicit or local fallback).
-    Return:
-        Tuple ``(recipient_id, authorization)`` preserving local unscoped vs multi-user isolation.
-    """
-    derived_if_needed = (
-        explicit_recipient_id
-        if explicit_recipient_id is not None
-        else resolve_recipient_id_from_authorization(authorization=None)
-    )
-    pair = (derived_if_needed, forwarded_authorization)
-    return pair

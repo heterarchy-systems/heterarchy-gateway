@@ -16,6 +16,7 @@ class OAuthClientRecord:
 
     client_id: str
     redirect_uris: tuple[str, ...]
+    grant_types: tuple[str, ...]
     secret_sha256: str | None
 
 

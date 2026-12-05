@@ -6,6 +6,7 @@ from pathlib import Path
 from app.console.exceptions.console_exceptions import console_invalid_error
 from app.console.schema.hub.console_hub_schema import ClientSkillItem
 from app.console.utils.json_field_utils import as_json_array, as_json_object
+from app.console.utils.runtime_settings_utils import is_forbidden_workspace_directory
 from app.console.utils.skill_scan_utils import (
     read_antigravity_skills,
     read_codex_skills,
@@ -43,6 +44,10 @@ def resolve_chat_working_directory(*, workspace_path: str | None) -> Path | None
     if not candidate.is_dir():
         raise console_invalid_error(
             message="The requested workspace path must refer to an existing directory."
+        )
+    if is_forbidden_workspace_directory(resolved_dir=candidate):
+        raise console_invalid_error(
+            message="The requested workspace path targets a forbidden directory."
         )
     return candidate
 
@@ -149,11 +154,10 @@ def resolve_attached_skill_instructions(
             unresolved.append(cleaned)
             continue
         skill_path = Path(matched.source_path)
-        allow_symlink = matched.client != "workspace"
         raw_body = read_bounded_utf8_text(
             path=skill_path,
             max_bytes=_SKILL_MD_MAX_BYTES,
-            allow_symlinks=allow_symlink,
+            allow_symlinks=False,
             replace_errors=True,
         )
         if raw_body is None:

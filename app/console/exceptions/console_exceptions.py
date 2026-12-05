@@ -46,11 +46,43 @@ CONSOLE_ERROR_RESPONSES: ResponseModels = build_response_models(
             model=ConsoleErrorResponse,
         ),
         ResponseModelDefinition(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            model=ConsoleErrorResponse,
+        ),
+        ResponseModelDefinition(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             model=ConsoleErrorResponse,
         ),
     )
 )
+
+
+class ConsoleSwarmPreflightError(Exception):
+    """Structured preflight rejection raised during shared Forge/Orchestration verification."""
+
+    def __init__(
+        self,
+        *,
+        status_code: int,
+        code: str,
+        message: str,
+        schedule_prefix: str,
+    ) -> None:
+        """Bind HTTP status, typed error code, operator message, and schedule prefix.
+
+        Args:
+            status_code: Public HTTP status code for Console BFF callers.
+            code: Stable machine-readable Console Swarm error code.
+            message: Sanitized human-readable explanation.
+            schedule_prefix: Legacy schedule preflight category prefix (e.g. ``stale_scope``).
+        Return:
+            None.
+        """
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+        self.message = message
+        self.schedule_prefix = schedule_prefix
 
 
 class OAuthGrantError(Exception):
@@ -144,4 +176,38 @@ def console_invalid_error(message: str) -> HTTPException:
         HTTPException with 422 status.
     """
     result = HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=message)
+    return result
+
+
+def console_too_many_requests_error(
+    *,
+    message: str,
+    retry_after_seconds: int,
+) -> HTTPException:
+    """Build a 429 Too Many Requests HTTPException carrying a Retry-After header.
+
+    Args:
+        message: Sanitized rate-limit rejection detail.
+        retry_after_seconds: Positive retry delay advertised in the Retry-After header.
+    Return:
+        HTTPException with 429 status and Retry-After header.
+    """
+    bounded_retry = max(1, retry_after_seconds)
+    result = HTTPException(
+        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        detail=message,
+        headers={"Retry-After": str(bounded_retry)},
+    )
+    return result
+
+
+def console_service_unavailable_error(*, message: str) -> HTTPException:
+    """Build a 503 Service Unavailable HTTPException.
+
+    Args:
+        message: Sanitized upstream or coordination-store unavailability detail.
+    Return:
+        HTTPException with 503 status.
+    """
+    result = HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=message)
     return result

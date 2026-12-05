@@ -100,23 +100,3 @@ def next_cron_run_at_ms(*, expression: str, timezone: str, after_ms: int) -> int
     raise console_invalid_error(
         message="cron expression has no occurrence within the supported horizon"
     )
-
-
-def next_schedule_run_at_ms(
-    *,
-    kind: str,
-    run_at_ms: int | None,
-    cron_expression: str | None,
-    timezone: str,
-    after_ms: int,
-) -> int | None:
-    """Resolve the next due instant for one validated trigger snapshot."""
-    if kind == "once":
-        return run_at_ms
-    if kind == "cron" and cron_expression is not None:
-        return next_cron_run_at_ms(
-            expression=cron_expression,
-            timezone=timezone,
-            after_ms=after_ms,
-        )
-    raise console_invalid_error("schedule trigger configuration is invalid")

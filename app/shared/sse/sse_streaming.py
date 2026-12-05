@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from typing import Final, override
 
+import anyio
 import httpx
 from fastapi import status
 from fastapi.responses import StreamingResponse
@@ -191,9 +192,10 @@ class DeadlineStreamingResponse(StreamingResponse):
         try:
             await super().stream_response(send=send_with_deadline)
         finally:
-            try:
-                if self._on_close is not None:
-                    await self._on_close()
-            finally:
-                if isinstance(self._body, AsyncGenerator):
-                    await self._body.aclose()
+            with anyio.CancelScope(shield=True):
+                try:
+                    if self._on_close is not None:
+                        await self._on_close()
+                finally:
+                    if isinstance(self._body, AsyncGenerator):
+                        await self._body.aclose()

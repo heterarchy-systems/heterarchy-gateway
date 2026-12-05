@@ -13,6 +13,7 @@ from app.console.application.oauth_mcp.console_oauth_mcp_app import (
     ConsoleOAuthApplication,
     load_configured_public_domain,
 )
+from app.console.application.oauth_mcp.console_oauth_mcp_store import access_token_is_active
 from app.console.exceptions.console_exceptions import CONSOLE_ERROR_RESPONSES
 from app.console.schema.oauth_mcp.console_oauth_mcp_schema import (
     McpEndpointInfoResponse,
@@ -24,18 +25,25 @@ from app.console.schema.oauth_mcp.console_oauth_mcp_schema import (
     OAuthProtectedResourceMetadata,
     OAuthTokenResponse,
 )
+from app.console.utils.cli_utils import ensure_local_cli_chat_request, is_direct_local_request
 from app.console.utils.oauth_http_utils import (
     build_authorize_http_response,
     build_mcp_info_context,
     build_mcp_info_http_response,
     build_mcp_rpc_http_response,
     build_token_http_response,
+    enforce_public_rate_limit,
     extract_token_request_context,
     read_mcp_request_context,
     resolve_effective_mcp_origin,
 )
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.filter_module.console_filter import OAuthAuthorizeQueryFilter
+from app.shared.ingredient_element.gateway.oauth_mcp_enums import (
+    OAuthRateLimitBudgetEnum,
+    OAuthRedisKeyEnum,
+)
+from app.shared.redis.redis_coordination import RedisCoordinationStore
 from app.shared.settings_modules.gateway_settings import GatewayRuntimeSettings
 
 router = APIRouter(tags=["oauth-mcp"], route_class=DishkaRoute)
@@ -130,10 +138,22 @@ async def openid_configuration_route(
 )
 async def register_client_route(
     payload: OAuthClientRegistrationRequest,
+    request: Request,
     session: FromDishka[AsyncSession],
+    coordination_store: FromDishka[RedisCoordinationStore],
 ) -> OAuthClientRegistrationResponse:
     """Register a dynamic OAuth 2.0 client (RFC 7591)."""
-    result = await ConsoleOAuthApplication(session=session).register_client(request=payload)
+    await enforce_public_rate_limit(
+        request=request,
+        coordination_store=coordination_store,
+        key_prefix=OAuthRedisKeyEnum.RATE_LIMIT_REGISTER_PREFIX,
+        limit=int(OAuthRateLimitBudgetEnum.REGISTER_LIMIT),
+        window_seconds=int(OAuthRateLimitBudgetEnum.WINDOW_SECONDS),
+    )
+    result = await ConsoleOAuthApplication(
+        session=session,
+        coordination_store=coordination_store,
+    ).register_client(request=payload)
     return result
 
 
@@ -143,10 +163,19 @@ async def register_client_route(
     responses=CONSOLE_ERROR_RESPONSES,
 )
 async def authorize_route(
+    request: Request,
     filters: Annotated[OAuthAuthorizeQueryFilter, Query()],
     session: FromDishka[AsyncSession],
+    coordination_store: FromDishka[RedisCoordinationStore],
 ) -> StreamingResponse:
     """Issue an OAuth 2.0 authorization code or redirect to the registered redirect_uri."""
+    await enforce_public_rate_limit(
+        request=request,
+        coordination_store=coordination_store,
+        key_prefix=OAuthRedisKeyEnum.RATE_LIMIT_AUTHORIZE_PREFIX,
+        limit=int(OAuthRateLimitBudgetEnum.AUTHORIZE_LIMIT),
+        window_seconds=int(OAuthRateLimitBudgetEnum.WINDOW_SECONDS),
+    )
     authorize_input = OAuthAuthorizeInput(
         client_id=filters.client_id,
         redirect_uri=filters.redirect_uri,
@@ -156,8 +185,12 @@ async def authorize_route(
         code_challenge_method=filters.code_challenge_method,
         scope=filters.scope,
     )
-    outcome = await ConsoleOAuthApplication(session=session).authorize(
-        authorize_input=authorize_input
+    outcome = await ConsoleOAuthApplication(
+        session=session,
+        coordination_store=coordination_store,
+    ).authorize(
+        authorize_input=authorize_input,
+        is_direct_local=is_direct_local_request(request=request),
     )
     result = build_authorize_http_response(outcome=outcome)
     return result
@@ -174,10 +207,21 @@ async def token_route(
     request: Request,
     response: Response,
     session: FromDishka[AsyncSession],
+    coordination_store: FromDishka[RedisCoordinationStore],
 ) -> OAuthTokenResponse | StreamingResponse:
     """Exchange an authorization code, refresh token, or client credentials for bearer tokens."""
+    await enforce_public_rate_limit(
+        request=request,
+        coordination_store=coordination_store,
+        key_prefix=OAuthRedisKeyEnum.RATE_LIMIT_TOKEN_PREFIX,
+        limit=int(OAuthRateLimitBudgetEnum.TOKEN_LIMIT),
+        window_seconds=int(OAuthRateLimitBudgetEnum.WINDOW_SECONDS),
+    )
     context = await extract_token_request_context(request=request)
-    outcome = await ConsoleOAuthApplication(session=session).exchange_token(context=context)
+    outcome = await ConsoleOAuthApplication(
+        session=session,
+        coordination_store=coordination_store,
+    ).exchange_token(context=context)
     result = build_token_http_response(outcome=outcome, response=response)
     return result
 
@@ -215,8 +259,22 @@ async def mcp_rpc_route(
     session: FromDishka[AsyncSession],
     orchestration_calling: FromDishka[OrchestrationCalling],
     runtime_settings: FromDishka[GatewayRuntimeSettings],
+    coordination_store: FromDishka[RedisCoordinationStore],
 ) -> McpJsonRpcResponse | StreamingResponse:
     """Execute one Streamable HTTP MCP JSON-RPC 2.0 request."""
+    scheme, _, raw_token = request.headers.get("authorization", "").partition(" ")
+    presented_token = raw_token.strip() if scheme.lower() == "bearer" else ""
+    verified_bearer = bool(
+        presented_token and await access_token_is_active(session=session, token=presented_token)
+    )
+    await enforce_public_rate_limit(
+        request=request,
+        coordination_store=coordination_store,
+        key_prefix=OAuthRedisKeyEnum.RATE_LIMIT_MCP_PREFIX,
+        limit=int(OAuthRateLimitBudgetEnum.MCP_POST_LIMIT),
+        window_seconds=int(OAuthRateLimitBudgetEnum.WINDOW_SECONDS),
+        prefer_bearer_subject=verified_bearer,
+    )
     configured_domain = await load_configured_public_domain(session=session)
     context = await read_mcp_request_context(
         request=request,
@@ -242,6 +300,7 @@ async def oauth_mcp_status_route(
     session: FromDishka[AsyncSession],
 ) -> OAuthMcpStatusResponse:
     """Return the OAuth 2.0 and Streamable HTTP MCP status snapshot for the console."""
+    ensure_local_cli_chat_request(request=request)
     configured_domain = await load_configured_public_domain(session=session)
     origin = resolve_effective_mcp_origin(
         request=request,

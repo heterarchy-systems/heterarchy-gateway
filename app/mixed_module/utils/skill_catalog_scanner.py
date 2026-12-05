@@ -2,6 +2,8 @@
 
 import base64
 import binascii
+import hashlib
+import os
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
@@ -9,7 +11,10 @@ from pathlib import Path
 from app.mixed_module.application.inner_dto.mixed_workspace_skills_inner_dto import (
     MixedSkillEntryDto,
 )
-from app.shared.ingredient_element.gateway.mixed_enums import SkillScopeEnum
+from app.shared.ingredient_element.gateway.mixed_enums import (
+    MixedSkillsCacheBudgetEnum,
+    SkillScopeEnum,
+)
 from app.shared.utils.file_safety import read_bounded_utf8_prefix
 
 MAX_SKILL_FILE_BYTES = 65_536
@@ -464,6 +469,143 @@ def _read_skill_entry(
     return result
 
 
+def _lstat_token(*, path: Path) -> str:
+    """Read a non-following stat fingerprint token for one directory or SKILL.md file.
+
+    Args:
+        path: Candidate filesystem path.
+    Return:
+        Deterministic stat token, or ``"0:0"`` when absent or inaccessible.
+    """
+    try:
+        st = path.lstat()
+    except OSError:
+        return "0:0"
+    result = f"{st.st_mtime_ns}:{st.st_ctime_ns}:{st.st_size}:{st.st_ino}:{st.st_mode}"
+    return result
+
+
+def _resolve_all_scan_roots(
+    *,
+    workspace_root: Path | None,
+    global_skill_roots: tuple[str, ...],
+    plugin_skill_roots: tuple[str, ...],
+) -> list[SkillScanRootDto]:
+    """Assemble validated workspace, global, and plugin skill scan roots in canonical order.
+
+    Args:
+        workspace_root: Optional resolved workspace root path.
+        global_skill_roots: Configured global skill root paths.
+        plugin_skill_roots: Configured plugin skill root paths.
+    Return:
+        Ordered list of validated non-symlink SkillScanRootDto roots.
+    """
+    roots: list[SkillScanRootDto] = []
+    if workspace_root is not None:
+        roots.extend(_workspace_scan_roots(workspace_root=workspace_root))
+    roots.extend(_configured_scan_roots(raw_roots=global_skill_roots, scope=SkillScopeEnum.GLOBAL))
+    roots.extend(_configured_scan_roots(raw_roots=plugin_skill_roots, scope=SkillScopeEnum.PLUGIN))
+    return roots
+
+
+def _fingerprint_one_root(
+    *,
+    scan_root: SkillScanRootDto,
+    parts: list[str],
+    max_entries: int,
+) -> bool:
+    """Append bounded symlink-safe directory and SKILL.md stat tokens for one scan root.
+
+    Args:
+        scan_root: Validated canonical root directory to inspect.
+        parts: Accumulator of deterministic fingerprint lines.
+        max_entries: Upper bound on accumulated entries before aborting caching.
+    Return:
+        True when fingerprinting stayed within ``max_entries``, else False.
+    """
+    queue: deque[tuple[Path, int]] = deque(((scan_root.root_path, 0),))
+    while queue:
+        current_dir, depth = queue.popleft()
+        if len(parts) + 2 > max_entries:
+            return False
+        parts.append(f"d:{depth}:{current_dir.name}:{_lstat_token(path=current_dir)}")
+        parts.append(f"f:{depth}:{current_dir.name}:{_lstat_token(path=current_dir / 'SKILL.md')}")
+        if depth >= _MAX_SCAN_DEPTH:
+            continue
+        try:
+            with os.scandir(current_dir) as it:
+                child_dirs = sorted(
+                    (
+                        entry
+                        for entry in it
+                        if entry.name not in _SKIPPED_DIRECTORY_NAMES
+                        and not entry.is_symlink()
+                        and entry.is_dir(follow_symlinks=False)
+                    ),
+                    key=lambda item: item.name,
+                )
+        except OSError:
+            continue
+        for child in child_dirs:
+            if len(parts) + len(queue) >= max_entries:
+                return False
+            queue.append((Path(child.path), depth + 1))
+    return True
+
+
+def compute_skills_catalog_fingerprint(
+    *,
+    workspace_scope: str,
+    workspace_root: Path | None,
+    global_skill_roots: tuple[str, ...],
+    plugin_skill_roots: tuple[str, ...],
+) -> str | None:
+    """Compute a fast bounded SHA-256 mtime/size digest over skill roots without reading files.
+
+    Args:
+        workspace_scope: Workspace UUID string or empty string for global/plugin-only requests.
+        workspace_root: Resolved non-symlink workspace root path, or None.
+        global_skill_roots: Configured global skill roots from GatewayRuntimeSettings.
+        plugin_skill_roots: Configured plugin skill roots from GatewayRuntimeSettings.
+    Return:
+        Lowercase 64-character SHA-256 hex digest, or None if the tree exceeds the entry cap.
+    """
+    max_entries = int(MixedSkillsCacheBudgetEnum.FINGERPRINT_MAX_ENTRIES)
+    parts: list[str] = [f"ws_scope:{workspace_scope}"]
+    if workspace_root is not None:
+        parts.append(f"ws_root:{workspace_root}:{_lstat_token(path=workspace_root)}")
+        for folder_name in (".agents", ".codex"):
+            parent_dir = workspace_root / folder_name
+            parts.append(f"ws_dir:{folder_name}:{_lstat_token(path=parent_dir)}")
+            parts.append(f"ws_skills:{folder_name}:{_lstat_token(path=parent_dir / 'skills')}")
+    for raw_root in global_skill_roots:
+        expanded = Path(raw_root).expanduser()
+        parts.append(f"g_cfg:{raw_root}:{_lstat_token(path=expanded)}")
+    for raw_root in plugin_skill_roots:
+        expanded = Path(raw_root).expanduser()
+        parts.append(f"p_cfg:{raw_root}:{_lstat_token(path=expanded)}")
+
+    roots = _resolve_all_scan_roots(
+        workspace_root=workspace_root,
+        global_skill_roots=global_skill_roots,
+        plugin_skill_roots=plugin_skill_roots,
+    )
+    for scan_root in roots:
+        if len(parts) >= max_entries:
+            return None
+        parts.append(
+            f"root:{scan_root.scope.value}:{scan_root.relative_prefix}:{scan_root.root_path}"
+        )
+        if not _fingerprint_one_root(
+            scan_root=scan_root,
+            parts=parts,
+            max_entries=max_entries,
+        ):
+            return None
+    digest = hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+    return digest
+
+
 def scan_skills_catalog(
     *,
     workspace_root: Path | None,
@@ -479,11 +621,11 @@ def scan_skills_catalog(
     Return:
         Sorted bounded catalog of secret-free skill metadata entries.
     """
-    roots: list[SkillScanRootDto] = []
-    if workspace_root is not None:
-        roots.extend(_workspace_scan_roots(workspace_root=workspace_root))
-    roots.extend(_configured_scan_roots(raw_roots=global_skill_roots, scope=SkillScopeEnum.GLOBAL))
-    roots.extend(_configured_scan_roots(raw_roots=plugin_skill_roots, scope=SkillScopeEnum.PLUGIN))
+    roots = _resolve_all_scan_roots(
+        workspace_root=workspace_root,
+        global_skill_roots=global_skill_roots,
+        plugin_skill_roots=plugin_skill_roots,
+    )
     collected: list[MixedSkillEntryDto] = []
     seen_keys: set[tuple[SkillScopeEnum, str]] = set()
     truncated = False

@@ -78,6 +78,12 @@ from app.orchestration.schema.swarm.orchestration_swarm_board_schema import (
     SwarmBoardPageResponse,
     SwarmStallCheckResponse,
 )
+from app.orchestration.schema.swarm.orchestration_swarm_driver_control_schema import (
+    SwarmDriverControlResponse,
+)
+from app.orchestration.schema.swarm.orchestration_swarm_driver_schema import (
+    LaunchAutonomousSwarmResponse,
+)
 from app.orchestration.schema.swarm.orchestration_swarm_run_schema import (
     CreateSwarmRunResponse,
     ForgeCreateSwarmRunResponse,
@@ -149,6 +155,9 @@ def create_contract_catalog() -> dict[ContractName, type[BaseModel]]:
         ContractName.ORCHESTRATION_DAG_SETTLEMENT_GOVERNANCE: DagSettlementGovernanceResponse,
         ContractName.ORCHESTRATION_SWARM_CREATE: CreateSwarmRunResponse,
         ContractName.ORCHESTRATION_SWARM_FORGE_CREATE: ForgeCreateSwarmRunResponse,
+        ContractName.ORCHESTRATION_SWARM_LAUNCH: LaunchAutonomousSwarmResponse,
+        ContractName.ORCHESTRATION_SWARM_PAUSE: SwarmDriverControlResponse,
+        ContractName.ORCHESTRATION_SWARM_RESUME: SwarmDriverControlResponse,
         ContractName.ORCHESTRATION_SWARM_LIST: SwarmRunListResponse,
         ContractName.ORCHESTRATION_SWARM_GET: SwarmRunInspectionResponse,
         ContractName.ORCHESTRATION_SWARM_CHANNEL_CREATE: SwarmChannelSchema,

@@ -42,7 +42,6 @@ from app.console.application.inner_dto.console_project_scope_intent_dto import (
     ScopeProvisionIntentDto,
     ScopeWorkspaceAliasDto,
 )
-from app.console.application.oauth_mcp.console_oauth_mcp_store import access_token_is_active
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.database.console_hub_orm import ConsoleItemMetaORM, ConsoleProjectORM, HubMetaORM
 from app.console.exceptions.console_exceptions import (
@@ -73,6 +72,7 @@ from app.console.utils.json_field_utils import (
     optional_non_empty_str,
     optional_strict_int,
 )
+from app.console.utils.runtime_settings_utils import is_forbidden_workspace_directory
 from app.console.utils.time_utils import now_epoch_ms
 from app.forge.application.forge_inventory_app import ForgeInventoryApplication
 from app.forge.application.forge_workspace_app import ForgeWorkspaceApplication
@@ -219,36 +219,6 @@ def _serialize_alias_dto(*, dto: ScopeWorkspaceAliasDto) -> str:
     """Validate an alias DTO through its StrictSchemaModel and dump canonical JSON."""
     record = ScopeWorkspaceAliasRecord.model_validate(dto.to_dict())
     return record.model_dump_json()
-
-
-def _intent_dto_from_record(*, record: ScopeProvisionIntentRecord) -> ScopeProvisionIntentDto:
-    """Convert a validated ScopeProvisionIntentRecord into an immutable internal DTO."""
-    reason = (
-        ScopeIntentUncertainReasonEnum(record.uncertain_reason)
-        if record.uncertain_reason is not None
-        else None
-    )
-    return ScopeProvisionIntentDto(
-        project_id=record.project_id,
-        attempt_id=record.attempt_id,
-        status=ScopeProvisionIntentStatusEnum(record.status),
-        stage=ScopeProvisionStageEnum(record.stage),
-        host_path=record.host_path,
-        input_digest=record.input_digest,
-        location_id=record.location_id,
-        location_revision=record.location_revision,
-        workspace_id=record.workspace_id,
-        workspace_revision=record.workspace_revision,
-        locator=record.locator,
-        orchestration_request_id=record.orchestration_request_id,
-        expected_scope_revision=record.expected_scope_revision,
-        scope_revision=record.scope_revision,
-        generation=record.generation,
-        delete_requested=record.delete_requested,
-        uncertain_reason=reason,
-        created_at_ms=record.created_at_ms,
-        updated_at_ms=record.updated_at_ms,
-    )
 
 
 def _with_intent_update(
@@ -715,8 +685,14 @@ def _resolve_project_directory(*, raw_path: str) -> tuple[Path, Path, str]:
             "Console project host_path must be an existing non-symlink directory"
         )
     resolved_dir = candidate.resolve(strict=True)
-    if resolved_dir.parent == resolved_dir or not resolved_dir.name:
-        return (resolved_dir, resolved_dir, ".")
+    if (
+        resolved_dir.parent == resolved_dir
+        or not resolved_dir.name
+        or is_forbidden_workspace_directory(resolved_dir=resolved_dir)
+    ):
+        raise console_bad_request_error(
+            "Console project host_path cannot target filesystem root, sensitive directories, or excluded build roots"
+        )
     return (resolved_dir, resolved_dir.parent, resolved_dir.name)
 
 
@@ -2172,16 +2148,17 @@ async def verify_operator_bearer_authorization(
     database: ConsoleDatabase,
     authorization: str | None,
 ) -> None:
-    """Enforce operator authentication via configured operator.token or active OAuth access token.
+    """Enforce operator authentication strictly via the configured host operator.token.
 
     Args:
-        database: Application-scoped ConsoleDatabase owner.
+        database: Application-scoped ConsoleDatabase owner (retained for signature stability).
         authorization: Explicit request Authorization / X-Orchestration-Authorization header value.
     Return:
         None when authenticated.
     Raises:
-        HTTPException: 401 Unauthorized when bearer credentials are missing or invalid.
+        HTTPException: 401 Unauthorized when operator bearer credentials are missing or invalid.
     """
+    _ = database
     presented = _extract_presented_bearer_token(authorization=authorization)
     if not presented:
         raise console_unauthorized_error(
@@ -2190,14 +2167,6 @@ async def verify_operator_bearer_authorization(
         )
     expected_operator = _read_expected_operator_token()
     if expected_operator is not None and hmac.compare_digest(presented, expected_operator):
-        return
-    await database.ensure_schema()
-    session = database.create_session()
-    try:
-        is_active_oauth = await access_token_is_active(session=session, token=presented)
-    finally:
-        await session.close()
-    if is_active_oauth:
         return
     raise console_unauthorized_error(
         message="Operator bearer credentials are invalid",

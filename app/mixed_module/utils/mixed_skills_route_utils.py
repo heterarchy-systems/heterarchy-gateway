@@ -28,6 +28,7 @@ from app.mixed_module.utils.mixed_route_utils import (
 from app.shared.api_calling_box.forge_calling import ForgeCalling
 from app.shared.filter_module.mixed_module_filter import MixedWorkspaceSkillsFilter
 from app.shared.ingredient_element.gateway.request_trace_enums import FailureScenario
+from app.shared.redis.redis_store import RedisCacheStore
 from app.shared.settings_modules.gateway_settings import GatewayRuntimeSettings
 from app.shared.tracing.request_trace import RequestTrace, TraceStore
 from app.shared.types.upstream_payload import model_to_json_value
@@ -43,6 +44,7 @@ class MixedSkillsRouteExecutor:
         runtime_settings: GatewayRuntimeSettings,
         trace_store: TraceStore,
         session: AsyncSession,
+        cache_store: RedisCacheStore | None = None,
     ) -> None:
         """Bind request-scoped Forge caller, database session, and shared runtime configuration.
 
@@ -51,6 +53,7 @@ class MixedSkillsRouteExecutor:
             runtime_settings: Configured timeouts, simulation policy, and skill roots.
             trace_store: Bounded request trace store.
             session: Open async console database session for local project lookup.
+            cache_store: Optional shared RedisCacheStore for mtime-keyed skill catalog caching.
         Return:
             None.
         """
@@ -58,6 +61,7 @@ class MixedSkillsRouteExecutor:
         self._runtime_settings = runtime_settings
         self._trace_store = trace_store
         self._session = session
+        self._cache_store = cache_store
 
     async def _resolve_console_fallback_root(
         self,
@@ -188,11 +192,13 @@ class MixedSkillsRouteExecutor:
         Return:
             Validated skills catalog or preserved dependency failure response.
         """
+        effective_cache_store = None if failure_scenario is not None else self._cache_store
         application = MixedWorkspaceSkillsApplication(
             forge_calling=self._forge_calling.with_trace(
                 trace=trace,
                 failure_scenario=failure_scenario,
-            )
+            ),
+            cache_store=effective_cache_store,
         )
         stage_started = perf_counter()
         try:

@@ -5,6 +5,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 from fastapi import status
+from pydantic import ValidationError
 
 from app.forge.application.forge_inventory_app import ForgeInventoryApplication
 from app.forge.application.forge_workspace_app import ForgeWorkspaceApplication
@@ -31,6 +32,7 @@ from app.mixed_module.application.inner_dto.mixed_dependency_failure_inner_dto i
     MixedDependencyFailureSetDto,
 )
 from app.mixed_module.application.inner_dto.mixed_workspace_skills_inner_dto import (
+    MixedSkillEntryDto,
     MixedWorkspaceSkillsResponseDto,
 )
 from app.mixed_module.application.mixed_application_utils import (
@@ -39,7 +41,9 @@ from app.mixed_module.application.mixed_application_utils import (
     require_forge_success,
 )
 from app.mixed_module.exceptions.mixed_exceptions import MixedDependencyFailureError
+from app.mixed_module.schema.mixed_workspace_skills_schema import MixedWorkspaceSkillsResponse
 from app.mixed_module.utils.skill_catalog_scanner import (
+    compute_skills_catalog_fingerprint,
     decode_forge_root_path,
     scan_skills_catalog,
 )
@@ -51,6 +55,12 @@ from app.shared.ingredient_element.forge.forge_enums import (
     LocationStateEnum,
     WorkspaceInventoryEntryStatusEnum,
 )
+from app.shared.ingredient_element.gateway.mixed_enums import (
+    MixedCacheKeyPrefixEnum,
+    MixedSkillsCacheBudgetEnum,
+    SkillScopeEnum,
+)
+from app.shared.redis.redis_store import RedisCacheStore
 
 
 class MixedWorkspaceNotFoundError(Exception):
@@ -257,18 +267,166 @@ async def _resolve_forge_or_console_root(
     return resolved
 
 
+def _serialize_workspace_skills_dto(*, dto: MixedWorkspaceSkillsResponseDto) -> str:
+    """Validate and serialize a workspace skills catalog DTO to canonical aliased JSON.
+
+    Args:
+        dto: Scanned immutable skills catalog DTO.
+    Return:
+        Canonical JSON string using exact public wire aliases.
+    """
+    validated = MixedWorkspaceSkillsResponse.model_validate(dto.to_dict())
+    result = validated.model_dump_json(by_alias=True)
+    return result
+
+
+def _deserialize_workspace_skills_dto(*, raw_json: str) -> MixedWorkspaceSkillsResponseDto | None:
+    """Deserialize a cached workspace skills JSON string back into an immutable DTO.
+
+    Args:
+        raw_json: Cached JSON payload fetched from Redis.
+    Return:
+        Reconstructed MixedWorkspaceSkillsResponseDto, or None if invalid/corrupt.
+    """
+    try:
+        parsed = MixedWorkspaceSkillsResponse.model_validate_json(raw_json)
+    except ValidationError:
+        return None
+    skills = tuple(
+        MixedSkillEntryDto(
+            name=item.name,
+            description=item.description,
+            scope=SkillScopeEnum(item.scope),
+            relative_id=item.relative_id,
+        )
+        for item in parsed.skills
+    )
+    result = MixedWorkspaceSkillsResponseDto(
+        workspace_id=parsed.workspace_id,
+        skills=skills,
+        truncated=parsed.truncated,
+    )
+    return result
+
+
+async def _scan_skills_catalog_direct(
+    *,
+    workspace_id: UUID | None,
+    workspace_root: Path | None,
+    global_skill_roots: tuple[str, ...],
+    plugin_skill_roots: tuple[str, ...],
+) -> MixedWorkspaceSkillsResponseDto:
+    """Scan local SKILL.md files off the event loop without Redis caching.
+
+    Args:
+        workspace_id: Optional resolved Workspace UUID.
+        workspace_root: Optional resolved non-symlink workspace root directory.
+        global_skill_roots: Configured safe global skill roots.
+        plugin_skill_roots: Configured safe plugin skill roots.
+    Return:
+        Freshly scanned MixedWorkspaceSkillsResponseDto.
+    """
+    scan_outcome = await asyncio.to_thread(
+        scan_skills_catalog,
+        workspace_root=workspace_root,
+        global_skill_roots=global_skill_roots,
+        plugin_skill_roots=plugin_skill_roots,
+    )
+    result = MixedWorkspaceSkillsResponseDto(
+        workspace_id=workspace_id,
+        skills=scan_outcome.skills,
+        truncated=scan_outcome.truncated,
+    )
+    return result
+
+
+async def _scan_skills_catalog_cached(
+    *,
+    workspace_id: UUID | None,
+    workspace_root: Path | None,
+    global_skill_roots: tuple[str, ...],
+    plugin_skill_roots: tuple[str, ...],
+    cache_store: RedisCacheStore | None,
+) -> MixedWorkspaceSkillsResponseDto:
+    """Read or compute the local skill catalog via mtime-keyed Redis single-flight caching.
+
+    Args:
+        workspace_id: Optional resolved Workspace UUID.
+        workspace_root: Optional resolved non-symlink workspace root directory.
+        global_skill_roots: Configured safe global skill roots.
+        plugin_skill_roots: Configured safe plugin skill roots.
+        cache_store: Optional shared RedisCacheStore (None disables caching).
+    Return:
+        Cached or freshly scanned MixedWorkspaceSkillsResponseDto.
+    """
+    if cache_store is None or not cache_store.pool.config.enabled:
+        return await _scan_skills_catalog_direct(
+            workspace_id=workspace_id,
+            workspace_root=workspace_root,
+            global_skill_roots=global_skill_roots,
+            plugin_skill_roots=plugin_skill_roots,
+        )
+    fingerprint = await asyncio.to_thread(
+        compute_skills_catalog_fingerprint,
+        workspace_scope="" if workspace_id is None else str(workspace_id),
+        workspace_root=workspace_root,
+        global_skill_roots=global_skill_roots,
+        plugin_skill_roots=plugin_skill_roots,
+    )
+    if fingerprint is None:
+        return await _scan_skills_catalog_direct(
+            workspace_id=workspace_id,
+            workspace_root=workspace_root,
+            global_skill_roots=global_skill_roots,
+            plugin_skill_roots=plugin_skill_roots,
+        )
+    cache_key = f"{MixedCacheKeyPrefixEnum.WORKSPACE_SKILLS}{fingerprint}"
+
+    async def _compute_json() -> str:
+        fresh = await _scan_skills_catalog_direct(
+            workspace_id=workspace_id,
+            workspace_root=workspace_root,
+            global_skill_roots=global_skill_roots,
+            plugin_skill_roots=plugin_skill_roots,
+        )
+        return _serialize_workspace_skills_dto(dto=fresh)
+
+    cached_json = await cache_store.fetch_or_compute_singleflight(
+        key=cache_key,
+        ttl_seconds=int(MixedSkillsCacheBudgetEnum.CATALOG_CACHE_TTL_SECONDS),
+        compute=_compute_json,
+    )
+    decoded = _deserialize_workspace_skills_dto(raw_json=cached_json)
+    if decoded is not None:
+        return decoded
+    await cache_store.delete_keys(keys=(cache_key,))
+    return await _scan_skills_catalog_direct(
+        workspace_id=workspace_id,
+        workspace_root=workspace_root,
+        global_skill_roots=global_skill_roots,
+        plugin_skill_roots=plugin_skill_roots,
+    )
+
+
 class MixedWorkspaceSkillsApplication:
     """Resolve optional Forge or Console project root and scan local skills safely."""
 
-    def __init__(self, *, forge_calling: ForgeCalling) -> None:
-        """Initialize with request-scoped Forge caller.
+    def __init__(
+        self,
+        *,
+        forge_calling: ForgeCalling,
+        cache_store: RedisCacheStore | None = None,
+    ) -> None:
+        """Initialize with request-scoped Forge caller and optional Redis cache store.
 
         Args:
             forge_calling: Caller carrying Forge authorization when supplied.
+            cache_store: Optional shared RedisCacheStore for mtime-keyed skill caching.
         Return:
             None.
         """
         self._forge_calling = forge_calling
+        self._cache_store = cache_store
 
     async def _resolve_effective_root(
         self,
@@ -327,15 +485,11 @@ class MixedWorkspaceSkillsApplication:
                 return resolved
             workspace_root = resolved
 
-        scan_outcome = await asyncio.to_thread(
-            scan_skills_catalog,
+        result = await _scan_skills_catalog_cached(
+            workspace_id=workspace_id,
             workspace_root=workspace_root,
             global_skill_roots=global_skill_roots,
             plugin_skill_roots=plugin_skill_roots,
-        )
-        result = MixedWorkspaceSkillsResponseDto(
-            workspace_id=workspace_id,
-            skills=scan_outcome.skills,
-            truncated=scan_outcome.truncated,
+            cache_store=self._cache_store,
         )
         return result

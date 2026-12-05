@@ -19,6 +19,7 @@ from app.console.schema.discussion.console_discussion_handoff_schema import (
     ReadDiscussionSourceSnippetResponse,
     VerifyDiscussionCitationsResponse,
 )
+from app.console.utils.runtime_settings_utils import is_forbidden_workspace_directory
 from app.shared.ingredient_element.gateway.console_discussion_enums import (
     DiscussionBudgetEnum,
     DiscussionCitationKindEnum,
@@ -65,6 +66,10 @@ def resolve_workspace_root(*, workspace_path: str) -> Path:
         ) from error
     if not resolved.is_dir():
         raise console_bad_request_error("Workspace path must point to an existing directory")
+    if is_forbidden_workspace_directory(resolved_dir=resolved):
+        raise console_bad_request_error(
+            "Workspace path targets a forbidden system, credential, or excluded build directory"
+        )
     return resolved
 
 

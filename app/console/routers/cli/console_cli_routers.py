@@ -22,6 +22,7 @@ from app.console.utils.cli_utils import ensure_local_cli_chat_request
 from app.console.utils.oauth_http_utils import resolve_public_origin
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.api_calling_box.runner_calling import RunnerCalling
+from app.shared.redis.redis_store import RedisCacheStore
 
 router = APIRouter(
     prefix="/diagnostics/console",
@@ -40,12 +41,14 @@ async def read_cli_quotas_route(
     request: Request,
     session: FromDishka[AsyncSession],
     runner_calling: FromDishka[RunnerCalling],
+    cache_store: FromDishka[RedisCacheStore],
 ) -> CliQuotasResponse:
     """Read CLI account quotas via heterarchy-runner without altering configuration."""
     ensure_local_cli_chat_request(request=request)
     result = await ConsoleCliApplication(
         session=session,
         runner_calling=runner_calling,
+        cache_store=cache_store,
     ).read_quotas()
     return result
 
@@ -61,6 +64,7 @@ async def read_cli_settings_route(
     session: FromDishka[AsyncSession],
     orchestration_calling: FromDishka[OrchestrationCalling],
     runner_calling: FromDishka[RunnerCalling],
+    cache_store: FromDishka[RedisCacheStore],
 ) -> CliSettingsResponse:
     """Detect CLI executables via Runner and sync active config with Orchestration."""
     ensure_local_cli_chat_request(request=request)
@@ -68,6 +72,7 @@ async def read_cli_settings_route(
         session=session,
         runner_calling=runner_calling,
         orchestration_calling=orchestration_calling,
+        cache_store=cache_store,
     ).read_settings()
     return result
 
@@ -84,6 +89,7 @@ async def update_cli_path_route(
     session: FromDishka[AsyncSession],
     orchestration_calling: FromDishka[OrchestrationCalling],
     runner_calling: FromDishka[RunnerCalling],
+    cache_store: FromDishka[RedisCacheStore],
 ) -> CliSettingsResponse:
     """Validate, persist, sync to Runner, and sync Orchestration for a CLI path update."""
     ensure_local_cli_chat_request(request=request)
@@ -91,6 +97,7 @@ async def update_cli_path_route(
         session=session,
         runner_calling=runner_calling,
         orchestration_calling=orchestration_calling,
+        cache_store=cache_store,
     ).update_path(payload=payload)
     return result
 
@@ -125,6 +132,7 @@ async def update_runtime_settings_route(
     session: FromDishka[AsyncSession],
     orchestration_calling: FromDishka[OrchestrationCalling],
     runner_calling: FromDishka[RunnerCalling],
+    cache_store: FromDishka[RedisCacheStore],
 ) -> ConsoleRuntimeSettingsResponse:
     """Validate, persist, and propagate Console runtime public domain and build-root settings."""
     ensure_local_cli_chat_request(request=request)
@@ -132,6 +140,7 @@ async def update_runtime_settings_route(
         session=session,
         runner_calling=runner_calling,
         orchestration_calling=orchestration_calling,
+        cache_store=cache_store,
     ).update_settings(
         payload=payload,
         gateway_origin=resolve_public_origin(request=request),

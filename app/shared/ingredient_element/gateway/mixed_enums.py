@@ -1,6 +1,6 @@
 """Closed vocabulary for Gateway mixed-composition responses and filters."""
 
-from enum import StrEnum
+from enum import IntEnum, StrEnum
 
 
 class MixedBackendEnum(StrEnum):
@@ -45,3 +45,16 @@ class SkillScopeEnum(StrEnum):
     WORKSPACE = "workspace"
     GLOBAL = "global"
     PLUGIN = "plugin"
+
+
+class MixedSkillsCacheBudgetEnum(IntEnum):
+    """TTL and bounded stat-fingerprint budgets for workspace skill catalog caching."""
+
+    CATALOG_CACHE_TTL_SECONDS = 45
+    FINGERPRINT_MAX_ENTRIES = 2_048
+
+
+class MixedCacheKeyPrefixEnum(StrEnum):
+    """Logical Redis cache key prefixes owned by Mixed BFF read compositions."""
+
+    WORKSPACE_SKILLS = "mixed:skills:"

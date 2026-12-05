@@ -1,6 +1,7 @@
 """Heterarchy MCP tools served over Streamable HTTP, backed by PostgreSQL ORM state."""
 
 import json
+import logging
 
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,6 +31,7 @@ from app.shared.types.base_types import JsonValue
 from app.shared.types.json_contract import validate_json_object
 
 DEFAULT_WORKSPACE_ID = "workspace-0"
+_LOGGER = logging.getLogger(__name__)
 
 
 def _workspace_schema() -> McpToolInputSchema:
@@ -343,9 +345,10 @@ async def call_mcp_tool(
             )
         else:
             text = await runner(arguments, session, orchestration_calling)
-    except Exception as error:
+    except Exception:
+        _LOGGER.warning("MCP tool '%s' execution failed", name, exc_info=True)
         failed = McpToolCallResult(
-            content=[McpTextContent(type="text", text=f"{name} failed: {error}")],
+            content=[McpTextContent(type="text", text=f"{name} failed due to an internal error")],
             is_error=True,
         )
         return failed

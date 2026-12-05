@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import re
 import signal
 import socket
 import sys
@@ -9,12 +10,26 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO
+from uuid import uuid4
 
+import asyncpg
 import httpx
+from sqlalchemy.engine import make_url
 
 from app.shared.types.json_contract import decode_json
+from tests.shared.postgres_test_schema import (
+    IsolatedPostgresSchema,
+    default_test_redis_url,
+)
+
+_DEFAULT_ORCHESTRATION_TEST_DATABASE_URL = (
+    "postgresql://heterarchy:heterarchy@127.0.0.1:5433/heterarchy_orchestration_test"
+)
+_ORCHESTRATION_SCHEMA_PATTERN = re.compile(r"^t_orch_[0-9a-f]{12}\Z")
 
 _GATEWAY_ROOT = Path(__file__).resolve().parents[2]
+_CI_WORKFLOW = _GATEWAY_ROOT / ".github" / "workflows" / "ci.yml"
+_ORCHESTRATION_REPOSITORY = "heterarchy-systems/heterarchy-orchestration"
 _HERTERARCHY_ROOT = _GATEWAY_ROOT.parent
 _FORGE_ROOT = _HERTERARCHY_ROOT / "heterarchy-forge"
 _ORCHESTRATION_ROOT = _HERTERARCHY_ROOT / "heterarchy-orchestration"
@@ -137,6 +152,8 @@ class LiveThreeDaemonBuilder:
         """
         self._fixture_root = fixture_root.resolve()
         self._processes: list[_OwnedProcess] = []
+        self._gateway_schema: IsolatedPostgresSchema | None = None
+        self._orchestration_schema: tuple[str, str, str] | None = None
         self.context: LiveThreeDaemonContext | None = None
 
     async def start(self) -> LiveThreeDaemonContext:
@@ -147,8 +164,12 @@ class LiveThreeDaemonBuilder:
         Return:
             Gateway origin and the source fixture identities.
         """
+        expected_orchestration_revision = _pinned_ci_source_revision(
+            workflow_path=_CI_WORKFLOW,
+            repository=_ORCHESTRATION_REPOSITORY,
+        )
         await _assert_source_checkout(_FORGE_ROOT, None)
-        await _assert_source_checkout(_ORCHESTRATION_ROOT, "4643381")
+        await _assert_source_checkout(_ORCHESTRATION_ROOT, expected_orchestration_revision)
         _require_loopback_port(_GATEWAY_PORT)
         forge_port = _reserve_loopback_port()
         orchestration_port = _reserve_loopback_port()
@@ -168,9 +189,12 @@ class LiveThreeDaemonBuilder:
             ["build", "--locked", "--offline", "-p", "forge-backend"],
             "forge",
         )
+        orchestration_database_url = await self._prepare_orchestration_database_url()
+        gateway_database_url = await self._prepare_gateway_database_url()
         seed = await self._seed_source_state(
             forge_port,
             session_authority_port,
+            orchestration_database_url,
         )
         operator_authorization = _read_bearer(seed, "operator_bearer_path")
         forge_authorization = _read_bearer(seed, "forge_bearer_path")
@@ -191,6 +215,7 @@ class LiveThreeDaemonBuilder:
                 "PATH": f"{_CODEX_SHIM_DIRECTORY}:/usr/bin:/bin",
                 "GATEWAY_LIVE_ORCHESTRATION_LISTEN": f"127.0.0.1:{orchestration_port}",
                 "GATEWAY_LIVE_SESSION_AUTHORITY_LISTEN": (f"127.0.0.1:{session_authority_port}"),
+                "HETERARCHY_ORCHESTRATION_DATABASE_URL": orchestration_database_url,
             }
         )
         await self._start_process(
@@ -214,9 +239,10 @@ class LiveThreeDaemonBuilder:
                 "GATEWAY_PLUGIN_SKILL_ROOTS": "[]",
                 "GATEWAY_HOST": "127.0.0.1",
                 "GATEWAY_PORT": str(_GATEWAY_PORT),
-                "GATEWAY_DATABASE_URL": os.environ.get(
-                    "GATEWAY_DATABASE_URL",
-                    f"sqlite+aiosqlite:///{self._fixture_root / 'console.sqlite3'}",
+                "GATEWAY_DATABASE_URL": gateway_database_url,
+                "GATEWAY_REDIS_URL": os.environ.get(
+                    "GATEWAY_REDIS_URL",
+                    default_test_redis_url(),
                 ),
                 "GATEWAY_DATABASE_POOL_SIZE": "5",
                 "GATEWAY_DATABASE_MAX_OVERFLOW": "5",
@@ -261,7 +287,7 @@ class LiveThreeDaemonBuilder:
         return result
 
     async def stop(self) -> None:
-        """Stop only the process groups created by this test.
+        """Stop only the process groups and ephemeral schemas created by this test.
 
         Args:
             None.
@@ -275,8 +301,53 @@ class LiveThreeDaemonBuilder:
             except (OSError, TimeoutError) as error:
                 errors.append(f"{owned.name} process group did not stop: {error}")
         self._processes.clear()
+        if self._gateway_schema is not None:
+            gateway_schema = self._gateway_schema
+            self._gateway_schema = None
+            try:
+                await gateway_schema.drop()
+            except Exception as error:
+                errors.append(f"Gateway test schema cleanup failed: {error}")
+        if self._orchestration_schema is not None:
+            admin_dsn, schema_name, _scoped_url = self._orchestration_schema
+            self._orchestration_schema = None
+            try:
+                await _drop_orchestration_test_schema(
+                    admin_dsn=admin_dsn,
+                    schema_name=schema_name,
+                )
+            except Exception as error:
+                errors.append(f"Orchestration test schema cleanup failed: {error}")
         if errors:
             raise RuntimeError("; ".join(errors))
+
+    async def _prepare_gateway_database_url(self) -> str:
+        """Resolve or create an isolated PostgreSQL schema URL for the live Gateway process.
+
+        Args:
+            None.
+        Return:
+            PostgreSQL SQLAlchemy asyncpg URL for Gateway.
+        """
+        override = os.environ.get("GATEWAY_DATABASE_URL", "").strip()
+        if override:
+            return override
+        schema = IsolatedPostgresSchema()
+        await schema.create()
+        self._gateway_schema = schema
+        return schema.database_url
+
+    async def _prepare_orchestration_database_url(self) -> str:
+        """Create an isolated PostgreSQL schema URL in the Orchestration test database.
+
+        Args:
+            None.
+        Return:
+            PostgreSQL connection URL scoped to one ephemeral Orchestration test schema.
+        """
+        admin_dsn, schema_name, scoped_url = await _create_orchestration_test_schema()
+        self._orchestration_schema = (admin_dsn, schema_name, scoped_url)
+        return scoped_url
 
     async def stop_after_reader(self, event_task: asyncio.Task[None] | None) -> None:
         """Cancel the SSE reader and stop services even when it failed.
@@ -348,13 +419,17 @@ class LiveThreeDaemonBuilder:
         raise RuntimeError("Gateway did not complete upstream readiness checks before timeout")
 
     async def _seed_source_state(
-        self, forge_port: int, session_authority_port: int
+        self,
+        forge_port: int,
+        session_authority_port: int,
+        orchestration_database_url: str,
     ) -> dict[str, str | int]:
         """Run the typed native Source seeder without sending fixture HTTP requests.
 
         Args:
             forge_port: Reserved loopback port for the native Forge backend.
             session_authority_port: Embedded Orchestration session authority port.
+            orchestration_database_url: Scoped PostgreSQL URL for Orchestration catalogs.
         Return:
             Validated non-secret Source fixture manifest values.
         """
@@ -364,6 +439,7 @@ class LiveThreeDaemonBuilder:
                 "TMPDIR": str(self._fixture_root),
                 "GATEWAY_LIVE_FORGE_ADDR": f"127.0.0.1:{forge_port}",
                 "GATEWAY_LIVE_SESSION_AUTHORITY_LISTEN": (f"127.0.0.1:{session_authority_port}"),
+                "HETERARCHY_ORCHESTRATION_DATABASE_URL": orchestration_database_url,
             }
         )
         output = await _capture_process(
@@ -489,6 +565,67 @@ def _read_bearer(seed: dict[str, str | int], field: str) -> str:
     return bearer
 
 
+def _orchestration_test_base_url() -> str:
+    """Resolve the dedicated Orchestration PostgreSQL test database URL.
+
+    Args:
+        None.
+    Return:
+        PostgreSQL connection URL targeting the Orchestration test database.
+    """
+    raw = os.environ.get(
+        "HETERARCHY_ORCHESTRATION_TEST_DATABASE_URL",
+        _DEFAULT_ORCHESTRATION_TEST_DATABASE_URL,
+    ).strip()
+    return raw or _DEFAULT_ORCHESTRATION_TEST_DATABASE_URL
+
+
+async def _create_orchestration_test_schema() -> tuple[str, str, str]:
+    """Create one ephemeral schema in ``heterarchy_orchestration_test`` and return its scoped URL.
+
+    Args:
+        None.
+    Return:
+        Tuple of ``(admin_dsn, schema_name, scoped_url)``.
+    """
+    schema_name = f"t_orch_{uuid4().hex[:12]}"
+    if not _ORCHESTRATION_SCHEMA_PATTERN.fullmatch(schema_name):
+        raise ValueError(f"Unsupported Orchestration test schema name: {schema_name!r}")
+    parsed = make_url(_orchestration_test_base_url()).difference_update_query(
+        ["options", "search_path"]
+    )
+    admin_dsn = parsed.set(drivername="postgresql").render_as_string(hide_password=False)
+    scoped_url = (
+        parsed.set(drivername="postgresql")
+        .update_query_dict({"options": f"-c search_path={schema_name}"})
+        .render_as_string(hide_password=False)
+    )
+    conn = await asyncpg.connect(admin_dsn)
+    try:
+        await conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{schema_name}"')
+    finally:
+        await conn.close()
+    return admin_dsn, schema_name, scoped_url
+
+
+async def _drop_orchestration_test_schema(*, admin_dsn: str, schema_name: str) -> None:
+    """Drop one ephemeral Orchestration test schema if present.
+
+    Args:
+        admin_dsn: Base PostgreSQL connection string for the test database.
+        schema_name: Ephemeral schema identifier created for this fixture.
+    Return:
+        None after the schema is dropped.
+    """
+    if not _ORCHESTRATION_SCHEMA_PATTERN.fullmatch(schema_name):
+        raise ValueError(f"Refusing to drop unexpected schema name: {schema_name!r}")
+    conn = await asyncpg.connect(admin_dsn)
+    try:
+        await conn.execute(f'DROP SCHEMA IF EXISTS "{schema_name}" CASCADE')
+    finally:
+        await conn.close()
+
+
 def _clean_environment() -> dict[str, str]:
     """Create an isolated service environment without inherited credentials.
 
@@ -528,6 +665,27 @@ def _require_loopback_port(port: int) -> None:
         probe.bind(("127.0.0.1", port))
 
 
+def _pinned_ci_source_revision(*, workflow_path: Path, repository: str) -> str:
+    """Read the exact 40-hex commit ref pinned for a Source checkout in CI.
+
+    Args:
+        workflow_path: Path to the Gateway CI workflow YAML file.
+        repository: Full ``owner/repo`` slug checked out by CI.
+    Return:
+        Lowercase 40-character hexadecimal commit SHA pinned in the workflow.
+    """
+    workflow_text = workflow_path.read_text(encoding="utf-8")
+    pattern = re.compile(
+        rf"^\s*repository:\s*{re.escape(repository)}\s*$\n^\s*ref:\s*([0-9a-fA-F]{{40}})\s*$",
+        re.MULTILINE,
+    )
+    matches = pattern.findall(workflow_text)
+    if len(matches) != 1:
+        raise RuntimeError(f"CI workflow must pin exactly one 40-hex commit ref for {repository}")
+    result = matches[0].lower()
+    return result
+
+
 async def _assert_source_checkout(
     source_root: Path,
     expected_revision: str | None,
@@ -536,25 +694,34 @@ async def _assert_source_checkout(
 
     Args:
         source_root: Read-only adjacent Source repository.
-        expected_revision: Required short Source commit.
+        expected_revision: Required full or short hex Source commit, or None for clean-only.
     Return:
         None when the Source checkout matches the test contract.
     """
     revision = (
-        await _capture_process(
-            ["git", "-C", source_root, "rev-parse", "--short", "HEAD"],
-            working_directory=source_root,
-            environment=os.environ.copy(),
-            timeout_seconds=10,
+        (
+            await _capture_process(
+                ["git", "-C", source_root, "rev-parse", "HEAD"],
+                working_directory=source_root,
+                environment=os.environ.copy(),
+                timeout_seconds=10,
+            )
         )
-    ).strip()
+        .strip()
+        .lower()
+    )
     status = await _capture_process(
         ["git", "-C", source_root, "status", "--porcelain"],
         working_directory=source_root,
         environment=os.environ.copy(),
         timeout_seconds=10,
     )
-    if (expected_revision is not None and revision != expected_revision) or status:
+    normalized_expected = expected_revision.lower() if expected_revision is not None else None
+    revision_mismatch = normalized_expected is not None and (
+        re.fullmatch(r"[0-9a-f]{7,40}", normalized_expected) is None
+        or not revision.startswith(normalized_expected)
+    )
+    if revision_mismatch or status:
         raise RuntimeError(f"live e2e requires clean Source revision {expected_revision}")
 
 

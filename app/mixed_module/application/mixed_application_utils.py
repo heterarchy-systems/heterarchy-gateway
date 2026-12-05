@@ -1,7 +1,7 @@
 """Shared typed failure mapping for Mixed request-owned fanout."""
 
 import asyncio
-from collections.abc import Callable, Coroutine, Sequence
+from collections.abc import Callable, Coroutine
 
 from fastapi import status
 from pydantic import TypeAdapter
@@ -178,20 +178,6 @@ def dependency_errors(
     return tuple(result)
 
 
-def completed_task_result[ResultT](task: asyncio.Task[ResultT] | None) -> ResultT:
-    """Read one result after its owning TaskGroup has completed successfully.
-
-    Args:
-        task: Task handle captured inside the owning TaskGroup.
-    Return:
-        The completed task result.
-    """
-    if task is None:
-        raise RuntimeError("TaskGroup completed without creating a result task")
-    result = task.result()
-    return result
-
-
 async def run_mixed_task_group[ResultT](
     *,
     populate: Callable[[asyncio.TaskGroup], Callable[[], ResultT]],
@@ -236,26 +222,6 @@ async def run_mixed_fanout_pair[LeftT, RightT](
         left_task = task_group.create_task(left)
         right_task = task_group.create_task(right)
         return lambda: (left_task.result(), right_task.result())
-
-    result = await run_mixed_task_group(populate=_populate)
-    return result
-
-
-async def run_mixed_task_list[ItemT](
-    *,
-    tasks: Sequence[Coroutine[None, None, ItemT]],
-) -> tuple[ItemT, ...] | MixedDependencyFailureSetDto:
-    """Execute homogeneous dependency calls concurrently inside one TaskGroup.
-
-    Args:
-        tasks: Sequence of dependency coroutines to schedule concurrently.
-    Return:
-        Ordered tuple of resolved dependency results, or a dependency failure set.
-    """
-
-    def _populate(task_group: asyncio.TaskGroup) -> Callable[[], tuple[ItemT, ...]]:
-        started = [task_group.create_task(task) for task in tasks]
-        return lambda: tuple(item.result() for item in started)
 
     result = await run_mixed_task_group(populate=_populate)
     return result

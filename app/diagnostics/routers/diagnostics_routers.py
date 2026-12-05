@@ -3,8 +3,9 @@
 from typing import Annotated
 
 from dishka.integrations.fastapi import DishkaRoute, FromDishka
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Depends, Query, Request
 
+from app.console.utils.cli_utils import ensure_local_cli_chat_request
 from app.diagnostics.application.diagnostics_app import DiagnosticsApplication
 from app.diagnostics.exceptions.diagnostics_exceptions import DIAGNOSTICS_NOT_FOUND_RESPONSES
 from app.diagnostics.schema.diagnostics_schema import (
@@ -18,7 +19,12 @@ from app.shared.ingredient_element.gateway.request_trace_enums import ContractNa
 from app.shared.tracing.request_trace import TraceSnapshot
 from app.shared.utils.query_validation import checked_query_filter
 
-router = APIRouter(prefix="/diagnostics", tags=["diagnostics"], route_class=DishkaRoute)
+router = APIRouter(
+    prefix="/diagnostics",
+    tags=["diagnostics"],
+    route_class=DishkaRoute,
+    dependencies=[Depends(ensure_local_cli_chat_request)],
+)
 
 
 @router.get("/contracts", response_model=SchemaCatalogResponse)

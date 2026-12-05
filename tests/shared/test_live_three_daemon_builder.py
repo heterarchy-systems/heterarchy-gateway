@@ -9,8 +9,11 @@ from pathlib import Path
 import pytest
 
 from tests.shared.live_three_daemon_builder import (
+    _CI_WORKFLOW,
+    _ORCHESTRATION_REPOSITORY,
     LiveThreeDaemonBuilder,
     _capture_process,
+    _pinned_ci_source_revision,
     _reserve_loopback_port,
     _rust_launcher_command,
     _rust_runtime_paths,
@@ -201,3 +204,32 @@ async def test_rust_ci_launcher_rejects_missing_or_relative_build_root(
             environment=environment,
             timeout_seconds=5,
         )
+
+
+def test_pinned_ci_source_revision_reads_workflow_pin_and_rejects_unpinned_refs(
+    tmp_path: Path,
+) -> None:
+    pinned = _pinned_ci_source_revision(
+        workflow_path=_CI_WORKFLOW,
+        repository=_ORCHESTRATION_REPOSITORY,
+    )
+    assert len(pinned) == 40
+    assert all(ch in "0123456789abcdef" for ch in pinned)
+
+    invalid_cases: dict[str, str] = {
+        "missing_repo": "repository: heterarchy-systems/other\nref: " + ("a" * 40) + "\n",
+        "branch_ref": f"repository: {_ORCHESTRATION_REPOSITORY}\nref: main\n",
+        "short_sha": f"repository: {_ORCHESTRATION_REPOSITORY}\nref: a4dedb3\n",
+        "duplicate_pin": (
+            f"repository: {_ORCHESTRATION_REPOSITORY}\nref: {'a' * 40}\n"
+            f"repository: {_ORCHESTRATION_REPOSITORY}\nref: {'b' * 40}\n"
+        ),
+    }
+    for case_name, content in invalid_cases.items():
+        workflow_file = tmp_path / f"{case_name}.yml"
+        workflow_file.write_text(content, encoding="utf-8")
+        with pytest.raises(RuntimeError, match="40-hex commit ref"):
+            _pinned_ci_source_revision(
+                workflow_path=workflow_file,
+                repository=_ORCHESTRATION_REPOSITORY,
+            )

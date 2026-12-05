@@ -38,18 +38,12 @@ def _build_client(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     handler: httpx.MockTransport,
-    db_name: str,
 ) -> tuple[TestClient, Path]:
     media_dir = tmp_path / "runtime" / "media"
     monkeypatch.setenv("GATEWAY_CONSOLE_MEDIA_DIR", str(media_dir))
     monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
-    client = (
-        GatewayTestClientBuilder()
-        .with_database_url(f"sqlite+aiosqlite:///{tmp_path / db_name}")
-        .with_handler(handler.handle_request)
-        .build_client()
-    )
+    client = GatewayTestClientBuilder().with_handler(handler.handle_request).build_client()
     return client, media_dir
 
 
@@ -62,7 +56,6 @@ def test_media_stage_serve_headers_and_magic_byte_rejection_boundaries(
         tmp_path=tmp_path,
         monkeypatch=monkeypatch,
         handler=httpx.MockTransport(lambda _req: httpx.Response(404)),
-        db_name="media-boundaries.sqlite3",
     )
     with client:
         stage_res = client.post(
@@ -267,7 +260,6 @@ def test_chat_and_discussion_forward_validated_image_paths_and_reject_unsafe_pat
         tmp_path=tmp_path,
         monkeypatch=monkeypatch,
         handler=httpx.MockTransport(handle),
-        db_name="multimodal-forwarding.sqlite3",
     )
     with client:
         staged = client.post(

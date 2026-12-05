@@ -32,6 +32,7 @@ from app.console.application.runtime.console_runtime_settings_app import (
 from app.console.exceptions.console_exceptions import (
     OAuthGrantError,
     console_bad_request_error,
+    console_service_unavailable_error,
 )
 from app.console.schema.oauth_mcp.console_oauth_mcp_schema import (
     MCP_SCOPES,
@@ -44,6 +45,7 @@ from app.console.schema.oauth_mcp.console_oauth_mcp_schema import (
 )
 from app.console.utils.oauth_crypto_utils import (
     is_loopback_redirect,
+    is_valid_oauth_redirect_uri,
     normalize_scope,
     verify_client_secret,
 )
@@ -58,6 +60,8 @@ from app.shared.ingredient_element.gateway.oauth_mcp_enums import (
     OAuthMcpBudgetEnum,
     OAuthPkceMethodEnum,
 )
+from app.shared.redis.redis_coordination import RedisCoordinationStore
+from app.shared.redis.resp_wire import RedisRespError
 
 __all__ = [
     "ConsoleMcpRpcApplication",
@@ -119,23 +123,39 @@ async def _check_authorize_client(
     session: AsyncSession,
     client_id: str,
     redirect_uri: str,
+    is_direct_local: bool,
 ) -> None:
-    """Prevent open redirects: registered clients must use a registered redirect URI.
+    """Prevent open redirects and unauthorized grants on /oauth/authorize.
 
     Args:
         session: Open async console database session.
         client_id: Requesting client id.
         redirect_uri: Requested redirect URI.
+        is_direct_local: True only for direct non-forwarded local loopback calls.
     Return:
         None.
     Raises:
-        HTTPException: The redirect target is not allowed for this client.
+        HTTPException: Client is unknown/unauthorized or redirect target is not allowed.
     """
-    if not redirect_uri:
-        return
     client = await load_client(session=session, client_id=client_id) if client_id else None
+    if client_id and client is None:
+        raise console_bad_request_error(message="unknown client_id")
+    if client is not None and OAuthGrantTypeEnum.AUTHORIZATION_CODE.value not in client.grant_types:
+        raise console_bad_request_error(
+            message="client is not authorized for authorization_code grant"
+        )
+    if not redirect_uri:
+        if not is_direct_local:
+            raise console_bad_request_error(
+                message="redirect_uri and registered client_id are required for remote authorization"
+            )
+        return
+    if not is_valid_oauth_redirect_uri(uri=redirect_uri):
+        raise console_bad_request_error(
+            message="redirect_uri is invalid or uses a disallowed scheme"
+        )
     allowed = (
-        redirect_uri in client.redirect_uris or not client.redirect_uris
+        redirect_uri in client.redirect_uris
         if client is not None
         else is_loopback_redirect(uri=redirect_uri)
     )
@@ -147,12 +167,16 @@ async def handle_oauth_authorize(
     *,
     session: AsyncSession,
     authorize_input: OAuthAuthorizeInput,
+    coordination_store: RedisCoordinationStore | None = None,
+    is_direct_local: bool = True,
 ) -> OAuthAuthorizeResult:
     """Validate an OAuth 2.0 authorization request and compute a redirect or code receipt.
 
     Args:
         session: Open async console database session.
         authorize_input: Validated query parameters from the OAuth authorization route.
+        coordination_store: Optional shared Redis coordination store for ephemeral PKCE codes.
+        is_direct_local: True when invoked from direct local loopback without forwarding headers.
     Return:
         OAuthAuthorizeResult carrying redirect_location (if any), code, and state.
     """
@@ -162,15 +186,21 @@ async def handle_oauth_authorize(
         session=session,
         client_id=authorize_input.client_id,
         redirect_uri=authorize_input.redirect_uri,
+        is_direct_local=is_direct_local,
     )
-    code = await create_authorization_code(
-        session=session,
-        client_id=authorize_input.client_id,
-        redirect_uri=authorize_input.redirect_uri,
-        scope=normalize_scope(raw=authorize_input.scope),
-        code_challenge=authorize_input.code_challenge,
-        code_challenge_method=authorize_input.code_challenge_method,
-    )
+    try:
+        code = await create_authorization_code(
+            client_id=authorize_input.client_id,
+            redirect_uri=authorize_input.redirect_uri,
+            scope=normalize_scope(raw=authorize_input.scope),
+            code_challenge=authorize_input.code_challenge,
+            code_challenge_method=authorize_input.code_challenge_method,
+            coordination_store=coordination_store,
+        )
+    except (RedisRespError, OSError, TimeoutError) as error:
+        raise console_service_unavailable_error(
+            message="OAuth authorization code store is temporarily unavailable",
+        ) from error
     location = (
         redirect_with_params(
             redirect_uri=authorize_input.redirect_uri,
@@ -193,6 +223,7 @@ async def _grant_tokens(
     params: dict[str, str],
     client_id: str,
     client_secret: str,
+    coordination_store: RedisCoordinationStore | None = None,
 ) -> IssuedTokens:
     """Dispatch one OAuth 2.0 token grant.
 
@@ -201,6 +232,7 @@ async def _grant_tokens(
         params: Parsed token parameters.
         client_id: Authenticated or presented client id.
         client_secret: Presented client secret.
+        coordination_store: Optional shared Redis coordination store for atomic GETDEL redemption.
     Return:
         IssuedTokens.
     Raises:
@@ -215,19 +247,30 @@ async def _grant_tokens(
             session=session,
             code=params.get("code", ""),
             client_id=client_id,
+            client_secret=client_secret,
             redirect_uri=params.get("redirect_uri", ""),
             code_verifier=params.get("code_verifier", ""),
+            coordination_store=coordination_store,
         )
     if grant_type == OAuthGrantTypeEnum.REFRESH_TOKEN.value:
         return await exchange_refresh_token(
             session=session,
             refresh_token=params.get("refresh_token", ""),
             client_id=client_id,
+            client_secret=client_secret,
         )
     if grant_type != OAuthGrantTypeEnum.CLIENT_CREDENTIALS.value:
         raise OAuthGrantError("unsupported_grant_type", f"grant_type '{grant_type}'")
-    if client is None:
-        raise OAuthGrantError("invalid_client", "client_credentials requires a registered client")
+    if client is None or client.secret_sha256 is None:
+        raise OAuthGrantError(
+            "invalid_client",
+            "client_credentials requires a registered confidential client",
+        )
+    if OAuthGrantTypeEnum.CLIENT_CREDENTIALS.value not in client.grant_types:
+        raise OAuthGrantError(
+            "unauthorized_client",
+            "client is not authorized for client_credentials grant",
+        )
     result = await issue_client_credentials(
         session=session,
         client=client,
@@ -240,12 +283,14 @@ async def handle_oauth_token(
     *,
     session: AsyncSession,
     context: OAuthTokenRequestContext,
+    coordination_store: RedisCoordinationStore | None = None,
 ) -> OAuthTokenResult:
     """Execute one OAuth 2.0 token exchange workflow from extracted HTTP context.
 
     Args:
         session: Open async console database session.
         context: Pre-parsed token request context.
+        coordination_store: Optional shared Redis coordination store for atomic GETDEL redemption.
     Return:
         OAuthTokenResult carrying either tokens or an RFC 6749 error payload.
     """
@@ -262,6 +307,7 @@ async def handle_oauth_token(
             params=context.params,
             client_id=context.client_id,
             client_secret=context.client_secret,
+            coordination_store=coordination_store,
         )
     except OAuthGrantError as error:
         status_code = (
@@ -275,6 +321,10 @@ async def handle_oauth_token(
             error_description=error.description,
             status_code=status_code,
         )
+    except (RedisRespError, OSError, TimeoutError) as error:
+        raise console_service_unavailable_error(
+            message="OAuth authorization code store is temporarily unavailable",
+        ) from error
     result = OAuthTokenResult(
         tokens=OAuthTokenResponse(
             access_token=tokens.access_token,
@@ -326,15 +376,22 @@ async def build_oauth_mcp_status(
 class ConsoleOAuthApplication:
     """Coordinate OAuth 2.0 metadata, dynamic registration, authorize, token, and status."""
 
-    def __init__(self, *, session: AsyncSession | None = None) -> None:
-        """Bind optional request-scoped database session.
+    def __init__(
+        self,
+        *,
+        session: AsyncSession | None = None,
+        coordination_store: RedisCoordinationStore | None = None,
+    ) -> None:
+        """Bind optional request-scoped database session and Redis coordination store.
 
         Args:
             session: Open async console database session when persistence is needed.
+            coordination_store: Optional shared Redis coordination store for atomic PKCE codes.
         Return:
             None.
         """
         self._session = session
+        self._coordination_store = coordination_store
 
     def protected_resource_metadata(self, *, origin: str) -> OAuthProtectedResourceMetadata:
         """Build RFC 9728 protected resource metadata.
@@ -375,11 +432,17 @@ class ConsoleOAuthApplication:
         result = await register_client(session=self._session, request=request)
         return result
 
-    async def authorize(self, *, authorize_input: OAuthAuthorizeInput) -> OAuthAuthorizeResult:
+    async def authorize(
+        self,
+        *,
+        authorize_input: OAuthAuthorizeInput,
+        is_direct_local: bool = True,
+    ) -> OAuthAuthorizeResult:
         """Validate an OAuth 2.0 authorization request and issue a single-use code.
 
         Args:
             authorize_input: Validated query parameters from /oauth/authorize.
+            is_direct_local: True when invoked from direct local loopback without forwarding headers.
         Return:
             OAuthAuthorizeResult.
         """
@@ -388,6 +451,8 @@ class ConsoleOAuthApplication:
         result = await handle_oauth_authorize(
             session=self._session,
             authorize_input=authorize_input,
+            coordination_store=self._coordination_store,
+            is_direct_local=is_direct_local,
         )
         return result
 
@@ -401,7 +466,11 @@ class ConsoleOAuthApplication:
         """
         if self._session is None:
             raise RuntimeError("ConsoleOAuthApplication.exchange_token requires a session")
-        result = await handle_oauth_token(session=self._session, context=context)
+        result = await handle_oauth_token(
+            session=self._session,
+            context=context,
+            coordination_store=self._coordination_store,
+        )
         return result
 
     async def read_status(self, *, origin: str) -> OAuthMcpStatusResponse:

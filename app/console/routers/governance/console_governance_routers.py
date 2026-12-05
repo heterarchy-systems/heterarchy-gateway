@@ -3,7 +3,7 @@
 from typing import Annotated
 
 from dishka.integrations.fastapi import DishkaRoute, FromDishka
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.governance.console_governance_app import (
@@ -22,12 +22,14 @@ from app.console.schema.governance.console_governance_schema import (
     SimulateElectionRequest,
     StartLeaderElectionRequest,
 )
+from app.console.utils.cli_utils import ensure_local_cli_chat_request
 from app.shared.filter_module.console_filter import ConsoleGovernanceWorkspaceFilter
 
 router = APIRouter(
     prefix="/diagnostics/console",
     tags=["console-governance"],
     route_class=DishkaRoute,
+    dependencies=[Depends(ensure_local_cli_chat_request)],
 )
 
 

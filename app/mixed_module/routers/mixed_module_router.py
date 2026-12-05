@@ -39,6 +39,7 @@ from app.shared.filter_module.mixed_module_filter import (
     MixedWorkspaceSkillsFilter,
 )
 from app.shared.ingredient_element.gateway.request_trace_enums import FailureScenario
+from app.shared.redis.redis_store import RedisCacheStore
 from app.shared.settings_modules.gateway_settings import GatewayRuntimeSettings
 from app.shared.tracing.request_trace import TraceStore
 
@@ -178,6 +179,7 @@ async def mixed_workspace_skills_route(
     runtime_settings: FromDishka[GatewayRuntimeSettings],
     trace_store: FromDishka[TraceStore],
     session: FromDishka[AsyncSession],
+    cache_store: FromDishka[RedisCacheStore],
     forge_authorization: Annotated[
         str | None,
         Header(alias="X-Forge-Authorization"),
@@ -197,6 +199,7 @@ async def mixed_workspace_skills_route(
         runtime_settings: Configured safe global/plugin skill roots and deadlines.
         trace_store: Bounded request trace storage.
         session: Open async console database session for local Console project lookup.
+        cache_store: Shared RedisCacheStore for mtime-keyed skill catalog caching.
         forge_authorization: Optional ``X-Forge-Authorization`` (required for non-Console Forge workspaces).
         failure_scenario: Optional development failure injection scenario.
     Return:
@@ -207,6 +210,7 @@ async def mixed_workspace_skills_route(
         runtime_settings=runtime_settings,
         trace_store=trace_store,
         session=session,
+        cache_store=cache_store,
     ).execute_workspace_skills(
         request=request,
         response=response,

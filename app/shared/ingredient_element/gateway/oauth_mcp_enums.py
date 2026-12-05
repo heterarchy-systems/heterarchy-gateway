@@ -8,11 +8,33 @@ class OAuthMcpBudgetEnum(IntEnum):
 
     ACCESS_TOKEN_TTL_SECONDS = 86_400
     REFRESH_TOKEN_TTL_SECONDS = 30 * 86_400
+    AUTH_CODE_TTL_SECONDS = 600
     AUTH_CODE_TTL_MS = 600_000
     CLIENT_ID_TOKEN_BYTES = 16
     SECRET_TOKEN_BYTES = 32
     AUTH_CODE_TOKEN_BYTES = 32
     BEARER_TOKEN_BYTES = 32
+
+
+class OAuthRateLimitBudgetEnum(IntEnum):
+    """Fixed-window request limits and window duration for public OAuth 2.0 and MCP routes."""
+
+    REGISTER_LIMIT = 20
+    AUTHORIZE_LIMIT = 60
+    TOKEN_LIMIT = 60
+    MCP_POST_LIMIT = 180
+    WINDOW_SECONDS = 60
+    SUBJECT_DIGEST_HEX_LENGTH = 32
+
+
+class OAuthRedisKeyEnum(StrEnum):
+    """Canonical logical Redis key prefixes for OAuth PKCE codes and public rate-limit buckets."""
+
+    PKCE_CODE_PREFIX = "oauth:pkce:"
+    RATE_LIMIT_REGISTER_PREFIX = "oauth:register:"
+    RATE_LIMIT_AUTHORIZE_PREFIX = "oauth:authorize:"
+    RATE_LIMIT_TOKEN_PREFIX = "oauth:token:"  # noqa: S105 - Redis key prefix, not a credential
+    RATE_LIMIT_MCP_PREFIX = "mcp:post:"
 
 
 class OAuthClientAuthMethodEnum(StrEnum):

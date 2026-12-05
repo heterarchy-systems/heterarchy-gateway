@@ -108,8 +108,10 @@ def _format_validated_public_host(*, hostname: str) -> str:
     except ValueError:
         ip_value = None
     if ip_value is not None:
-        if ip_value.is_loopback or ip_value.is_unspecified:
-            raise ValueError("public_domain must not target a loopback or unspecified IP")
+        if not ip_value.is_global:
+            raise ValueError(
+                "public_domain IP literal must be a globally routable public IP address"
+            )
         formatted_ip = f"[{ip_value.compressed}]" if ip_value.version == 6 else ip_value.compressed
         return formatted_ip
     if "." not in hostname:
@@ -253,6 +255,60 @@ def is_under_forbidden_build_root(*, path: Path, extra_root: str | None = None) 
             return True
         resolved_root = root.resolve(strict=False)
         if path.is_relative_to(resolved_root):
+            return True
+    return False
+
+
+def _sensitive_workspace_roots() -> tuple[Path, ...]:
+    """Return canonical system and credential directories forbidden as workspace roots.
+
+    Args:
+        None.
+    Return:
+        Tuple of canonical Path prefixes that must never be exposed as workspace roots.
+    """
+    home_dir = Path.home().resolve(strict=False)
+    raw_roots: tuple[Path, ...] = (
+        Path("/etc"),
+        Path("/private/etc"),
+        Path("/var/run"),
+        Path("/private/var/run"),
+        Path("/proc"),
+        Path("/sys"),
+        Path("/dev"),
+        home_dir / ".ssh",
+        home_dir / ".aws",
+        home_dir / ".gnupg",
+        home_dir / ".heterarchy",
+        home_dir / ".config" / "heterarchy-orchestration",
+        home_dir / ".kube",
+        home_dir / ".docker",
+    )
+    resolved_roots: list[Path] = []
+    seen: set[Path] = set()
+    for candidate in raw_roots:
+        for variant in (candidate, candidate.resolve(strict=False)):
+            if variant not in seen:
+                seen.add(variant)
+                resolved_roots.append(variant)
+    result = tuple(resolved_roots)
+    return result
+
+
+def is_forbidden_workspace_directory(*, resolved_dir: Path) -> bool:
+    """Return True when a canonical directory targets '/', excluded build roots, or sensitive dirs.
+
+    Args:
+        resolved_dir: Canonicalized absolute directory Path.
+    Return:
+        True when the directory is forbidden as a Console/Discussion/Project workspace root.
+    """
+    if resolved_dir.parent == resolved_dir:
+        return True
+    if is_under_forbidden_build_root(path=resolved_dir):
+        return True
+    for forbidden_root in _sensitive_workspace_roots():
+        if resolved_dir.is_relative_to(forbidden_root):
             return True
     return False
 

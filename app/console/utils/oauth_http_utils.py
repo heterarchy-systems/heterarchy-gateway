@@ -1,7 +1,7 @@
 """HTTP boundary request extractors and StreamingResponse/JSON-RPC builders for OAuth / MCP."""
 
 import base64
-from urllib.parse import parse_qsl, unquote, urlencode
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit
 
 from fastapi import Request, Response, status
 from fastapi.responses import StreamingResponse
@@ -18,7 +18,10 @@ from app.console.application.inner_dto.types.console_wire_types import (
     OAuthAuthorizedReceiptWireDict,
     OAuthErrorWireDict,
 )
-from app.console.exceptions.console_exceptions import OAuthGrantError
+from app.console.exceptions.console_exceptions import (
+    OAuthGrantError,
+    console_too_many_requests_error,
+)
 from app.console.schema.oauth_mcp.console_oauth_mcp_schema import (
     MCP_PROTOCOL_VERSION,
     MCP_SERVER_NAME,
@@ -36,16 +39,26 @@ from app.console.schema.oauth_mcp.console_oauth_mcp_schema import (
     McpToolsListResult,
     OAuthTokenResponse,
 )
+from app.console.utils.cli_utils import (
+    is_direct_local_request,
+    is_loopback_peer_request,
+)
 from app.console.utils.json_field_utils import (
     as_json_object,
     optional_non_empty_str,
     optional_strict_int_or_str,
 )
+from app.console.utils.oauth_crypto_utils import sha256_hex
 from app.console.utils.runtime_settings_utils import (
     cached_public_domain,
     load_env_public_origin,
 )
-from app.shared.ingredient_element.gateway.oauth_mcp_enums import McpJsonRpcErrorCodeEnum
+from app.shared.ingredient_element.gateway.oauth_mcp_enums import (
+    McpJsonRpcErrorCodeEnum,
+    OAuthRateLimitBudgetEnum,
+    OAuthRedisKeyEnum,
+)
+from app.shared.redis.redis_coordination import RedisCoordinationStore
 from app.shared.types.base_types import JsonValue
 from app.shared.types.json_contract import decode_json, encode_json, validate_json_object
 
@@ -73,18 +86,93 @@ def first_header(*, request: Request, name: str) -> str:
     return result
 
 
+def _sanitized_origin_scheme(*, raw: str) -> str | None:
+    """Accept only ``http`` or ``https`` schemes from request or proxy headers.
+
+    Args:
+        raw: Candidate scheme value.
+    Return:
+        Lowercase ``http`` or ``https``, or None when invalid.
+    """
+    cleaned = raw.strip().lower()
+    result = cleaned if cleaned in {"http", "https"} else None
+    return result
+
+
+def _sanitized_origin_host(*, raw: str) -> str | None:
+    """Validate one host[:port] value safe for origin and WWW-Authenticate header reflection.
+
+    Args:
+        raw: Candidate Host or X-Forwarded-Host value.
+    Return:
+        Clean host[:port] string without quotes, whitespace, control chars, or paths, else None.
+    """
+    cleaned = raw.strip()
+    if not cleaned or len(cleaned) > 255:
+        return None
+    if any(
+        ord(ch) <= 32 or ord(ch) == 127 or ch in {'"', "'", "\\", "@", "/", "?", "#"}
+        for ch in cleaned
+    ):
+        return None
+    parts = urlsplit(f"//{cleaned}")
+    if (
+        not parts.hostname
+        or parts.path
+        or parts.query
+        or parts.fragment
+        or parts.username is not None
+        or parts.password is not None
+        or parts.netloc.endswith(":")
+    ):
+        return None
+    try:
+        port = parts.port
+    except ValueError:
+        return None
+    if port is not None and not 1 <= port <= 65535:
+        return None
+    return cleaned
+
+
+def _rightmost_header(*, request: Request, name: str) -> str:
+    """Read the rightmost non-empty comma-separated value of a request header.
+
+    Args:
+        request: Current request.
+        name: Header name.
+    Return:
+        Trimmed rightmost value or an empty string.
+    """
+    parts = [
+        segment.strip() for segment in request.headers.get(name, "").split(",") if segment.strip()
+    ]
+    result = parts[-1] if parts else ""
+    return result
+
+
 def resolve_public_origin(*, request: Request) -> str:
-    """Resolve the externally visible origin, honoring reverse-proxy headers.
+    """Resolve the externally visible origin, sanitizing proxy headers from trusted loopback peers.
 
     Args:
         request: Current request.
     Return:
         Origin without a trailing slash.
     """
-    proto = first_header(request=request, name="x-forwarded-proto") or request.url.scheme
-    host = first_header(request=request, name="x-forwarded-host") or first_header(
-        request=request, name="host"
+    trust_proxy = is_loopback_peer_request(request=request)
+    forwarded_proto = (
+        _sanitized_origin_scheme(raw=first_header(request=request, name="x-forwarded-proto"))
+        if trust_proxy
+        else None
     )
+    proto = forwarded_proto or _sanitized_origin_scheme(raw=request.url.scheme) or "http"
+    forwarded_host = (
+        _sanitized_origin_host(raw=first_header(request=request, name="x-forwarded-host"))
+        if trust_proxy
+        else None
+    )
+    direct_host = _sanitized_origin_host(raw=first_header(request=request, name="host"))
+    host = forwarded_host or direct_host
     if host:
         resolved = f"{proto}://{host}"
         return resolved
@@ -244,10 +332,7 @@ def build_mcp_info_context(
     Return:
         Immutable McpHttpRequestContext.
     """
-    proxied = bool(
-        first_header(request=request, name="x-forwarded-host")
-        or first_header(request=request, name="x-forwarded-for")
-    )
+    proxied = not is_direct_local_request(request=request)
     effective_domain = (
         configured_public_domain if configured_public_domain is not None else cached_public_domain()
     )
@@ -451,3 +536,82 @@ def build_initialize_result(*, params: dict[str, JsonValue]) -> McpInitializeRes
         instructions=MCP_INSTRUCTIONS,
     )
     return result
+
+
+def resolve_rate_limit_subject(
+    *,
+    request: Request,
+    prefer_bearer_subject: bool,
+) -> str:
+    """Derive a bounded, hashed rate-limit subject identifier from bearer token or client IP.
+
+    Args:
+        request: Incoming FastAPI request.
+        prefer_bearer_subject: When True, key by presented bearer token digest before client IP.
+    Return:
+        Safe fixed-length rate-limit subject tag (``bearer:<hex>`` or ``ip:<hex>``).
+    """
+    digest_len = int(OAuthRateLimitBudgetEnum.SUBJECT_DIGEST_HEX_LENGTH)
+    if prefer_bearer_subject:
+        scheme, _, token = request.headers.get("authorization", "").partition(" ")
+        presented = token.strip() if scheme.lower() == "bearer" else ""
+        if presented:
+            bearer_subject = f"bearer:{sha256_hex(value=presented)[:digest_len]}"
+            return bearer_subject
+    trust_proxy = is_loopback_peer_request(request=request)
+    if trust_proxy:
+        raw_ip = (
+            _rightmost_header(request=request, name="x-forwarded-for")
+            or first_header(request=request, name="x-real-ip")
+            or (request.client.host if request.client is not None and request.client.host else "")
+            or "unknown"
+        )
+    else:
+        raw_ip = (
+            request.client.host if request.client is not None and request.client.host else ""
+        ) or "unknown"
+    normalized_ip = raw_ip.strip().lower() or "unknown"
+    ip_subject = f"ip:{sha256_hex(value=normalized_ip)[:digest_len]}"
+    return ip_subject
+
+
+async def enforce_public_rate_limit(
+    *,
+    request: Request,
+    coordination_store: RedisCoordinationStore | None,
+    key_prefix: OAuthRedisKeyEnum,
+    limit: int,
+    window_seconds: int,
+    prefer_bearer_subject: bool = False,
+) -> None:
+    """Enforce fail-open fixed-window Redis rate limiting for a public OAuth/MCP endpoint.
+
+    Args:
+        request: Incoming FastAPI request.
+        coordination_store: Optional shared Redis coordination store.
+        key_prefix: Logical bucket prefix identifying the protected endpoint.
+        limit: Maximum requests permitted within ``window_seconds``.
+        window_seconds: Fixed-window duration in seconds.
+        prefer_bearer_subject: When True, partition by bearer token digest if presented.
+    Return:
+        None when the request is admitted.
+    Raises:
+        HTTPException: 429 Too Many Requests carrying a ``Retry-After`` header when rejected.
+    """
+    if coordination_store is None:
+        return
+    subject = resolve_rate_limit_subject(
+        request=request,
+        prefer_bearer_subject=prefer_bearer_subject,
+    )
+    decision = await coordination_store.check_rate_limit(
+        key=f"{key_prefix.value}{subject}",
+        limit=limit,
+        window_seconds=window_seconds,
+        fail_open=True,
+    )
+    if not decision.allowed:
+        raise console_too_many_requests_error(
+            message="Rate limit exceeded; retry after the advertised delay.",
+            retry_after_seconds=decision.retry_after_seconds,
+        )

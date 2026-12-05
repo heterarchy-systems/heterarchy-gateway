@@ -39,19 +39,57 @@ def normalize_scope(*, raw: str) -> str:
 
 
 def is_loopback_redirect(*, uri: str) -> bool:
-    """Report whether a redirect URI targets a loopback native-app listener.
+    """Report whether a redirect URI targets a safe loopback native-app listener.
 
     Args:
         uri: Redirect URI.
     Return:
-        True for http(s) URIs on localhost/127.0.0.1/::1.
+        True for clean http(s) URIs on localhost/127.0.0.1/::1 without fragments or userinfo.
     """
+    if not uri or len(uri) > 2048 or any(ord(ch) <= 32 or ord(ch) == 127 for ch in uri):
+        return False
+    if "#" in uri:
+        return False
     parts = urlsplit(uri)
-    result = parts.scheme in {"http", "https"} and parts.hostname in {
-        "localhost",
-        "127.0.0.1",
-        "::1",
-    }
+    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
+        return False
+    try:
+        _ = parts.port
+    except ValueError:
+        return False
+    result = (
+        parts.scheme in {"http", "https"}
+        and parts.hostname is not None
+        and parts.hostname.lower() in {"localhost", "127.0.0.1", "::1"}
+    )
+    return result
+
+
+def is_valid_oauth_redirect_uri(*, uri: str) -> bool:
+    """Validate an OAuth 2.0 redirect URI against open-redirect and unsafe-scheme attacks.
+
+    Permits only HTTPS URIs with a non-empty host or HTTP loopback native-app URIs, rejecting
+    ``javascript:``, ``data:``, fragments, userinfo credentials, whitespace, and control chars.
+
+    Args:
+        uri: Candidate OAuth 2.0 redirect URI string.
+    Return:
+        True when the redirect URI conforms to OAuth 2.0 / OAuth 2.1 security requirements.
+    """
+    if not uri or len(uri) > 2048 or any(ord(ch) <= 32 or ord(ch) == 127 for ch in uri):
+        return False
+    if "#" in uri:
+        return False
+    parts = urlsplit(uri)
+    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
+        return False
+    try:
+        _ = parts.port
+    except ValueError:
+        return False
+    if parts.scheme == "http":
+        return is_loopback_redirect(uri=uri)
+    result = parts.scheme == "https" and bool(parts.hostname)
     return result
 
 
@@ -82,12 +120,16 @@ def verify_pkce(*, code_challenge: str, method: str, verifier: str) -> bool:
     Return:
         True when the verifier matches.
     """
-    if not verifier:
+    if (
+        not verifier
+        or not verifier.isascii()
+        or any(ord(ch) <= 32 or ord(ch) == 127 for ch in verifier)
+    ):
         return False
     if method.lower() == OAuthPkceMethodEnum.PLAIN.value:
         plain_match = hmac.compare_digest(code_challenge, verifier)
         return plain_match
-    digest = hashlib.sha256(verifier.encode("ascii", errors="ignore")).digest()
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
     expected = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
     result = hmac.compare_digest(code_challenge, expected)
     return result

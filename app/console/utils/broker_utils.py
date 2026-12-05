@@ -162,21 +162,62 @@ def with_broker_probed_at(
     return result
 
 
+_FORBIDDEN_BROKER_HOSTNAMES: frozenset[str] = frozenset(
+    {
+        "metadata",
+        "metadata.google.internal",
+        "metadata.goog",
+        "instance-data",
+    }
+)
+
+
+def _validate_broker_host(*, host: str, address: str) -> None:
+    """Reject link-local, cloud-metadata, unspecified, multicast, or reserved Broker targets.
+
+    Args:
+        host: Parsed host or unbracketed IP string.
+        address: Raw host:port string for diagnostic messages.
+    Return:
+        None when the target host is permitted.
+    Raises:
+        ValueError: Host targets a forbidden metadata/link-local/unspecified/multicast endpoint.
+    """
+    if any(ord(ch) <= 32 or ord(ch) == 127 for ch in host):
+        raise ValueError(f"invalid host:port address '{address}'")
+    lowered = host.lower().rstrip(".")
+    if lowered in _FORBIDDEN_BROKER_HOSTNAMES:
+        raise ValueError(f"forbidden broker metadata host '{host}'")
+    try:
+        parsed_ip = ipaddress.ip_address(host)
+    except ValueError:
+        return
+    if (
+        parsed_ip.is_link_local
+        or parsed_ip.is_unspecified
+        or parsed_ip.is_multicast
+        or parsed_ip.is_reserved
+    ):
+        raise ValueError(f"forbidden broker target IP '{host}'")
+
+
 def split_host_port(address: str) -> tuple[str, int]:
-    """Split host:port (including [ipv6]:port) into components.
+    """Split host:port (including [ipv6]:port) into components and validate target host safety.
 
     Args:
         address: Address text.
     Return:
         Tuple of host and port.
     Raises:
-        ValueError: The address has no valid port.
+        ValueError: The address has no valid port or targets a forbidden host/IP range.
     """
     host, sep, port_text = address.strip().rpartition(":")
     port = int(port_text)
     if not sep or not host or not 0 < port < 65536:
         raise ValueError(f"invalid host:port address '{address}'")
-    result = (host.strip("[]"), port)
+    clean_host = host.strip("[]")
+    _validate_broker_host(host=clean_host, address=address)
+    result = (clean_host, port)
     return result
 
 

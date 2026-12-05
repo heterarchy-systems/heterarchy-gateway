@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncIterator, Callable
 from typing import Literal, Self
+from uuid import uuid4
 
 import httpx
 from dishka import Provider, Scope, make_async_container, provide
@@ -10,7 +11,9 @@ from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 from app.bootstrap import SharedProvider, _forwarded_authorization, create_app
+from app.console.database.console_db_engine import ConsoleDatabase
 from app.shared.api_calling_box.orchestration_event_calling import OrchestrationEventCalling
+from app.shared.redis.redis_pool import RedisConnectionPool
 from app.shared.settings_modules.database_settings import DatabaseSettings
 from app.shared.settings_modules.forge_settings import ForgeSettings
 from app.shared.settings_modules.gateway_settings import (
@@ -20,6 +23,13 @@ from app.shared.settings_modules.gateway_settings import (
 )
 from app.shared.settings_modules.orchestration_settings import OrchestrationSettings
 from app.shared.types.base_types import JsonValue
+from tests.shared.postgres_test_schema import (
+    acquire_pooled_test_schema,
+    build_test_database_url,
+    default_test_redis_url,
+    ensure_test_schema,
+    release_pooled_test_schema,
+)
 
 type RequestHandler = Callable[[httpx.Request], httpx.Response]
 type RouteResponseTable = dict[tuple[str, str], tuple[int, JsonValue]]
@@ -30,9 +40,72 @@ def _default_handler(_request: httpx.Request) -> httpx.Response:
 
 
 class _MockHttpProvider(Provider):
-    def __init__(self, handler: RequestHandler) -> None:
+    def __init__(
+        self,
+        handler: RequestHandler,
+        *,
+        redis_key_prefix: str,
+        redis_enabled: bool,
+        owns_database_schema: bool,
+    ) -> None:
         super().__init__()
         self._handler = handler
+        self._redis_key_prefix = redis_key_prefix
+        self._redis_enabled = redis_enabled
+        self._owns_database_schema = owns_database_schema
+
+    @provide(scope=Scope.APP)
+    async def provide_console_database(
+        self,
+        database_settings: DatabaseSettings,
+    ) -> AsyncIterator[ConsoleDatabase]:
+        """Provide a PostgreSQL ConsoleDatabase isolated inside an ephemeral test schema."""
+        if self._owns_database_schema:
+            pooled_url = await acquire_pooled_test_schema(base_url=database_settings.database_url)
+            active_settings = DatabaseSettings(
+                _env_file=None,
+                database_url=pooled_url,
+                database_pool_size=database_settings.database_pool_size,
+                database_max_overflow=database_settings.database_max_overflow,
+                database_pool_timeout_seconds=database_settings.database_pool_timeout_seconds,
+                database_echo=database_settings.database_echo,
+            )
+            database = ConsoleDatabase.from_settings(settings=active_settings)
+            try:
+                yield database
+            finally:
+                await database.dispose()
+                await release_pooled_test_schema(database_url=pooled_url)
+            return
+
+        await ensure_test_schema(database_url=database_settings.database_url)
+        database = ConsoleDatabase.from_settings(settings=database_settings)
+        try:
+            yield database
+        finally:
+            await database.dispose()
+
+    @provide(scope=Scope.APP)
+    async def provide_redis_pool(
+        self,
+        runtime_settings: GatewayRuntimeSettings,
+    ) -> AsyncIterator[RedisConnectionPool]:
+        """Provide an isolated RedisConnectionPool preventing live-Redis test leakage.
+
+        Args:
+            runtime_settings: Bound GatewayRuntimeSettings supplying the configured redis_url.
+        Return:
+            Async iterator yielding and cleanly closing the isolated RedisConnectionPool.
+        """
+        pool = RedisConnectionPool(
+            redis_url=runtime_settings.redis_url,
+            key_prefix=self._redis_key_prefix,
+            enabled=self._redis_enabled,
+        )
+        try:
+            yield pool
+        finally:
+            await pool.aclose()
 
     @provide(scope=Scope.APP)
     async def provide_client(self) -> AsyncIterator[httpx.AsyncClient]:
@@ -97,9 +170,9 @@ class GatewaySettingsBuilder:
         self._redis_url = "redis://127.0.0.1:6379/0"
         self._host = "127.0.0.1"
         self._port = 7979
-        self._database_url = "sqlite+aiosqlite:///:memory:"
-        self._database_pool_size = 5
-        self._database_max_overflow = 5
+        self._database_url, _ = build_test_database_url()
+        self._database_pool_size = 2
+        self._database_max_overflow = 2
         self._database_pool_timeout_seconds = 5.0
         self._database_echo = False
 
@@ -212,6 +285,10 @@ class GatewayTestClientBuilder:
 
     def __init__(self) -> None:
         self._settings_builder = GatewaySettingsBuilder()
+        self._settings_builder.with_redis_url("redis://127.0.0.1:1/0")
+        self._redis_enabled = False
+        self._redis_key_prefix = f"test:{uuid4().hex}:"
+        self._owns_database_schema = True
         self._handler: RequestHandler = _default_handler
 
     def with_failure_simulation(self, *, enabled: bool) -> Self:
@@ -239,6 +316,7 @@ class GatewayTestClientBuilder:
 
     def with_database_url(self, value: str) -> Self:
         self._settings_builder.with_database_url(value)
+        self._owns_database_schema = False
         return self
 
     def with_alexandria_api_url(self, value: str) -> Self:
@@ -247,6 +325,14 @@ class GatewayTestClientBuilder:
 
     def with_redis_url(self, value: str) -> Self:
         self._settings_builder.with_redis_url(value)
+        self._redis_enabled = True
+        return self
+
+    def with_test_redis(self) -> Self:
+        return self.with_redis_url(default_test_redis_url())
+
+    def with_redis_key_prefix(self, prefix: str) -> Self:
+        self._redis_key_prefix = prefix
         return self
 
     def with_handler(self, handler: RequestHandler) -> Self:
@@ -275,7 +361,12 @@ class GatewayTestClientBuilder:
         settings = self._settings_builder.build()
         container = make_async_container(
             SharedProvider(settings),
-            _MockHttpProvider(self._handler),
+            _MockHttpProvider(
+                self._handler,
+                redis_key_prefix=self._redis_key_prefix,
+                redis_enabled=self._redis_enabled,
+                owns_database_schema=self._owns_database_schema,
+            ),
             FastapiProvider(),
         )
         return create_app(settings, container=container)

@@ -25,7 +25,7 @@ use forge_persistence::{
 use forge_workspace::{LocationService, WorkspaceStateLayout};
 use heterarchy_orchestration_auth::{
     McpTokenCatalog, McpTokenIssueRequest, McpTokenLabel, McpTokenRuntime, McpTokenService,
-    McpTokenWorker,
+    McpTokenWorker, PostgresDatabaseUrl,
 };
 use heterarchy_orchestration_backend::{
     AdmissionIssuerBootstrap, BackendConfig, TokenAuthorityBootstrap, forge_source_config, serve,
@@ -42,7 +42,6 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 const TOKEN_PEPPER: [u8; 32] = [0x6B; 32];
-const SESSION_FILE_NAME: &str = "agent-sessions.sqlite3";
 const TOKEN_FILE_NAME: &str = "operator.token";
 const SEED_FILE_NAME: &str = "fixture-seed.json";
 const ORCHESTRATION_LISTEN_ENV: &str = "GATEWAY_LIVE_ORCHESTRATION_LISTEN";
@@ -105,10 +104,11 @@ fn seed(root: &Path) -> FixtureResult<FixtureSeed> {
     fs::create_dir_all(&auth_root)?;
     fs::create_dir_all(&workspace_root)?;
 
-    let runtime = OrchestrationRuntime::open(&orchestration_root)?;
+    let database_url = PostgresDatabaseUrl::require_from_env()?;
+    let runtime = OrchestrationRuntime::open(&orchestration_root, database_url.as_str())?;
     let destination_id = runtime.destination_id();
 
-    let token_catalog = McpTokenCatalog::open(auth_root.join("tokens.sqlite3"))?;
+    let token_catalog = McpTokenCatalog::open(&database_url)?;
     let (token_client, mut token_worker) =
         McpTokenWorker::start(McpTokenService::new(TOKEN_PEPPER, token_catalog))?;
     let now_ms = unix_time_ms()?;
@@ -129,8 +129,7 @@ fn seed(root: &Path) -> FixtureResult<FixtureSeed> {
     let session_request_id = Uuid::now_v7();
     let session_outcome = runtime.open_session(session_request_id, principal, now_ms)?;
     let session_id = session_outcome.session.session_id;
-    let session_catalog_path = orchestration_root.join(SESSION_FILE_NAME);
-    let session_authority = SessionCatalogAuthority::new(session_catalog_path);
+    let session_authority = SessionCatalogAuthority::new(database_url.as_str())?;
 
     let registry_path = forge_root.join("registry.sqlite3");
     let location_id = LocationId::from_uuid(Uuid::now_v7());
@@ -340,7 +339,8 @@ async fn serve_host(root: &Path) -> FixtureResult {
         cancellation.child_token(),
     ));
 
-    let token_catalog = McpTokenCatalog::open(root.join("auth/tokens.sqlite3"))?;
+    let database_url = PostgresDatabaseUrl::require_from_env()?;
+    let token_catalog = McpTokenCatalog::open(&database_url)?;
     let (token_client, token_worker) =
         McpTokenWorker::start(McpTokenService::new(TOKEN_PEPPER, token_catalog))?;
     let token_runtime = McpTokenRuntime::from_parts(token_client, token_worker);
@@ -350,22 +350,26 @@ async fn serve_host(root: &Path) -> FixtureResult {
     let operator_policy = OperatorPolicy::new(vec![operator_principal])?;
     let session_authority = EmbeddedSessionAuthorityConfig::new(
         session_authority_address,
-        seed.orchestration_root.join(SESSION_FILE_NAME),
+        database_url.clone(),
         seed.session_secret_path.clone(),
     )?;
     let worker_bearer_path = seed.operator_bearer_path.clone();
-    let config = BackendConfig::new(orchestration_address, seed.orchestration_root.clone())?
-        .with_token_authority(TokenAuthorityBootstrap::Runtime(token_runtime))
-        .with_operator_policy(operator_policy)
-        .with_coordinator_authority(coordinator_authority)
-        .with_admission_issuer(AdmissionIssuerBootstrap::new(
-            OrchestrationIssuerId::from_uuid(seed.issuer_id),
-            ForgeBackendId::from_uuid(seed.forge_backend_id),
-            60_000,
-        )?)
-        .with_broker_cluster(broker_cluster)
-        .with_worker_bearer_file(worker_bearer_path)
-        .with_embedded_session_authority(session_authority);
+    let config = BackendConfig::new(
+        orchestration_address,
+        seed.orchestration_root.clone(),
+        database_url,
+    )?
+    .with_token_authority(TokenAuthorityBootstrap::Runtime(token_runtime))
+    .with_operator_policy(operator_policy)
+    .with_coordinator_authority(coordinator_authority)
+    .with_admission_issuer(AdmissionIssuerBootstrap::new(
+        OrchestrationIssuerId::from_uuid(seed.issuer_id),
+        ForgeBackendId::from_uuid(seed.forge_backend_id),
+        60_000,
+    )?)
+    .with_broker_cluster(broker_cluster)
+    .with_worker_bearer_file(worker_bearer_path)
+    .with_embedded_session_authority(session_authority);
 
     println!("ORCHESTRATION_FIXTURE_STARTING");
     std::io::stdout().flush()?;

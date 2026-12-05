@@ -20,9 +20,20 @@ from app.console.schema.discussion.console_discussion_multiparty_schema import (
 )
 from app.console.schema.discussion.console_discussion_schema import (
     CreateDiscussionRequest,
+    DiscussionModelsInputSchema,
     DiscussionSessionResponse,
 )
-from app.shared.ingredient_element.gateway.console_discussion_enums import DiscussionBudgetEnum
+from app.console.utils.discussion_skill_budget_utils import (
+    ResolvedSkillBudgetEntryDto,
+    build_resolved_skill_budget_entry,
+    enforce_discussion_skill_token_budgets,
+    resolve_context_preset,
+)
+from app.console.utils.runtime_settings_utils import is_forbidden_workspace_directory
+from app.shared.ingredient_element.gateway.console_discussion_enums import (
+    DiscussionBudgetEnum,
+    DiscussionContextPresetEnum,
+)
 from app.shared.types.base_types import JsonObject, JsonValue
 from app.shared.utils.file_safety import read_bounded_utf8_prefix, read_bounded_utf8_text
 
@@ -201,6 +212,13 @@ def _validate_explicit_workspace_path(*, workspace_path: str) -> Path:
     if not resolved.is_dir():
         raise console_invalid_error(
             message=f"InvalidWorkspaceScope: workspacePath '{cleaned}' is not a directory"
+        )
+    if is_forbidden_workspace_directory(resolved_dir=resolved):
+        raise console_invalid_error(
+            message=(
+                f"InvalidWorkspaceScope: workspacePath '{cleaned}' targets a forbidden "
+                "system, credential, or excluded build directory"
+            )
         )
     return resolved
 
@@ -460,7 +478,7 @@ def _read_validated_skill_body(
     preserved_id: str,
     candidate: _DiscoveredDiscussionSkillDto,
 ) -> str:
-    """Read full SKILL.md content without truncation and enforce the 16,000-char limit."""
+    """Read full SKILL.md content without truncation and validate UTF-8 and frontmatter."""
     raw_text = read_bounded_utf8_text(
         path=candidate.skill_file,
         max_bytes=int(DiscussionBudgetEnum.MAX_SKILL_FILE_READ_BYTES),
@@ -493,14 +511,6 @@ def _read_validated_skill_body(
                 f"UnresolvedSkillOrPersona: SKILL.md body for '{preserved_id}' is empty or malformed"
             )
         )
-    max_chars = int(DiscussionBudgetEnum.MAX_SKILL_INSTRUCTION_CHARS)
-    if len(trimmed_full) > max_chars:
-        raise console_invalid_error(
-            message=(
-                f"SkillLimitExceeded: SKILL.md for '{preserved_id}' has {len(trimmed_full)} "
-                f"characters, exceeding the {max_chars}-character per-skill limit"
-            )
-        )
     return trimmed_full
 
 
@@ -510,16 +520,16 @@ def _resolve_scope_requests_sync(
     global_skill_roots: tuple[str, ...],
     plugin_skill_roots: tuple[str, ...],
     console_project_paths: Mapping[str, Path],
+    context_preset: DiscussionContextPresetEnum,
     inherited_skill_count: int = 0,
 ) -> list[JsonValue]:
     """Resolve per-scope (participantId, skillId) instructions off the event loop."""
     max_skills = int(DiscussionBudgetEnum.MAX_ATTACHED_SKILLS)
-    max_total_chars = int(DiscussionBudgetEnum.MAX_TOTAL_SKILL_CHARS)
 
     catalog_cache: dict[Path | None, tuple[_DiscoveredDiscussionSkillDto, ...]] = {}
     seen_keys: set[tuple[str | None, str]] = set()
     resolved_items: list[JsonValue] = []
-    total_chars = 0
+    budget_entries: list[ResolvedSkillBudgetEntryDto] = []
 
     for scope_req in scope_requests:
         if not scope_req.requested_skills and not scope_req.explicit_workspace:
@@ -560,14 +570,12 @@ def _resolve_scope_requests_sync(
                 preserved_id=preserved_id,
                 candidate=selected,
             )
-            total_chars += len(content)
-            if total_chars > max_total_chars:
-                raise console_invalid_error(
-                    message=(
-                        f"SkillLimitExceeded: combined Discussion skill instructions "
-                        f"({total_chars} chars) exceed the {max_total_chars}-character limit"
-                    )
-                )
+            budget_entry = build_resolved_skill_budget_entry(
+                participant_id=scope_req.participant_id,
+                skill_id=preserved_id,
+                content=content,
+            )
+            budget_entries.append(budget_entry)
             entry: JsonObject = {
                 "participantId": scope_req.participant_id,
                 "id": preserved_id,
@@ -575,6 +583,10 @@ def _resolve_scope_requests_sync(
                 "content": content,
             }
             resolved_items.append(entry)
+    enforce_discussion_skill_token_budgets(
+        entries=budget_entries,
+        context_preset=context_preset,
+    )
     return resolved_items
 
 
@@ -693,6 +705,186 @@ def collect_fork_workspace_ids(
     return tuple(ids)
 
 
+def _normalize_assistant_skill_ids(*, raw_skills: Sequence[str]) -> tuple[str, ...]:
+    """Trim, strip leading ``$``, validate, and deduplicate assistant skill IDs preserving order.
+
+    Args:
+        raw_skills: Raw assistant-only attached skill identifiers.
+    Return:
+        Ordered deduplicated tuple of validated skill identifiers.
+    """
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for raw_skill in raw_skills:
+        stripped = raw_skill.strip().lstrip("$").strip()
+        cleaned = _clean_requested_skill_id(raw_skill_id=stripped)
+        if cleaned not in seen:
+            seen.add(cleaned)
+            deduped.append(cleaned)
+    result = tuple(deduped)
+    return result
+
+
+def _models_have_any_skills(*, models: DiscussionModelsInputSchema | None) -> bool:
+    """Return True when any Triad seat or debater assistant in models carries attachedSkills.
+
+    Args:
+        models: Optional three-seat Triad models configuration.
+    Return:
+        True when at least one seat or assistant specifies non-empty attachedSkills.
+    """
+    if models is None:
+        return False
+    for seat, is_moderator in (
+        (models.moderator, True),
+        (models.a, False),
+        (models.b, False),
+    ):
+        if seat.attached_skills:
+            return True
+        if (
+            not is_moderator
+            and seat.assistant_count > 0
+            and seat.assistant is not None
+            and seat.assistant.attached_skills
+        ):
+            return True
+    return False
+
+
+def _append_triad_model_skill_requests(
+    *,
+    models: DiscussionModelsInputSchema,
+    room_desc: _NormalizedScopeDescriptor,
+    scope_requests: list[_ScopeSkillRequestDto],
+) -> None:
+    """Append scoped seat and assistant skill requests for pure 3-Party Triad models.
+
+    Args:
+        models: Validated three-seat Triad models configuration.
+        room_desc: Effective normalized room workspace descriptor.
+        scope_requests: Mutable scope request list to append resolved targets into.
+    Return:
+        None.
+    """
+    for legacy_pid, legacy_seat, is_moderator in (
+        ("moderator", models.moderator, True),
+        ("seat-1", models.a, False),
+        ("seat-2", models.b, False),
+    ):
+        if legacy_seat.attached_skills:
+            seat_skills = _normalize_assistant_skill_ids(raw_skills=legacy_seat.attached_skills)
+            scope_requests.append(
+                _ScopeSkillRequestDto(
+                    participant_id=legacy_pid,
+                    requested_skills=seat_skills,
+                    workspace_id=room_desc.workspace_id,
+                    workspace_path=room_desc.workspace_path,
+                    explicit_workspace=False,
+                )
+            )
+        if (
+            not is_moderator
+            and legacy_seat.assistant_count > 0
+            and legacy_seat.assistant is not None
+            and legacy_seat.assistant.attached_skills
+        ):
+            assistant_skills = _normalize_assistant_skill_ids(
+                raw_skills=legacy_seat.assistant.attached_skills
+            )
+            scope_requests.append(
+                _ScopeSkillRequestDto(
+                    participant_id=f"{legacy_pid}:assistant",
+                    requested_skills=assistant_skills,
+                    workspace_id=room_desc.workspace_id,
+                    workspace_path=room_desc.workspace_path,
+                    explicit_workspace=False,
+                )
+            )
+
+
+def _build_models_fork_requests(
+    *,
+    requested_models: DiscussionModelsInputSchema,
+    parent_participants: Sequence[DiscussionParticipantSpecSchema],
+    effective_room_desc: _NormalizedScopeDescriptor,
+    room_scope_changed: bool,
+) -> tuple[list[_ScopeSkillRequestDto], int]:
+    """Compare pure Triad models seat/assistant skills against parent seats during Fork.
+
+    Args:
+        requested_models: Three-seat Triad models override supplied on Fork.
+        parent_participants: Persisted parent session participants when available.
+        effective_room_desc: Effective room scope descriptor for the forked branch.
+        room_scope_changed: True when room scope changed or parent session was unavailable.
+    Return:
+        Tuple of (changed skill scope requests, count of inherited unchanged skills).
+    """
+    parent_by_id: dict[str, DiscussionParticipantSpecSchema] = {
+        seat.participant_id: seat for seat in parent_participants
+    }
+    scope_requests: list[_ScopeSkillRequestDto] = []
+    inherited_count = 0
+    for pid, seat, is_moderator in (
+        ("moderator", requested_models.moderator, True),
+        ("seat-1", requested_models.a, False),
+        ("seat-2", requested_models.b, False),
+    ):
+        seat_skills = (
+            _normalize_assistant_skill_ids(raw_skills=seat.attached_skills)
+            if seat.attached_skills
+            else ()
+        )
+        asst_skills: tuple[str, ...] = (
+            _normalize_assistant_skill_ids(raw_skills=seat.assistant.attached_skills)
+            if not is_moderator
+            and seat.assistant_count > 0
+            and seat.assistant is not None
+            and seat.assistant.attached_skills
+            else ()
+        )
+        parent_seat = parent_by_id.get(pid)
+        parent_seat_set = set(parent_seat.attached_skills) if parent_seat is not None else set()
+        parent_asst_set = (
+            set(parent_seat.assistant.attached_skills)
+            if parent_seat is not None
+            and parent_seat.assistant_count > 0
+            and parent_seat.assistant is not None
+            else set()
+        )
+        for target_pid, requested_tuple, parent_set in (
+            (pid, seat_skills, parent_seat_set),
+            (f"{pid}:assistant", asst_skills, parent_asst_set),
+        ):
+            if not requested_tuple:
+                continue
+            if parent_seat is None or room_scope_changed:
+                scope_requests.append(
+                    _ScopeSkillRequestDto(
+                        participant_id=target_pid,
+                        requested_skills=requested_tuple,
+                        workspace_id=effective_room_desc.workspace_id,
+                        workspace_path=effective_room_desc.workspace_path,
+                        explicit_workspace=False,
+                    )
+                )
+            else:
+                newly_added = tuple(s for s in requested_tuple if s not in parent_set)
+                inherited_count += sum(1 for s in requested_tuple if s in parent_set)
+                if newly_added:
+                    scope_requests.append(
+                        _ScopeSkillRequestDto(
+                            participant_id=target_pid,
+                            requested_skills=newly_added,
+                            workspace_id=effective_room_desc.workspace_id,
+                            workspace_path=effective_room_desc.workspace_path,
+                            explicit_workspace=False,
+                        )
+                    )
+    result = (scope_requests, inherited_count)
+    return result
+
+
 def resolve_create_discussion_skills_sync(
     *,
     request: CreateDiscussionRequest,
@@ -700,7 +892,7 @@ def resolve_create_discussion_skills_sync(
     plugin_skill_roots: tuple[str, ...],
     console_project_paths: Mapping[str, Path],
 ) -> CreateDiscussionSkillsOutcomeDto:
-    """Resolve room and per-seat skills for CreateDiscussionRequest synchronously.
+    """Resolve room, per-seat, and per-assistant skills for CreateDiscussionRequest synchronously.
 
     Args:
         request: Validated CreateDiscussionRequest.
@@ -752,12 +944,38 @@ def resolve_create_discussion_skills_sync(
                     explicit_workspace=True,
                 )
             )
+            if (
+                str(seat.role) != "moderator"
+                and seat.assistant_count > 0
+                and seat.assistant is not None
+                and seat.assistant.attached_skills
+            ):
+                assistant_skills = _normalize_assistant_skill_ids(
+                    raw_skills=seat.assistant.attached_skills
+                )
+                scope_requests.append(
+                    _ScopeSkillRequestDto(
+                        participant_id=f"{pid}:assistant",
+                        requested_skills=assistant_skills,
+                        workspace_id=seat_desc.workspace_id,
+                        workspace_path=seat_desc.workspace_path,
+                        explicit_workspace=False,
+                    )
+                )
+    elif request.models is not None:
+        _append_triad_model_skill_requests(
+            models=request.models,
+            room_desc=room_desc,
+            scope_requests=scope_requests,
+        )
 
+    effective_preset = resolve_context_preset(context_preset=request.context_preset)
     instructions = _resolve_scope_requests_sync(
         scope_requests=scope_requests,
         global_skill_roots=global_skill_roots,
         plugin_skill_roots=plugin_skill_roots,
         console_project_paths=console_project_paths,
+        context_preset=effective_preset,
         inherited_skill_count=0,
     )
     room_json: list[JsonValue] = list(cleaned_room_skills)
@@ -769,13 +987,15 @@ def resolve_create_discussion_skills_sync(
 
 def fork_requires_skill_or_scope_check(*, request: ForkDiscussionRequest) -> bool:
     """Return True when ForkDiscussionRequest modifies skills, workspace/scope, or roster."""
-    return (
+    result = (
         request.attached_skills is not None
         or request.reference_scope is not None
         or request.workspace_path is not None
         or request.workspace_id is not None
         or request.participants is not None
+        or _models_have_any_skills(models=request.models)
     )
+    return result
 
 
 def _compute_effective_fork_room_descriptor(
@@ -845,24 +1065,33 @@ def _build_seat_fork_requests(
     if requested_participants is None:
         for parent_seat in parent_participants:
             parent_seat_skills = tuple(dict.fromkeys(parent_seat.attached_skills))
-            if not parent_seat_skills:
-                continue
+            parent_assistant_skills = (
+                tuple(dict.fromkeys(parent_seat.assistant.attached_skills))
+                if parent_seat.assistant_count > 0 and parent_seat.assistant is not None
+                else ()
+            )
             parent_seat_has_own_ws = parent_seat.reference_scope is not None and (
                 _opt_trimmed(parent_seat.reference_scope.workspace_path) is not None
                 or _opt_trimmed(parent_seat.reference_scope.workspace_id) is not None
             )
-            if room_scope_changed and not parent_seat_has_own_ws:
-                scope_requests.append(
-                    _ScopeSkillRequestDto(
-                        participant_id=parent_seat.participant_id,
-                        requested_skills=parent_seat_skills,
-                        workspace_id=effective_room_desc.workspace_id,
-                        workspace_path=effective_room_desc.workspace_path,
-                        explicit_workspace=True,
+            for target_pid, skill_tuple in (
+                (parent_seat.participant_id, parent_seat_skills),
+                (f"{parent_seat.participant_id}:assistant", parent_assistant_skills),
+            ):
+                if not skill_tuple:
+                    continue
+                if room_scope_changed and not parent_seat_has_own_ws:
+                    scope_requests.append(
+                        _ScopeSkillRequestDto(
+                            participant_id=target_pid,
+                            requested_skills=skill_tuple,
+                            workspace_id=effective_room_desc.workspace_id,
+                            workspace_path=effective_room_desc.workspace_path,
+                            explicit_workspace=True,
+                        )
                     )
-                )
-            else:
-                inherited_count += len(parent_seat_skills)
+                else:
+                    inherited_count += len(skill_tuple)
         return (scope_requests, inherited_count)
 
     for seat in requested_participants:
@@ -879,6 +1108,14 @@ def _build_seat_fork_requests(
             if cleaned not in seen_seat:
                 seen_seat.add(cleaned)
                 deduped_seat_skills.append(cleaned)
+        deduped_assistant_skills: tuple[str, ...] = (
+            _normalize_assistant_skill_ids(raw_skills=seat.assistant.attached_skills)
+            if str(seat.role) != "moderator"
+            and seat.assistant_count > 0
+            and seat.assistant is not None
+            and seat.assistant.attached_skills
+            else ()
+        )
 
         seat_explicit_ws = seat.reference_scope is not None and (
             _opt_trimmed(seat.reference_scope.workspace_path) is not None
@@ -895,6 +1132,16 @@ def _build_seat_fork_requests(
                     explicit_workspace=seat_explicit_ws,
                 )
             )
+            if deduped_assistant_skills:
+                scope_requests.append(
+                    _ScopeSkillRequestDto(
+                        participant_id=f"{pid}:assistant",
+                        requested_skills=deduped_assistant_skills,
+                        workspace_id=seat_desc.workspace_id,
+                        workspace_path=seat_desc.workspace_path,
+                        explicit_workspace=False,
+                    )
+                )
             continue
 
         parent_seat_desc = _descriptor_from_persisted_scope(
@@ -903,6 +1150,11 @@ def _build_seat_fork_requests(
             fallback_ws_path=parent_room_desc.workspace_path,
         )
         parent_skill_set = set(parent_seat.attached_skills)
+        parent_assistant_set = (
+            set(parent_seat.assistant.attached_skills)
+            if parent_seat.assistant_count > 0 and parent_seat.assistant is not None
+            else set()
+        )
         if seat_desc != parent_seat_desc:
             scope_requests.append(
                 _ScopeSkillRequestDto(
@@ -913,6 +1165,16 @@ def _build_seat_fork_requests(
                     explicit_workspace=seat_explicit_ws,
                 )
             )
+            if deduped_assistant_skills:
+                scope_requests.append(
+                    _ScopeSkillRequestDto(
+                        participant_id=f"{pid}:assistant",
+                        requested_skills=deduped_assistant_skills,
+                        workspace_id=seat_desc.workspace_id,
+                        workspace_path=seat_desc.workspace_path,
+                        explicit_workspace=False,
+                    )
+                )
         else:
             newly_added = tuple(s for s in deduped_seat_skills if s not in parent_skill_set)
             inherited_count += sum(1 for s in deduped_seat_skills if s in parent_skill_set)
@@ -924,6 +1186,20 @@ def _build_seat_fork_requests(
                         workspace_id=seat_desc.workspace_id,
                         workspace_path=seat_desc.workspace_path,
                         explicit_workspace=seat_explicit_ws,
+                    )
+                )
+            newly_added_asst = tuple(
+                s for s in deduped_assistant_skills if s not in parent_assistant_set
+            )
+            inherited_count += sum(1 for s in deduped_assistant_skills if s in parent_assistant_set)
+            if newly_added_asst:
+                scope_requests.append(
+                    _ScopeSkillRequestDto(
+                        participant_id=f"{pid}:assistant",
+                        requested_skills=newly_added_asst,
+                        workspace_id=seat_desc.workspace_id,
+                        workspace_path=seat_desc.workspace_path,
+                        explicit_workspace=False,
                     )
                 )
     return (scope_requests, inherited_count)
@@ -1029,13 +1305,21 @@ def resolve_fork_discussion_skills_sync(
     parent_participants: Sequence[DiscussionParticipantSpecSchema] = (
         parent.spec.participants if parent is not None and parent.spec is not None else ()
     )
-    seat_requests, seat_inherited = _build_seat_fork_requests(
-        requested_participants=request.participants,
-        parent_participants=parent_participants,
-        parent_room_desc=parent_room_desc,
-        effective_room_desc=effective_room_desc,
-        room_scope_changed=(parent is None or room_scope_changed),
-    )
+    if request.participants is None and request.models is not None:
+        seat_requests, seat_inherited = _build_models_fork_requests(
+            requested_models=request.models,
+            parent_participants=parent_participants,
+            effective_room_desc=effective_room_desc,
+            room_scope_changed=(parent is None or room_scope_changed),
+        )
+    else:
+        seat_requests, seat_inherited = _build_seat_fork_requests(
+            requested_participants=request.participants,
+            parent_participants=parent_participants,
+            parent_room_desc=parent_room_desc,
+            effective_room_desc=effective_room_desc,
+            room_scope_changed=(parent is None or room_scope_changed),
+        )
     scope_requests.extend(seat_requests)
     inherited_count += seat_inherited
 
@@ -1045,11 +1329,19 @@ def resolve_fork_discussion_skills_sync(
             message=f"SkillLimitExceeded: Discussion cannot attach more than {max_skills} skill entries"
         )
 
+    effective_preset = resolve_context_preset(
+        context_preset=(
+            request.context_preset
+            if request.context_preset is not None
+            else (parent.context_preset if parent is not None else None)
+        )
+    )
     resolved_instructions = _resolve_scope_requests_sync(
         scope_requests=scope_requests,
         global_skill_roots=global_skill_roots,
         plugin_skill_roots=plugin_skill_roots,
         console_project_paths=console_project_paths,
+        context_preset=effective_preset,
         inherited_skill_count=inherited_count,
     )
 
@@ -1059,6 +1351,7 @@ def resolve_fork_discussion_skills_sync(
         request.attached_skills is not None
         or room_scope_changed
         or request.participants is not None
+        or _models_have_any_skills(models=request.models)
     ):
         skill_instructions_override = []
     else:

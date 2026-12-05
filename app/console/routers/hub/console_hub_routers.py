@@ -3,7 +3,7 @@
 from typing import Annotated
 
 from dishka.integrations.fastapi import DishkaRoute, FromDishka
-from fastapi import APIRouter, Query, Request, status
+from fastapi import APIRouter, Depends, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.hub.console_hub_app import (
@@ -64,12 +64,14 @@ from app.console.utils.cli_utils import ensure_local_cli_chat_request
 from app.console.utils.time_utils import now_epoch_ms
 from app.shared.api_calling_box.forge_calling import ForgeCalling
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
+from app.shared.redis.redis_store import RedisCacheStore
 from app.shared.utils.query_validation import checked_query_filter
 
 router = APIRouter(
     prefix="/diagnostics/console",
     tags=["console-hub"],
     route_class=DishkaRoute,
+    dependencies=[Depends(ensure_local_cli_chat_request)],
 )
 
 
@@ -79,9 +81,11 @@ router = APIRouter(
     status_code=status.HTTP_200_OK,
     responses=CONSOLE_ERROR_RESPONSES,
 )
-def list_mcp_connections_route() -> McpConnectionsResponse:
+async def list_mcp_connections_route(
+    cache_store: FromDishka[RedisCacheStore],
+) -> McpConnectionsResponse:
     """List discovered and configured MCP servers across Codex and Antigravity."""
-    result = ConsoleMcpDiscoveryApplication().list_connections()
+    result = await ConsoleMcpDiscoveryApplication(cache_store=cache_store).list_connections()
     return result
 
 
@@ -91,11 +95,14 @@ def list_mcp_connections_route() -> McpConnectionsResponse:
     status_code=status.HTTP_200_OK,
     responses=CONSOLE_ERROR_RESPONSES,
 )
-def upsert_mcp_connection_route(
+async def upsert_mcp_connection_route(
     payload: UpsertMcpConnectionRequest,
+    cache_store: FromDishka[RedisCacheStore],
 ) -> McpConnectionsResponse:
     """Upsert an MCP connection into Codex, Antigravity, or both."""
-    result = ConsoleMcpDiscoveryApplication().upsert_connection(payload=payload)
+    result = await ConsoleMcpDiscoveryApplication(cache_store=cache_store).upsert_connection(
+        payload=payload
+    )
     return result
 
 

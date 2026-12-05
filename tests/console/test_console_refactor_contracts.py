@@ -13,6 +13,7 @@ from dishka import Provider, Scope, make_async_container, provide
 from dishka.integrations.fastapi import FastapiProvider
 from fastapi import FastAPI, Request, status
 from fastapi.testclient import TestClient
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.bootstrap import SharedProvider, _forwarded_authorization, create_app
 from app.console.application.console_chat_stream_app import stream_chat_turn_sse
@@ -45,6 +46,11 @@ from app.shared.settings_modules.database_settings import DatabaseSettings
 from app.shared.settings_modules.gateway_settings import GatewayRuntimeSettings
 from app.shared.settings_modules.orchestration_settings import OrchestrationSettings
 from tests.shared.gateway_test_builder import GatewaySettingsBuilder, GatewayTestClientBuilder
+from tests.shared.postgres_test_schema import (
+    build_test_database_url,
+    drop_test_schema,
+    ensure_test_schema,
+)
 from tests.support.asgi_stream_driver import drive_asgi_stream_request
 
 
@@ -53,13 +59,13 @@ def _console_client(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     handler: httpx.MockTransport | None = None,
-    db_name: str = "refactor-contracts.sqlite3",
+    enable_redis: bool = False,
 ) -> TestClient:
     monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
-    builder = GatewayTestClientBuilder().with_database_url(
-        f"sqlite+aiosqlite:///{tmp_path / db_name}"
-    )
+    builder = GatewayTestClientBuilder()
+    if enable_redis:
+        builder = builder.with_test_redis()
     if handler is not None:
         return builder.with_handler(handler.handle_request).build_client()
     return builder.build_client()
@@ -87,7 +93,7 @@ def test_governance_workspace_filter_and_oauth_authorize_filter(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify BaseFilter query binding defaults and validation bounds on governance and OAuth."""
-    with _console_client(tmp_path=tmp_path, monkeypatch=monkeypatch) as client:
+    with _console_client(tmp_path=tmp_path, monkeypatch=monkeypatch, enable_redis=True) as client:
         default_gov = client.get("/diagnostics/console/governance")
         assert default_gov.status_code == status.HTTP_200_OK
         assert default_gov.json()["workspace_id"] == "workspace-0"
@@ -328,18 +334,21 @@ def _extract_run_id_from_request(request: httpx.Request) -> str:
     return raw_run_id
 
 
-def _create_isolated_sqlite_database(tmp_path: Path, name: str) -> ConsoleDatabase:
-    """Create a file-backed async SQLite ConsoleDatabase for direct stream generator tests."""
-    return ConsoleDatabase.from_settings(
+async def _create_isolated_postgres_database() -> tuple[ConsoleDatabase, str]:
+    """Create a PostgreSQL ConsoleDatabase isolated inside a disposable test schema."""
+    database_url, _ = build_test_database_url()
+    await ensure_test_schema(database_url=database_url)
+    database = ConsoleDatabase.from_settings(
         settings=DatabaseSettings(
             _env_file=None,
-            database_url=f"sqlite+aiosqlite:///{tmp_path / name}",
+            database_url=database_url,
             database_pool_size=2,
             database_max_overflow=2,
             database_pool_timeout_seconds=5.0,
             database_echo=False,
         )
     )
+    return database, database_url
 
 
 class _AsyncCallbackTransport(httpx.AsyncBaseTransport):
@@ -370,6 +379,19 @@ class _StreamTestOverrideProvider(Provider):
         self._transport = transport
         self._timeline = timeline
         self._fail_stream_caller_close = fail_stream_caller_close
+
+    @provide(scope=Scope.APP)
+    async def provide_console_database(
+        self,
+        database_settings: DatabaseSettings,
+    ) -> AsyncIterator[ConsoleDatabase]:
+        await ensure_test_schema(database_url=database_settings.database_url)
+        database = ConsoleDatabase.from_settings(settings=database_settings)
+        try:
+            yield database
+        finally:
+            await database.dispose()
+            await drop_test_schema(database_url=database_settings.database_url)
 
     @provide(scope=Scope.APP)
     async def provide_client(self) -> AsyncIterator[httpx.AsyncClient]:
@@ -423,17 +445,11 @@ def _build_real_gateway_app(
     monkeypatch: pytest.MonkeyPatch,
     transport: httpx.AsyncBaseTransport,
     timeline: list[str],
-    db_name: str,
 ) -> FastAPI:
     """Build a real FastAPI app with create_app, setup_dishka, and real lifespan."""
     monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
-    settings = (
-        GatewaySettingsBuilder()
-        .with_database_url(f"sqlite+aiosqlite:///{tmp_path / db_name}")
-        .with_redis_url("redis://127.0.0.1:1/0")
-        .build()
-    )
+    settings = GatewaySettingsBuilder().with_redis_url("redis://127.0.0.1:1/0").build()
     container = make_async_container(
         SharedProvider(settings),
         _StreamTestOverrideProvider(transport=transport, timeline=timeline),
@@ -478,7 +494,6 @@ async def test_chat_stream_cancel_before_upstream_headers_closes_and_cancels_run
         monkeypatch=monkeypatch,
         transport=transport,
         timeline=timeline,
-        db_name="chat-before-headers.sqlite3",
     )
 
     async with app.router.lifespan_context(app):
@@ -549,7 +564,6 @@ async def test_chat_stream_disconnect_after_first_body_order_zero_tasks_and_dish
         monkeypatch=monkeypatch,
         transport=transport,
         timeline=timeline,
-        db_name="chat-disconnect-order.sqlite3",
     )
 
     async with app.router.lifespan_context(app):
@@ -608,7 +622,7 @@ async def test_chat_stream_cleanup_survives_recancellation_joins_task_and_reprop
             )
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
 
-    database = _create_isolated_sqlite_database(tmp_path, "chat-recancel.sqlite3")
+    database, database_url = await _create_isolated_postgres_database()
     started_received = asyncio.Event()
     try:
         transport = _AsyncCallbackTransport(lambda req: asyncio.create_task(handle_recancel(req)))
@@ -718,14 +732,13 @@ async def test_chat_stream_cleanup_survives_recancellation_joins_task_and_reprop
                 assert "chat_stream_remote_cancel_unconfirmed" in caplog.text
     finally:
         await database.dispose()
+        await drop_test_schema(database_url=database_url)
 
 
 @pytest.mark.asyncio
-async def test_chat_stream_cleanup_completes_remaining_steps_after_first_close_failure(
-    tmp_path: Path,
-) -> None:
+async def test_chat_stream_cleanup_completes_remaining_steps_after_first_close_failure() -> None:
     """Failure in response.aclose or runner_stream_calling.aclose must not skip remaining cleanup."""
-    database = _create_isolated_sqlite_database(tmp_path, "chat-close-failure.sqlite3")
+    database, database_url = await _create_isolated_postgres_database()
     try:
         # Subcase A: response.aclose() raises RuntimeError -> step 2 & step 3 still complete.
         timeline_a: list[str] = []
@@ -817,15 +830,15 @@ async def test_chat_stream_cleanup_completes_remaining_steps_after_first_close_f
             assert len(cancelled_b) == 1
     finally:
         await database.dispose()
+        await drop_test_schema(database_url=database_url)
 
 
 @pytest.mark.asyncio
 async def test_chat_stream_cancel_receipt_classification_logs_unconfirmed_outcomes(
-    tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """200/cancelled=false, 404, 5xx, run_id mismatch, and timeout all log cancel_unconfirmed."""
-    database = _create_isolated_sqlite_database(tmp_path, "chat-cancel-outcomes.sqlite3")
+    database, database_url = await _create_isolated_postgres_database()
     scenarios: tuple[tuple[str, str | None], ...] = (
         ("cancelled_false", "cancelled_false"),
         ("http_404", "http_404"),
@@ -921,6 +934,7 @@ async def test_chat_stream_cancel_receipt_classification_logs_unconfirmed_outcom
                 assert unconfirmed_records == []
     finally:
         await database.dispose()
+        await drop_test_schema(database_url=database_url)
 
 
 @pytest.mark.asyncio
@@ -958,7 +972,6 @@ async def test_plan_handoff_stream_disconnect_closes_upstream_and_recovers_after
         monkeypatch=monkeypatch,
         transport=transport,
         timeline=timeline,
-        db_name="plan-handoff-disconnect.sqlite3",
     )
 
     async with app.router.lifespan_context(app):
@@ -1045,3 +1058,127 @@ async def test_plan_handoff_stream_disconnect_closes_upstream_and_recovers_after
         assert dual_stream.closed is True
         assert flaky_calling.aclose_attempts >= 2
         assert flaky_calling.aclose_succeeded is True
+
+
+class _MidstreamErrorSseStream(httpx.AsyncByteStream):
+    """SSE stream that emits one started frame then raises httpx.RemoteProtocolError."""
+
+    def __init__(self) -> None:
+        self.closed = False
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        yield b'event: started\ndata: {"provider":"codex"}\n\n'
+        raise httpx.RemoteProtocolError("runner stream dropped mid-turn")
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+@pytest.mark.asyncio
+async def test_chat_stream_midstream_http_error_persists_failure_frame_and_cancels_remote() -> None:
+    """Mid-stream Runner transport drops must emit a persisted final error frame and cancel run."""
+    database, database_url = await _create_isolated_postgres_database()
+    cancelled_run_ids: list[str] = []
+    failing_stream = _MidstreamErrorSseStream()
+
+    async def handle_midstream(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path == "/v1/runs/stream":
+            return httpx.Response(
+                status.HTTP_200_OK,
+                headers={"content-type": "text/event-stream"},
+                stream=failing_stream,
+            )
+        if request.method == "POST" and request.url.path.endswith("/cancel"):
+            run_id = request.url.path.strip("/").split("/")[2]
+            cancelled_run_ids.append(run_id)
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={"run_id": run_id, "cancelled": True},
+            )
+        return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
+
+    try:
+        transport = _AsyncCallbackTransport(lambda req: asyncio.create_task(handle_midstream(req)))
+        async with httpx.AsyncClient(transport=transport, timeout=httpx.Timeout(5.0)) as client:
+            frames: list[bytes] = []
+            async for chunk in stream_chat_turn_sse(
+                database=database,
+                request=ConsoleChatRequest(thread_id="midstream-drop-thread", message="hello"),
+                runner_calling=RunnerCalling(client=client, base_url="http://127.0.0.1:8800"),
+                runner_stream_calling=RunnerStreamCalling(
+                    client=client,
+                    base_url="http://127.0.0.1:8800",
+                    timeout_seconds=5.0,
+                ),
+                runner_url="http://127.0.0.1:8800",
+            ):
+                frames.append(chunk)
+
+        assert len(frames) == 2
+        assert b"event: started" in frames[0]
+        assert b"event: final" in frames[1]
+        assert b'"execution_status":"unavailable"' in frames[1]
+        assert b'"error_code":"cli_not_found"' in frames[1]
+        assert failing_stream.closed is True
+        assert len(cancelled_run_ids) == 1
+    finally:
+        await database.dispose()
+        await drop_test_schema(database_url=database_url)
+
+
+def test_non_streaming_chat_turn_holds_zero_db_sessions_during_runner_call(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """POST /diagnostics/console/chat must not hold a DB session open while awaiting Runner."""
+    open_sessions = 0
+    sessions_seen_during_runner: list[int] = []
+    original_create_session = ConsoleDatabase.create_session
+
+    def tracked_create_session(self: ConsoleDatabase) -> AsyncSession:
+        nonlocal open_sessions
+        session = original_create_session(self)
+        open_sessions += 1
+        original_close = session.close
+        closed_once = False
+
+        async def wrapped_close() -> None:
+            nonlocal open_sessions, closed_once
+            try:
+                await original_close()
+            finally:
+                if not closed_once:
+                    closed_once = True
+                    open_sessions -= 1
+
+        monkeypatch.setattr(session, "close", wrapped_close)
+        return session
+
+    monkeypatch.setattr(ConsoleDatabase, "create_session", tracked_create_session)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path == "/v1/runs":
+            sessions_seen_during_runner.append(open_sessions)
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={
+                    "run_id": "run-no-session-hold",
+                    "execution_status": "completed",
+                    "reply": "done cleanly",
+                    "latency_ms": 12,
+                    "events": [],
+                },
+            )
+        return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
+
+    client = GatewayTestClientBuilder().with_handler(handler).build_client()
+    with client:
+        response = client.post(
+            "/diagnostics/console/chat",
+            json={"thread_id": "no-hold-thread", "message": "ping"},
+        )
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json()["reply"] == "done cleanly"
+
+    assert sessions_seen_during_runner == [0]
+    assert open_sessions == 0

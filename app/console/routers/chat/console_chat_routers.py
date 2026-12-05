@@ -16,6 +16,7 @@ from app.console.schema.chat.console_chat_schema import (
     ConsoleChatResponse,
 )
 from app.console.utils.cli_utils import ensure_local_cli_chat_request
+from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.api_calling_box.runner_calling import RunnerCalling
 from app.shared.api_calling_box.runner_stream_calling import RunnerStreamCalling
 from app.shared.settings_modules.gateway_settings import GatewayRuntimeSettings
@@ -37,17 +38,19 @@ router = APIRouter(
 async def console_chat_route(
     payload: ConsoleChatRequest,
     request: Request,
-    session: FromDishka[AsyncSession],
+    database: FromDishka[ConsoleDatabase],
     runner_calling: FromDishka[RunnerCalling],
+    orchestration_calling: FromDishka[OrchestrationCalling],
     runtime_settings: FromDishka[GatewayRuntimeSettings],
 ) -> ConsoleChatResponse:
     """Execute one local CLI chat turn via heterarchy-runner and persist its messages."""
     ensure_local_cli_chat_request(request=request)
     result = await ConsoleChatApplication(
-        session=session,
+        database=database,
         runner_calling=runner_calling,
         runner_url=runtime_settings.runner_url,
         default_http_timeout_seconds=runtime_settings.http_timeout_seconds,
+        orchestration_calling=orchestration_calling,
     ).run_turn(request=payload)
     return result
 
@@ -67,15 +70,17 @@ async def console_chat_stream_route(
     database: FromDishka[ConsoleDatabase],
     runner_calling: FromDishka[RunnerCalling],
     runner_stream_calling: FromDishka[RunnerStreamCalling],
+    orchestration_calling: FromDishka[OrchestrationCalling],
     runtime_settings: FromDishka[GatewayRuntimeSettings],
 ) -> StreamingResponse:
     """Stream live Runner CLI events over SSE and emit the persisted final chat turn."""
     ensure_local_cli_chat_request(request=request)
-    result = ConsoleChatStreamApplication(
+    result = await ConsoleChatStreamApplication(
         database=database,
         runner_calling=runner_calling,
         runner_stream_calling=runner_stream_calling,
         runner_url=runtime_settings.runner_url,
+        orchestration_calling=orchestration_calling,
     ).stream_turn(request=payload)
     return result
 

@@ -3,7 +3,6 @@
 import asyncio
 import base64
 import json
-import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
@@ -20,8 +19,13 @@ from app.bootstrap import SharedProvider, create_app
 from app.console.application.hub import console_project_scope_app
 from app.console.application.hub.console_project_lock_registry import KeyedProjectLockRegistry
 from app.console.database.console_db_engine import ConsoleDatabase
+from app.shared.settings_modules.database_settings import DatabaseSettings
 from app.shared.types.base_types import JsonObject, JsonValue
 from tests.shared.gateway_test_builder import GatewaySettingsBuilder, GatewayTestClientBuilder
+from tests.shared.postgres_test_schema import (
+    IsolatedPostgresSchema,
+    ensure_test_schema,
+)
 
 _PROJECT_UUID = "fa4d3418-6e8c-4ffe-8a6a-b645a7c20a34"
 _ADOPTED_WORKSPACE_UUID = "77777777-7777-4777-8777-777777777777"
@@ -37,6 +41,18 @@ class _AsyncMockHttpProvider(Provider):
         self._handler = handler
 
     @provide(scope=Scope.APP)
+    async def provide_console_database(
+        self,
+        database_settings: DatabaseSettings,
+    ) -> AsyncIterator[ConsoleDatabase]:
+        await ensure_test_schema(database_url=database_settings.database_url)
+        database = ConsoleDatabase.from_settings(settings=database_settings)
+        try:
+            yield database
+        finally:
+            await database.dispose()
+
+    @provide(scope=Scope.APP)
     async def provide_client(self) -> AsyncIterator[httpx.AsyncClient]:
         async with httpx.AsyncClient(
             transport=httpx.MockTransport(self._handler),
@@ -45,8 +61,8 @@ class _AsyncMockHttpProvider(Provider):
             yield client
 
 
-def _build_async_app(*, db_path: Path, handler: AsyncRequestHandler) -> FastAPI:
-    settings = GatewaySettingsBuilder().with_database_url(f"sqlite+aiosqlite:///{db_path}").build()
+def _build_async_app(*, database_url: str, handler: AsyncRequestHandler) -> FastAPI:
+    settings = GatewaySettingsBuilder().with_database_url(database_url).build()
     container = make_async_container(
         SharedProvider(settings),
         _AsyncMockHttpProvider(handler),
@@ -65,51 +81,65 @@ def _setup_operator_auth(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dic
     return {"Authorization": f"Bearer {_OPERATOR_TOKEN}"}
 
 
-def _read_hub_meta_rows(db_path: Path, prefix: str) -> dict[str, str]:
-    with sqlite3.connect(db_path) as conn:
-        rows = conn.execute(
-            "SELECT key, value FROM hub_meta WHERE key LIKE ? ORDER BY key ASC",
-            (f"{prefix}%",),
-        ).fetchall()
-    return {str(key): str(value) for key, value in rows}
+def _read_hub_meta_rows(pg_schema: IsolatedPostgresSchema, prefix: str) -> dict[str, str]:
+    rows = pg_schema.fetch_rows_sync(
+        sql="SELECT key, value FROM hub_meta WHERE key LIKE $1 ORDER BY key ASC",
+        args=(f"{prefix}%",),
+    )
+    return {str(row[0]): str(row[1]) for row in rows}
 
 
-def _insert_hub_meta_row(db_path: Path, *, key: str, value: str) -> None:
-    with sqlite3.connect(db_path) as conn:
-        conn.execute(
-            "INSERT OR REPLACE INTO hub_meta (key, value) VALUES (?, ?)",
-            (key, value),
+def _insert_hub_meta_row(pg_schema: IsolatedPostgresSchema, *, key: str, value: str) -> None:
+    pg_schema.execute_sync(
+        sql=(
+            "INSERT INTO hub_meta (key, value) VALUES ($1, $2) "
+            "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"
+        ),
+        args=(key, value),
+    )
+
+
+def _delete_project_directly_in_db(
+    pg_schema: IsolatedPostgresSchema,
+    *,
+    project_id: str,
+    workspace_id: str,
+) -> None:
+    pg_schema.execute_sync(
+        sql="DELETE FROM console_projects WHERE project_id = $1",
+        args=(project_id,),
+    )
+    for target_id in sorted({project_id, workspace_id}):
+        pg_schema.execute_sync(
+            sql="""
+            INSERT INTO console_item_metadata
+                (item_kind, item_id, workspace_id, custom_title, is_favorite, is_deleted,
+                 parent_item_id, execution_mode, updated_at_ms)
+            VALUES ('workspace', $1, $2, NULL, FALSE, TRUE, NULL, NULL, 1700000099999)
+            ON CONFLICT (item_kind, item_id) DO UPDATE SET
+                workspace_id = EXCLUDED.workspace_id,
+                custom_title = EXCLUDED.custom_title,
+                is_favorite = EXCLUDED.is_favorite,
+                is_deleted = EXCLUDED.is_deleted,
+                parent_item_id = EXCLUDED.parent_item_id,
+                execution_mode = EXCLUDED.execution_mode,
+                updated_at_ms = EXCLUDED.updated_at_ms
+            """,
+            args=(target_id, target_id),
         )
-        conn.commit()
-
-
-def _delete_project_directly_in_db(db_path: Path, *, project_id: str, workspace_id: str) -> None:
-    with sqlite3.connect(db_path) as conn:
-        conn.execute("DELETE FROM console_projects WHERE project_id = ?", (project_id,))
-        for target_id in sorted({project_id, workspace_id}):
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO console_item_metadata
-                    (item_kind, item_id, workspace_id, custom_title, is_favorite, is_deleted,
-                     parent_item_id, execution_mode, updated_at_ms)
-                VALUES ('workspace', ?, ?, NULL, 0, 1, NULL, NULL, 1700000099999)
-                """,
-                (target_id, target_id),
+    rows = pg_schema.fetch_rows_sync(
+        sql="SELECT key, value FROM hub_meta WHERE key LIKE $1",
+        args=(f"scope_intent:{project_id}:%",),
+    )
+    for key, raw in rows:
+        parsed = json.loads(str(raw))
+        if isinstance(parsed, dict):
+            parsed["delete_requested"] = True
+            parsed["updated_at_ms"] = 1_700_000_099_999
+            pg_schema.execute_sync(
+                sql="UPDATE hub_meta SET value = $1 WHERE key = $2",
+                args=(json.dumps(parsed), str(key)),
             )
-        rows = conn.execute(
-            "SELECT key, value FROM hub_meta WHERE key LIKE ?",
-            (f"scope_intent:{project_id}:%",),
-        ).fetchall()
-        for key, raw in rows:
-            parsed = json.loads(raw)
-            if isinstance(parsed, dict):
-                parsed["delete_requested"] = True
-                parsed["updated_at_ms"] = 1_700_000_099_999
-                conn.execute(
-                    "UPDATE hub_meta SET value = ? WHERE key = ?",
-                    (json.dumps(parsed), key),
-                )
-        conn.commit()
 
 
 def _b64_nopad(text: str) -> str:
@@ -266,12 +296,7 @@ def test_console_project_ensure_scope_idempotent_auth_isolation_and_upsert_autop
 
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
 
-    with (
-        GatewayTestClientBuilder()
-        .with_database_url(f"sqlite+aiosqlite:///{tmp_path / 'projects-scope.sqlite3'}")
-        .with_handler(handle)
-        .build_client()
-    ) as client:
+    with GatewayTestClientBuilder().with_handler(handle).build_client() as client:
         missing = client.post(f"/diagnostics/console/projects/{_PROJECT_UUID}/ensure-scope")
         assert missing.status_code == status.HTTP_404_NOT_FOUND
         assert calls == []
@@ -495,12 +520,7 @@ def test_console_project_ensure_scope_recovers_root_conflict_via_inventory_and_r
 
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
 
-    with (
-        GatewayTestClientBuilder()
-        .with_database_url(f"sqlite+aiosqlite:///{tmp_path / 'recovery-scope.sqlite3'}")
-        .with_handler(handle)
-        .build_client()
-    ) as client:
+    with GatewayTestClientBuilder().with_handler(handle).build_client() as client:
         sym_create = client.post(
             "/diagnostics/console/projects",
             json={
@@ -664,13 +684,7 @@ def test_ensure_scope_rejects_replayed_register_receipt_after_unregister(
             )
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
 
-    db_path = tmp_path / "replay-after-unregister.sqlite3"
-    with (
-        GatewayTestClientBuilder()
-        .with_database_url(f"sqlite+aiosqlite:///{db_path}")
-        .with_handler(handle)
-        .build_client()
-    ) as client:
+    with GatewayTestClientBuilder().with_handler(handle).build_client() as client:
         created = client.post(
             "/diagnostics/console/projects",
             json={
@@ -715,7 +729,7 @@ def test_concurrent_upsert_same_new_path_lock_serialization(
     )
     expected_locator = f"hf1:{expected_location_id}:1:{_b64_nopad(resolved_dir.name)}"
     expected_fingerprint = "aaaa1111bbbb2222cccc3333dddd4444"
-    db_path = tmp_path / "concurrent-new.sqlite3"
+    pg_schema = IsolatedPostgresSchema()
 
     first_in_forge = asyncio.Event()
     release_first_forge = asyncio.Event()
@@ -829,7 +843,7 @@ def test_concurrent_upsert_same_new_path_lock_serialization(
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
 
     async def exercise() -> None:
-        app = _build_async_app(db_path=db_path, handler=handle)
+        app = _build_async_app(database_url=pg_schema.database_url, handler=handle)
         async with (
             app.router.lifespan_context(app),
             httpx.AsyncClient(
@@ -855,10 +869,9 @@ def test_concurrent_upsert_same_new_path_lock_serialization(
             assert not req2.done()
             assert max_forge_concurrency == 1
             # DB must still hold First Name (Req2 must not write before Req1 finishes provisioning).
-            with sqlite3.connect(db_path) as conn:
-                rows_during_hold = conn.execute(
-                    "SELECT display_name FROM console_projects"
-                ).fetchall()
+            rows_during_hold = await pg_schema.fetch_rows(
+                sql="SELECT display_name FROM console_projects"
+            )
             assert rows_during_hold == [("First Name",)]
             release_first_forge.set()
             resp1, resp2 = await asyncio.gather(req1, req2)
@@ -869,7 +882,8 @@ def test_concurrent_upsert_same_new_path_lock_serialization(
             assert len(projects) == 1
             assert projects[0]["display_name"] == "Second Name"
 
-    asyncio.run(exercise())
+    with pg_schema:
+        asyncio.run(exercise())
 
 
 def test_delete_race_by_adopted_workspace_id_fences_and_tombstones_both_ids(
@@ -886,7 +900,7 @@ def test_delete_race_by_adopted_workspace_id_fences_and_tombstones_both_ids(
     )
     expected_locator = f"hf1:{expected_location_id}:1:{_b64_nopad(resolved_dir.name)}"
     expected_fingerprint = "bbbb2222cccc3333dddd4444eeee5555"
-    db_path = tmp_path / "adopted-delete-race.sqlite3"
+    pg_schema = IsolatedPostgresSchema()
 
     adopted_ws: JsonObject = {
         "workspace_id": _ADOPTED_WORKSPACE_UUID,
@@ -989,7 +1003,7 @@ def test_delete_race_by_adopted_workspace_id_fences_and_tombstones_both_ids(
 
     async def exercise() -> None:
         nonlocal pause_before_orch
-        app = _build_async_app(db_path=db_path, handler=handle)
+        app = _build_async_app(database_url=pg_schema.database_url, handler=handle)
         async with (
             app.router.lifespan_context(app),
             httpx.AsyncClient(
@@ -1069,7 +1083,8 @@ def test_delete_race_by_adopted_workspace_id_fences_and_tombstones_both_ids(
             assert all(item["delete_requested"] is True for item in items)
             assert all(item["project_exists"] is False for item in items)
 
-    asyncio.run(exercise())
+    with pg_schema:
+        asyncio.run(exercise())
 
 
 def test_intent_in_flight_and_uncertain_preserved_across_app_restart(
@@ -1086,7 +1101,7 @@ def test_intent_in_flight_and_uncertain_preserved_across_app_restart(
     )
     expected_locator = f"hf1:{expected_location_id}:1:{_b64_nopad(resolved_dir.name)}"
     expected_fingerprint = "cccc3333dddd4444eeee5555ffff6666"
-    db_path = tmp_path / "restart-preserve.sqlite3"
+    pg_schema = IsolatedPostgresSchema()
 
     mode = "timeout"
     in_remote = asyncio.Event()
@@ -1149,7 +1164,7 @@ def test_intent_in_flight_and_uncertain_preserved_across_app_restart(
     async def exercise() -> None:
         nonlocal mode
         # App instance 1: produce an UNCERTAIN record (timeout) and an IN_FLIGHT record (cancelled).
-        app1 = _build_async_app(db_path=db_path, handler=handle)
+        app1 = _build_async_app(database_url=pg_schema.database_url, handler=handle)
         async with (
             app1.router.lifespan_context(app1),
             httpx.AsyncClient(
@@ -1176,8 +1191,8 @@ def test_intent_in_flight_and_uncertain_preserved_across_app_restart(
             with pytest.raises(asyncio.CancelledError):
                 await cancelled_task
 
-        # App instance 2: brand new FastAPI + Dishka container over the same DB file.
-        app2 = _build_async_app(db_path=db_path, handler=handle)
+        # App instance 2: brand new FastAPI + Dishka container over the same PostgreSQL schema.
+        app2 = _build_async_app(database_url=pg_schema.database_url, handler=handle)
         async with (
             app2.router.lifespan_context(app2),
             httpx.AsyncClient(
@@ -1195,7 +1210,8 @@ def test_intent_in_flight_and_uncertain_preserved_across_app_restart(
             assert "UNCERTAIN" in statuses
             assert "IN_FLIGHT" in statuses
 
-    asyncio.run(exercise())
+    with pg_schema:
+        asyncio.run(exercise())
 
 
 def test_subsequent_success_preserves_prior_uncertain_intent_and_single_none_read_does_not_clear(
@@ -1212,7 +1228,6 @@ def test_subsequent_success_preserves_prior_uncertain_intent_and_single_none_rea
     )
     expected_locator = f"hf1:{expected_location_id}:1:{_b64_nopad(resolved_dir.name)}"
     expected_fingerprint = "dddd4444eeee5555ffff666600001111"
-    db_path = tmp_path / "preserve-uncertain.sqlite3"
 
     ws_revision = 1
     orch_mode = "missing_readback"
@@ -1310,12 +1325,7 @@ def test_subsequent_success_preserves_prior_uncertain_intent_and_single_none_rea
             )
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
 
-    with (
-        GatewayTestClientBuilder()
-        .with_database_url(f"sqlite+aiosqlite:///{db_path}")
-        .with_handler(handle)
-        .build_client()
-    ) as client:
+    with GatewayTestClientBuilder().with_handler(handle).build_client() as client:
         # Upsert attempt sees scope=None on readback -> records UNCERTAIN (single None read does not clear).
         assert (
             client.post(
@@ -1364,7 +1374,6 @@ def test_capacity_exceeded_corrupted_and_unknown_version_intents_block_with_zero
     _setup_operator_auth(tmp_path, monkeypatch)
     project_dir = tmp_path / "gate-repo"
     project_dir.mkdir()
-    db_path = tmp_path / "gate-intents.sqlite3"
     remote_calls: list[tuple[str, str]] = []
 
     def handle(request: httpx.Request) -> httpx.Response:
@@ -1372,11 +1381,12 @@ def test_capacity_exceeded_corrupted_and_unknown_version_intents_block_with_zero
         return httpx.Response(status.HTTP_500_INTERNAL_SERVER_ERROR, json={"detail": "unexpected"})
 
     with (
+        IsolatedPostgresSchema() as pg_schema,
         GatewayTestClientBuilder()
-        .with_database_url(f"sqlite+aiosqlite:///{db_path}")
+        .with_database_url(pg_schema.database_url)
         .with_handler(handle)
-        .build_client()
-    ) as client:
+        .build_client() as client,
+    ):
         assert (
             client.post(
                 "/diagnostics/console/projects",
@@ -1391,7 +1401,7 @@ def test_capacity_exceeded_corrupted_and_unknown_version_intents_block_with_zero
 
         # 1. Corrupted intent record for this project -> 409 and 0 remote calls.
         _insert_hub_meta_row(
-            db_path,
+            pg_schema,
             key=f"scope_intent:{_PROJECT_UUID}:corrupt-1",
             value="{not valid json",
         )
@@ -1401,13 +1411,12 @@ def test_capacity_exceeded_corrupted_and_unknown_version_intents_block_with_zero
         assert remote_calls == []
 
         # 2. Unknown schema_version record -> 409 and 0 remote calls.
-        with sqlite3.connect(db_path) as conn:
-            conn.execute(
-                "DELETE FROM hub_meta WHERE key = ?", (f"scope_intent:{_PROJECT_UUID}:corrupt-1",)
-            )
-            conn.commit()
+        pg_schema.execute_sync(
+            sql="DELETE FROM hub_meta WHERE key = $1",
+            args=(f"scope_intent:{_PROJECT_UUID}:corrupt-1",),
+        )
         _insert_hub_meta_row(
-            db_path,
+            pg_schema,
             key=f"scope_intent:{_PROJECT_UUID}:future-v99",
             value=json.dumps(
                 {
@@ -1426,9 +1435,7 @@ def test_capacity_exceeded_corrupted_and_unknown_version_intents_block_with_zero
         assert remote_calls == []
 
         # 3. Record count / byte cap exceeded -> 409, 0 remote calls, existing records preserved.
-        with sqlite3.connect(db_path) as conn:
-            conn.execute("DELETE FROM hub_meta WHERE key LIKE 'scope_intent:%'")
-            conn.commit()
+        pg_schema.execute_sync(sql="DELETE FROM hub_meta WHERE key LIKE 'scope_intent:%'")
         valid_record_template = {
             "schema_version": 1,
             "project_id": "12345678-1234-4234-8234-1234567890ab",
@@ -1452,21 +1459,23 @@ def test_capacity_exceeded_corrupted_and_unknown_version_intents_block_with_zero
             "updated_at_ms": 1_700_000_000_000,
         }
         # Fill 512 records to hit record cap without touching internal constants.
-        with sqlite3.connect(db_path) as conn:
-            for idx in range(512):
-                aid = f"attempt-{idx:04d}"
-                rec = dict(valid_record_template, attempt_id=aid)
-                conn.execute(
-                    "INSERT INTO hub_meta (key, value) VALUES (?, ?)",
-                    (f"scope_intent:{rec['project_id']}:{aid}", json.dumps(rec)),
-                )
-            conn.commit()
+        pg_schema.execute_sync(
+            sql=(
+                "INSERT INTO hub_meta (key, value) "
+                "SELECT 'scope_intent:12345678-1234-4234-8234-1234567890ab:attempt-' || "
+                "lpad(i::text, 4, '0'), "
+                'replace($1, \'"attempt_id": ""\', '
+                "'\"attempt_id\": \"attempt-' || lpad(i::text, 4, '0') || '\"') "
+                "FROM generate_series(0, 511) AS s(i)"
+            ),
+            args=(json.dumps(valid_record_template),),
+        )
         remote_calls.clear()
         cap_resp = client.post(f"/diagnostics/console/projects/{_PROJECT_UUID}/ensure-scope")
         assert cap_resp.status_code == status.HTTP_409_CONFLICT
         assert remote_calls == []
         # Must NOT delete existing records to make room.
-        assert len(_read_hub_meta_rows(db_path, "scope_intent:")) == 512
+        assert len(_read_hub_meta_rows(pg_schema, "scope_intent:")) == 512
 
 
 def test_authenticated_scope_intents_diagnostics_after_delete_and_pagination(
@@ -1477,17 +1486,11 @@ def test_authenticated_scope_intents_diagnostics_after_delete_and_pagination(
     auth_headers = _setup_operator_auth(tmp_path, monkeypatch)
     project_dir = tmp_path / "diag-repo"
     project_dir.mkdir()
-    db_path = tmp_path / "diag-intents.sqlite3"
 
     def handle(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(status.HTTP_503_SERVICE_UNAVAILABLE, json={"detail": "down"})
 
-    with (
-        GatewayTestClientBuilder()
-        .with_database_url(f"sqlite+aiosqlite:///{db_path}")
-        .with_handler(handle)
-        .build_client()
-    ) as client:
+    with GatewayTestClientBuilder().with_handler(handle).build_client() as client:
         # Unauthenticated or wrong token rejected with 401.
         assert (
             client.get("/diagnostics/console/projects/scope-intents").status_code
@@ -1575,7 +1578,7 @@ def test_delayed_commit_after_delete_is_not_treated_as_completed(
     )
     expected_locator = f"hf1:{expected_location_id}:1:{_b64_nopad(resolved_dir.name)}"
     expected_fingerprint = "eeee5555ffff66660000111122223333"
-    db_path = tmp_path / "delayed-commit.sqlite3"
+    pg_schema = IsolatedPostgresSchema()
     delete_during_register = False
 
     def handle(request: httpx.Request) -> httpx.Response:
@@ -1629,7 +1632,7 @@ def test_delayed_commit_after_delete_is_not_treated_as_completed(
         if request.method == "POST" and request.url.path == "/internal/v1/workspaces/scopes":
             if delete_during_register:
                 _delete_project_directly_in_db(
-                    db_path,
+                    pg_schema,
                     project_id=_PROJECT_UUID,
                     workspace_id=_PROJECT_UUID,
                 )
@@ -1673,11 +1676,12 @@ def test_delayed_commit_after_delete_is_not_treated_as_completed(
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
 
     with (
+        pg_schema,
         GatewayTestClientBuilder()
-        .with_database_url(f"sqlite+aiosqlite:///{db_path}")
+        .with_database_url(pg_schema.database_url)
         .with_handler(handle)
-        .build_client()
-    ) as client:
+        .build_client() as client,
+    ):
         assert (
             client.post(
                 "/diagnostics/console/projects",
@@ -1718,7 +1722,6 @@ def test_forge_unconfirmed_workspace_register_reprobes_and_fails_closed_uncertai
     )
     expected_locator = f"hf1:{expected_location_id}:1:{_b64_nopad(resolved_dir.name)}"
     expected_fingerprint = "ffff6666000011112222333344445555"
-    db_path = tmp_path / "forge-unconfirmed.sqlite3"
 
     calls: list[str] = []
     orch_register_calls = 0
@@ -1796,12 +1799,7 @@ def test_forge_unconfirmed_workspace_register_reprobes_and_fails_closed_uncertai
             orch_register_calls += 1
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
 
-    with (
-        GatewayTestClientBuilder()
-        .with_database_url(f"sqlite+aiosqlite:///{db_path}")
-        .with_handler(handle)
-        .build_client()
-    ) as client:
+    with GatewayTestClientBuilder().with_handler(handle).build_client() as client:
         assert (
             client.post(
                 "/diagnostics/console/projects",
@@ -1844,7 +1842,6 @@ def test_upsert_best_effort_failure_persists_uncertain_intent_and_zero_open_sess
     auth_headers = _setup_operator_auth(tmp_path, monkeypatch)
     project_dir = tmp_path / "zero-session-repo"
     project_dir.mkdir()
-    db_path = tmp_path / "zero-sessions.sqlite3"
 
     open_sessions = 0
     observed_sessions_during_http: list[int] = []
@@ -1874,10 +1871,7 @@ def test_upsert_best_effort_failure_persists_uncertain_intent_and_zero_open_sess
 
     with (
         caplog.at_level("WARNING"),
-        GatewayTestClientBuilder()
-        .with_database_url(f"sqlite+aiosqlite:///{db_path}")
-        .with_handler(handle)
-        .build_client() as client,
+        GatewayTestClientBuilder().with_handler(handle).build_client() as client,
     ):
         resp = client.post(
             "/diagnostics/console/projects",
@@ -1965,19 +1959,13 @@ def test_intent_commit_failure_sends_zero_remote_calls(
     _setup_operator_auth(tmp_path, monkeypatch)
     project_dir = tmp_path / "commit-fail-repo"
     project_dir.mkdir()
-    db_path = tmp_path / "commit-fail.sqlite3"
     remote_calls: list[str] = []
 
     def handle(request: httpx.Request) -> httpx.Response:
         remote_calls.append(request.url.path)
         return httpx.Response(status.HTTP_200_OK, json={})
 
-    with (
-        GatewayTestClientBuilder()
-        .with_database_url(f"sqlite+aiosqlite:///{db_path}")
-        .with_handler(handle)
-        .build_client() as client
-    ):
+    with GatewayTestClientBuilder().with_handler(handle).build_client() as client:
         assert (
             client.post(
                 "/diagnostics/console/projects",
@@ -2019,7 +2007,6 @@ def test_forge_5_field_mismatch_fails_closed_and_timeout_readback_recovers_uncer
     )
     expected_locator = f"hf1:{expected_location_id}:1:{_b64_nopad(resolved_dir.name)}"
     expected_fingerprint = "00001111222233334444555566667777"
-    db_path = tmp_path / "forge-five-field.sqlite3"
 
     mode = "bad_fingerprint"
     timed_out_once = False
@@ -2142,12 +2129,7 @@ def test_forge_5_field_mismatch_fails_closed_and_timeout_readback_recovers_uncer
     # Keep unused import warning clean by verifying module constant is intact.
     assert console_project_scope_app.SCOPE_INTENT_MAX_RECORDS == 512
 
-    with (
-        GatewayTestClientBuilder()
-        .with_database_url(f"sqlite+aiosqlite:///{db_path}")
-        .with_handler(handle)
-        .build_client() as client
-    ):
+    with GatewayTestClientBuilder().with_handler(handle).build_client() as client:
         assert (
             client.post(
                 "/diagnostics/console/projects",

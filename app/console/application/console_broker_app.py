@@ -1,8 +1,10 @@
 """Heterarchy Broker connection settings: PostgreSQL ORM persistence, probes, and sync."""
 
 import asyncio
+import hashlib
 from dataclasses import replace
 
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.inner_dto.console_broker_dto import StoredBrokerSettings
@@ -41,7 +43,9 @@ from app.shared.ingredient_element.gateway.console_hub_enums import (
     BROKER_MODES,
     BrokerTopologyModeEnum,
     ConsoleBrokerBudgetEnum,
+    ConsoleCacheKeyPrefixEnum,
 )
+from app.shared.redis.redis_store import RedisCacheStore
 from app.shared.types.base_types import JsonValue
 from app.shared.types.http_types import is_http_2xx_success
 from app.shared.types.json_contract import encode_json, validate_json_object
@@ -51,22 +55,12 @@ from app.shared.types.upstream_exchange import (
 )
 from app.shared.types.upstream_payload import model_to_json_value
 
-
-def _sync_exchange_policy() -> UpstreamExchangePolicy:
-    """Build bounded upstream timeout/size policy for Orchestration broker-config calls.
-
-    Args:
-        None.
-    Return:
-        UpstreamExchangePolicy bounded by ConsoleBrokerBudgetEnum.SYNC_TIMEOUT_MS.
-    """
-    result = UpstreamExchangePolicy(
-        max_response_bytes=DEFAULT_UPSTREAM_EXCHANGE_POLICY.max_response_bytes,
-        max_request_bytes=DEFAULT_UPSTREAM_EXCHANGE_POLICY.max_request_bytes,
-        timeout_seconds=ConsoleBrokerBudgetEnum.SYNC_TIMEOUT_MS / 1000.0,
-        unbounded_read_timeout=False,
-    )
-    return result
+_SYNC_EXCHANGE_POLICY = UpstreamExchangePolicy(
+    max_response_bytes=DEFAULT_UPSTREAM_EXCHANGE_POLICY.max_response_bytes,
+    max_request_bytes=DEFAULT_UPSTREAM_EXCHANGE_POLICY.max_request_bytes,
+    timeout_seconds=ConsoleBrokerBudgetEnum.SYNC_TIMEOUT_MS / 1000.0,
+    unbounded_read_timeout=False,
+)
 
 
 async def save_broker_settings(*, session: AsyncSession, settings: StoredBrokerSettings) -> None:
@@ -81,32 +75,20 @@ async def save_broker_settings(*, session: AsyncSession, settings: StoredBrokerS
     nodes_json = encode_json(
         value=[model_to_json_value(model=node) for node in settings.cluster_nodes]
     ).decode("utf-8")
-    existing = await session.get(BrokerSettingsORM, 1)
-    if existing is None:
-        session.add(
-            BrokerSettingsORM(
-                settings_id=1,
-                mode=settings.mode,
-                broker_address=settings.broker_address,
-                operations_address=settings.operations_address,
-                cluster_nodes_json=nodes_json,
-                tls_enabled=settings.tls_enabled,
-                quorum_size=settings.quorum_size,
-                fencing_epoch=settings.fencing_epoch,
-                probed_at_ms=settings.probed_at_ms,
-                updated_at_ms=settings.updated_at_ms,
-            )
+    await session.merge(
+        BrokerSettingsORM(
+            settings_id=1,
+            mode=settings.mode,
+            broker_address=settings.broker_address,
+            operations_address=settings.operations_address,
+            cluster_nodes_json=nodes_json,
+            tls_enabled=settings.tls_enabled,
+            quorum_size=settings.quorum_size,
+            fencing_epoch=settings.fencing_epoch,
+            probed_at_ms=settings.probed_at_ms,
+            updated_at_ms=settings.updated_at_ms,
         )
-    else:
-        existing.mode = settings.mode
-        existing.broker_address = settings.broker_address
-        existing.operations_address = settings.operations_address
-        existing.cluster_nodes_json = nodes_json
-        existing.tls_enabled = settings.tls_enabled
-        existing.quorum_size = settings.quorum_size
-        existing.fencing_epoch = settings.fencing_epoch
-        existing.probed_at_ms = settings.probed_at_ms
-        existing.updated_at_ms = settings.updated_at_ms
+    )
     await session.commit()
 
 
@@ -120,8 +102,7 @@ async def load_broker_settings(*, session: AsyncSession) -> StoredBrokerSettings
     """
     row = await session.get(BrokerSettingsORM, 1)
     if row is not None:
-        loaded = row_to_broker_settings(row=row)
-        return loaded
+        return row_to_broker_settings(row=row)
     settings = default_broker_settings()
     await save_broker_settings(session=session, settings=settings)
     return settings
@@ -173,7 +154,7 @@ async def validate_broker_update(
     resolved_epoch = (
         request.fencing_epoch if request.fencing_epoch is not None else current.fencing_epoch
     )
-    result = StoredBrokerSettings(
+    return StoredBrokerSettings(
         mode=request.mode,
         broker_address=request.broker_address.strip(),
         operations_address=request.operations_address.strip(),
@@ -184,7 +165,6 @@ async def validate_broker_update(
         probed_at_ms=current.probed_at_ms,
         updated_at_ms=now_epoch_ms(),
     )
-    return result
 
 
 async def readback_orchestration_broker_config(
@@ -205,7 +185,7 @@ async def readback_orchestration_broker_config(
         exchange = await orchestration_calling.execute_json_exchange(
             method="GET",
             path="/internal/v1/broker-config",
-            policy=_sync_exchange_policy(),
+            policy=_SYNC_EXCHANGE_POLICY,
         )
     except OrchestrationExcept as error:
         if error.code == "orchestration_invalid_payload":
@@ -213,8 +193,7 @@ async def readback_orchestration_broker_config(
         return f"unreachable ({error.code})"
     if not is_http_2xx_success(status_code=exchange.status_code):
         return f"failed: HTTP {exchange.status_code}"
-    result = summarize_broker_readback(settings=settings, payload=exchange.payload)
-    return result
+    return summarize_broker_readback(settings=settings, payload=exchange.payload)
 
 
 async def forward_broker_settings(
@@ -240,7 +219,7 @@ async def forward_broker_settings(
             method="PUT",
             path="/internal/v1/broker-config",
             body=validate_json_object(value=build_orchestration_broker_payload(settings=settings)),
-            policy=_sync_exchange_policy(),
+            policy=_SYNC_EXCHANGE_POLICY,
         )
     except OrchestrationExcept as error:
         return f"failed: orchestration unreachable ({error.code})"
@@ -297,7 +276,7 @@ async def probe_broker_settings(
         sync_status=sync_status,
         readback_status=readback_status,
     )
-    result = BrokerSettingsResponse(
+    return BrokerSettingsResponse(
         mode=settings.mode,
         broker_address=settings.broker_address,
         operations_address=settings.operations_address,
@@ -311,35 +290,65 @@ async def probe_broker_settings(
         orchestration_sync_status=sync_status,
         last_probe_detail=last_probe_detail,
     )
-    return result
 
 
-async def apply_broker_settings_update(
+def _broker_read_cache_key(
+    *,
+    settings: StoredBrokerSettings,
+    broker_probe_loopback_host: str | None,
+    has_orchestration_auth: bool,
+) -> str:
+    """Compute a deterministic Redis cache key for a persisted Broker topology read probe.
+
+    Args:
+        settings: Persisted Broker topology configuration.
+        broker_probe_loopback_host: Optional loopback host alias for TCP probes.
+        has_orchestration_auth: Whether Orchestration operator auth is present for readback.
+    Return:
+        Logical Redis cache key scoped by persisted Broker configuration and probe target.
+    """
+    nodes_key: list[JsonValue] = [
+        [n.node_id, n.broker_address, n.operations_address] for n in settings.cluster_nodes
+    ]
+    payload: list[JsonValue] = [
+        settings.mode,
+        settings.broker_address,
+        settings.operations_address,
+        nodes_key,
+        settings.tls_enabled,
+        settings.quorum_size,
+        settings.fencing_epoch,
+        settings.updated_at_ms,
+        broker_probe_loopback_host,
+        has_orchestration_auth,
+    ]
+    digest = hashlib.sha256(encode_json(value=payload)).hexdigest()
+    return f"{ConsoleCacheKeyPrefixEnum.BROKER_READ}{digest}"
+
+
+async def _probe_save_and_invalidate(
     *,
     session: AsyncSession,
-    payload: UpdateBrokerSettingsRequest,
+    settings: StoredBrokerSettings,
+    evict_snapshots: tuple[StoredBrokerSettings, ...],
+    sync_status: str,
     orchestration_calling: OrchestrationCalling,
-    broker_probe_loopback_host: str | None = None,
+    broker_probe_loopback_host: str | None,
+    cache_store: RedisCacheStore | None,
 ) -> BrokerSettingsResponse:
-    """Validate, persist, forward, and probe a Broker settings update.
+    """Run a live Broker probe, persist its probe timestamp, and invalidate cached reads.
 
     Args:
         session: Open async console database session.
-        payload: Update request payload.
+        settings: Active Broker settings to probe and record ``probed_at_ms`` onto.
+        evict_snapshots: Persisted settings snapshots whose cached read keys must be evicted.
+        sync_status: Orchestration sync status reported in the probe response.
         orchestration_calling: Shared Orchestration caller carrying pool and authorization.
-        broker_probe_loopback_host: Compose-only alias used for loopback TCP probes.
+        broker_probe_loopback_host: Optional loopback host alias for TCP probes.
+        cache_store: Optional shared RedisCacheStore to evict.
     Return:
-        BrokerSettingsResponse with live probe and sync diagnostics.
+        Freshly probed BrokerSettingsResponse.
     """
-    try:
-        settings = await validate_broker_update(session=session, request=payload)
-    except ValueError as error:
-        raise console_invalid_error(message=str(error)) from error
-    await save_broker_settings(session=session, settings=settings)
-    sync_status = await forward_broker_settings(
-        settings=settings,
-        orchestration_calling=orchestration_calling,
-    )
     probed = await probe_broker_settings(
         settings=settings,
         sync_status=sync_status,
@@ -350,90 +359,83 @@ async def apply_broker_settings_update(
         session=session,
         settings=with_broker_probed_at(settings=settings, probed_at_ms=probed.probed_at_ms),
     )
+    if cache_store is not None and cache_store.pool.config.enabled:
+        keys = tuple(
+            dict.fromkeys(
+                _broker_read_cache_key(
+                    settings=snap,
+                    broker_probe_loopback_host=broker_probe_loopback_host,
+                    has_orchestration_auth=auth,
+                )
+                for snap in evict_snapshots
+                for auth in (False, True)
+            )
+        )
+        if keys:
+            await cache_store.delete_keys(keys=keys)
     return probed
 
 
-async def probe_and_save_broker_settings(
+async def _read_broker_settings_cached(
     *,
     session: AsyncSession,
     orchestration_calling: OrchestrationCalling,
-    broker_probe_loopback_host: str | None = None,
+    broker_probe_loopback_host: str | None,
+    cache_store: RedisCacheStore | None,
 ) -> BrokerSettingsResponse:
-    """Probe the current persisted Broker topology and record the probe timestamp.
+    """Load Broker settings and coalesce live probes via Redis single-flight caching.
 
     Args:
         session: Open async console database session.
         orchestration_calling: Shared Orchestration caller carrying pool and authorization.
-        broker_probe_loopback_host: Compose-only alias used for loopback TCP probes.
+        broker_probe_loopback_host: Optional loopback host alias for TCP probes.
+        cache_store: Optional shared RedisCacheStore.
     Return:
-        BrokerSettingsResponse.
+        Cached or freshly probed BrokerSettingsResponse.
     """
     settings = await load_broker_settings(session=session)
-    probed = await probe_broker_settings(
+
+    async def _probe_live() -> BrokerSettingsResponse:
+        return await probe_broker_settings(
+            settings=settings,
+            sync_status="not requested",
+            orchestration_calling=orchestration_calling,
+            broker_probe_loopback_host=broker_probe_loopback_host,
+        )
+
+    if cache_store is None or not cache_store.pool.config.enabled:
+        return await _probe_live()
+    cache_key = _broker_read_cache_key(
         settings=settings,
-        sync_status="not requested",
-        orchestration_calling=orchestration_calling,
         broker_probe_loopback_host=broker_probe_loopback_host,
+        has_orchestration_auth=orchestration_calling.authorization_present(),
     )
-    await save_broker_settings(
-        session=session,
-        settings=with_broker_probed_at(settings=settings, probed_at_ms=probed.probed_at_ms),
+
+    async def _compute_json() -> str:
+        return (await _probe_live()).model_dump_json()
+
+    cached_json = await cache_store.fetch_or_compute_singleflight(
+        key=cache_key,
+        ttl_seconds=int(ConsoleBrokerBudgetEnum.PROBE_CACHE_TTL_SECONDS),
+        compute=_compute_json,
     )
-    return probed
+    try:
+        return BrokerSettingsResponse.model_validate_json(cached_json)
+    except ValidationError:
+        await cache_store.delete_keys(keys=(cache_key,))
+        return await _probe_live()
 
 
-def _parse_recovered_owner_epoch(*, payload: JsonValue, fallback_epoch: int) -> int:
-    """Extract monotonic ``ownerEpoch`` from Orchestration recovery response payload.
-
-    Args:
-        payload: Parsed JSON value returned by Orchestration.
-        fallback_epoch: Current persisted fencing epoch when omitted.
-    Return:
-        Non-negative recovered fencing epoch.
-    """
-    parsed_obj = as_json_object(value=payload)
-    epoch_val = (
-        None if parsed_obj is None else optional_strict_int(value=parsed_obj.get("ownerEpoch"))
-    )
-    result = epoch_val if epoch_val is not None and epoch_val >= 0 else fallback_epoch
-    return result
-
-
-def _extract_upstream_error_detail(*, payload: JsonValue, status_code: int) -> str:
-    """Read upstream error message or synthesize an HTTP status summary.
-
-    Args:
-        payload: Parsed JSON error payload returned by Orchestration.
-        status_code: HTTP status code returned by Orchestration.
-    Return:
-        Human-readable error detail string.
-    """
-    parsed_obj = as_json_object(value=payload)
-    upstream_msg = (
-        None if parsed_obj is None else optional_non_empty_str(value=parsed_obj.get("message"))
-    )
-    result = (
-        upstream_msg
-        if upstream_msg is not None
-        else f"Orchestration owner recovery failed (HTTP {status_code})"
-    )
-    return result
-
-
-async def recover_and_probe_broker_owner(
+async def _request_broker_owner_recovery(
     *,
-    session: AsyncSession,
     orchestration_calling: OrchestrationCalling,
-    broker_probe_loopback_host: str | None = None,
-) -> BrokerSettingsResponse:
-    """Trigger operator-authenticated Broker owner resync on Orchestration and refresh probe.
+) -> int | None:
+    """Invoke Orchestration's owner-recovery endpoint and parse optional ``ownerEpoch``.
 
     Args:
-        session: Open async console database session.
         orchestration_calling: Shared Orchestration caller carrying operator authorization.
-        broker_probe_loopback_host: Compose-only alias used for loopback TCP probes.
     Return:
-        Updated BrokerSettingsResponse with refreshed fencing epoch and probe summary.
+        Non-negative recovered fencing epoch when present upstream, else None.
     """
     if not orchestration_calling.authorization_present():
         raise console_conflict_error(message="Orchestration operator token is not configured")
@@ -442,41 +444,27 @@ async def recover_and_probe_broker_owner(
             method="POST",
             path="/internal/v1/broker-config/recover-owner",
             body=None,
-            policy=_sync_exchange_policy(),
+            policy=_SYNC_EXCHANGE_POLICY,
         )
     except OrchestrationExcept as error:
         raise console_conflict_error(
             message=f"Orchestration unreachable during owner recovery ({error.code})"
         ) from error
+    parsed_obj = as_json_object(value=exchange.payload)
     if not is_http_2xx_success(status_code=exchange.status_code):
-        detail = _extract_upstream_error_detail(
-            payload=exchange.payload,
-            status_code=exchange.status_code,
+        upstream_msg = (
+            None if parsed_obj is None else optional_non_empty_str(value=parsed_obj.get("message"))
+        )
+        detail = (
+            upstream_msg
+            if upstream_msg is not None
+            else f"Orchestration owner recovery failed (HTTP {exchange.status_code})"
         )
         raise console_conflict_error(message=detail)
-
-    current = await load_broker_settings(session=session)
-    recovered_epoch = _parse_recovered_owner_epoch(
-        payload=exchange.payload,
-        fallback_epoch=current.fencing_epoch,
+    epoch_val = (
+        None if parsed_obj is None else optional_strict_int(value=parsed_obj.get("ownerEpoch"))
     )
-    updated_settings = replace(
-        current,
-        fencing_epoch=recovered_epoch,
-        updated_at_ms=now_epoch_ms(),
-    )
-    probed = await probe_broker_settings(
-        settings=updated_settings,
-        sync_status=f"owner-recovered (epoch=#{recovered_epoch})",
-        orchestration_calling=orchestration_calling,
-        broker_probe_loopback_host=broker_probe_loopback_host,
-    )
-    await save_broker_settings(
-        session=session,
-        settings=with_broker_probed_at(settings=updated_settings, probed_at_ms=probed.probed_at_ms),
-    )
-    result = probed
-    return result
+    return epoch_val if epoch_val is not None and epoch_val >= 0 else None
 
 
 class ConsoleBrokerApplication:
@@ -488,34 +476,36 @@ class ConsoleBrokerApplication:
         session: AsyncSession,
         orchestration_calling: OrchestrationCalling,
         broker_probe_loopback_host: str | None = None,
+        cache_store: RedisCacheStore | None = None,
     ) -> None:
-        """Bind the request-scoped database session and Orchestration caller.
+        """Bind the request-scoped database session, Orchestration caller, and cache store.
 
         Args:
             session: Open async console database session.
             orchestration_calling: Shared Orchestration caller carrying pool and authorization.
             broker_probe_loopback_host: Compose-only alias used for loopback TCP probes.
+            cache_store: Optional shared RedisCacheStore for Broker probe caching.
         Return:
             None.
         """
         self._session = session
         self._orchestration_calling = orchestration_calling
         self._broker_probe_loopback_host = broker_probe_loopback_host
+        self._cache_store = cache_store
 
     async def read_settings(self) -> BrokerSettingsResponse:
-        """Load persisted Broker settings and probe active topology nodes.
+        """Load persisted Broker settings and probe active topology nodes with 10s caching.
 
         Args:
             None.
         Return:
-            BrokerSettingsResponse with live probe and readback diagnostics.
+            BrokerSettingsResponse with live or coalesced probe and readback diagnostics.
         """
-        settings = await load_broker_settings(session=self._session)
-        result = await probe_broker_settings(
-            settings=settings,
-            sync_status="not requested",
+        result = await _read_broker_settings_cached(
+            session=self._session,
             orchestration_calling=self._orchestration_calling,
             broker_probe_loopback_host=self._broker_probe_loopback_host,
+            cache_store=self._cache_store,
         )
         return result
 
@@ -531,11 +521,24 @@ class ConsoleBrokerApplication:
         Return:
             BrokerSettingsResponse with live probe and sync diagnostics.
         """
-        result = await apply_broker_settings_update(
+        try:
+            settings = await validate_broker_update(session=self._session, request=payload)
+        except ValueError as error:
+            raise console_invalid_error(message=str(error)) from error
+        previous = await load_broker_settings(session=self._session)
+        await save_broker_settings(session=self._session, settings=settings)
+        sync_status = await forward_broker_settings(
+            settings=settings,
+            orchestration_calling=self._orchestration_calling,
+        )
+        result = await _probe_save_and_invalidate(
             session=self._session,
-            payload=payload,
+            settings=settings,
+            evict_snapshots=(previous, settings),
+            sync_status=sync_status,
             orchestration_calling=self._orchestration_calling,
             broker_probe_loopback_host=self._broker_probe_loopback_host,
+            cache_store=self._cache_store,
         )
         return result
 
@@ -547,10 +550,15 @@ class ConsoleBrokerApplication:
         Return:
             BrokerSettingsResponse with live probe diagnostics.
         """
-        result = await probe_and_save_broker_settings(
+        settings = await load_broker_settings(session=self._session)
+        result = await _probe_save_and_invalidate(
             session=self._session,
+            settings=settings,
+            evict_snapshots=(settings,),
+            sync_status="not requested",
             orchestration_calling=self._orchestration_calling,
             broker_probe_loopback_host=self._broker_probe_loopback_host,
+            cache_store=self._cache_store,
         )
         return result
 
@@ -562,9 +570,23 @@ class ConsoleBrokerApplication:
         Return:
             BrokerSettingsResponse with updated fencing epoch and recovery status.
         """
-        result = await recover_and_probe_broker_owner(
+        upstream_epoch = await _request_broker_owner_recovery(
+            orchestration_calling=self._orchestration_calling,
+        )
+        current = await load_broker_settings(session=self._session)
+        recovered_epoch = upstream_epoch if upstream_epoch is not None else current.fencing_epoch
+        updated_settings = replace(
+            current,
+            fencing_epoch=recovered_epoch,
+            updated_at_ms=now_epoch_ms(),
+        )
+        result = await _probe_save_and_invalidate(
             session=self._session,
+            settings=updated_settings,
+            evict_snapshots=(current, updated_settings),
+            sync_status=f"owner-recovered (epoch=#{recovered_epoch})",
             orchestration_calling=self._orchestration_calling,
             broker_probe_loopback_host=self._broker_probe_loopback_host,
+            cache_store=self._cache_store,
         )
         return result

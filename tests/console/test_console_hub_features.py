@@ -3,7 +3,6 @@
 import asyncio
 import json
 import socket
-import sqlite3
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,6 +34,7 @@ from app.shared.ingredient_element.gateway.console_governance_enums import (
 from app.shared.settings_modules.database_settings import DatabaseSettings
 from app.shared.types.base_types import JsonValue
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
+from tests.shared.postgres_test_schema import IsolatedPostgresSchema
 
 _WS = "ws-governance"
 
@@ -43,14 +43,9 @@ def _runner_client(
     *,
     tmp_path: Path,
     handler: Callable[[httpx.Request], httpx.Response],
-    db_name: str = "runner-console.sqlite3",
 ) -> TestClient:
-    return (
-        GatewayTestClientBuilder()
-        .with_database_url(f"sqlite+aiosqlite:///{tmp_path / db_name}")
-        .with_handler(handler)
-        .build_client()
-    )
+    _ = tmp_path
+    return GatewayTestClientBuilder().with_handler(handler).build_client()
 
 
 def _runner_run_response(
@@ -96,11 +91,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClie
     """Gateway client whose console ORM persistence lives in an isolated database."""
     monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
-    with (
-        GatewayTestClientBuilder()
-        .with_database_url(f"sqlite+aiosqlite:///{tmp_path / 'console.sqlite3'}")
-        .build_client()
-    ) as test_client:
+    with GatewayTestClientBuilder().build_client() as test_client:
         yield test_client
 
 
@@ -1264,17 +1255,37 @@ def test_governance_alexandria_hard_caps_and_quorum_formulas(client: TestClient)
     )
     assert excluded_effect_orchestrator.status_code == 422
 
+    excluded_custom_effect_worker = client.post(
+        "/diagnostics/console/governance/teams",
+        json={
+            "workspace_id": "ws-excluded-custom-effect-check",
+            "name": "Blocked Custom Effect Worker",
+            "mission": "Custom catalog effect suffix does not bypass exact ID exclusion",
+            "excluded_models": ["gpt-6.2-luna"],
+            "member_specs": [
+                {
+                    "display_name": "Excluded custom effect worker",
+                    "model": "gpt-6.2-luna:deep",
+                    "role": "WORKER",
+                    "tenure_minutes": 0,
+                    "performance_pct": 0,
+                }
+            ],
+        },
+    )
+    assert excluded_custom_effect_worker.status_code == 422
+
     non_effect_suffix = client.post(
         "/diagnostics/console/governance/teams",
         json={
             "workspace_id": "ws-non-effect-model-check",
             "name": "Preserved Model Identifier",
-            "mission": "An unrecognized suffix remains part of the model identifier",
+            "mission": "A non-effect suffix outside ^[a-z][a-z0-9_]{0,31}$ remains part of the model identifier",
             "excluded_models": ["gpt-6.2-luna"],
             "member_specs": [
                 {
                     "display_name": "Custom model identifier",
-                    "model": "gpt-6.2-luna:custom",
+                    "model": "gpt-6.2-luna:v2-preview",
                     "role": "WORKER",
                     "tenure_minutes": 0,
                     "performance_pct": 0,
@@ -1288,7 +1299,7 @@ def test_governance_alexandria_hard_caps_and_quorum_formulas(client: TestClient)
         for team in non_effect_suffix.json()["teams"]
         if team["name"] == "Preserved Model Identifier"
     )
-    assert non_effect_team["members"][1]["model"] == "gpt-6.2-luna:custom"
+    assert non_effect_team["members"][1]["model"] == "gpt-6.2-luna:v2-preview"
 
     fallback_orch = client.post(
         "/diagnostics/console/governance/teams",
@@ -1575,7 +1586,6 @@ def test_broker_upstream_readback_and_probe_detail(
 
     with (
         GatewayTestClientBuilder()
-        .with_database_url(f"sqlite+aiosqlite:///{tmp_path / 'broker-console.sqlite3'}")
         .with_broker_probe_loopback_host("host.docker.internal")
         .with_handler(handler)
         .build_client()
@@ -1708,7 +1718,12 @@ def test_cli_detection_registration_and_validation(
     monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
     agy_script = _write_fake_cli(tmp_path / "custom", "agy", "echo agy")
-    runner_config: dict[str, str | None] = {"codex_path": None, "agy_path": None}
+    claude_script = _write_fake_cli(tmp_path / "custom", "claude", "echo claude")
+    runner_config: dict[str, str | None] = {
+        "codex_path": None,
+        "agy_path": None,
+        "claude_path": None,
+    }
     runner_down = False
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -1718,10 +1733,13 @@ def test_cli_detection_registration_and_validation(
             payload = json.loads(request.content)
             runner_config["codex_path"] = payload.get("codex_path")
             runner_config["agy_path"] = payload.get("agy_path")
+            runner_config["claude_path"] = payload.get("claude_path")
             return httpx.Response(200, json=runner_config)
         if request.method == "GET" and request.url.path == "/v1/cli/settings":
             agy_override = request.url.params.get("agy_path") or runner_config["agy_path"]
             agy_valid = agy_override is not None
+            claude_override = request.url.params.get("claude_path") or runner_config["claude_path"]
+            claude_valid = claude_override is not None
             return httpx.Response(
                 200,
                 json={
@@ -1754,6 +1772,20 @@ def test_cli_detection_registration_and_validation(
                             "json_stream_mode": "agy --output-format stream-json",
                             "notes": [],
                         },
+                        {
+                            "tool": "claude",
+                            "display_name": "Claude Code CLI (claude)",
+                            "configured_path": claude_override,
+                            "effective_path": claude_override,
+                            "source": "configured" if claude_valid else "not_found",
+                            "detected_candidates": [claude_override] if claude_override else [],
+                            "executable_valid": claude_valid,
+                            "version": "2.1.333 (Claude Code)" if claude_valid else None,
+                            "login_state": "logged_in" if claude_valid else "unknown",
+                            "login_detail": "claude.ai (max)" if claude_valid else "not found",
+                            "json_stream_mode": "claude -p --output-format stream-json --verbose",
+                            "notes": [],
+                        },
                     ],
                     "detected_at_ms": 1700000000000,
                 },
@@ -1771,6 +1803,8 @@ def test_cli_detection_registration_and_validation(
         assert tools["agy"]["source"] == "not_found"
         assert tools["agy"]["executable_valid"] is False
         assert "stream-json" in tools["agy"]["json_stream_mode"]
+        assert tools["claude"]["source"] == "not_found"
+        assert "stream-json" in tools["claude"]["json_stream_mode"]
 
         registered = test_client.post(
             "/diagnostics/console/cli/path",
@@ -1783,10 +1817,21 @@ def test_cli_detection_registration_and_validation(
         assert agy["configured_path"] == str(agy_script)
         assert agy["login_state"] == "unknown"
 
-        persisted = test_client.get("/diagnostics/console/cli").json()
-        assert {i["tool"]: i for i in persisted["tools"]}["agy"]["configured_path"] == str(
-            agy_script
+        registered_claude = test_client.post(
+            "/diagnostics/console/cli/path",
+            json={"tool": "claude", "path": str(claude_script)},
         )
+        assert registered_claude.status_code == 200
+        assert runner_config["claude_path"] == str(claude_script)
+        claude = {item["tool"]: item for item in registered_claude.json()["tools"]}["claude"]
+        assert claude["source"] == "configured"
+        assert claude["configured_path"] == str(claude_script)
+        assert claude["login_state"] == "logged_in"
+
+        persisted = test_client.get("/diagnostics/console/cli").json()
+        persisted_by_tool = {i["tool"]: i for i in persisted["tools"]}
+        assert persisted_by_tool["agy"]["configured_path"] == str(agy_script)
+        assert persisted_by_tool["claude"]["configured_path"] == str(claude_script)
 
         for bad_path in ("relative/agy", str(tmp_path / "missing"), str(tmp_path)):
             rejected = test_client.post(
@@ -1796,7 +1841,7 @@ def test_cli_detection_registration_and_validation(
             assert rejected.status_code == 422, bad_path
         unknown = test_client.post(
             "/diagnostics/console/cli/path",
-            json={"tool": "claude", "path": None},
+            json={"tool": "unknown_cli", "path": None},
         )
         assert unknown.status_code == 422
 
@@ -1807,11 +1852,20 @@ def test_cli_detection_registration_and_validation(
         assert cleared_agy["configured_path"] is None
         assert cleared_agy["source"] == "not_found"
 
+        cleared_claude = test_client.post(
+            "/diagnostics/console/cli/path", json={"tool": "claude", "path": ""}
+        )
+        cleared_claude_tool = {i["tool"]: i for i in cleared_claude.json()["tools"]}["claude"]
+        assert cleared_claude_tool["configured_path"] is None
+        assert cleared_claude_tool["source"] == "not_found"
+
         runner_down = True
         degraded = test_client.get("/diagnostics/console/cli")
         assert degraded.status_code == 200
         degraded_tools = {i["tool"]: i for i in degraded.json()["tools"]}
         assert degraded_tools["codex"]["executable_valid"] is False
+        assert degraded_tools["claude"]["executable_valid"] is False
+        assert "stream-json" in degraded_tools["claude"]["json_stream_mode"]
         assert any("Runner" in note for note in degraded_tools["codex"]["notes"])
 
 
@@ -1822,6 +1876,7 @@ def test_cli_quota_proxies_runner_and_degrades_gracefully(
     monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
     codex_bin = _write_fake_cli(tmp_path / "bin", "codex", "exit 0")
+    claude_bin = _write_fake_cli(tmp_path / "bin", "claude", "exit 0")
     quota_queries: list[dict[str, str]] = []
     mode = "available"
 
@@ -1838,6 +1893,7 @@ def test_cli_quota_proxies_runner_and_degrades_gracefully(
             if mode == "unreachable":
                 raise httpx.ConnectError("runner unavailable", request=request)
             if mode == "codex_unavailable":
+                # Deliberately omits "claude" to verify roll-forward compatibility with older Runner.
                 return httpx.Response(
                     200,
                     json={
@@ -1891,6 +1947,29 @@ def test_cli_quota_proxies_runner_and_degrades_gracefully(
                             },
                         ],
                     },
+                    "claude": {
+                        "state": "available",
+                        "windows": [
+                            {
+                                "bucket": "all_models",
+                                "duration_minutes": 300,
+                                "used_percent": 2,
+                                "resets_at_sec": 1796155740,
+                            },
+                            {
+                                "bucket": "all_models",
+                                "duration_minutes": 10080,
+                                "used_percent": 7,
+                                "resets_at_sec": 1796670000,
+                            },
+                            {
+                                "bucket": "fable",
+                                "duration_minutes": 10080,
+                                "used_percent": 14,
+                                "resets_at_sec": 1796670000,
+                            },
+                        ],
+                    },
                     "observed_at_ms": 1700000000000,
                 },
             )
@@ -1905,11 +1984,21 @@ def test_cli_quota_proxies_runner_and_degrades_gracefully(
             ).status_code
             == 200
         )
+        assert (
+            test_client.post(
+                "/diagnostics/console/cli/path",
+                json={"tool": "claude", "path": str(claude_bin)},
+            ).status_code
+            == 200
+        )
         assert test_client.get(path, headers={"X-Forwarded-For": "127.0.0.1"}).status_code == 403
 
         response = test_client.get(path)
         assert response.status_code == 200
-        assert quota_queries[-1] == {"codex_path": str(codex_bin)}
+        assert quota_queries[-1] == {
+            "codex_path": str(codex_bin),
+            "claude_path": str(claude_bin),
+        }
         data = response.json()
         assert data["codex_state"] == "available"
         assert data["primary"] == {
@@ -1918,17 +2007,42 @@ def test_cli_quota_proxies_runner_and_degrades_gracefully(
             "resets_at_sec": 1795200000,
         }
         assert len(data["antigravity"]["windows"]) == 4
+        assert data["claude"] == {
+            "state": "available",
+            "windows": [
+                {
+                    "bucket": "all_models",
+                    "duration_minutes": 300,
+                    "used_percent": 2,
+                    "resets_at_sec": 1796155740,
+                },
+                {
+                    "bucket": "all_models",
+                    "duration_minutes": 10080,
+                    "used_percent": 7,
+                    "resets_at_sec": 1796670000,
+                },
+                {
+                    "bucket": "fable",
+                    "duration_minutes": 10080,
+                    "used_percent": 14,
+                    "resets_at_sec": 1796670000,
+                },
+            ],
+        }
 
         mode = "codex_unavailable"
         unavailable = test_client.get(path).json()
         assert unavailable["codex_state"] == "unavailable"
         assert unavailable["primary"] is None
+        assert unavailable["claude"] is None
 
         mode = "unreachable"
         down_res = test_client.get(path)
         assert down_res.status_code == 200
         assert down_res.json()["codex_state"] == "unavailable"
         assert down_res.json()["antigravity"] == {"state": "unavailable", "windows": []}
+        assert down_res.json()["claude"] == {"state": "unavailable", "windows": []}
 
 
 def test_console_item_metadata_rename_favorite_and_delete(client: TestClient) -> None:
@@ -1980,13 +2094,12 @@ def test_console_item_metadata_parent_mode_partial_update_and_startup_migration(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Upgrade legacy tables idempotently and preserve parent_item_id and execution_mode."""
+    """Upgrade pre-0003 PostgreSQL tables idempotently and preserve parent_item_id and execution_mode."""
     monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
-    legacy_db_path = tmp_path / "legacy-console.sqlite3"
-    with sqlite3.connect(legacy_db_path) as conn:
-        conn.execute(
-            """
+    with IsolatedPostgresSchema() as pg_schema:
+        pg_schema.execute_sync(
+            sql="""
             CREATE TABLE console_item_metadata (
                 item_kind VARCHAR(32) NOT NULL,
                 item_id VARCHAR(200) NOT NULL,
@@ -1999,84 +2112,85 @@ def test_console_item_metadata_parent_mode_partial_update_and_startup_migration(
             )
             """
         )
-        conn.execute(
-            """
+        pg_schema.execute_sync(
+            sql="""
             INSERT INTO console_item_metadata (
                 item_kind, item_id, workspace_id, custom_title,
                 is_favorite, is_deleted, updated_at_ms
-            ) VALUES ('thread', 'legacy-1', 'ws-legacy', 'Legacy Room', 0, 0, 1700000000000)
+            ) VALUES ('thread', 'legacy-1', 'ws-legacy', 'Legacy Room', FALSE, FALSE, 1700000000000)
             """
         )
-        conn.commit()
 
-    db_url = f"sqlite+aiosqlite:///{legacy_db_path}"
-    with GatewayTestClientBuilder().with_database_url(db_url).build_client() as migrated_client:
-        initial = migrated_client.get("/diagnostics/console/item-metadata")
-        assert initial.status_code == 200
-        legacy_items = initial.json()["items"]
-        assert len(legacy_items) == 1
-        assert legacy_items[0]["item_id"] == "legacy-1"
-        assert legacy_items[0]["parent_item_id"] is None
-        assert legacy_items[0]["execution_mode"] is None
+        db_url = pg_schema.database_url
+        with GatewayTestClientBuilder().with_database_url(db_url).build_client() as migrated_client:
+            initial = migrated_client.get("/diagnostics/console/item-metadata")
+            assert initial.status_code == 200
+            legacy_items = initial.json()["items"]
+            assert len(legacy_items) == 1
+            assert legacy_items[0]["item_id"] == "legacy-1"
+            assert legacy_items[0]["parent_item_id"] is None
+            assert legacy_items[0]["execution_mode"] is None
 
-        created = migrated_client.post(
-            "/diagnostics/console/item-metadata",
-            json={
-                "item_kind": "swarm",
-                "item_id": "swarm-child-1",
-                "workspace_id": "ws-1",
-                "custom_title": "캐시 경계 리팩토링 계획",
-                "parent_item_id": "disc-parent-1",
-                "execution_mode": "dag",
-            },
-        )
-        assert created.status_code == 200
-        child_row = next(
-            item for item in created.json()["items"] if item["item_id"] == "swarm-child-1"
-        )
-        assert child_row["parent_item_id"] == "disc-parent-1"
-        assert child_row["execution_mode"] == "dag"
-        assert child_row["is_favorite"] is False
+            created = migrated_client.post(
+                "/diagnostics/console/item-metadata",
+                json={
+                    "item_kind": "swarm",
+                    "item_id": "swarm-child-1",
+                    "workspace_id": "ws-1",
+                    "custom_title": "캐시 경계 리팩토링 계획",
+                    "parent_item_id": "disc-parent-1",
+                    "execution_mode": "dag",
+                },
+            )
+            assert created.status_code == 200
+            child_row = next(
+                item for item in created.json()["items"] if item["item_id"] == "swarm-child-1"
+            )
+            assert child_row["parent_item_id"] == "disc-parent-1"
+            assert child_row["execution_mode"] == "dag"
+            assert child_row["is_favorite"] is False
 
-        # Subsequent partial update with parent_item_id=None preserves parent and execution_mode.
-        favorited = migrated_client.post(
-            "/diagnostics/console/item-metadata",
-            json={
-                "item_kind": "swarm",
-                "item_id": "swarm-child-1",
-                "is_favorite": True,
-                "parent_item_id": None,
-            },
-        )
-        assert favorited.status_code == 200
-        fav_row = next(
-            item for item in favorited.json()["items"] if item["item_id"] == "swarm-child-1"
-        )
-        assert fav_row["is_favorite"] is True
-        assert fav_row["parent_item_id"] == "disc-parent-1"
-        assert fav_row["execution_mode"] == "dag"
-        assert fav_row["custom_title"] == "캐시 경계 리팩토링 계획"
+            # Subsequent partial update with parent_item_id=None preserves parent and execution_mode.
+            favorited = migrated_client.post(
+                "/diagnostics/console/item-metadata",
+                json={
+                    "item_kind": "swarm",
+                    "item_id": "swarm-child-1",
+                    "is_favorite": True,
+                    "parent_item_id": None,
+                },
+            )
+            assert favorited.status_code == 200
+            fav_row = next(
+                item for item in favorited.json()["items"] if item["item_id"] == "swarm-child-1"
+            )
+            assert fav_row["is_favorite"] is True
+            assert fav_row["parent_item_id"] == "disc-parent-1"
+            assert fav_row["execution_mode"] == "dag"
+            assert fav_row["custom_title"] == "캐시 경계 리팩토링 계획"
 
-        invalid_mode = migrated_client.post(
-            "/diagnostics/console/item-metadata",
-            json={
-                "item_kind": "swarm",
-                "item_id": "swarm-child-1",
-                "execution_mode": "unsupported_mode",
-            },
-        )
-        assert invalid_mode.status_code == 422
+            invalid_mode = migrated_client.post(
+                "/diagnostics/console/item-metadata",
+                json={
+                    "item_kind": "swarm",
+                    "item_id": "swarm-child-1",
+                    "execution_mode": "unsupported_mode",
+                },
+            )
+            assert invalid_mode.status_code == 422
 
-    # Simulated Gateway restart against the already-migrated database succeeds idempotently.
-    with GatewayTestClientBuilder().with_database_url(db_url).build_client() as restarted_client:
-        reloaded = restarted_client.get("/diagnostics/console/item-metadata")
-        assert reloaded.status_code == 200
-        reloaded_child = next(
-            item for item in reloaded.json()["items"] if item["item_id"] == "swarm-child-1"
-        )
-        assert reloaded_child["parent_item_id"] == "disc-parent-1"
-        assert reloaded_child["execution_mode"] == "dag"
-        assert reloaded_child["is_favorite"] is True
+        # Simulated Gateway restart against the already-migrated database succeeds idempotently.
+        with (
+            GatewayTestClientBuilder().with_database_url(db_url).build_client() as restarted_client
+        ):
+            reloaded = restarted_client.get("/diagnostics/console/item-metadata")
+            assert reloaded.status_code == 200
+            reloaded_child = next(
+                item for item in reloaded.json()["items"] if item["item_id"] == "swarm-child-1"
+            )
+            assert reloaded_child["parent_item_id"] == "disc-parent-1"
+            assert reloaded_child["execution_mode"] == "dag"
+            assert reloaded_child["is_favorite"] is True
 
 
 def test_mcp_connections_and_catalog_are_purely_dynamic(
@@ -2428,41 +2542,44 @@ def test_chat_stream_abort_cancels_runner_run_and_closes_stream(tmp_path: Path) 
         return httpx.Response(404, json={"detail": "not found"})
 
     async def exercise_abort() -> None:
-        database = ConsoleDatabase.from_settings(
-            settings=DatabaseSettings(
-                _env_file=None,
-                database_url=f"sqlite+aiosqlite:///{tmp_path / 'abort-stream.sqlite3'}",
-                database_pool_size=2,
-                database_max_overflow=2,
-                database_pool_timeout_seconds=5.0,
-                database_echo=False,
+        async with IsolatedPostgresSchema() as pg_schema:
+            database = ConsoleDatabase.from_settings(
+                settings=DatabaseSettings(
+                    _env_file=None,
+                    database_url=pg_schema.database_url,
+                    database_pool_size=2,
+                    database_max_overflow=2,
+                    database_pool_timeout_seconds=5.0,
+                    database_echo=False,
+                )
             )
-        )
-        try:
-            async with httpx.AsyncClient(
-                transport=httpx.MockTransport(handler),
-                timeout=httpx.Timeout(5.0),
-            ) as http_client:
-                runner_calling = RunnerCalling(client=http_client, base_url="http://127.0.0.1:8800")
-                runner_stream_calling = RunnerStreamCalling(
-                    client=http_client,
-                    base_url="http://127.0.0.1:8800",
-                    timeout_seconds=5.0,
-                )
-                gen = stream_chat_turn_sse(
-                    database=database,
-                    request=ConsoleChatRequest(thread_id="abort-thread", message="Long turn"),
-                    runner_calling=runner_calling,
-                    runner_stream_calling=runner_stream_calling,
-                    runner_url="http://127.0.0.1:8800",
-                )
-                first_frame = await anext(gen)
-                assert b"event: started" in first_frame
-                second_frame = await anext(gen)
-                assert b"event: cli_event" in second_frame
-                await gen.aclose()
-        finally:
-            await database.dispose()
+            try:
+                async with httpx.AsyncClient(
+                    transport=httpx.MockTransport(handler),
+                    timeout=httpx.Timeout(5.0),
+                ) as http_client:
+                    runner_calling = RunnerCalling(
+                        client=http_client, base_url="http://127.0.0.1:8800"
+                    )
+                    runner_stream_calling = RunnerStreamCalling(
+                        client=http_client,
+                        base_url="http://127.0.0.1:8800",
+                        timeout_seconds=5.0,
+                    )
+                    gen = stream_chat_turn_sse(
+                        database=database,
+                        request=ConsoleChatRequest(thread_id="abort-thread", message="Long turn"),
+                        runner_calling=runner_calling,
+                        runner_stream_calling=runner_stream_calling,
+                        runner_url="http://127.0.0.1:8800",
+                    )
+                    first_frame = await anext(gen)
+                    assert b"event: started" in first_frame
+                    second_frame = await anext(gen)
+                    assert b"event: cli_event" in second_frame
+                    await gen.aclose()
+            finally:
+                await database.dispose()
 
     asyncio.run(exercise_abort())
     assert len(cancelled_run_ids) == 1
@@ -2673,7 +2790,6 @@ def test_console_projects_rejects_host_path_change_and_cross_row_conflict_with_4
     with _runner_client(
         tmp_path=tmp_path,
         handler=handler,
-        db_name="project-conflict.sqlite3",
     ) as test_client:
         created_a = test_client.post(
             "/diagnostics/console/projects",
@@ -2948,7 +3064,6 @@ def test_discussion_bff_proxies_orchestration_harness_skills_lifecycle_and_sse(
 
     with (
         GatewayTestClientBuilder()
-        .with_database_url(f"sqlite+aiosqlite:///{tmp_path / 'disc-bff.sqlite3'}")
         .with_global_skill_roots((str(skill_root),))
         .with_handler(handle)
         .build_client()
@@ -3068,3 +3183,121 @@ def test_backend_owns_untruncated_multi_round_discussion_context_budget() -> Non
     assert "첫 핵심 테제" in compacted
     assert "최신 심화 응답" in compacted
     assert "백엔드 문맥 예산으로 이전 중간 발언" in compacted
+
+
+def test_claude_chat_turn_sse_started_frame_and_error_reply_contract(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify native Claude Code chat turns, SSE started frame projection, and error labels."""
+    from app.console.application.console_chat_stream_app import _decode_started_frame
+    from app.console.schema.chat.console_chat_schema import ConsoleChatRequest
+    from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleCliProviderEnum
+
+    monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
+    claude_bin = _write_fake_cli(tmp_path / "bin", "claude", "exit 0")
+    recorded_runs: list[dict[str, JsonValue]] = []
+    auth_error = False
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "PUT" and request.url.path == "/v1/cli/config":
+            return httpx.Response(200, json=json.loads(request.content))
+        if request.method == "GET" and request.url.path == "/v1/cli/settings":
+            return httpx.Response(200, json={"tools": [], "detected_at_ms": 1700000000000})
+        if request.method == "POST" and request.url.path == "/v1/runs":
+            body: dict[str, JsonValue] = json.loads(request.content)
+            recorded_runs.append(body)
+            if auth_error:
+                return httpx.Response(
+                    200,
+                    json=_runner_run_response(
+                        run_id=str(body["run_id"]),
+                        provider=str(body["provider"]),
+                        model_id=str(body["model_id"]),
+                        effect=str(body["effect"]),
+                        execution_status="unavailable",
+                        error_code="CLI_AUTH_REQUIRED",
+                        diagnostic="claude.ai oauth token=CLAUDE_SECRET",
+                    ),
+                )
+            return httpx.Response(
+                200,
+                json=_runner_run_response(
+                    run_id=str(body["run_id"]),
+                    provider=str(body["provider"]),
+                    model_id=str(body["model_id"]),
+                    effect=str(body["effect"]),
+                    reply="Generated by Claude Code CLI.",
+                    reasoning_summary="claude summary",
+                ),
+            )
+        return httpx.Response(404, json={"detail": "not found"})
+
+    with _runner_client(tmp_path=tmp_path, handler=handler) as test_client:
+        assert (
+            test_client.post(
+                "/diagnostics/console/cli/path",
+                json={"tool": "claude", "path": str(claude_bin)},
+            ).status_code
+            == 200
+        )
+        ok_res = test_client.post(
+            "/diagnostics/console/chat",
+            json={
+                "thread_id": "claude-thread",
+                "message": "Reply OK",
+                "provider": "claude",
+                "model_id": "claude-sonnet-5-5",
+                "effect": "max",
+            },
+        )
+        assert ok_res.status_code == 200
+        ok_body = ok_res.json()
+        assert ok_body["provider"] == "claude"
+        assert ok_body["execution_status"] == "completed"
+        assert ok_body["reply"] == "Generated by Claude Code CLI."
+        assert recorded_runs[-1]["provider"] == "claude"
+        assert recorded_runs[-1]["binary_override"] == str(claude_bin)
+        assert recorded_runs[-1]["model_id"] == "claude-sonnet-5-5"
+        assert recorded_runs[-1]["effect"] == "max"
+
+        auth_error = True
+        err_res = test_client.post(
+            "/diagnostics/console/chat",
+            json={
+                "thread_id": "claude-auth",
+                "message": "Check login",
+                "provider": "claude",
+                "model_id": "claude-fable-5-2",
+                "effect": "xhigh",
+            },
+        )
+        assert err_res.status_code == 200
+        err_body = err_res.json()
+        assert err_body["provider"] == "claude"
+        assert err_body["error_code"] == "cli_auth_required"
+        assert "Claude Code CLI" in err_body["reply"]
+        assert "CLAUDE_SECRET" not in err_res.text
+
+    started_frame = _decode_started_frame(
+        raw_data=json.dumps(
+            {
+                "provider": "claude",
+                "model_id": "claude-haiku-5-5",
+                "effect": "medium",
+                "workspace_bound": False,
+                "web_search_enabled": True,
+            }
+        ),
+        request=ConsoleChatRequest(
+            thread_id="claude-sse",
+            message="hi",
+            provider=ConsoleCliProviderEnum.CODEX,
+            model_id="gpt-6.2-astra",
+            effect="high",
+        ),
+        workspace_bound=False,
+    ).decode("utf-8")
+    assert '"provider":"claude"' in started_frame
+    assert '"model_id":"claude-haiku-5-5"' in started_frame

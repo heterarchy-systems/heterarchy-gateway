@@ -1,5 +1,11 @@
 """Application logic and ORM persistence for Console runtime domain and build-root settings."""
 
+import hashlib
+import json
+import secrets
+from collections.abc import Awaitable, Callable
+
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,16 +32,161 @@ from app.console.utils.runtime_settings_utils import (
 from app.console.utils.time_utils import next_monotonic_epoch_ms, now_epoch_ms
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.api_calling_box.runner_calling import RunnerCalling
+from app.shared.base_schema import StrictSchemaModel
 from app.shared.exception import BaseExcept, OrchestrationExcept
 from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleCliProviderEnum
+from app.shared.ingredient_element.gateway.console_cli_enums import (
+    CliCacheBudgetEnum,
+    CliCacheKeyEnum,
+)
 from app.shared.ingredient_element.gateway.console_hub_enums import (
     ConsoleCliBudgetEnum,
     ConsoleRuntimeMetaKeyEnum,
 )
+from app.shared.redis.redis_store import RedisCacheStore
 from app.shared.types.upstream_exchange import (
     DEFAULT_UPSTREAM_EXCHANGE_POLICY,
     UpstreamExchangePolicy,
 )
+
+
+async def read_cli_cache_generation(*, cache_store: RedisCacheStore | None) -> str:
+    """Read the active CLI cache invalidation generation token from Redis.
+
+    Args:
+        cache_store: Optional shared Redis cache store.
+    Return:
+        Stored generation token string, or ``"0"`` when unset, disabled, or unavailable.
+    """
+    if cache_store is None or not cache_store.pool.config.enabled:
+        return "0"
+    stored = await cache_store.read_str(
+        key=CliCacheKeyEnum.CACHE_GENERATION_KEY.value,
+        fail_open=True,
+    )
+    result = stored if stored else "0"
+    return result
+
+
+async def bump_cli_cache_generation(*, cache_store: RedisCacheStore | None) -> None:
+    """Advance the Redis CLI cache generation token to invalidate all CLI cache permutations.
+
+    Args:
+        cache_store: Optional shared Redis cache store.
+    Return:
+        None.
+    """
+    if cache_store is None or not cache_store.pool.config.enabled:
+        return
+    token = f"{now_epoch_ms()}-{secrets.token_hex(int(CliCacheBudgetEnum.GENERATION_TOKEN_BYTES))}"
+    await cache_store.write_str(
+        key=CliCacheKeyEnum.CACHE_GENERATION_KEY.value,
+        value=token,
+        ttl_seconds=int(CliCacheBudgetEnum.GENERATION_TTL_SECONDS),
+        fail_open=True,
+    )
+
+
+def build_cli_cache_key(
+    *,
+    prefix: CliCacheKeyEnum,
+    generation: str,
+    configured: dict[str, str],
+    excluded_build_root: str | None,
+) -> str:
+    """Build a deterministic Redis cache key from CLI binary overrides and build-root scope.
+
+    Args:
+        prefix: Logical CLI cache key prefix (quotas or settings).
+        generation: Current CLI cache generation token.
+        configured: Registered CLI path overrides loaded from HubMetaORM.
+        excluded_build_root: Optional persisted excluded build root path.
+    Return:
+        Canonical logical Redis cache key string.
+    """
+    canonical = json.dumps(
+        {
+            "paths": sorted((tool, path) for tool, path in configured.items() if path),
+            "excluded_build_root": excluded_build_root,
+        },
+        separators=(",", ":"),
+        ensure_ascii=True,
+    )
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    result = f"{prefix.value}{generation}:{digest}"
+    return result
+
+
+async def fetch_cached_cli_model[TModel: StrictSchemaModel](
+    *,
+    cache_store: RedisCacheStore | None,
+    prefix: CliCacheKeyEnum,
+    configured: dict[str, str],
+    excluded_build_root: str | None,
+    model_type: type[TModel],
+    ttl_seconds: int,
+    lock_ttl_ms: int,
+    wait_budget_ms: int,
+    compute: Callable[[], Awaitable[tuple[TModel, bool]]],
+) -> TModel:
+    """Fetch a typed CLI response from Redis or coalesce concurrent recomputation via single-flight.
+
+    Args:
+        cache_store: Optional shared Redis cache store.
+        prefix: Logical CLI cache key prefix (quotas or settings).
+        configured: Registered CLI path overrides loaded from HubMetaORM.
+        excluded_build_root: Optional persisted excluded build root path.
+        model_type: Concrete StrictSchemaModel class used to decode cached JSON.
+        ttl_seconds: Positive Redis cache TTL in seconds.
+        lock_ttl_ms: Positive single-flight lock TTL in milliseconds.
+        wait_budget_ms: Non-negative follower wait budget in milliseconds.
+        compute: Async producer returning ``(model, allow_cache)``.
+    Return:
+        Cached, coalesced, or freshly computed ``TModel`` instance.
+    """
+    if cache_store is None or not cache_store.pool.config.enabled:
+        fresh, _allow_cache = await compute()
+        return fresh
+
+    generation = await read_cli_cache_generation(cache_store=cache_store)
+    cache_key = build_cli_cache_key(
+        prefix=prefix,
+        generation=generation,
+        configured=configured,
+        excluded_build_root=excluded_build_root,
+    )
+    allow_cache_flag = False
+    computed_model: TModel | None = None
+
+    async def _compute_json() -> str:
+        nonlocal allow_cache_flag, computed_model
+        allow_cache_flag = False
+        computed_model = None
+        model, allow_cache = await compute()
+        allow_cache_flag = allow_cache
+        computed_model = model
+        return model.model_dump_json()
+
+    def _should_cache(_serialized: str) -> bool:
+        return allow_cache_flag
+
+    raw_json = await cache_store.fetch_or_compute_singleflight(
+        key=cache_key,
+        ttl_seconds=ttl_seconds,
+        compute=_compute_json,
+        should_cache=_should_cache,
+        lock_ttl_ms=lock_ttl_ms,
+        wait_budget_ms=wait_budget_ms,
+    )
+    if computed_model is not None:
+        return computed_model
+    try:
+        decoded = model_type.model_validate_json(raw_json)
+    except ValidationError:
+        await cache_store.delete_keys(keys=(cache_key,), fail_open=True)
+        fallback, _allow_fallback = await compute()
+        return fallback
+    return decoded
 
 
 async def load_stored_public_domain(*, session: AsyncSession) -> str | None:
@@ -158,8 +309,8 @@ async def _upsert_or_delete_meta_key(
         existing.value = value
 
 
-async def _load_cli_overrides_map(*, session: AsyncSession) -> dict[str, str]:
-    """Load persisted CLI binary path overrides from hub_meta for Runner config preservation.
+async def load_cli_paths(*, session: AsyncSession) -> dict[str, str]:
+    """Load user-registered CLI binary path overrides from hub_meta.
 
     Args:
         session: Open async console database session.
@@ -171,6 +322,28 @@ async def _load_cli_overrides_map(*, session: AsyncSession) -> dict[str, str]:
     rows = await session.scalars(stmt)
     result = {row.key.removeprefix(prefix): row.value for row in rows}
     return result
+
+
+def build_runner_cli_config_body(
+    *,
+    configured: dict[str, str],
+    excluded_build_root: str | None,
+) -> RunnerCliConfigWireDict:
+    """Build the Runner PUT /v1/cli/config wire payload from persisted overrides and build root.
+
+    Args:
+        configured: Registered CLI path overrides keyed by tool.
+        excluded_build_root: Optional persisted excluded build root path.
+    Return:
+        Closed RunnerCliConfigWireDict ready for Runner synchronization.
+    """
+    body = RunnerCliConfigWireDict(
+        codex_path=configured.get(ConsoleCliProviderEnum.CODEX.value),
+        agy_path=configured.get(ConsoleCliProviderEnum.AGY.value),
+        claude_path=configured.get(ConsoleCliProviderEnum.CLAUDE.value),
+        excluded_build_root=excluded_build_root,
+    )
+    return body
 
 
 async def _best_effort_sync_excluded_build_root(
@@ -191,10 +364,9 @@ async def _best_effort_sync_excluded_build_root(
         None.
     """
     if runner_calling is not None:
-        cli_overrides = await _load_cli_overrides_map(session=session)
-        runner_body = RunnerCliConfigWireDict(
-            codex_path=cli_overrides.get(ConsoleCliProviderEnum.CODEX.value),
-            agy_path=cli_overrides.get(ConsoleCliProviderEnum.AGY.value),
+        cli_overrides = await load_cli_paths(session=session)
+        runner_body = build_runner_cli_config_body(
+            configured=cli_overrides,
             excluded_build_root=excluded_build_root,
         )
         try:
@@ -264,6 +436,7 @@ async def _persist_and_sync_runtime_settings(
     gateway_origin: str,
     runner_calling: RunnerCalling | None,
     orchestration_calling: OrchestrationCalling | None,
+    cache_store: RedisCacheStore | None = None,
 ) -> ConsoleRuntimeSettingsResponse:
     """Validate, persist, cache, and propagate unified Console runtime settings.
 
@@ -273,6 +446,7 @@ async def _persist_and_sync_runtime_settings(
         gateway_origin: Request-resolved Gateway origin without trailing slash.
         runner_calling: Optional Runner caller for best-effort CLI config sync.
         orchestration_calling: Optional Orchestration caller for best-effort CLI config sync.
+        cache_store: Optional shared Redis cache store for immediate CLI cache invalidation.
     Return:
         Updated ConsoleRuntimeSettingsResponse.
     Raises:
@@ -314,6 +488,7 @@ async def _persist_and_sync_runtime_settings(
         runner_calling=runner_calling,
         orchestration_calling=orchestration_calling,
     )
+    await bump_cli_cache_generation(cache_store=cache_store)
     result = _build_runtime_settings_response(
         stored_public_domain=normalized_domain,
         stored_excluded_build_root=normalized_build_root,
@@ -332,6 +507,7 @@ class ConsoleRuntimeSettingsApplication:
         session: AsyncSession,
         runner_calling: RunnerCalling | None = None,
         orchestration_calling: OrchestrationCalling | None = None,
+        cache_store: RedisCacheStore | None = None,
     ) -> None:
         """Bind request-scoped database session and optional upstream daemon callers.
 
@@ -339,12 +515,14 @@ class ConsoleRuntimeSettingsApplication:
             session: Open async console database session.
             runner_calling: Optional pooled heterarchy-runner caller.
             orchestration_calling: Optional Orchestration caller.
+            cache_store: Optional shared Redis cache store for CLI cache invalidation.
         Return:
             None.
         """
         self._session = session
         self._runner_calling = runner_calling
         self._orchestration_calling = orchestration_calling
+        self._cache_store = cache_store
 
     async def read_settings(self, *, gateway_origin: str) -> ConsoleRuntimeSettingsResponse:
         """Read persisted runtime settings and compute effective Gateway/MCP origins.
@@ -385,5 +563,6 @@ class ConsoleRuntimeSettingsApplication:
             gateway_origin=gateway_origin,
             runner_calling=self._runner_calling,
             orchestration_calling=self._orchestration_calling,
+            cache_store=self._cache_store,
         )
         return result
