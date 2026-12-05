@@ -1,6 +1,7 @@
 """Closed Swarm vocabularies mirrored from Orchestration wire output."""
 
-from enum import StrEnum
+from enum import IntEnum, StrEnum
+from typing import Final
 
 
 class SwarmRunModeEnum(StrEnum):
@@ -88,3 +89,54 @@ class SwarmConvergenceTargetEnum(StrEnum):
 
     CANDIDATE_READY = "CANDIDATE_READY"
     SETTLED = "SETTLED"
+
+
+class SwarmExecutionStyleEnum(StrEnum):
+    """Execution strategies supported by the native autonomous Swarm driver."""
+
+    AUTONOMOUS = "AUTONOMOUS"
+    STAGED_DAG_WAVES = "STAGED_DAG_WAVES"
+    MANUAL_ROSTER = "MANUAL_ROSTER"
+
+
+class SwarmDriverStatusEnum(StrEnum):
+    """Live runtime states reported for an Orchestration autonomous Swarm driver."""
+
+    RUNNING = "RUNNING"
+    PAUSED = "PAUSED"
+    IDLE = "IDLE"
+
+
+class SwarmTerminalDispositionEnum(StrEnum):
+    """Terminal synthesis dispositions reported by the autonomous Swarm driver."""
+
+    DELIVERED = "DELIVERED"
+    NEEDS_USER_DECISION = "NEEDS_USER_DECISION"
+    HOLD_UNRESOLVED = "HOLD_UNRESOLVED"
+
+
+class SwarmLaunchSlotRoleEnum(StrEnum):
+    """Closed member roles accepted in autonomous Swarm launch slot overrides."""
+
+    COORDINATOR = "COORDINATOR"
+    WORKER = "WORKER"
+    VERIFIER = "VERIFIER"
+    HELPER = "HELPER"
+
+
+class SwarmLaunchSlotProviderEnum(StrEnum):
+    """Closed CLI provider values accepted in autonomous Swarm launch slot overrides."""
+
+    CODEX = "codex"
+    AGY = "agy"
+    CLAUDE = "claude"
+    AUTO = "auto"
+
+
+class SwarmBudgetEnum(IntEnum):
+    """Bounded character and count limits for Swarm wire fields."""
+
+    MAX_TERMINAL_SUMMARY_CHARS = 32_768
+
+
+MAX_SWARM_TERMINAL_SUMMARY_CHARS: Final[int] = int(SwarmBudgetEnum.MAX_TERMINAL_SUMMARY_CHARS)

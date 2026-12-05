@@ -43,7 +43,9 @@ from app.shared.filter_module.orchestration_filter import (
     CreateSwarmChannelOptionalFilter,
 )
 from app.shared.ingredient_element.orchestration.swarm_enums import (
+    SwarmDriverStatusEnum,
     SwarmRoleKindEnum,
+    SwarmTerminalDispositionEnum,
     SwarmWorkspaceModeEnum,
 )
 
@@ -319,6 +321,9 @@ class SwarmRunInspectionInnerDto:
     pending_doorbells: tuple[SwarmDoorbellDto, ...]
     verification_panel: SwarmVerificationPanelDto | None
     verdicts: tuple[SwarmVerdictDto, ...]
+    driver_status: SwarmDriverStatusEnum | None
+    terminal_disposition: SwarmTerminalDispositionEnum | None
+    terminal_summary: str | None
 
     def to_dict(self) -> SwarmRunInspectionResponseDict:
         """Serialize each typed inspection record in source order.
@@ -337,6 +342,9 @@ class SwarmRunInspectionInnerDto:
             pendingDoorbells=[doorbell.to_dict() for doorbell in self.pending_doorbells],
             verificationPanel=panel,
             verdicts=[verdict.to_dict() for verdict in self.verdicts],
+            driverStatus=self.driver_status,
+            terminalDisposition=self.terminal_disposition,
+            terminalSummary=self.terminal_summary,
         )
         return result
 

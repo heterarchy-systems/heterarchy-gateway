@@ -24,6 +24,10 @@ from app.orchestration.application.inner_dto.types.swarm.swarm_state_types impor
 )
 from app.orchestration.schema.types.orchestration_types import UInt32, UInt64
 from app.orchestration.schema.types.swarm_types import SwarmUInt8
+from app.shared.ingredient_element.orchestration.swarm_enums import (
+    SwarmDriverStatusEnum,
+    SwarmTerminalDispositionEnum,
+)
 
 
 class CreateSwarmRunRequestDict(TypedDict, total=True, closed=True):
@@ -123,6 +127,9 @@ class SwarmRunInspectionResponseDict(TypedDict, total=True, closed=True):
     pendingDoorbells: list[SwarmDoorbellDict]
     verificationPanel: SwarmVerificationPanelDict | None
     verdicts: list[SwarmVerdictDict]
+    driverStatus: SwarmDriverStatusEnum | None
+    terminalDisposition: SwarmTerminalDispositionEnum | None
+    terminalSummary: str | None
 
 
 class SubscribeSwarmChannelResponseDict(TypedDict, total=True, closed=True):

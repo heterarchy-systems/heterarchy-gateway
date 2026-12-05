@@ -13,6 +13,10 @@ import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
 
+from app.console.application.hub.schedule.console_schedule_swarm_executor import (
+    _format_launch_prompt,
+    _resolve_terminal_report,
+)
 from app.console.application.hub.schedule.console_schedule_swarm_scope_app import (
     expected_forge_locator,
 )
@@ -639,7 +643,6 @@ def test_daemon_executes_lease_free_readonly_swarm_and_blocks_conflicting_write_
 ) -> None:
     workspace_id = str(uuid4())
     location_id = str(uuid4())
-    profile_id = str(uuid4())
     run_id = str(uuid4())
     channel_id = str(uuid4())
     scope_dict = {
@@ -652,9 +655,9 @@ def test_daemon_executes_lease_free_readonly_swarm_and_blocks_conflicting_write_
         },
     }
     locator = expected_forge_locator(scope=ForgeWorkspaceScope.model_validate(scope_dict))
-    run_state = ["ACTIVE"]
-    turns_used = [0]
-    admitted_members: list[JsonObject] = []
+    launch_bodies: list[JsonObject] = []
+    disallowed_paths: list[str] = []
+    inspect_polls = [0]
     live_conflict = [False]
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -756,204 +759,69 @@ def test_daemon_executes_lease_free_readonly_swarm_and_blocks_conflicting_write_
                     },
                 },
             )
-        if request.method == "GET" and path == "/internal/v1/agent-profiles":
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json=[
-                    {
-                        "profileId": profile_id,
-                        "requestId": str(uuid4()),
-                        "stableName": "codex-astra",
-                        "displayName": "gpt-6-astra",
-                        "providerFamily": "chatgpt",
-                        "lifecycleState": "active",
-                        "creationOrigin": "user_manual",
-                        "preferredModel": "gpt-6-astra",
-                        "preferredReasoning": "high",
-                        "baseCapabilities": [],
-                        "executionPreference": {
-                            "cliEngine": "codex",
-                            "preferredModel": "gpt-6-astra",
-                            "preferredReasoning": "high",
-                            "capabilities": [],
-                            "rolePromptDigestHex": None,
-                        },
-                        "revision": 1,
-                        "createdAtMs": 1,
-                        "updatedAtMs": 1,
-                        "lastUsedAtMs": None,
-                    }
-                ],
-            )
-        if request.method == "POST" and path == f"/v1/workspaces/{workspace_id}/swarms":
-            body = json.loads(request.content.decode("utf-8"))
-            created_run = run_payload(
-                workspace_id=workspace_id,
-                swarm_run_id=run_id,
-                title=body["title"],
-                state="ACTIVE",
-                created_at_ms=now_ms,
-            )
-            assert isinstance(created_run, dict)
-            created_run["baselineCommitOid"] = body["baselineCommitOid"]
-            created_run["baselineTreeBlake3Hex"] = body["baselineTreeBlake3Hex"]
+        if request.method == "POST" and path == f"/v1/workspaces/{workspace_id}/swarms/launch":
+            body: JsonObject = json.loads(request.content.decode("utf-8"))
+            launch_bodies.append(body)
             return httpx.Response(
                 status.HTTP_201_CREATED,
                 json={
-                    "run": created_run,
+                    "run": run_payload(
+                        workspace_id=workspace_id,
+                        swarm_run_id=run_id,
+                        title=str(body.get("title", "Scheduled Swarm")),
+                        state="ACTIVE",
+                        created_at_ms=now_ms,
+                    ),
                     "mainChannel": channel_payload(
                         channel_id=channel_id,
                         swarm_run_id=run_id,
                         workspace_id=workspace_id,
                         name="main",
                     ),
-                },
-            )
-        if (
-            request.method == "POST"
-            and path == f"/v1/workspaces/{workspace_id}/swarms/{run_id}/members"
-        ):
-            body = json.loads(request.content.decode("utf-8"))
-            member = member_payload(
-                member_id=body["memberId"],
-                swarm_run_id=run_id,
-                workspace_id=workspace_id,
-                roster_name=body["rosterName"],
-            )
-            assert isinstance(member, dict)
-            member["roleKind"] = str(body["roleKind"]).upper()
-            member["identity"] = body["identity"]
-            admitted_members.append(member)
-            return httpx.Response(status.HTTP_201_CREATED, json=member)
-        if (
-            request.method == "POST"
-            and path == f"/v1/workspaces/{workspace_id}/swarms/{run_id}/messages"
-        ):
-            body = json.loads(request.content.decode("utf-8"))
-            return httpx.Response(
-                status.HTTP_201_CREATED,
-                json={
-                    "message": {
-                        "messageId": body["messageId"],
-                        "workspaceId": workspace_id,
-                        "sequence": 1,
-                        "swarmRunId": run_id,
-                        "channelId": channel_id,
-                        "channelName": "main",
-                        "authorRosterName": "system",
-                        "body": body["body"],
-                        "submittedAtMs": now_ms,
-                    },
-                    "wokenMemberIds": [str(admitted_members[0]["memberId"])],
-                    "coalescedDoorbellMemberIds": [],
+                    "members": [
+                        member_payload(
+                            swarm_run_id=run_id,
+                            workspace_id=workspace_id,
+                            roster_name="coordinator",
+                        )
+                    ],
+                    "driverStatus": "RUNNING",
                     "replayed": False,
                 },
             )
-        if request.method == "POST" and path.endswith("/turns/dispatch"):
-            body = json.loads(request.content.decode("utf-8"))
-            turns_used[0] += 1
-            member_id = path.split("/members/")[1].split("/turns/")[0]
-            snap_id = body["snapshotId"]
-            goal_id, node_id, assign_id = str(uuid4()), str(uuid4()), str(uuid4())
-            mem = dict(admitted_members[0])
-            mem["memberId"] = member_id
-            mem["turnsUsed"] = turns_used[0]
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json={
-                    "wakeupBatch": {
-                        "swarmRunId": run_id,
-                        "member": mem,
-                        "snapshotId": snap_id,
-                        "committedSeenSeq": 0,
-                        "inflightTargetSeq": 1,
-                        "messages": [],
-                        "totalBodyBytes": 0,
-                    },
-                    "committedSnapshot": {
-                        "snapshotId": snap_id,
-                        "workspaceId": workspace_id,
-                        "goalId": goal_id,
-                        "dagRevision": 1,
-                        "nodeId": node_id,
-                        "assignmentId": assign_id,
-                        "attempt": 0,
-                        "activityId": body["activityId"],
-                        "profileId": profile_id,
-                        "profileRevision": 1,
-                        "resolvedEngine": "codex",
-                        "resolvedModel": "gpt-6-astra",
-                        "worktreePath": body["defaultWorktreePath"],
-                        "leaseId": body["leaseId"],
-                        "leaseRevision": body["leaseRevision"],
-                        "leaseExpiresAtMs": body["leaseExpiresAtMs"],
-                        "permissions": body["permissions"],
-                        "timeouts": body["timeouts"],
-                        "committedAtMs": now_ms,
-                    },
-                    "supervision": {
-                        "status": "EXITED",
-                        "ledger": {
-                            "snapshotId": snap_id,
-                            "workspaceId": workspace_id,
-                            "goalId": goal_id,
-                            "dagRevision": 1,
-                            "nodeId": node_id,
-                            "assignmentId": assign_id,
-                            "attempt": 0,
-                            "state": {"status": "EXITED", "exitCode": 0},
-                            "revision": 1,
-                            "updatedAtMs": now_ms,
-                        },
-                        "exitCode": 0,
-                    },
-                    "disposition": {
-                        "kind": "COMPLETED",
-                        "member": mem,
-                        "exitCode": 0,
-                        "timedOut": False,
-                    },
-                    "usedParentSpawnerSlot": False,
-                },
-            )
-        if (
-            request.method == "POST"
-            and path == f"/v1/workspaces/{workspace_id}/swarms/{run_id}/converge"
-        ):
-            run_state[0] = "SETTLED"
-            settled_run = run_payload(
-                workspace_id=workspace_id,
-                swarm_run_id=run_id,
-                state="SETTLED",
-                created_at_ms=now_ms,
-            )
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json={
-                    "run": settled_run,
-                    "settled": True,
-                },
-            )
         if request.method == "GET" and path == f"/v1/workspaces/{workspace_id}/swarms/{run_id}":
+            inspect_polls[0] += 1
+            settled = inspect_polls[0] >= 3
             inspected_run = run_payload(
                 workspace_id=workspace_id,
                 swarm_run_id=run_id,
-                state=run_state[0],
+                state="SETTLED" if settled else "ACTIVE",
                 created_at_ms=now_ms,
             )
             assert isinstance(inspected_run, dict)
-            inspected_run["totalTurnsUsed"] = turns_used[0]
+            inspected_run["totalTurnsUsed"] = 2 if settled else 1
             return httpx.Response(
                 status.HTTP_200_OK,
                 json={
                     "run": inspected_run,
                     "channels": [],
-                    "members": admitted_members,
+                    "members": [
+                        member_payload(
+                            swarm_run_id=run_id,
+                            workspace_id=workspace_id,
+                            member_state="WAITING" if settled else "WORKING",
+                            roster_name="coordinator",
+                        )
+                    ],
                     "subscriptions": [],
                     "pendingDoorbells": [],
                     "verdicts": [],
+                    "driverStatus": "IDLE" if settled else "RUNNING",
+                    "terminalDisposition": "DELIVERED" if settled else None,
                 },
             )
+        if path.startswith("/internal/v1/agent-profiles") or "/swarms/" in path:
+            disallowed_paths.append(f"{request.method} {path}")
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": f"unhandled {path}"})
 
     ro_dir = tmp_path / "ro"
@@ -989,6 +857,13 @@ def test_daemon_executes_lease_free_readonly_swarm_and_blocks_conflicting_write_
         assert str(final_ro.status) == "completed", final_ro.error
         assert final_ro.execution_id == run_id
 
+    assert len(launch_bodies) == 1
+    assert disallowed_paths == []
+    assert launch_bodies[0]["executionStyle"] == "AUTONOMOUS"
+    assert launch_bodies[0]["approvalMode"] == "read-only"
+    assert launch_bodies[0]["coordinatorProvider"] == "codex"
+    assert "agentSlots" not in launch_bodies[0]
+
     live_conflict[0] = True
     rw_dir = tmp_path / "rw"
     rw_dir.mkdir()
@@ -1011,3 +886,377 @@ def test_daemon_executes_lease_free_readonly_swarm_and_blocks_conflicting_write_
         assert final_rw.execution_id is None
         assert final_rw.error is not None and "blocked_authority" in final_rw.error
         assert UUID(workspace_id) is not None
+
+
+@pytest.mark.parametrize(
+    (
+        "case_id",
+        "use_hybrid_mode",
+        "staged_dag_waves",
+        "autonomous_coordinator",
+        "terminal_run_state",
+        "terminal_driver_status",
+        "terminal_disposition",
+        "expected_style",
+        "expected_occurrence_status",
+    ),
+    [
+        (
+            "claude_staged_candidate_ready",
+            False,
+            True,
+            True,
+            "CANDIDATE_READY",
+            "IDLE",
+            "DELIVERED",
+            "STAGED_DAG_WAVES",
+            "completed",
+        ),
+        (
+            "manual_roster_aborted",
+            False,
+            False,
+            False,
+            "ABORTED",
+            "IDLE",
+            None,
+            "MANUAL_ROSTER",
+            "failed",
+        ),
+        (
+            "paused_unsettled_unknown",
+            False,
+            False,
+            True,
+            "ACTIVE",
+            "PAUSED",
+            None,
+            "AUTONOMOUS",
+            "dispatch_unknown",
+        ),
+        (
+            "hybrid_active_idle_completed",
+            True,
+            False,
+            True,
+            "ACTIVE",
+            "IDLE",
+            None,
+            "AUTONOMOUS",
+            "completed",
+        ),
+        (
+            "hybrid_active_idle_hold_unresolved_not_completed",
+            True,
+            False,
+            True,
+            "ACTIVE",
+            "IDLE",
+            "HOLD_UNRESOLVED",
+            "AUTONOMOUS",
+            "dispatch_unknown",
+        ),
+        (
+            "hybrid_active_idle_needs_decision_not_completed",
+            True,
+            False,
+            True,
+            "ACTIVE",
+            "IDLE",
+            "NEEDS_USER_DECISION",
+            "AUTONOMOUS",
+            "dispatch_unknown",
+        ),
+    ],
+)
+def test_thin_scheduled_swarm_executor_maps_styles_slots_and_terminal_states(
+    tmp_path: Path,
+    case_id: str,
+    use_hybrid_mode: bool,
+    staged_dag_waves: bool,
+    autonomous_coordinator: bool,
+    terminal_run_state: str,
+    terminal_driver_status: str,
+    terminal_disposition: str | None,
+    expected_style: str,
+    expected_occurrence_status: str,
+) -> None:
+    assert (
+        _format_launch_prompt(prompt="Audit repository", skill_ids=["alpha", "beta"])
+        == "$alpha $beta\n\nAudit repository"
+    )
+    workspace_id, location_id, run_id = str(uuid4()), str(uuid4()), str(uuid4())
+    channel_id = str(uuid4())
+    goal_id, node_id = str(uuid4()), str(uuid4())
+    mode_payload: JsonObject = (
+        {
+            "kind": "DAG_NODE_HYBRID",
+            "hybridTarget": {
+                "goalId": goal_id,
+                "dagRevision": 1,
+                "nodeId": node_id,
+                "declaredWriteManifestBlake3Hex": "a" * 64,
+            },
+        }
+        if use_hybrid_mode
+        else {"kind": "STANDALONE", "hybridTarget": None}
+    )
+    scope_dict = {
+        "workspace_id": workspace_id,
+        "workspace_revision": 1,
+        "locator": {
+            "location_id": location_id,
+            "expected_revision": 1,
+            "relative_root": "repo",
+        },
+    }
+    locator = expected_forge_locator(scope=ForgeWorkspaceScope.model_validate(scope_dict))
+    captured_launches: list[JsonObject] = []
+    inspect_calls = [0]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        now_ms = now_epoch_ms()
+        path = request.url.path
+        if request.method == "POST" and path.startswith("/api/v1/commands/"):
+            cmd = json.loads(request.content.decode("utf-8"))
+            op = cmd["op"]
+            req_id = cmd["request_id"]
+            if op == "location.list":
+                return httpx.Response(
+                    status.HTTP_200_OK,
+                    json={
+                        "forge_api": 1,
+                        "request_id": req_id,
+                        "ok": True,
+                        "result": {
+                            "entries": [
+                                {
+                                    "location_id": location_id,
+                                    "display_name": "local",
+                                    "state": "enabled",
+                                    "revision": 1,
+                                }
+                            ]
+                        },
+                    },
+                )
+            if op == "workspace.list":
+                return httpx.Response(
+                    status.HTTP_200_OK,
+                    json={
+                        "forge_api": 1,
+                        "request_id": req_id,
+                        "ok": True,
+                        "result": {
+                            "entries": [
+                                {
+                                    "workspace_id": workspace_id,
+                                    "display_name": "repo",
+                                    "workspace_revision": 1,
+                                    "locator": locator,
+                                }
+                            ]
+                        },
+                    },
+                )
+        if request.method == "GET" and path == f"/internal/v1/workspaces/{workspace_id}/scopes":
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={
+                    "workspaceId": workspace_id,
+                    "scope": {
+                        "workspaceId": workspace_id,
+                        "locationId": location_id,
+                        "locationRevision": 1,
+                        "workspaceRevision": 1,
+                        "locator": locator,
+                        "active": True,
+                        "revision": 1,
+                        "generation": 1,
+                        "updatedAtMs": now_ms,
+                        "replayed": False,
+                    },
+                },
+            )
+        if request.method == "POST" and path == f"/v1/workspaces/{workspace_id}/swarms/launch":
+            body: JsonObject = json.loads(request.content.decode("utf-8"))
+            captured_launches.append(body)
+            return httpx.Response(
+                status.HTTP_201_CREATED,
+                json={
+                    "run": run_payload(
+                        workspace_id=workspace_id,
+                        swarm_run_id=run_id,
+                        state="ACTIVE",
+                        created_at_ms=now_ms,
+                    ),
+                    "mainChannel": channel_payload(
+                        channel_id=channel_id,
+                        swarm_run_id=run_id,
+                        workspace_id=workspace_id,
+                        name="main",
+                    ),
+                    "members": [],
+                    "driverStatus": "RUNNING",
+                    "replayed": False,
+                },
+            )
+        if request.method == "GET" and path == f"/v1/workspaces/{workspace_id}/swarms/{run_id}":
+            inspect_calls[0] += 1
+            settled_phase = inspect_calls[0] >= 3
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={
+                    "run": run_payload(
+                        workspace_id=workspace_id,
+                        swarm_run_id=run_id,
+                        state=terminal_run_state if settled_phase else "ACTIVE",
+                        created_at_ms=now_ms,
+                    ),
+                    "channels": [],
+                    "members": [],
+                    "subscriptions": [],
+                    "pendingDoorbells": [],
+                    "verdicts": [],
+                    "driverStatus": terminal_driver_status if settled_phase else "RUNNING",
+                    "terminalDisposition": terminal_disposition if settled_phase else None,
+                    "terminalSummary": (
+                        "[hold] Verification failed after idle eviction."
+                        if settled_phase and terminal_disposition is not None
+                        else None
+                    ),
+                },
+            )
+        return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": f"unhandled {path}"})
+
+    case_dir = tmp_path / case_id
+    case_dir.mkdir()
+    builder = ScheduledTestBuilder(case_dir)
+    payload = builder.request(due_ms=now_epoch_ms() + 86_400_000)
+    payload["workspace_id"] = workspace_id
+    payload["action"] = {
+        "kind": "swarm",
+        "request": {
+            "scope": scope_dict,
+            "mode": mode_payload,
+            "authority": None,
+            "count": 3,
+            "provider": "claude",
+            "model_id": "claude-sonnet-5-5",
+            "effect": "high",
+            "prompt": "Run Claude Code scheduled check",
+            "approval_mode": "ask_for_approval",
+            "agent_slots": [
+                {
+                    "slotIndex": 0,
+                    "rosterName": "coordinator",
+                    "role": "COORDINATOR",
+                    "provider": "claude",
+                    "modelId": "claude-sonnet-5-5",
+                    "effect": "high",
+                    "selectionMode": "manual",
+                    "selectionReason": None,
+                    "writeFiles": None,
+                    "objective": "Lead check",
+                    "allowSubagents": False,
+                },
+                {
+                    "slotIndex": 1,
+                    "rosterName": "worker-1",
+                    "role": "WORKER",
+                    "provider": "codex",
+                    "modelId": "gpt-6-luna",
+                    "effect": "medium",
+                    "selectionMode": "manual",
+                    "selectionReason": None,
+                    "writeFiles": ["src/main.py"],
+                    "objective": "Inspect repo",
+                    "allowSubagents": True,
+                },
+            ],
+            "excluded_model_ids": ["retired-x"],
+            "workspace_host_path": str(case_dir),
+            "staged_dag_waves": staged_dag_waves,
+            "autonomous_coordinator": autonomous_coordinator,
+        },
+    }
+    with builder.daemon_client(handler=handler) as client:
+        created = client.post(_SCHEDULES, json=payload)
+        assert created.status_code == status.HTTP_200_OK, created.text
+        sched_id = SchedulesResponse.model_validate_json(created.content).schedules[0].schedule_id
+        client.post(f"{_SCHEDULES}/{sched_id}/run-now", json={"request_id": str(uuid4())})
+        final = _wait_for_terminal_occurrence(client)
+        assert str(final.status) == expected_occurrence_status, (case_id, final.error)
+        assert final.execution_id == run_id
+
+    assert len(captured_launches) == 1
+    launched = captured_launches[0]
+    assert launched["executionStyle"] == expected_style
+    assert launched["coordinatorProvider"] == "claude"
+    assert launched["coordinatorModelId"] == "claude-sonnet-5-5"
+    assert launched["excludedModels"] == ["retired-x"]
+    assert launched["agentSlots"] == [
+        {
+            "role": "COORDINATOR",
+            "provider": "claude",
+            "modelId": "claude-sonnet-5-5",
+            "effect": "high",
+            "allowSubagents": False,
+            "objective": "Lead check",
+        },
+        {
+            "role": "WORKER",
+            "provider": "codex",
+            "modelId": "gpt-6-luna",
+            "effect": "medium",
+            "allowSubagents": True,
+            "objective": "Inspect repo",
+            "writeFiles": ["src/main.py"],
+        },
+    ]
+
+
+def test_resolve_terminal_report_rejects_derived_unresolved_dispositions_after_idle() -> None:
+    """Verify derived HOLD_UNRESOLVED / NEEDS_USER_DECISION never falsely report COMPLETED."""
+    cases: dict[str, tuple[str, str, str | None, str | None, str]] = {
+        "hybrid_idle_hold_unresolved": (
+            "DAG_NODE_HYBRID",
+            "ACTIVE",
+            "IDLE",
+            "HOLD_UNRESOLVED",
+            "dispatch_unknown",
+        ),
+        "hybrid_idle_needs_decision": (
+            "DAG_NODE_HYBRID",
+            "ACTIVE",
+            "IDLE",
+            "NEEDS_USER_DECISION",
+            "dispatch_unknown",
+        ),
+        "standalone_idle_hold_unresolved": (
+            "STANDALONE",
+            "ACTIVE",
+            "IDLE",
+            "HOLD_UNRESOLVED",
+            "dispatch_unknown",
+        ),
+        "hybrid_idle_delivered": (
+            "DAG_NODE_HYBRID",
+            "ACTIVE",
+            "IDLE",
+            "DELIVERED",
+            "completed",
+        ),
+    }
+    for case_id, (mode_kind, run_state, driver_status, disposition, expected) in cases.items():
+        report_status, detail = _resolve_terminal_report(
+            mode_kind=mode_kind,
+            run_state=run_state,
+            driver_status=driver_status,
+            terminal_disposition=disposition,
+        )
+        assert report_status.value == expected, case_id
+        if expected == "dispatch_unknown":
+            assert detail is not None and disposition is not None and disposition in detail, case_id
+        else:
+            assert detail is None, case_id

@@ -6,6 +6,7 @@ from urllib.parse import urlencode
 from uuid import UUID
 
 import httpx
+import pytest
 from dishka import Provider, Scope, make_async_container, provide
 from dishka.integrations.fastapi import FastapiProvider
 from fastapi import FastAPI
@@ -13,8 +14,10 @@ from fastapi.testclient import TestClient
 from pydantic import JsonValue
 
 from app.bootstrap import SharedProvider, create_app
+from app.orchestration.realtime import snapshot_output_sse
 from app.orchestration.realtime.snapshot_output_relay import SnapshotOutputRelay
 from app.shared.ingredient_element.orchestration.autonomy_enums import LaunchLedgerStatusEnum
+from app.shared.sse.sse_streaming import SSE_KEEPALIVE_BYTES
 from app.shared.types.json_contract import decode_json
 from tests.shared.gateway_test_builder import (
     GatewaySettingsBuilder,
@@ -634,3 +637,87 @@ def test_diagnostics_contract_validates_all_snapshot_output_sse_events() -> None
             )
             assert response.status_code == 200
             assert response.json()["valid"] is True
+
+
+def test_snapshot_output_relay_emits_keepalive_and_joins_wait_tasks_on_asgi_23_disconnect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Idle relay streams must emit SSE keepalives and join internal wait tasks on disconnect."""
+    monkeypatch.setattr(snapshot_output_sse, "_RELAY_HEARTBEAT_SECONDS", 0.02)
+
+    async def scenario() -> None:
+        settings = GatewaySettingsBuilder().build()
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if (request.method, request.url.path) == ("GET", _UPSTREAM_SNAPSHOT_PATH):
+                return httpx.Response(
+                    200,
+                    json=_snapshot_record(snapshot_id=_SNAPSHOT_ID, status="SPAWNED"),
+                    request=request,
+                )
+            return httpx.Response(404, json={"detail": "not found"}, request=request)
+
+        container = make_async_container(
+            SharedProvider(settings=settings),
+            _LocalMockHttpProvider(handler=handler),
+            FastapiProvider(),
+        )
+        app: FastAPI = create_app(settings=settings, container=container)
+        try:
+            relay = await container.get(SnapshotOutputRelay)
+            ws_uuid = UUID(_WORKSPACE_ID)
+            snap_uuid = UUID(_SNAPSHOT_ID)
+            relay.begin_stream(workspace_id=ws_uuid, snapshot_id=snap_uuid)
+
+            keepalive_seen = asyncio.Event()
+            disconnect_signal = asyncio.Event()
+            seen_chunks: list[bytes] = []
+
+            async def receive() -> dict[str, str]:
+                await disconnect_signal.wait()
+                return {"type": "http.disconnect"}
+
+            async def send(
+                message: dict[str, int | str | bytes | list[tuple[bytes, bytes]]],
+            ) -> None:
+                if message["type"] == "http.response.body":
+                    body = message.get("body", b"")
+                    assert isinstance(body, bytes)
+                    if body:
+                        seen_chunks.append(body)
+                        if body == SSE_KEEPALIVE_BYTES:
+                            keepalive_seen.set()
+
+            scope = {
+                "type": "http",
+                "asgi": {"version": "3.0", "spec_version": "2.3"},
+                "http_version": "1.1",
+                "method": "GET",
+                "scheme": "http",
+                "path": _STREAM_PATH,
+                "raw_path": _STREAM_PATH.encode(),
+                "query_string": urlencode(_attempt_query()).encode(),
+                "headers": [(b"authorization", b"Bearer caller-token")],
+                "server": ("127.0.0.1", 7979),
+                "client": ("127.0.0.1", 12345),
+            }
+            baseline_tasks = set(asyncio.all_tasks())
+            server_task = asyncio.create_task(app(scope, receive, send))
+            await asyncio.wait_for(keepalive_seen.wait(), timeout=2.0)
+            disconnect_signal.set()
+            await asyncio.wait_for(server_task, timeout=2.0)
+
+            leaked = [
+                task
+                for task in asyncio.all_tasks()
+                if task not in baseline_tasks and task is not server_task and not task.done()
+            ]
+            assert leaked == []
+            assert SSE_KEEPALIVE_BYTES in seen_chunks
+            entry = relay._buffers.get((ws_uuid, snap_uuid))
+            assert entry is not None
+            assert entry.subscribers == []
+        finally:
+            await container.close()
+
+    asyncio.run(scenario())

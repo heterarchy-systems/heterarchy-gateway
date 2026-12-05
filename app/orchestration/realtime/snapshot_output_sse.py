@@ -6,6 +6,8 @@ import asyncio
 from collections.abc import AsyncGenerator
 from uuid import UUID
 
+import anyio
+
 from app.orchestration.application.autonomy.autonomy_snapshot_output_app import (
     AutonomySnapshotOutputApplication,
 )
@@ -52,6 +54,7 @@ _TERMINAL_LEDGER_STATUSES = (
 )
 _SOURCE_POLL_INTERVAL_SECONDS = 0.5
 _SOURCE_HEARTBEAT_POLLS = 20
+_RELAY_HEARTBEAT_SECONDS = 15.0
 
 
 def _encode_output_sse_frame(
@@ -85,37 +88,71 @@ def _terminal_status_and_exit(
     return result
 
 
+async def _cancel_and_join_wait_tasks(
+    *,
+    tasks: tuple[asyncio.Task[SnapshotOutputRelayItemDto] | asyncio.Task[bool], ...],
+) -> asyncio.CancelledError | None:
+    """Cancel and join internal wait tasks cleanly even inside a cancelled CancelScope.
+
+    Args:
+        tasks: Child tasks created by ``_await_next_item``.
+    Return:
+        First external ``asyncio.CancelledError`` observed while joining, or None.
+    """
+    for task in tasks:
+        if not task.done():
+            task.cancel()
+    pending_cancel: asyncio.CancelledError | None = None
+    with anyio.CancelScope(shield=True):
+        while any(not task.done() for task in tasks):
+            try:
+                await asyncio.wait(set(tasks))
+            except asyncio.CancelledError as cancel_error:
+                if pending_cancel is None:
+                    pending_cancel = cancel_error
+    for task in tasks:
+        if not task.cancelled():
+            task_error = task.exception()
+            if isinstance(task_error, BaseException) and not isinstance(task_error, Exception):
+                raise task_error
+    return pending_cancel
+
+
 async def _await_next_item(
     *,
     subscription: SnapshotOutputSubscription,
-) -> SnapshotOutputRelayItemDto:
-    """Wait for the next buffered delta/completion item or subscriber overflow.
+    timeout_seconds: float | None = None,
+) -> SnapshotOutputRelayItemDto | None:
+    """Wait for the next buffered delta/completion item, keepalive timeout, or overflow.
 
     Args:
         subscription: Active bounded queue and overflow signal.
+        timeout_seconds: Optional idle wait timeout returning None for keepalive emission.
     Return:
-        Next queued relay item before overflow.
+        Next queued relay item before overflow, or None when idle timeout expires.
     """
     if subscription.dropped and subscription.queue.empty():
         raise RuntimeError("Snapshot output subscriber exceeded bounded queue capacity")
-    queue_task = asyncio.create_task(subscription.queue.get())
-    overflow_task = asyncio.create_task(subscription.overflow_event.wait())
+    queue_task: asyncio.Task[SnapshotOutputRelayItemDto] = asyncio.create_task(
+        subscription.queue.get()
+    )
+    overflow_task: asyncio.Task[bool] = asyncio.create_task(subscription.overflow_event.wait())
     try:
         done, pending = await asyncio.wait(
             (queue_task, overflow_task),
+            timeout=timeout_seconds,
             return_when=asyncio.FIRST_COMPLETED,
         )
-        for task in pending:
-            task.cancel()
-        await asyncio.gather(*pending, return_exceptions=True)
+        pending_cancel = await _cancel_and_join_wait_tasks(tasks=tuple(pending))
+        if pending_cancel is not None:
+            raise pending_cancel
+        if not done:
+            return None
         if queue_task in done:
             result = queue_task.result()
             return result
     except BaseException:
-        for task in (queue_task, overflow_task):
-            if not task.done():
-                task.cancel()
-        await asyncio.gather(queue_task, overflow_task, return_exceptions=True)
+        await _cancel_and_join_wait_tasks(tasks=(queue_task, overflow_task))
         raise
     raise RuntimeError("Snapshot output subscriber exceeded bounded queue capacity")
 
@@ -200,30 +237,36 @@ class SnapshotOutputStreamRelay:
 
             last_offset = self._catchup.offset
             while True:
-                item = await _await_next_item(subscription=subscription)
-                if item.kind is SnapshotOutputRelayItemKindEnum.DELTA:
-                    last_offset = item.offset
-                    delta_payload = SnapshotOutputDeltaEventDto(
-                        snapshot_id=self._verified.snapshot_id,
-                        offset=item.offset,
-                        chunk=item.chunk,
-                    ).to_dict()
-                    yield _encode_output_sse_frame(
-                        event_name=SnapshotOutputStreamEventEnum.DELTA,
-                        payload=delta_payload,
-                    )
-                    continue
-                completed_payload = SnapshotOutputCompletedEventDto(
-                    snapshot_id=self._verified.snapshot_id,
-                    total_bytes=max(last_offset, item.offset),
-                    status=LaunchLedgerStatusEnum(item.status),
-                    exit_code=item.exit_code,
-                ).to_dict()
-                yield _encode_output_sse_frame(
-                    event_name=SnapshotOutputStreamEventEnum.COMPLETED,
-                    payload=completed_payload,
+                item = await _await_next_item(
+                    subscription=subscription,
+                    timeout_seconds=_RELAY_HEARTBEAT_SECONDS,
                 )
-                break
+                match item:
+                    case None:
+                        yield SSE_KEEPALIVE_BYTES
+                    case SnapshotOutputRelayItemDto(kind=SnapshotOutputRelayItemKindEnum.DELTA):
+                        last_offset = item.offset
+                        delta_payload = SnapshotOutputDeltaEventDto(
+                            snapshot_id=self._verified.snapshot_id,
+                            offset=item.offset,
+                            chunk=item.chunk,
+                        ).to_dict()
+                        yield _encode_output_sse_frame(
+                            event_name=SnapshotOutputStreamEventEnum.DELTA,
+                            payload=delta_payload,
+                        )
+                    case SnapshotOutputRelayItemDto():
+                        completed_payload = SnapshotOutputCompletedEventDto(
+                            snapshot_id=self._verified.snapshot_id,
+                            total_bytes=max(last_offset, item.offset),
+                            status=LaunchLedgerStatusEnum(item.status),
+                            exit_code=item.exit_code,
+                        ).to_dict()
+                        yield _encode_output_sse_frame(
+                            event_name=SnapshotOutputStreamEventEnum.COMPLETED,
+                            payload=completed_payload,
+                        )
+                        break
         finally:
             self.close_sync_subscription()
 
@@ -296,16 +339,47 @@ class SourceSnapshotOutputStream:
                 idle_polls = 0
                 yield SSE_KEEPALIVE_BYTES
 
-        while verified.status not in _TERMINAL_LEDGER_STATUSES:
+        async for terminal_frame in self._stream_terminal_completion(
+            verified=verified,
+            total_bytes=chunk.offset,
+        ):
+            yield terminal_frame
+
+    async def _stream_terminal_completion(
+        self,
+        *,
+        verified: VerifiedExecutionSnapshotDto,
+        total_bytes: int,
+    ) -> AsyncGenerator[bytes]:
+        """Poll until the source ledger reaches a terminal status, emitting keepalives.
+
+        Args:
+            verified: Latest observed snapshot ledger projection.
+            total_bytes: Total UTF-8 bytes streamed from the closed source output.
+        Return:
+            Keepalive comments followed by the terminal ``completed`` SSE frame.
+        """
+        snapshot_id = self._verified.snapshot_id
+        workspace_id = self._verified.workspace_id
+        current = verified
+        terminal_idle_polls = 0
+        while current.status not in _TERMINAL_LEDGER_STATUSES:
             await asyncio.sleep(_SOURCE_POLL_INTERVAL_SECONDS)
-            verified = await self._application.verify_snapshot(
+            current = await self._application.verify_snapshot(
                 workspace_id=workspace_id, snapshot_id=snapshot_id, filters=self._filters
             )
+            terminal_idle_polls += 1
+            if (
+                current.status not in _TERMINAL_LEDGER_STATUSES
+                and terminal_idle_polls == _SOURCE_HEARTBEAT_POLLS
+            ):
+                terminal_idle_polls = 0
+                yield SSE_KEEPALIVE_BYTES
         completed = SnapshotOutputCompletedEventDto(
             snapshot_id=snapshot_id,
-            total_bytes=chunk.offset,
-            status=verified.status,
-            exit_code=verified.exit_code,
+            total_bytes=total_bytes,
+            status=current.status,
+            exit_code=current.exit_code,
         ).to_dict()
         yield _encode_output_sse_frame(
             event_name=SnapshotOutputStreamEventEnum.COMPLETED,

@@ -1,5 +1,6 @@
 """Wire parsers and identity validators for the Native Swarm run lane."""
 
+from functools import partial
 from uuid import UUID
 
 from fastapi import status
@@ -56,6 +57,11 @@ from app.orchestration.schema.swarm.orchestration_swarm_run_schema import (
 )
 from app.shared.exception import OrchestrationExcept
 from app.shared.ingredient_element.orchestration.principal_enums import PrincipalKindEnum
+from app.shared.ingredient_element.orchestration.swarm_enums import (
+    MAX_SWARM_TERMINAL_SUMMARY_CHARS,
+    SwarmDriverStatusEnum,
+    SwarmTerminalDispositionEnum,
+)
 from app.shared.types.threaded_mapping import threaded_map
 from app.shared.types.wire_scalar_types import parse_wire_enum
 from app.shared.utils.wire_type_validation import (
@@ -64,6 +70,20 @@ from app.shared.utils.wire_type_validation import (
     require_wire_object,
     wire_optional,
 )
+
+
+def parse_swarm_terminal_summary(value: JsonValue) -> str:
+    """Parse and bound an optional coordinator terminal synthesis summary string.
+
+    Args:
+        value: Decoded Orchestration JSON value for ``terminalSummary``.
+    Return:
+        Validated summary string within MAX_SWARM_TERMINAL_SUMMARY_CHARS.
+    """
+    parsed = parse_wire_str(value=value, label="terminalSummary")
+    if len(parsed) > MAX_SWARM_TERMINAL_SUMMARY_CHARS:
+        raise ValueError("Swarm terminalSummary exceeds maximum character length")
+    return parsed
 
 
 def validate_create_scope(
@@ -228,7 +248,12 @@ def parse_swarm_run_inspection(
             "pendingDoorbells",
             "verdicts",
         ),
-        optional_keys=("verificationPanel",),
+        optional_keys=(
+            "verificationPanel",
+            "driverStatus",
+            "terminalDisposition",
+            "terminalSummary",
+        ),
     )
     run = parse_swarm_run(value=payload["run"])
     channels = tuple(
@@ -295,6 +320,18 @@ def parse_swarm_run_inspection(
             observed_workspace_id=panel.workspace_id,
             observed_swarm_run_id=panel.swarm_run_id,
         )
+    driver_status = wire_optional(
+        value=payload.get("driverStatus"),
+        parser=partial(parse_wire_enum, SwarmDriverStatusEnum),
+    )
+    terminal_disposition = wire_optional(
+        value=payload.get("terminalDisposition"),
+        parser=partial(parse_wire_enum, SwarmTerminalDispositionEnum),
+    )
+    terminal_summary = wire_optional(
+        value=payload.get("terminalSummary"),
+        parser=parse_swarm_terminal_summary,
+    )
     result = SwarmRunInspectionInnerDto(
         run=run,
         channels=channels,
@@ -303,6 +340,9 @@ def parse_swarm_run_inspection(
         pending_doorbells=doorbells,
         verification_panel=panel,
         verdicts=verdicts,
+        driver_status=driver_status,
+        terminal_disposition=terminal_disposition,
+        terminal_summary=terminal_summary,
     ).to_dict()
     return result
 

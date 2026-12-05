@@ -8,14 +8,21 @@ from uuid import UUID
 
 from pydantic import AfterValidator, BeforeValidator, Field, JsonValue
 
+from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleChatApprovalModeEnum
+from app.shared.ingredient_element.orchestration.profile_enums import CliEngineEnum
 from app.shared.ingredient_element.orchestration.swarm_enums import (
     SwarmConvergenceTargetEnum,
     SwarmDoorbellReasonEnum,
+    SwarmDriverStatusEnum,
+    SwarmExecutionStyleEnum,
+    SwarmLaunchSlotProviderEnum,
+    SwarmLaunchSlotRoleEnum,
     SwarmMemberStateEnum,
     SwarmPanelSeatKindEnum,
     SwarmRoleKindEnum,
     SwarmRunModeEnum,
     SwarmRunStateEnum,
+    SwarmTerminalDispositionEnum,
     SwarmTurnFailureDispositionEnum,
     SwarmVerdictOutcomeEnum,
     SwarmWorkspaceModeEnum,
@@ -68,6 +75,30 @@ type SwarmPanelSeatKind = Annotated[
 type SwarmVerdictOutcome = Annotated[
     SwarmVerdictOutcomeEnum,
     BeforeValidator(partial(parse_wire_enum, SwarmVerdictOutcomeEnum)),
+]
+type SwarmExecutionStyle = Annotated[
+    SwarmExecutionStyleEnum,
+    BeforeValidator(partial(parse_wire_enum, SwarmExecutionStyleEnum)),
+]
+type SwarmDriverStatus = Annotated[
+    SwarmDriverStatusEnum,
+    BeforeValidator(partial(parse_wire_enum, SwarmDriverStatusEnum)),
+]
+type SwarmTerminalDisposition = Annotated[
+    SwarmTerminalDispositionEnum,
+    BeforeValidator(partial(parse_wire_enum, SwarmTerminalDispositionEnum)),
+]
+type SwarmLaunchSlotRole = Annotated[
+    SwarmLaunchSlotRoleEnum,
+    BeforeValidator(partial(parse_wire_enum, SwarmLaunchSlotRoleEnum)),
+]
+type SwarmLaunchSlotProvider = Annotated[
+    SwarmLaunchSlotProviderEnum,
+    BeforeValidator(partial(parse_wire_enum, SwarmLaunchSlotProviderEnum)),
+]
+type SwarmCoordinatorProvider = Annotated[
+    CliEngineEnum,
+    BeforeValidator(partial(parse_wire_enum, CliEngineEnum)),
 ]
 
 
@@ -169,6 +200,14 @@ _VERDICT_OUTCOME_ALIASES: dict[str, SwarmVerdictOutcomeEnum] = {
     "needsChanges": SwarmVerdictOutcomeEnum.NEEDS_CHANGES,
     "NEEDS_CHANGES": SwarmVerdictOutcomeEnum.NEEDS_CHANGES,
 }
+_APPROVAL_MODE_ALIASES: dict[str, ConsoleChatApprovalModeEnum] = {
+    "read-only": ConsoleChatApprovalModeEnum.READ_ONLY,
+    "ask_for_approval": ConsoleChatApprovalModeEnum.READ_ONLY,
+    "workspace-write": ConsoleChatApprovalModeEnum.WORKSPACE_WRITE,
+    "approve_for_me": ConsoleChatApprovalModeEnum.WORKSPACE_WRITE,
+    "full-access": ConsoleChatApprovalModeEnum.FULL_ACCESS,
+    "full_access": ConsoleChatApprovalModeEnum.FULL_ACCESS,
+}
 
 
 def parse_canonical_swarm_uuid(value: UUID | JsonValue) -> UUID:
@@ -243,4 +282,8 @@ type SwarmConvergenceTargetInput = Annotated[
     BeforeValidator(
         partial(_parse_aliased_enum, _CONVERGENCE_TARGET_ALIASES, "Swarm convergence target")
     ),
+]
+type SwarmApprovalModeInput = Annotated[
+    ConsoleChatApprovalModeEnum,
+    BeforeValidator(partial(_parse_aliased_enum, _APPROVAL_MODE_ALIASES, "Swarm approval mode")),
 ]

@@ -296,9 +296,9 @@ class RealtimeSseFrameParser:
             or not self._retry_value.isascii()
             or not self._retry_value.isdecimal()
         )
-        result = int(self._retry_value)
-        if invalid_retry or result > (1 << 32) - 1:
+        if invalid_retry or int(self._retry_value) > (1 << 32) - 1:
             raise ValueError("Realtime SSE retry hint is not an unsigned decimal")
+        result = int(self._retry_value)
         return result
 
     def _event_frame(

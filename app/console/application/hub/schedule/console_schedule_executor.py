@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 from fastapi import HTTPException
 from sqlalchemy import select, update
 
-from app.console.application.console_chat_app import run_chat_turn
+from app.console.application.console_chat_app import run_chat_turn_with_database
 from app.console.application.console_discussion_app import ConsoleDiscussionApplication
 from app.console.application.hub.console_project_lock_registry import KeyedProjectLockRegistry
 from app.console.application.hub.console_schedule_receipt_app import (
@@ -248,14 +248,14 @@ async def _execute_claimed_chat(
         extra_skills=pending.skill_ids,
     )
     chat_request = action.request.model_copy(update={"attached_skills": tuple(merged_skills)})
-    async with database.create_session() as session:
-        response = await run_chat_turn(
-            session=session,
-            request=chat_request,
-            runner_calling=runner_calling,
-            runner_url=runtime_settings.runner_url,
-            default_http_timeout_seconds=runtime_settings.http_timeout_seconds,
-        )
+    response = await run_chat_turn_with_database(
+        database=database,
+        request=chat_request,
+        runner_calling=runner_calling,
+        runner_url=runtime_settings.runner_url,
+        default_http_timeout_seconds=runtime_settings.http_timeout_seconds,
+        orchestration_calling=orchestration_calling,
+    )
     status_val = str(response.execution_status)
     code_val = str(response.error_code) if response.error_code is not None else None
     if (
@@ -482,7 +482,10 @@ async def reconcile_interrupted_schedule_occurrences(
                     and "run" in inspected_response
                 ):
                     run_state = inspected_response["run"]["state"]
-                    if run_state == SwarmRunStateEnum.SETTLED.value:
+                    if run_state in {
+                        SwarmRunStateEnum.SETTLED.value,
+                        SwarmRunStateEnum.CANDIDATE_READY.value,
+                    }:
                         await _report_occurrence(
                             database=database,
                             orchestration_calling=orchestration_calling,

@@ -98,12 +98,6 @@ class RealtimeCacheControlEnum(StrEnum):
     NO_CACHE = "no-cache"
 
 
-class RealtimeProxyBufferingEnum(StrEnum):
-    """Reverse-proxy behavior required for incremental SSE delivery."""
-
-    DISABLED = "no"
-
-
 class RealtimeQueueEventCapacityEnum(IntEnum):
     """Maximum complete frames retained for one Gateway subscriber."""
 

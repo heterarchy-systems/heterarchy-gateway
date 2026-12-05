@@ -38,8 +38,11 @@ from app.shared.ingredient_element.gateway.console_discussion_enums import Discu
 from app.shared.ingredient_element.gateway.console_hub_enums import ScheduleReportStatusEnum
 from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
 from app.shared.ingredient_element.orchestration.swarm_enums import (
+    SwarmDriverStatusEnum,
     SwarmMemberStateEnum,
+    SwarmRunModeEnum,
     SwarmRunStateEnum,
+    SwarmTerminalDispositionEnum,
 )
 
 _SWARM_INSPECTION_ADAPTER: TypeAdapter[SwarmRunInspectionResponseDict] = TypeAdapter(
@@ -160,7 +163,10 @@ async def _resolve_failure_report(
                 )
             if str(run.state) == SwarmRunStateEnum.ABORTED.value:
                 return (ScheduleReportStatusEnum.FAILED.value, error or "Swarm aborted")
-            if str(run.state) == SwarmRunStateEnum.SETTLED.value:
+            if str(run.state) in {
+                SwarmRunStateEnum.SETTLED.value,
+                SwarmRunStateEnum.CANDIDATE_READY.value,
+            }:
                 raise console_conflict_error("Swarm settled despite a reported failure")
             return (
                 ScheduleReportStatusEnum.DISPATCH_UNKNOWN.value,
@@ -247,16 +253,41 @@ async def _verify_source_execution(
                 or run.created_at_ms < earliest_ms
             ):
                 raise console_conflict_error("Swarm source identity does not match this occurrence")
-            if requested_status == ScheduleReportStatusEnum.COMPLETED.value and (
-                str(run.state) != SwarmRunStateEnum.SETTLED.value
-            ):
-                raise console_conflict_error("Swarm source has not reached settled status")
+            if requested_status == ScheduleReportStatusEnum.COMPLETED.value:
+                hybrid_completed = (
+                    str(action.request.mode.kind) != SwarmRunModeEnum.STANDALONE.value
+                    and str(run.state) == SwarmRunStateEnum.ACTIVE.value
+                    and inspection.driver_status == SwarmDriverStatusEnum.IDLE.value
+                    and inspection.terminal_disposition
+                    not in {
+                        SwarmTerminalDispositionEnum.HOLD_UNRESOLVED.value,
+                        SwarmTerminalDispositionEnum.NEEDS_USER_DECISION.value,
+                    }
+                )
+                if (
+                    str(run.state)
+                    not in {
+                        SwarmRunStateEnum.SETTLED.value,
+                        SwarmRunStateEnum.CANDIDATE_READY.value,
+                    }
+                    and not hybrid_completed
+                ):
+                    raise console_conflict_error("Swarm source has not reached settled status")
             if requested_status == ScheduleReportStatusEnum.RUNNING.value:
-                has_running_member = run.total_turns_used > 0 or any(
-                    str(member.member_state) == SwarmMemberStateEnum.WORKING.value
-                    or member.turns_used > 0
-                    or (member.active_snapshot_id is not None and member.attempt_epoch > 0)
-                    for member in inspection.members
+                has_running_member = (
+                    inspection.driver_status == SwarmDriverStatusEnum.RUNNING.value
+                    or str(run.state)
+                    in {
+                        SwarmRunStateEnum.SETTLED.value,
+                        SwarmRunStateEnum.CANDIDATE_READY.value,
+                    }
+                    or run.total_turns_used > 0
+                    or any(
+                        str(member.member_state) == SwarmMemberStateEnum.WORKING.value
+                        or member.turns_used > 0
+                        or (member.active_snapshot_id is not None and member.attempt_epoch > 0)
+                        for member in inspection.members
+                    )
                 )
                 if not has_running_member:
                     raise console_conflict_error(

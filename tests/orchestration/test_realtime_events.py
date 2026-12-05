@@ -539,3 +539,121 @@ def test_asgi_send_timeout_closes_open_source_response(
         )
 
     assert asyncio.run(verify()) == (True, True)
+
+
+class _AsyncCloseBlockingEventStream(httpx.AsyncByteStream):
+    """Upstream SSE body whose async cancel/close paths await to expose unshielded disconnect leaks."""
+
+    def __init__(self, event_body: bytes) -> None:
+        self._event_body = event_body
+        self.cancelled = False
+        self.closed = False
+        self.close_entered = asyncio.Event()
+        self.allow_close_finish = asyncio.Event()
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        yield self._event_body
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            self.cancelled = True
+            raise
+
+    async def aclose(self) -> None:
+        self.close_entered.set()
+        await self.allow_close_finish.wait()
+        self.closed = True
+
+
+def test_asgi_23_disconnect_closes_source_response_and_recancel_repropagates() -> None:
+    """ASGI 2.3 disconnect (uvicorn h11) must close async upstream streams and join the pump task."""
+
+    async def verify() -> None:
+        source_stream = _AsyncCloseBlockingEventStream(b": keep-alive\n\n")
+        source_stream.allow_close_finish.set()
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                stream=source_stream,
+                request=request,
+            )
+
+        caller = OrchestrationEventCalling(
+            base_url="http://orchestration.example.test",
+            authorization="Bearer event-token",
+            timeout_seconds=5.0,
+            transport=httpx.MockTransport(handler),
+        )
+        response = await open_realtime_stream(
+            calling=caller,
+            workspace_id=UUID(_WORKSPACE_ID),
+            last_event_id=None,
+            session_id=None,
+        )
+        disconnect_trigger = asyncio.Event()
+
+        async def receive() -> RealtimeAsgiMessage:
+            await disconnect_trigger.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message: RealtimeAsgiMessage) -> None:
+            if message.get("type") == "http.response.body" and message.get("body"):
+                disconnect_trigger.set()
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": _EVENT_PATH,
+            "raw_path": _EVENT_PATH.encode(),
+            "query_string": b"",
+            "headers": [],
+            "server": ("127.0.0.1", 7979),
+            "client": ("127.0.0.1", 12345),
+        }
+        await response(scope, receive, send)
+        assert source_stream.cancelled is True
+        assert source_stream.closed is True
+        pending_pumps = tuple(
+            task
+            for task in asyncio.all_tasks()
+            if task.get_name() == "orchestration-realtime-source-pump" and not task.done()
+        )
+        assert not pending_pumps
+
+        # Re-cancellation during relay.aclose() must still finish closing caller and re-propagate.
+        recancel_stream = _AsyncCloseBlockingEventStream(b": keep-alive\n\n")
+        recancel_caller = OrchestrationEventCalling(
+            base_url="http://orchestration.example.test",
+            authorization="Bearer event-token",
+            timeout_seconds=5.0,
+            transport=httpx.MockTransport(
+                lambda req: httpx.Response(
+                    200,
+                    headers={"content-type": "text/event-stream"},
+                    stream=recancel_stream,
+                    request=req,
+                )
+            ),
+        )
+        recancel_resp = await open_realtime_stream(
+            calling=recancel_caller,
+            workspace_id=UUID(_WORKSPACE_ID),
+            last_event_id=None,
+            session_id=None,
+        )
+        relay = recancel_resp._relay
+        close_task = asyncio.create_task(relay.aclose())
+        await asyncio.wait_for(recancel_stream.close_entered.wait(), timeout=2.0)
+        close_task.cancel("recancel-during-aclose")
+        await asyncio.sleep(0.01)
+        recancel_stream.allow_close_finish.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(close_task, timeout=2.0)
+        assert recancel_stream.closed is True
+
+    asyncio.run(verify())

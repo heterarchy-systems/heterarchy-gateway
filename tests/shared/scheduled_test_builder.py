@@ -19,13 +19,15 @@ from tests.shared.gateway_test_builder import (
     GatewayTestClientBuilder,
     RequestHandler,
 )
+from tests.shared.postgres_test_schema import build_test_database_url, ensure_test_schema
 
 
 class ScheduledTestBuilder:
     """Build isolated HTTP and database fixtures without real providers or live state."""
 
     def __init__(self, root: Path) -> None:
-        self.database_url = f"sqlite+aiosqlite:///{root / 'scheduled.sqlite3'}"
+        self._root = root
+        self.database_url, self.schema_name = build_test_database_url()
 
     def client(self) -> TestClient:
         return GatewayTestClientBuilder().with_database_url(self.database_url).build_client()
@@ -63,6 +65,7 @@ class ScheduledTestBuilder:
         }
 
     async def admit(self, *, now_ms: int) -> int:
+        await ensure_test_schema(database_url=self.database_url)
         database = self.database()
         try:
             await database.ensure_schema()
@@ -80,6 +83,7 @@ class ScheduledTestBuilder:
         execution_status: ConsoleChatExecutionStatusEnum = ConsoleChatExecutionStatusEnum.COMPLETED,
         error_code: ConsoleChatErrorCodeEnum | None = None,
     ) -> str:
+        await ensure_test_schema(database_url=self.database_url)
         database = self.database()
         try:
             await database.ensure_schema()
@@ -102,6 +106,7 @@ class ScheduledTestBuilder:
             await database.dispose()
 
     async def insert_legacy(self) -> None:
+        await ensure_test_schema(database_url=self.database_url)
         database = self.database()
         try:
             await database.ensure_schema()

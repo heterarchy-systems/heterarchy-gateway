@@ -45,8 +45,10 @@ from app.orchestration.schema.types.swarm_types import (
     NonNilCanonicalSwarmUUID,
     NonZeroDigestHex,
     SwarmCommitOid,
+    SwarmDriverStatus,
     SwarmRoleKindInput,
     SwarmRunModeKindInput,
+    SwarmTerminalDisposition,
     SwarmUInt8,
     SwarmUUID,
     SwarmWorkspaceModeInput,
@@ -55,6 +57,7 @@ from app.orchestration.schema.types.swarm_types import (
 from app.shared.base_schema import StrictSchemaModel
 from app.shared.ingredient_element.orchestration.principal_enums import PrincipalKindEnum
 from app.shared.ingredient_element.orchestration.swarm_enums import (
+    MAX_SWARM_TERMINAL_SUMMARY_CHARS,
     SwarmRoleKindEnum,
     SwarmRunModeEnum,
     SwarmWorkspaceModeEnum,
@@ -664,6 +667,47 @@ class SwarmRunInspectionResponse(StrictSchemaModel):
         ),
     ]
     verdicts: Annotated[list[SwarmVerdictSchema], Field(description="Recorded verifier verdicts.")]
+    driver_status: Annotated[
+        SwarmDriverStatus | None,
+        Field(
+            alias="driverStatus",
+            description="Optional autonomous driver lifecycle status, or null when absent.",
+        ),
+    ]
+    terminal_disposition: Annotated[
+        SwarmTerminalDisposition | None,
+        Field(
+            alias="terminalDisposition",
+            description="Optional autonomous terminal disposition, or null when absent.",
+        ),
+    ]
+    terminal_summary: Annotated[
+        str | None,
+        Field(
+            alias="terminalSummary",
+            max_length=MAX_SWARM_TERMINAL_SUMMARY_CHARS,
+            description="Optional coordinator terminal synthesis summary, or null when absent.",
+        ),
+    ]
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_optional_driver_fields(cls, value: JsonValue) -> JsonValue:
+        """Supply explicit None when optional driverStatus, terminalDisposition, or terminalSummary is omitted.
+
+        Args:
+            value: Unvalidated inspection payload.
+        Return:
+            Normalized inspection payload ready for strict validation.
+        """
+        if not isinstance(value, dict):
+            return value
+        normalized = dict(value)
+        normalized.setdefault("driverStatus", None)
+        normalized.setdefault("terminalDisposition", None)
+        normalized.setdefault("terminalSummary", None)
+        result: JsonValue = normalized
+        return result
 
 
 class SubscribeSwarmChannelResponse(StrictSchemaModel):

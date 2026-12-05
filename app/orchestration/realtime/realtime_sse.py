@@ -7,6 +7,7 @@ from collections.abc import AsyncGenerator
 from typing import override
 from uuid import UUID
 
+import anyio
 import httpx
 from fastapi import status
 from pydantic import ValidationError
@@ -51,23 +52,60 @@ from app.shared.types.json_contract import decode_json
 REALTIME_SEND_TIMEOUT_MS = RealtimeSendTimeoutMsEnum.TIMEOUT_MS
 
 
-async def _cancel_and_join_task(task: asyncio.Task[None] | None) -> None:
-    """Cancel and join the one request-owned upstream reader task.
+async def _cancel_and_join_task(
+    task: asyncio.Task[None] | None,
+) -> asyncio.CancelledError | None:
+    """Cancel and unconditionally join the request-owned upstream reader task.
 
     Args:
         task: Source reader task owned by the realtime relay.
     Return:
-        None after the task has completed or propagated caller cancellation.
+        First external ``asyncio.CancelledError`` observed while joining, or None.
     """
     if task is None:
-        return
-    task.cancel()
-    try:
-        await task
-    except asyncio.CancelledError:
-        current = asyncio.current_task()
-        if current is not None and current.cancelling() > 0:
-            raise
+        return None
+    if not task.done():
+        task.cancel()
+    pending_cancel: asyncio.CancelledError | None = None
+    with anyio.CancelScope(shield=True):
+        while not task.done():
+            try:
+                await asyncio.wait({task})
+            except asyncio.CancelledError as cancel_error:
+                if pending_cancel is None:
+                    pending_cancel = cancel_error
+    if not task.cancelled():
+        task_error = task.exception()
+        if isinstance(task_error, BaseException) and not isinstance(task_error, Exception):
+            raise task_error
+    return pending_cancel
+
+
+async def _close_event_calling(
+    *,
+    calling: OrchestrationEventCalling,
+) -> asyncio.CancelledError | None:
+    """Close the request-owned OrchestrationEventCalling resilient to disconnect/re-cancel.
+
+    Args:
+        calling: Upstream event caller owning response and HTTP client resources.
+    Return:
+        First external ``asyncio.CancelledError`` observed while closing, or None.
+    """
+    pending_cancel: asyncio.CancelledError | None = None
+    close_task: asyncio.Task[None] = asyncio.create_task(calling.aclose())
+    with anyio.CancelScope(shield=True):
+        while not close_task.done():
+            try:
+                await asyncio.wait({close_task})
+            except asyncio.CancelledError as cancel_error:
+                if pending_cancel is None:
+                    pending_cancel = cancel_error
+    if not close_task.cancelled():
+        task_error = close_task.exception()
+        if task_error is not None:
+            raise task_error
+    return pending_cancel
 
 
 class SendTimeoutStreamingResponse(DeadlineStreamingResponse):
@@ -140,7 +178,8 @@ class RealtimeStreamRelay:
             raise RuntimeError("Realtime event frame bounds exceed the queue byte budget")
         self._pump_task: asyncio.Task[None] | None = None
         self._failure: Exception | None = None
-        self._closed = False
+        self._pump_joined = False
+        self._calling_closed = False
 
     @staticmethod
     def _end_frame() -> RealtimeQueuedFrameDto:
@@ -380,6 +419,34 @@ class RealtimeStreamRelay:
             self._failure = error
         await self._queue.put(self._end_frame())
 
+    async def _join_pump_if_needed(self) -> asyncio.CancelledError | None:
+        """Cancel and join the upstream pump task once, tracking completion.
+
+        Args:
+            None.
+        Return:
+            Observed external ``asyncio.CancelledError``, or None.
+        """
+        if self._pump_joined:
+            return None
+        cancel_error = await _cancel_and_join_task(task=self._pump_task)
+        self._pump_joined = True
+        return cancel_error
+
+    async def _close_calling_if_needed(self) -> asyncio.CancelledError | None:
+        """Close the upstream event caller once, tracking completion.
+
+        Args:
+            None.
+        Return:
+            Observed external ``asyncio.CancelledError``, or None.
+        """
+        if self._calling_closed:
+            return None
+        cancel_error = await _close_event_calling(calling=self._calling)
+        self._calling_closed = True
+        return cancel_error
+
     async def aclose(self) -> None:
         """Cancel and join the producer before closing the source response.
 
@@ -388,13 +455,15 @@ class RealtimeStreamRelay:
         Return:
             None.
         """
-        if self._closed:
-            return
-        self._closed = True
+        pump_cancel: asyncio.CancelledError | None = None
+        calling_cancel: asyncio.CancelledError | None = None
         try:
-            await _cancel_and_join_task(task=self._pump_task)
+            pump_cancel = await self._join_pump_if_needed()
         finally:
-            await self._calling.aclose()
+            calling_cancel = await self._close_calling_if_needed()
+        pending_cancel = pump_cancel if pump_cancel is not None else calling_cancel
+        if pending_cancel is not None:
+            raise pending_cancel
 
     async def stream(self) -> AsyncGenerator[bytes]:
         """Relay frames and own producer completion on every cancellation path.

@@ -19,6 +19,9 @@ from app.orchestration.routers.realtime.orchestration_realtime_routers import (
 from app.orchestration.routers.swarm.orchestration_swarm_board_routers import (
     router as swarm_board_router,
 )
+from app.orchestration.routers.swarm.orchestration_swarm_driver_routers import (
+    router as swarm_driver_router,
+)
 from app.orchestration.routers.swarm.orchestration_swarm_run_routers import (
     router as swarm_run_router,
 )
@@ -34,6 +37,7 @@ router = APIRouter(
 router.include_router(profile_router)
 router.include_router(autonomy_router)
 router.include_router(swarm_run_router)
+router.include_router(swarm_driver_router)
 router.include_router(swarm_turn_router)
 router.include_router(swarm_board_router)
 

@@ -1,9 +1,9 @@
-"""Backend daemon driver for scheduled Swarm and staged 3-Wave DAG executions."""
+"""Thin backend daemon executor delegating scheduled Swarms to Orchestration's native driver."""
 
 from __future__ import annotations
 
 import asyncio
-import hashlib
+import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -16,10 +16,6 @@ from app.console.application.hub.console_schedule_receipt_app import report_sche
 from app.console.application.hub.schedule.console_schedule_intent_app import (
     _resolve_explicit_workspace_root,
 )
-from app.console.application.hub.schedule.console_schedule_swarm_roster_app import (
-    PlannedSwarmRosterSlot,
-    resolve_planned_roster_slots,
-)
 from app.console.application.hub.schedule.console_schedule_swarm_scope_app import (
     ResolvedScheduledSwarmContext,
     ScheduleBlockedPreflightError,
@@ -29,56 +25,56 @@ from app.console.application.hub.schedule.console_schedule_swarm_scope_app impor
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.schema.hub.console_schedule_schema import (
     ReportScheduleOccurrenceRequest,
+    ScheduledAgentSlot,
     ScheduledSwarmRequest,
 )
 from app.console.utils.time_utils import now_epoch_ms
-from app.orchestration.application.swarm.swarm_board_app import (
-    SwarmBoardConvergenceApplication,
-    SwarmBoardMessageApplication,
-    SwarmBoardVerificationApplication,
-)
+from app.orchestration.application.swarm.swarm_driver_app import SwarmDriverApplication
 from app.orchestration.application.swarm.swarm_run_app import SwarmRunApplication
-from app.orchestration.application.swarm.swarm_turn_app import SwarmTurnApplication
-from app.orchestration.schema.execution.orchestration_execution_schema import (
-    ExecutionTimeoutsSchema,
-)
-from app.orchestration.schema.swarm.orchestration_swarm_board_schema import (
-    AbortSwarmRunRequest,
-    ConvergeSwarmRequest,
-    PostSwarmMessageRequest,
-    RecordSwarmVerdictRequest,
-)
-from app.orchestration.schema.swarm.orchestration_swarm_run_schema import (
-    AddSwarmMemberRequest,
-    CreateSwarmRunRequest,
-    ForgeCreateSwarmRunRequest,
-    SwarmExecutionAuthorRequestSchema,
-    SwarmPrincipalIdentityRequestSchema,
-)
-from app.orchestration.schema.swarm.orchestration_swarm_turn_schema import (
-    DispatchSwarmTurnWithSubagentsRequest,
+from app.orchestration.schema.swarm.orchestration_swarm_driver_schema import (
+    LaunchAutonomousSwarmRequest,
+    LaunchSwarmAgentSlotSchema,
 )
 from app.shared.api_calling_box.forge_calling import ForgeCalling
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.exception import BaseExcept
+from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleChatApprovalModeEnum
 from app.shared.ingredient_element.gateway.console_hub_enums import (
     ScheduleBudgetEnum,
+    ScheduleComposerApprovalModeEnum,
     ScheduleReportStatusEnum,
 )
 from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
-from app.shared.ingredient_element.orchestration.principal_enums import PrincipalKindEnum
+from app.shared.ingredient_element.orchestration.profile_enums import CliEngineEnum
 from app.shared.ingredient_element.orchestration.swarm_enums import (
-    SwarmConvergenceTargetEnum,
-    SwarmRoleKindEnum,
-    SwarmVerdictOutcomeEnum,
-    SwarmWorkspaceModeEnum,
+    SwarmDriverStatusEnum,
+    SwarmExecutionStyleEnum,
+    SwarmLaunchSlotProviderEnum,
+    SwarmLaunchSlotRoleEnum,
+    SwarmRunModeEnum,
+    SwarmRunStateEnum,
+    SwarmTerminalDispositionEnum,
 )
 
-_DEFAULT_BASELINE_COMMIT_OID = "a" * 40
+_APPROVAL_MODE_MAP: dict[ScheduleComposerApprovalModeEnum, ConsoleChatApprovalModeEnum] = {
+    ScheduleComposerApprovalModeEnum.ASK_FOR_APPROVAL: ConsoleChatApprovalModeEnum.READ_ONLY,
+    ScheduleComposerApprovalModeEnum.APPROVE_FOR_ME: ConsoleChatApprovalModeEnum.WORKSPACE_WRITE,
+    ScheduleComposerApprovalModeEnum.FULL_ACCESS: ConsoleChatApprovalModeEnum.FULL_ACCESS,
+}
+_SLOT_ROLE_MAP: dict[str, SwarmLaunchSlotRoleEnum] = {
+    "COORDINATOR": SwarmLaunchSlotRoleEnum.COORDINATOR,
+    "VERIFIER": SwarmLaunchSlotRoleEnum.VERIFIER,
+    "WORKER": SwarmLaunchSlotRoleEnum.WORKER,
+    "LEADER_CANDIDATE": SwarmLaunchSlotRoleEnum.WORKER,
+}
+_UNRESOLVED_DISPOSITIONS = {
+    SwarmTerminalDispositionEnum.HOLD_UNRESOLVED.value,
+    SwarmTerminalDispositionEnum.NEEDS_USER_DECISION.value,
+}
 
 
 async def _resolve_swarm_worktree_path(*, request: ScheduledSwarmRequest) -> str:
-    """Resolve and verify the local host worktree directory before Swarm creation."""
+    """Resolve and verify the local host worktree directory before Swarm launch."""
     raw_host = request.workspace_host_path
     candidate_raw = (
         raw_host.strip()
@@ -149,259 +145,115 @@ async def _report_occurrence_state(
         )
 
 
-def _format_board_prompt(*, prompt: str, skill_ids: list[str], mentions: list[str]) -> str:
-    """Build a bounded UTF-8 board message waking the target roster members."""
-    header = " ".join(f"@{name}" for name in mentions)
-    skill_prefix = " ".join(f"${skill}" for skill in skill_ids)
-    body = f"{skill_prefix}\n\n{prompt}".strip() if skill_prefix else prompt.strip()
-    combined = f"{header}\n\n{body}" if header else body
-    encoded = combined.encode("utf-8")
-    if len(encoded) <= 15_000:
-        return combined
-    trimmed = encoded[:14_900].decode("utf-8", errors="ignore")
-    return f"{trimmed}…"
+def _format_launch_prompt(*, prompt: str, skill_ids: list[str]) -> str:
+    """Prepend attached $skill tokens before the scheduled Swarm prompt."""
+    cleaned_skills = [skill.strip() for skill in skill_ids if skill.strip()]
+    base_prompt = prompt.strip()
+    if not cleaned_skills:
+        return base_prompt
+    skill_line = " ".join(f"${skill}" for skill in cleaned_skills)
+    return f"{skill_line}\n\n{base_prompt}"
 
 
-async def _create_and_populate_swarm_run(
+def _resolve_execution_style(*, request: ScheduledSwarmRequest) -> SwarmExecutionStyleEnum:
+    """Map scheduled Swarm configuration to Orchestration's autonomous execution style."""
+    if request.staged_dag_waves:
+        return SwarmExecutionStyleEnum.STAGED_DAG_WAVES
+    if len(request.agent_slots) <= 1 or request.autonomous_coordinator:
+        return SwarmExecutionStyleEnum.AUTONOMOUS
+    return SwarmExecutionStyleEnum.MANUAL_ROSTER
+
+
+def _map_scheduled_agent_slots(
     *,
-    orchestration_calling: OrchestrationCalling,
-    request: ScheduledSwarmRequest,
-    title: str,
-    ctx: ResolvedScheduledSwarmContext,
-    planned_slots: list[PlannedSwarmRosterSlot],
-) -> tuple[UUID, str, str]:
-    """Create the Orchestration Swarm run, return (run_id, baseline_commit, baseline_tree)."""
-    run_app = SwarmRunApplication(calling=orchestration_calling)
-    workspace_id = request.scope.workspace_id
-    verifier_count = sum(
-        1 for slot in planned_slots if slot.role_kind is SwarmRoleKindEnum.VERIFIER
-    )
-    required_quorum = max(1, verifier_count)
-    max_members = min(12, max(request.count, len(planned_slots), 1))
-    max_total_turns = max(16, max_members * 6)
-    excluded = request.excluded_model_ids if request.excluded_model_ids else None
-    baseline_tree = hashlib.sha256(f"tree:{ctx.worktree_path}".encode()).hexdigest()
-
-    if ctx.forge_session_id is not None:
-        forge_outcome = await run_app.forge_create_swarm_run(
-            workspace_id=workspace_id,
-            request=ForgeCreateSwarmRunRequest(
-                requestId=uuid4(),
-                title=title,
-                mode=request.mode,
-                maxMembers=max_members,
-                maxSpawnDepth=2 if request.staged_dag_waves else 3,
-                maxTotalTurns=max_total_turns,
-                requiredVerifierQuorum=required_quorum,
-                allowWorkerAllMention=not request.staged_dag_waves,
-                scope=ctx.query_scope,
-                forgeSessionId=ctx.forge_session_id,
-                baselineMemberId=planned_slots[0].member_id,
-                excludedModels=excluded,
-            ),
-        )
-        forge_response = forge_outcome.response
-        if (
-            forge_outcome.status_code not in {status.HTTP_200_OK, status.HTTP_201_CREATED}
-            or forge_outcome.body_kind is not UpstreamReplyKind.RESULT
-            or "run" not in forge_response
-            or "principal" not in forge_response
-        ):
-            raise RuntimeError("Orchestration rejected Forge-backed scheduled Swarm creation")
-        run_dict = forge_response["run"]
-        principal_dict = forge_response["principal"]
-        principal = SwarmPrincipalIdentityRequestSchema(
-            kind=PrincipalKindEnum(principal_dict["kind"]),
-            id=principal_dict["id"],
-        )
-        slots_to_add = planned_slots[1:]
-    else:
-        std_outcome = await run_app.create_swarm_run(
-            workspace_id=workspace_id,
-            request=CreateSwarmRunRequest(
-                requestId=uuid4(),
-                title=title,
-                mode=request.mode,
-                maxMembers=max_members,
-                maxSpawnDepth=2 if request.staged_dag_waves else 3,
-                maxTotalTurns=max_total_turns,
-                requiredVerifierQuorum=required_quorum,
-                allowWorkerAllMention=not request.staged_dag_waves,
-                baselineCommitOid=_DEFAULT_BASELINE_COMMIT_OID,
-                baselineTreeBlake3Hex=baseline_tree,
-                scope=ctx.query_scope,
-                excludedModels=excluded,
-            ),
-        )
-        std_response = std_outcome.response
-        if (
-            std_outcome.status_code not in {status.HTTP_200_OK, status.HTTP_201_CREATED}
-            or std_outcome.body_kind is not UpstreamReplyKind.RESULT
-            or "run" not in std_response
-        ):
-            raise RuntimeError("Orchestration rejected standalone scheduled Swarm creation")
-        run_dict = std_response["run"]
-        principal = SwarmPrincipalIdentityRequestSchema(
-            kind=PrincipalKindEnum.TRUSTED_STDIO,
-            id="",
-        )
-        slots_to_add = planned_slots
-
-    swarm_run_id = UUID(str(run_dict["swarmRunId"]))
-    for slot in slots_to_add:
-        participant_id = (
-            uuid4() if slot.role_kind is SwarmRoleKindEnum.VERIFIER else ctx.participant_id
-        )
-        added = await run_app.add_swarm_member(
-            workspace_id=workspace_id,
-            swarm_run_id=swarm_run_id,
-            request=AddSwarmMemberRequest(
-                memberId=slot.member_id,
-                rosterName=slot.roster_name,
-                roleKind=slot.role_kind,
-                parentMemberId=None,
-                workspaceMode=SwarmWorkspaceModeEnum.INHERIT,
-                worktreePath=ctx.worktree_path,
-                identity=SwarmExecutionAuthorRequestSchema(
-                    profileId=slot.profile_id,
-                    participantId=participant_id,
-                    principal=principal,
-                ),
-                initialChannels=["main"],
-            ),
-        )
-        if (
-            added.status_code != status.HTTP_201_CREATED
-            or added.body_kind is not UpstreamReplyKind.RESULT
-        ):
-            raise RuntimeError(f"Failed to admit scheduled Swarm member @{slot.roster_name}")
-
-    return (
-        swarm_run_id,
-        run_dict["baselineCommitOid"],
-        run_dict["baselineTreeBlake3Hex"],
-    )
-
-
-async def _dispatch_member_turn(
-    *,
-    orchestration_calling: OrchestrationCalling,
-    workspace_id: UUID,
-    swarm_run_id: UUID,
-    slot: PlannedSwarmRosterSlot,
-    ctx: ResolvedScheduledSwarmContext,
-    timeout_floor_seconds: float,
-) -> bool:
-    """Dispatch one member turn and report whether supervision exited cleanly with code 0."""
-    outcome = await SwarmTurnApplication(orchestration_calling=orchestration_calling).dispatch_turn(
-        workspace_id=workspace_id,
-        swarm_run_id=swarm_run_id,
-        member_id=slot.member_id,
-        request=DispatchSwarmTurnWithSubagentsRequest(
-            snapshotRequestId=uuid4(),
-            snapshotId=uuid4(),
-            activityId=ctx.activity_id,
-            defaultWorktreePath=ctx.worktree_path,
-            leaseId=ctx.lease_id,
-            leaseRevision=ctx.lease_revision,
-            leaseExpiresAtMs=max(
-                ctx.lease_expires_at_ms,
-                now_epoch_ms() + int(ScheduleBudgetEnum.EPHEMERAL_WRITE_LEASE_TTL_MS),
-            ),
-            mcpGrant=None,
-            permissions=ctx.permissions,
-            timeouts=ExecutionTimeoutsSchema(
-                startupTimeoutMs=int(ScheduleBudgetEnum.SWARM_TURN_STARTUP_TIMEOUT_MS),
-                executionTimeoutMs=int(ScheduleBudgetEnum.SWARM_TURN_EXECUTION_TIMEOUT_MS),
-                terminationGraceMs=int(ScheduleBudgetEnum.SWARM_TURN_TERMINATION_GRACE_MS),
-            ),
-            dispatchedAtMs=now_epoch_ms(),
-            cleanExitOutputCommitOid=None,
-            cleanExitOutputTreeBlake3Hex=None,
-            forgeSessionId=ctx.forge_session_id,
-            allowSubagents=slot.allow_subagents,
-        ),
-        timeout_floor_seconds=timeout_floor_seconds,
-    )
-    outcome_response = outcome.response
-    if (
-        outcome.status_code != status.HTTP_200_OK
-        or outcome.body_kind is not UpstreamReplyKind.RESULT
-        or "supervision" not in outcome_response
-        or "disposition" not in outcome_response
-    ):
-        return False
-    supervision = outcome_response["supervision"]
-    disposition = outcome_response["disposition"]
-    ledger_state = supervision["ledger"]["state"]
-    return (
-        disposition["kind"] == "COMPLETED"
-        and supervision["status"] == "EXITED"
-        and ledger_state["status"] == "EXITED"
-        and ledger_state["exitCode"] in {0, None}
-    )
-
-
-async def _settle_scheduled_swarm_run(
-    *,
-    orchestration_calling: OrchestrationCalling,
-    workspace_id: UUID,
-    swarm_run_id: UUID,
-    baseline_commit: str,
-    baseline_tree: str,
-    planned_slots: list[PlannedSwarmRosterSlot],
-) -> bool:
-    """Record verifier verdicts when workers exist and converge the standalone Swarm to SETTLED."""
-    workers = [slot for slot in planned_slots if slot.role_kind is SwarmRoleKindEnum.WORKER]
-    verifiers = [slot for slot in planned_slots if slot.role_kind is SwarmRoleKindEnum.VERIFIER]
-    diff_digest_hex = hashlib.sha256(
-        f"{swarm_run_id}:{baseline_commit}:{baseline_tree}:scheduled".encode()
-    ).hexdigest()
-
-    if workers:
-        verdict_app = SwarmBoardVerificationApplication(orchestration_calling=orchestration_calling)
-        for verifier in verifiers:
-            verdict_outcome = await verdict_app.record_verdict(
-                workspace_id=workspace_id,
-                swarm_run_id=swarm_run_id,
-                request=RecordSwarmVerdictRequest(
-                    requestId=uuid4(),
-                    panelId=None,
-                    verifierMemberId=verifier.member_id,
-                    outcome=SwarmVerdictOutcomeEnum.ACCEPTED,
-                    reviewedDiffDigestHex=diff_digest_hex,
-                    rationale=f"Verified scheduled Swarm execution by @{verifier.roster_name}.",
-                ),
+    slots: list[ScheduledAgentSlot],
+) -> list[LaunchSwarmAgentSlotSchema] | None:
+    """Convert configured schedule slots into launch slot overrides when present."""
+    if not slots:
+        return None
+    mapped: list[LaunchSwarmAgentSlotSchema] = []
+    for slot in slots:
+        mapped.append(
+            LaunchSwarmAgentSlotSchema(
+                role=_SLOT_ROLE_MAP.get(str(slot.role), SwarmLaunchSlotRoleEnum.WORKER),
+                provider=SwarmLaunchSlotProviderEnum(str(slot.provider)),
+                modelId=slot.model_id,
+                effect=slot.effect,
+                objective=slot.objective,
+                allowSubagents=bool(slot.allow_subagents),
+                writeFiles=slot.write_files,
             )
-            if (
-                verdict_outcome.status_code not in {status.HTTP_200_OK, status.HTTP_201_CREATED}
-                or verdict_outcome.body_kind is not UpstreamReplyKind.RESULT
-            ):
-                return False
+        )
+    return mapped
 
-    converged = await SwarmBoardConvergenceApplication(
-        orchestration_calling=orchestration_calling
-    ).converge(
-        workspace_id=workspace_id,
-        swarm_run_id=swarm_run_id,
-        request=ConvergeSwarmRequest(
-            requestId=uuid4(),
-            convergedCommitOid=baseline_commit,
-            convergedTreeBlake3Hex=baseline_tree,
-            convergedDiffDigestHex=diff_digest_hex,
-            targetState=SwarmConvergenceTargetEnum.SETTLED,
-            stageCandidateOnly=False,
-        ),
+
+def _build_launch_request(
+    *,
+    title: str,
+    request: ScheduledSwarmRequest,
+    ctx: ResolvedScheduledSwarmContext,
+    skill_ids: list[str],
+) -> LaunchAutonomousSwarmRequest:
+    """Assemble the typed autonomous Swarm launch command for Orchestration."""
+    approval_mode = (
+        _APPROVAL_MODE_MAP[ScheduleComposerApprovalModeEnum(str(request.approval_mode))]
+        if request.approval_mode is not None
+        else None
     )
-    converged_response = converged.response
+    cleaned_title = title.strip() or None
+    excluded_models = request.excluded_model_ids if request.excluded_model_ids else None
+    return LaunchAutonomousSwarmRequest(
+        requestId=uuid4(),
+        title=cleaned_title,
+        prompt=_format_launch_prompt(prompt=request.prompt, skill_ids=skill_ids),
+        mode=request.mode,
+        executionStyle=_resolve_execution_style(request=request),
+        count=request.count,
+        coordinatorProvider=CliEngineEnum(str(request.provider)),
+        coordinatorModelId=request.model_id,
+        coordinatorEffect=request.effect,
+        agentSlots=_map_scheduled_agent_slots(slots=request.agent_slots),
+        excludedModels=excluded_models,
+        approvalMode=approval_mode,
+        permissions=ctx.permissions,
+        defaultWorktreePath=ctx.worktree_path,
+        scope=ctx.query_scope,
+        forgeSessionId=ctx.forge_session_id,
+        participantId=ctx.participant_id,
+        startFromWaveIndex=None,
+        priorWaveContext=None,
+        reusedRosterNames=None,
+    )
+
+
+def _resolve_terminal_report(
+    *,
+    mode_kind: str,
+    run_state: str,
+    driver_status: str | None,
+    terminal_disposition: str | None,
+) -> tuple[ScheduleReportStatusEnum, str | None]:
+    """Map final observed Orchestration Swarm run and driver states to a schedule receipt."""
+    if run_state in {
+        SwarmRunStateEnum.SETTLED.value,
+        SwarmRunStateEnum.CANDIDATE_READY.value,
+    }:
+        return (ScheduleReportStatusEnum.COMPLETED, None)
     if (
-        converged.status_code != status.HTTP_200_OK
-        or converged.body_kind is not UpstreamReplyKind.RESULT
-        or "settled" not in converged_response
-        or "run" not in converged_response
+        mode_kind != SwarmRunModeEnum.STANDALONE.value
+        and run_state == SwarmRunStateEnum.ACTIVE.value
+        and driver_status == SwarmDriverStatusEnum.IDLE.value
+        and terminal_disposition not in _UNRESOLVED_DISPOSITIONS
     ):
-        return False
-    return converged_response["settled"] or converged_response["run"]["state"] == "SETTLED"
+        return (ScheduleReportStatusEnum.COMPLETED, None)
+    if run_state == SwarmRunStateEnum.ABORTED.value:
+        return (ScheduleReportStatusEnum.FAILED, "Scheduled Swarm run was aborted")
+    detail = (
+        f"Scheduled Swarm halted unsettled "
+        f"(state={run_state}, driverStatus={driver_status}, "
+        f"terminalDisposition={terminal_disposition})"
+    )
+    return (ScheduleReportStatusEnum.DISPATCH_UNKNOWN, detail)
 
 
 async def execute_scheduled_swarm_on_backend(
@@ -417,7 +269,7 @@ async def execute_scheduled_swarm_on_backend(
     skill_ids: list[str],
     timeout_floor_seconds: float,
 ) -> None:
-    """Execute one claimed Swarm/DAG schedule directly on the Gateway daemon."""
+    """Launch a scheduled Swarm via Orchestration's native driver and observe until terminal."""
     worktree_path = await _resolve_swarm_worktree_path(request=request)
     write_enabled = is_write_approval_mode(approval_mode=request.approval_mode)
     workspace_id = request.scope.workspace_id
@@ -435,18 +287,29 @@ async def execute_scheduled_swarm_on_backend(
             resolved_worktree_path=worktree_path,
             now_ms=now_epoch_ms(),
         )
-        planned_slots = await resolve_planned_roster_slots(
-            orchestration_calling=orchestration_calling,
-            request=request,
-        )
         try:
-            swarm_run_id, baseline_commit, baseline_tree = await _create_and_populate_swarm_run(
-                orchestration_calling=orchestration_calling,
-                request=request,
+            launch_request = _build_launch_request(
                 title=title,
+                request=request,
                 ctx=ctx,
-                planned_slots=planned_slots,
+                skill_ids=skill_ids,
             )
+            launch_outcome = await SwarmDriverApplication(
+                calling=orchestration_calling
+            ).launch_swarm_run(
+                workspace_id=workspace_id,
+                request=launch_request,
+            )
+            launch_response = launch_outcome.response
+            if (
+                launch_outcome.status_code not in {status.HTTP_200_OK, status.HTTP_201_CREATED}
+                or launch_outcome.body_kind is not UpstreamReplyKind.RESULT
+                or "run" not in launch_response
+                or "driverStatus" not in launch_response
+            ):
+                raise RuntimeError("Orchestration rejected scheduled Swarm launch")
+
+            swarm_run_id = UUID(str(launch_response["run"]["swarmRunId"]))
             recorded_run_id = str(swarm_run_id)
             await _report_occurrence_state(
                 database=database,
@@ -458,58 +321,84 @@ async def execute_scheduled_swarm_on_backend(
                 error=None,
             )
 
-            coordinators = [
-                s for s in planned_slots if s.role_kind is SwarmRoleKindEnum.COORDINATOR
-            ]
-            workers = [s for s in planned_slots if s.role_kind is SwarmRoleKindEnum.WORKER]
-            verifiers = [s for s in planned_slots if s.role_kind is SwarmRoleKindEnum.VERIFIER]
-            waves = [w for w in (coordinators, workers, verifiers) if w]
-
-            board_app = SwarmBoardMessageApplication(orchestration_calling=orchestration_calling)
+            run_state = str(launch_response["run"]["state"])
+            driver_status: str | None = str(launch_response["driverStatus"])
+            terminal_disposition: str | None = None
             reported_running = False
-            lead_author_id = coordinators[0].member_id if coordinators else None
+            if (
+                run_state == SwarmRunStateEnum.ACTIVE.value
+                and driver_status == SwarmDriverStatusEnum.RUNNING.value
+            ):
+                try:
+                    await _report_occurrence_state(
+                        database=database,
+                        orchestration_calling=orchestration_calling,
+                        occurrence_id=occurrence_id,
+                        claim_token=claim_token,
+                        report_status=ScheduleReportStatusEnum.RUNNING,
+                        execution_id=recorded_run_id,
+                        error=None,
+                    )
+                    reported_running = True
+                except BaseExcept as conflict_error:
+                    if conflict_error.status_code != status.HTTP_409_CONFLICT:
+                        raise
 
-            for wave_idx, wave in enumerate(waves):
-                mentions = [slot.roster_name for slot in wave]
-                wave_prompt = (
-                    request.prompt
-                    if wave_idx == 0
-                    else "\n".join(f"@{slot.roster_name}: {slot.objective}" for slot in wave)
+            run_app = SwarmRunApplication(calling=orchestration_calling)
+            poll_interval = max(
+                0.05,
+                int(ScheduleBudgetEnum.DISCUSSION_MONITOR_INTERVAL_MS) / 1000.0,
+            )
+            max_runtime = max(
+                float(timeout_floor_seconds),
+                int(ScheduleBudgetEnum.SWARM_TURN_EXECUTION_TIMEOUT_MS) / 1000.0,
+            )
+            deadline = time.monotonic() + max_runtime
+            first_poll = True
+
+            while run_state == SwarmRunStateEnum.ACTIVE.value and driver_status not in {
+                SwarmDriverStatusEnum.IDLE.value,
+                SwarmDriverStatusEnum.PAUSED.value,
+            }:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    await _report_occurrence_state(
+                        database=database,
+                        orchestration_calling=orchestration_calling,
+                        occurrence_id=occurrence_id,
+                        claim_token=claim_token,
+                        report_status=ScheduleReportStatusEnum.DISPATCH_UNKNOWN,
+                        execution_id=recorded_run_id,
+                        error="Scheduled Swarm exceeded observation runtime before settling",
+                    )
+                    return
+                sleep_for = min(
+                    remaining,
+                    min(0.05, poll_interval) if first_poll else poll_interval,
                 )
-                msg_outcome = await board_app.post_message(
+                first_poll = False
+                await asyncio.sleep(sleep_for)
+                inspected = await run_app.inspect_swarm_run(
                     workspace_id=workspace_id,
                     swarm_run_id=swarm_run_id,
-                    request=PostSwarmMessageRequest(
-                        messageId=uuid4(),
-                        channelId=None,
-                        authorMemberId=None if wave_idx == 0 else lead_author_id,
-                        body=_format_board_prompt(
-                            prompt=wave_prompt,
-                            skill_ids=skill_ids if wave_idx == 0 else [],
-                            mentions=mentions,
-                        ),
-                    ),
                 )
+                inspected_response = inspected.response
                 if (
-                    msg_outcome.status_code not in {status.HTTP_200_OK, status.HTTP_201_CREATED}
-                    or msg_outcome.body_kind is not UpstreamReplyKind.RESULT
+                    inspected.status_code != status.HTTP_200_OK
+                    or inspected.body_kind is not UpstreamReplyKind.RESULT
+                    or "run" not in inspected_response
                 ):
-                    raise RuntimeError("Failed to post scheduled Swarm wave wakeup message")
-
-                wave_results = await asyncio.gather(
-                    *(
-                        _dispatch_member_turn(
-                            orchestration_calling=orchestration_calling,
-                            workspace_id=workspace_id,
-                            swarm_run_id=swarm_run_id,
-                            slot=slot,
-                            ctx=ctx,
-                            timeout_floor_seconds=timeout_floor_seconds,
-                        )
-                        for slot in wave
-                    )
-                )
-                if not reported_running and any(wave_results):
+                    raise RuntimeError("Orchestration rejected scheduled Swarm status inspection")
+                run_state = str(inspected_response["run"]["state"])
+                raw_driver = inspected_response["driverStatus"]
+                driver_status = str(raw_driver) if raw_driver is not None else None
+                raw_disp = inspected_response["terminalDisposition"]
+                terminal_disposition = str(raw_disp) if raw_disp is not None else None
+                if (
+                    not reported_running
+                    and run_state == SwarmRunStateEnum.ACTIVE.value
+                    and driver_status == SwarmDriverStatusEnum.RUNNING.value
+                ):
                     await _report_occurrence_state(
                         database=database,
                         orchestration_calling=orchestration_calling,
@@ -521,54 +410,20 @@ async def execute_scheduled_swarm_on_backend(
                     )
                     reported_running = True
 
-                if not any(wave_results):
-                    await SwarmBoardConvergenceApplication(
-                        orchestration_calling=orchestration_calling
-                    ).abort(
-                        workspace_id=workspace_id,
-                        swarm_run_id=swarm_run_id,
-                        request=AbortSwarmRunRequest(),
-                    )
-                    await _report_occurrence_state(
-                        database=database,
-                        orchestration_calling=orchestration_calling,
-                        occurrence_id=occurrence_id,
-                        claim_token=claim_token,
-                        report_status=ScheduleReportStatusEnum.FAILED,
-                        execution_id=recorded_run_id,
-                        error="Scheduled Swarm wave failed and was aborted",
-                    )
-                    return
-
-            if str(request.mode.kind) == "STANDALONE":
-                settled = await _settle_scheduled_swarm_run(
-                    orchestration_calling=orchestration_calling,
-                    workspace_id=workspace_id,
-                    swarm_run_id=swarm_run_id,
-                    baseline_commit=baseline_commit,
-                    baseline_tree=baseline_tree,
-                    planned_slots=planned_slots,
-                )
-                if not settled:
-                    await _report_occurrence_state(
-                        database=database,
-                        orchestration_calling=orchestration_calling,
-                        occurrence_id=occurrence_id,
-                        claim_token=claim_token,
-                        report_status=ScheduleReportStatusEnum.DISPATCH_UNKNOWN,
-                        execution_id=recorded_run_id,
-                        error="Scheduled Swarm completed turns but did not reach SETTLED state",
-                    )
-                    return
-
+            final_status, final_error = _resolve_terminal_report(
+                mode_kind=str(request.mode.kind),
+                run_state=run_state,
+                driver_status=driver_status,
+                terminal_disposition=terminal_disposition,
+            )
             await _report_occurrence_state(
                 database=database,
                 orchestration_calling=orchestration_calling,
                 occurrence_id=occurrence_id,
                 claim_token=claim_token,
-                report_status=ScheduleReportStatusEnum.COMPLETED,
+                report_status=final_status,
                 execution_id=recorded_run_id,
-                error=None,
+                error=final_error,
             )
         except Exception as error:
             if recorded_run_id is None:

@@ -717,6 +717,46 @@ def test_inspection_normalizes_optional_fields_and_checks_path_identity() -> Non
     }
     cases: dict[str, tuple[JsonValue, int]] = {
         "valid_snapshot": (source_payload, 200),
+        "enriched_driver_snapshot": (
+            {
+                "run": run_payload(state="SETTLED"),
+                "channels": [channel_payload(name="main")],
+                "members": [member_payload()],
+                "subscriptions": [],
+                "pendingDoorbells": [],
+                "verdicts": [],
+                "driverStatus": "IDLE",
+                "terminalDisposition": "DELIVERED",
+                "terminalSummary": "Reassembled coordinator terminal synthesis.",
+            },
+            200,
+        ),
+        "overlong_terminal_summary": (
+            {
+                "run": run_payload(state="SETTLED"),
+                "channels": [],
+                "members": [],
+                "subscriptions": [],
+                "pendingDoorbells": [],
+                "verdicts": [],
+                "driverStatus": "IDLE",
+                "terminalDisposition": "DELIVERED",
+                "terminalSummary": "s" * 32_769,
+            },
+            502,
+        ),
+        "invalid_driver_status": (
+            {
+                "run": run_payload(),
+                "channels": [],
+                "members": [],
+                "subscriptions": [],
+                "pendingDoorbells": [],
+                "verdicts": [],
+                "driverStatus": "NOT_A_STATUS",
+            },
+            502,
+        ),
         "foreign_run": (
             {
                 "run": run_payload(workspace_id="00000000-0000-0000-0000-000000000009"),
@@ -737,12 +777,21 @@ def test_inspection_normalizes_optional_fields_and_checks_path_identity() -> Non
 
         assert response.status_code == expected_status, (case_id, response.text)
         assert len(captured) == 1, case_id
-        if expected_status == 200:
+        if case_id == "valid_snapshot":
             assert response.json()["verificationPanel"] is None, case_id
+            assert response.json()["driverStatus"] is None, case_id
+            assert response.json()["terminalDisposition"] is None, case_id
+            assert response.json()["terminalSummary"] is None, case_id
             assert response.json()["members"][0]["activeSnapshotId"] is None, case_id
             assert response.json()["members"][0]["latestSnapshotId"] is None, case_id
             assert response.json()["members"][0]["latestSnapshotAttempt"] is None, case_id
             assert response.json()["members"][0]["executionPreference"] is None, case_id
+        if case_id == "enriched_driver_snapshot":
+            assert response.json()["driverStatus"] == "IDLE", case_id
+            assert response.json()["terminalDisposition"] == "DELIVERED", case_id
+            assert (
+                response.json()["terminalSummary"] == "Reassembled coordinator terminal synthesis."
+            ), case_id
 
 
 def test_create_channel_forwards_null_optionals_as_source_omission() -> None:
