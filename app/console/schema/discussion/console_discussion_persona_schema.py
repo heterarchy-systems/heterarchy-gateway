@@ -8,6 +8,7 @@ from app.console.schema.common.console_input_schema import ConsoleInputModel
 from app.console.schema.types.console_discussion_types import (
     WireDiscussionPackSeatKey,
     WireDiscussionPersonaRoleScope,
+    WireDiscussionRound1Mode,
     WireDiscussionSeatProvider,
 )
 from app.shared.base_schema import StrictSchemaModel
@@ -27,6 +28,27 @@ class DiscussionTriadPersonaSeats(StrictSchemaModel):
     b: Annotated[
         str,
         Field(description="Persona instructions assigned to Participant B.", min_length=1),
+    ]
+    c: Annotated[
+        str | None,
+        Field(
+            description="Optional persona instructions or reference assigned to Participant C.",
+            min_length=1,
+        ),
+    ]
+    d: Annotated[
+        str | None,
+        Field(
+            description="Optional persona instructions or reference assigned to Participant D.",
+            min_length=1,
+        ),
+    ]
+    e: Annotated[
+        str | None,
+        Field(
+            description="Optional persona instructions or reference assigned to Participant E.",
+            min_length=1,
+        ),
     ]
     extra_debaters: Annotated[
         list[str],
@@ -66,6 +88,16 @@ class DiscussionPackDefaults(StrictSchemaModel):
             description="Optional default web search flag for the pack.",
         ),
     ]
+    round1_mode: Annotated[
+        WireDiscussionRound1Mode | None,
+        Field(
+            alias="round1Mode",
+            description=(
+                "Optional default Round 1 execution mode ('parallel' or 'sequential') "
+                "for 4-to-6-seat Roundtable packs."
+            ),
+        ),
+    ]
 
 
 class DiscussionPackSeatConfig(StrictSchemaModel):
@@ -73,7 +105,7 @@ class DiscussionPackSeatConfig(StrictSchemaModel):
 
     seat: Annotated[
         WireDiscussionPackSeatKey,
-        Field(description="Target seat key (moderator, a, b, or extra_0..extra_5)."),
+        Field(description="Target seat key (moderator, a, b, c, d, e, or extra_0..extra_5)."),
     ]
     persona_id: Annotated[
         str | None,

@@ -69,11 +69,15 @@ def validate_discussion_path_segment(*, raw_id: str, label: str) -> str:
     return result
 
 
+_OPTIONAL_ROUNDTABLE_SEAT_KEYS: tuple[str, ...] = ("c", "d", "e")
+_ALL_DISCUSSION_MODEL_SEAT_KEYS: tuple[str, ...] = ("a", "moderator", "b", "c", "d", "e")
+
+
 def _validate_seat_base(*, role: str, seat: DiscussionSeatSpecInputSchema) -> None:
     """Validate non-empty seat tokens and reject retired primary seat models.
 
     Args:
-        role: Discussion seat role label (``a``, ``moderator``, or ``b``).
+        role: Discussion seat role label (``a``, ``moderator``, ``b``, ``c``, ``d``, or ``e``).
         seat: Client-supplied seat configuration.
     Return:
         None.
@@ -110,7 +114,7 @@ def _validate_assistant_spec(*, role: str, assistant: DiscussionSeatAssistantInp
     """Validate non-empty debater assistant tokens and reject retired assistant models.
 
     Args:
-        role: Debater seat role label (``a`` or ``b``).
+        role: Debater seat role label (``a``, ``b``, ``c``, ``d``, or ``e``).
         assistant: Configured backstage assistant model specification.
     Return:
         None.
@@ -130,10 +134,10 @@ def _validate_assistant_spec(*, role: str, assistant: DiscussionSeatAssistantInp
 
 
 def _validate_debater_assistant(*, role: str, seat: DiscussionSeatSpecInputSchema) -> None:
-    """Validate backstage assistant count and model specification for debater seats A and B.
+    """Validate backstage assistant count and model specification for debater seats A through E.
 
     Args:
-        role: Debater seat role label (``a`` or ``b``).
+        role: Debater seat role label (``a``, ``b``, ``c``, ``d``, or ``e``).
         seat: Client-supplied debater seat configuration.
     Return:
         None.
@@ -182,7 +186,7 @@ def _serialize_validated_seat(*, role: str, seat: DiscussionSeatSpecInputSchema)
     """Validate one Discussion seat and serialize its canonical Orchestration wire object.
 
     Args:
-        role: Discussion seat role label (``a``, ``moderator``, or ``b``).
+        role: Discussion seat role label (``a``, ``moderator``, ``b``, ``c``, ``d``, or ``e``).
         seat: Client-supplied seat configuration.
     Return:
         Canonical camelCase JSON object with normalized ``assistantCount``, ``assistant``, and
@@ -218,20 +222,60 @@ def _serialize_validated_seat(*, role: str, seat: DiscussionSeatSpecInputSchema)
     return result
 
 
-def validate_and_serialize_discussion_models(*, models: DiscussionModelsInputSchema) -> JsonObject:
-    """Validate all three Discussion seats and return canonical Orchestration models JSON.
+def active_discussion_model_debater_count(*, models: DiscussionModelsInputSchema) -> int:
+    """Count active debater seats (2..=5) configured inside a Discussion models payload.
 
     Args:
-        models: Three-seat model configuration supplied on create, resume, or fork.
+        models: Validated client-supplied 3-to-6-seat models configuration.
     Return:
-        Canonical JSON object for ``models`` with Moderator solo invariant enforced and
-        ``assistant`` normalized to ``None`` whenever ``assistantCount == 0``.
+        Total active debater seat count across seats ``a``, ``b``, and optional ``c``, ``d``, ``e``.
     """
+    extra_seats = (models.c, models.d, models.e)
+    count = 2 + sum(1 for seat in extra_seats if seat is not None)
+    return count
+
+
+def _validate_optional_roundtable_contiguity(*, models: DiscussionModelsInputSchema) -> None:
+    """Enforce contiguous optional Roundtable seat ordering (c before d, c and d before e).
+
+    Args:
+        models: Client-supplied 3-to-6-seat models configuration.
+    Return:
+        None. Raises console_invalid_error when optional seats contain gaps.
+    """
+    if models.d is not None and models.c is None:
+        raise console_invalid_error(
+            message="Discussion seat 'd' requires seat 'c' to be configured contiguously."
+        )
+    if models.e is not None and (models.c is None or models.d is None):
+        raise console_invalid_error(
+            message="Discussion seat 'e' requires seats 'c' and 'd' to be configured contiguously."
+        )
+
+
+def validate_and_serialize_discussion_models(*, models: DiscussionModelsInputSchema) -> JsonObject:
+    """Validate all active Discussion seats (3..=6) and return canonical Orchestration models JSON.
+
+    Args:
+        models: Three-to-six-seat model configuration supplied on create, resume, or fork.
+    Return:
+        Canonical JSON object for ``models`` with contiguity and Moderator solo invariants
+        enforced and ``assistant`` normalized to ``None`` whenever ``assistantCount == 0``.
+    """
+    _validate_optional_roundtable_contiguity(models=models)
     result: JsonObject = {
         "a": _serialize_validated_seat(role="a", seat=models.a),
         "moderator": _serialize_validated_seat(role="moderator", seat=models.moderator),
         "b": _serialize_validated_seat(role="b", seat=models.b),
     }
+    optional_seats: tuple[tuple[str, DiscussionSeatSpecInputSchema | None], ...] = (
+        ("c", models.c),
+        ("d", models.d),
+        ("e", models.e),
+    )
+    for role, seat in optional_seats:
+        if seat is not None:
+            result[role] = _serialize_validated_seat(role=role, seat=seat)
     return result
 
 
@@ -653,12 +697,21 @@ def _normalize_session_spec(*, raw_spec: JsonValue) -> JsonValue:
 
 
 def _normalize_session_models(*, raw_models: JsonValue) -> JsonValue:
+    """Normalize required and optional (c, d, e) seat entries on a session models payload.
+
+    Args:
+        raw_models: Raw JSON value for ``models`` returned by Orchestration.
+    Return:
+        Normalized JSON object with explicit nullable ``c``, ``d``, ``e`` keys.
+    """
     models_obj = as_json_object(value=raw_models)
     if models_obj is None:
         return raw_models
     models_copy: JsonObject = dict(models_obj)
-    for role in ("a", "moderator", "b"):
-        if role in models_copy:
+    for role in _OPTIONAL_ROUNDTABLE_SEAT_KEYS:
+        models_copy.setdefault(role, None)
+    for role in _ALL_DISCUSSION_MODEL_SEAT_KEYS:
+        if models_copy.get(role) is not None:
             models_copy[role] = _normalize_session_seat(raw_seat=models_copy.get(role))
     return models_copy
 
@@ -693,11 +746,17 @@ def _normalize_applied_persona_entry(*, entry: JsonValue) -> JsonValue:
 
 
 def _normalize_applied_personas(*, raw_personas: JsonValue) -> JsonObject:
+    """Normalize applied persona snapshots across seats a, moderator, b, c, d, and e.
+
+    Args:
+        raw_personas: Raw JSON value for ``personas`` returned by Orchestration.
+    Return:
+        Normalized JSON object preserving all six seat keys explicitly.
+    """
     persona_obj = as_json_object(value=raw_personas) or {}
     result: JsonObject = {
-        "a": _normalize_applied_persona_entry(entry=persona_obj.get("a")),
-        "moderator": _normalize_applied_persona_entry(entry=persona_obj.get("moderator")),
-        "b": _normalize_applied_persona_entry(entry=persona_obj.get("b")),
+        role: _normalize_applied_persona_entry(entry=persona_obj.get(role))
+        for role in _ALL_DISCUSSION_MODEL_SEAT_KEYS
     }
     return result
 
@@ -868,6 +927,7 @@ def normalize_discussion_session_payload(*, payload: JsonValue) -> JsonValue:
             normalized_plans.append(plan_copy)
         copied["planHistory"] = normalized_plans
     for optional_key in (
+        "round1Mode",
         "parentSessionId",
         "forkedFromTurnSeq",
         "branchLabel",
@@ -932,7 +992,17 @@ def normalize_discussion_list_payload(*, payload: JsonValue) -> JsonValue:
             if summary_copy.get("contextPreset") is None:
                 summary_copy["contextPreset"] = DiscussionContextPresetEnum.STANDARD.value
             if summary_copy.get("participantCount") is None:
-                summary_copy["participantCount"] = 3
+                models_dict = as_json_object(value=summary_copy.get("models"))
+                extra_count = (
+                    sum(
+                        1
+                        for key in _OPTIONAL_ROUNDTABLE_SEAT_KEYS
+                        if models_dict.get(key) is not None
+                    )
+                    if models_dict is not None
+                    else 0
+                )
+                summary_copy["participantCount"] = 3 + extra_count
             summary_copy.setdefault("currentPhase", None)
             summary_copy.setdefault("pauseReason", None)
             summary_copy.setdefault("protocolId", None)
@@ -971,6 +1041,7 @@ def _normalize_pack_defaults(*, raw_defaults: JsonValue) -> JsonValue:
     copied.setdefault("moderatorPromptId", None)
     copied.setdefault("maxRounds", None)
     copied.setdefault("enableWebSearch", None)
+    copied.setdefault("round1Mode", None)
     return copied
 
 
@@ -1018,6 +1089,8 @@ def normalize_discussion_persona_item_payload(*, payload: JsonValue) -> JsonValu
     raw_seats = as_json_object(value=copied.get("seats"))
     if raw_seats is not None:
         seats_copy: JsonObject = dict(raw_seats)
+        for seat_key in _OPTIONAL_ROUNDTABLE_SEAT_KEYS:
+            seats_copy.setdefault(seat_key, None)
         if "extraDebaters" not in seats_copy or seats_copy["extraDebaters"] is None:
             empty_extra: list[JsonValue] = []
             seats_copy["extraDebaters"] = empty_extra

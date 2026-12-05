@@ -60,7 +60,7 @@ class DiscussionSystemHarness(StrictSchemaModel):
         str,
         Field(
             alias="debaterConstitution",
-            description="Deliberation constitution injected for debater seats A and B.",
+            description="Deliberation constitution injected for debater seats A through E.",
         ),
     ]
     moderator_constitution: Annotated[

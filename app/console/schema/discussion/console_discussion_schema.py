@@ -37,6 +37,7 @@ from app.console.schema.types.console_discussion_types import (
     WireDiscussionPhaseKind,
     WireDiscussionPremiseOverrideMode,
     WireDiscussionRole,
+    WireDiscussionRound1Mode,
     WireDiscussionSeatProvider,
     WireDiscussionStatus,
     WireDiscussionStepStatus,
@@ -125,11 +126,23 @@ class DiscussionSeatSpecSchema(StrictSchemaModel):
 
 
 class DiscussionModelsSchema(StrictSchemaModel):
-    """Complete three-seat model configuration for one Discussion session."""
+    """Model configuration for 3-seat Triad or 4-to-6-seat Roundtable Discussion sessions."""
 
     a: Annotated[DiscussionSeatSpecSchema, Field(description="Participant A seat.")]
     moderator: Annotated[DiscussionSeatSpecSchema, Field(description="Moderator seat.")]
     b: Annotated[DiscussionSeatSpecSchema, Field(description="Participant B seat.")]
+    c: Annotated[
+        DiscussionSeatSpecSchema | None,
+        Field(description="Optional Participant C seat for 4-to-6-seat Roundtable sessions."),
+    ]
+    d: Annotated[
+        DiscussionSeatSpecSchema | None,
+        Field(description="Optional Participant D seat for 5-to-6-seat Roundtable sessions."),
+    ]
+    e: Annotated[
+        DiscussionSeatSpecSchema | None,
+        Field(description="Optional Participant E seat for 6-seat Roundtable sessions."),
+    ]
 
 
 class DiscussionSeatAssistantInputSchema(ConsoleInputModel):
@@ -228,11 +241,23 @@ class DiscussionSeatSpecInputSchema(ConsoleInputModel):
 
 
 class DiscussionModelsInputSchema(ConsoleInputModel):
-    """Complete three-seat model input configuration for Discussion create, resume, or fork."""
+    """Model input configuration (3-seat Triad or 4-to-6-seat Roundtable) for create, resume, or fork."""
 
     a: Annotated[DiscussionSeatSpecInputSchema, Field(description="Participant A seat.")]
     moderator: Annotated[DiscussionSeatSpecInputSchema, Field(description="Moderator seat.")]
     b: Annotated[DiscussionSeatSpecInputSchema, Field(description="Participant B seat.")]
+    c: Annotated[
+        DiscussionSeatSpecInputSchema | None,
+        Field(description="Optional Participant C seat for 4-to-6-seat Roundtable sessions."),
+    ] = None
+    d: Annotated[
+        DiscussionSeatSpecInputSchema | None,
+        Field(description="Optional Participant D seat for 5-to-6-seat Roundtable sessions."),
+    ] = None
+    e: Annotated[
+        DiscussionSeatSpecInputSchema | None,
+        Field(description="Optional Participant E seat for 6-seat Roundtable sessions."),
+    ] = None
 
 
 class DiscussionRequestedPersonasSchema(ConsoleInputModel):
@@ -247,11 +272,20 @@ class DiscussionRequestedPersonasSchema(ConsoleInputModel):
     b: Annotated[
         str | None, Field(description="Optional persona id for Participant B.", max_length=128)
     ] = None
+    c: Annotated[
+        str | None, Field(description="Optional persona id for Participant C.", max_length=128)
+    ] = None
+    d: Annotated[
+        str | None, Field(description="Optional persona id for Participant D.", max_length=128)
+    ] = None
+    e: Annotated[
+        str | None, Field(description="Optional persona id for Participant E.", max_length=128)
+    ] = None
     triad_persona_id: Annotated[
         str | None,
         Field(
             alias="triadPersonaId",
-            description="Optional triad persona pack identifier.",
+            description="Optional triad or roundtable persona pack identifier.",
             max_length=128,
         ),
     ] = None
@@ -270,7 +304,7 @@ class DiscussionAppliedPersonaSchema(StrictSchemaModel):
 
 
 class DiscussionAppliedPersonasSchema(StrictSchemaModel):
-    """Resolved three-seat persona snapshot persisted on a Discussion session."""
+    """Resolved 3-to-6-seat persona snapshot persisted on a Discussion session."""
 
     a: Annotated[
         DiscussionAppliedPersonaSchema | None,
@@ -283,6 +317,18 @@ class DiscussionAppliedPersonasSchema(StrictSchemaModel):
     b: Annotated[
         DiscussionAppliedPersonaSchema | None,
         Field(description="Applied persona for Participant B seat."),
+    ]
+    c: Annotated[
+        DiscussionAppliedPersonaSchema | None,
+        Field(description="Applied persona for Participant C seat."),
+    ]
+    d: Annotated[
+        DiscussionAppliedPersonaSchema | None,
+        Field(description="Applied persona for Participant D seat."),
+    ]
+    e: Annotated[
+        DiscussionAppliedPersonaSchema | None,
+        Field(description="Applied persona for Participant E seat."),
     ]
 
 
@@ -323,10 +369,23 @@ class CreateDiscussionRequest(ConsoleInputModel):
         int | None,
         Field(alias="maxRounds", description="Optional max rounds override.", ge=2, le=16),
     ] = None
+    round1_mode: Annotated[
+        WireDiscussionRound1Mode | None,
+        Field(
+            alias="round1Mode",
+            description=(
+                "Optional Round 1 execution mode ('parallel' or 'sequential') "
+                "for 4-to-6-seat Roundtable discussions."
+            ),
+        ),
+    ] = None
     models: Annotated[
         DiscussionModelsInputSchema | None,
         Field(
-            description="Optional legacy three-seat model assignment (when participants omitted)."
+            description=(
+                "Optional 3-seat Triad or 4-to-6-seat Roundtable model assignment "
+                "(when participants omitted)."
+            )
         ),
     ] = None
     participants: Annotated[
@@ -664,7 +723,20 @@ class DiscussionSessionResponse(StrictSchemaModel):
     workspace_path: Annotated[
         str | None, Field(alias="workspacePath", description="Optional read-only folder path.")
     ]
-    models: Annotated[DiscussionModelsSchema, Field(description="Three-seat model specification.")]
+    models: Annotated[
+        DiscussionModelsSchema,
+        Field(description="3-seat Triad or 4-to-6-seat Roundtable model specification."),
+    ]
+    round1_mode: Annotated[
+        WireDiscussionRound1Mode | None,
+        Field(
+            alias="round1Mode",
+            description=(
+                "Applied Round 1 execution mode ('parallel' or 'sequential') "
+                "for 4-to-6-seat Roundtable sessions, or null for 3-seat Triad."
+            ),
+        ),
+    ]
     personas: Annotated[
         DiscussionAppliedPersonasSchema,
         Field(description="Applied role persona instructions snapshot."),

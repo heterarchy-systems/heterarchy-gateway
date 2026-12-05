@@ -21,6 +21,7 @@ from app.console.schema.discussion.console_discussion_multiparty_schema import (
 from app.console.schema.discussion.console_discussion_schema import (
     CreateDiscussionRequest,
     DiscussionModelsInputSchema,
+    DiscussionSeatSpecInputSchema,
     DiscussionSessionResponse,
 )
 from app.console.utils.discussion_skill_budget_utils import (
@@ -725,21 +726,47 @@ def _normalize_assistant_skill_ids(*, raw_skills: Sequence[str]) -> tuple[str, .
     return result
 
 
-def _models_have_any_skills(*, models: DiscussionModelsInputSchema | None) -> bool:
-    """Return True when any Triad seat or debater assistant in models carries attachedSkills.
+def _iter_active_model_seats(
+    *, models: DiscussionModelsInputSchema
+) -> tuple[tuple[str, DiscussionSeatSpecInputSchema, bool], ...]:
+    """Return active (participant_id, seat, is_moderator) tuples for 3-to-6-seat models.
+
+    Follows the canonical seat-id mapping shared with Orchestration:
+    ``moderator -> "moderator"``, ``a -> "seat-1"``, ``b -> "seat-2"``,
+    ``c -> "seat-3"``, ``d -> "seat-4"``, ``e -> "seat-5"``.
 
     Args:
-        models: Optional three-seat Triad models configuration.
+        models: Validated 3-to-6-seat Discussion models configuration.
     Return:
-        True when at least one seat or assistant specifies non-empty attachedSkills.
+        Ordered tuple of ``(participant_id, seat_spec, is_moderator)`` for every active seat.
+    """
+    seats: list[tuple[str, DiscussionSeatSpecInputSchema, bool]] = [
+        ("moderator", models.moderator, True),
+        ("seat-1", models.a, False),
+        ("seat-2", models.b, False),
+    ]
+    for participant_id, optional_seat in (
+        ("seat-3", models.c),
+        ("seat-4", models.d),
+        ("seat-5", models.e),
+    ):
+        if optional_seat is not None:
+            seats.append((participant_id, optional_seat, False))
+    result = tuple(seats)
+    return result
+
+
+def _models_have_any_skills(*, models: DiscussionModelsInputSchema | None) -> bool:
+    """Return True when any active seat (a..e, moderator) or assistant in models carries attachedSkills.
+
+    Args:
+        models: Optional 3-to-6-seat Discussion models configuration.
+    Return:
+        True when at least one active seat or assistant specifies non-empty attachedSkills.
     """
     if models is None:
         return False
-    for seat, is_moderator in (
-        (models.moderator, True),
-        (models.a, False),
-        (models.b, False),
-    ):
+    for _pid, seat, is_moderator in _iter_active_model_seats(models=models):
         if seat.attached_skills:
             return True
         if (
@@ -758,20 +785,16 @@ def _append_triad_model_skill_requests(
     room_desc: _NormalizedScopeDescriptor,
     scope_requests: list[_ScopeSkillRequestDto],
 ) -> None:
-    """Append scoped seat and assistant skill requests for pure 3-Party Triad models.
+    """Append scoped seat and assistant skill requests for 3-seat Triad or 4-to-6-seat Roundtable models.
 
     Args:
-        models: Validated three-seat Triad models configuration.
+        models: Validated 3-to-6-seat Discussion models configuration.
         room_desc: Effective normalized room workspace descriptor.
         scope_requests: Mutable scope request list to append resolved targets into.
     Return:
         None.
     """
-    for legacy_pid, legacy_seat, is_moderator in (
-        ("moderator", models.moderator, True),
-        ("seat-1", models.a, False),
-        ("seat-2", models.b, False),
-    ):
+    for legacy_pid, legacy_seat, is_moderator in _iter_active_model_seats(models=models):
         if legacy_seat.attached_skills:
             seat_skills = _normalize_assistant_skill_ids(raw_skills=legacy_seat.attached_skills)
             scope_requests.append(
@@ -810,10 +833,10 @@ def _build_models_fork_requests(
     effective_room_desc: _NormalizedScopeDescriptor,
     room_scope_changed: bool,
 ) -> tuple[list[_ScopeSkillRequestDto], int]:
-    """Compare pure Triad models seat/assistant skills against parent seats during Fork.
+    """Compare 3-to-6-seat models seat/assistant skills against parent seats during Fork.
 
     Args:
-        requested_models: Three-seat Triad models override supplied on Fork.
+        requested_models: Three-to-six-seat models override supplied on Fork.
         parent_participants: Persisted parent session participants when available.
         effective_room_desc: Effective room scope descriptor for the forked branch.
         room_scope_changed: True when room scope changed or parent session was unavailable.
@@ -825,11 +848,7 @@ def _build_models_fork_requests(
     }
     scope_requests: list[_ScopeSkillRequestDto] = []
     inherited_count = 0
-    for pid, seat, is_moderator in (
-        ("moderator", requested_models.moderator, True),
-        ("seat-1", requested_models.a, False),
-        ("seat-2", requested_models.b, False),
-    ):
+    for pid, seat, is_moderator in _iter_active_model_seats(models=requested_models):
         seat_skills = (
             _normalize_assistant_skill_ids(raw_skills=seat.attached_skills)
             if seat.attached_skills

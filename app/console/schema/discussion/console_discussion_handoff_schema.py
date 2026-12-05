@@ -29,7 +29,7 @@ class ResumeDiscussionRequest(ConsoleInputModel):
 
     models: Annotated[
         DiscussionModelsInputSchema | None,
-        Field(description="Optional updated three-seat model configuration for resume."),
+        Field(description="Optional updated 3-to-6-seat model configuration for resume."),
     ] = None
     participant_model_swaps: Annotated[
         tuple[ParticipantModelSwapInputSchema, ...],
@@ -94,7 +94,7 @@ class ForkDiscussionRequest(ConsoleInputModel):
     ] = None
     models: Annotated[
         DiscussionModelsInputSchema | None,
-        Field(description="Optional three-seat model override for the forked branch."),
+        Field(description="Optional 3-to-6-seat model override for the forked branch."),
     ] = None
     participants: Annotated[
         list[DiscussionParticipantSpecInputSchema] | None,

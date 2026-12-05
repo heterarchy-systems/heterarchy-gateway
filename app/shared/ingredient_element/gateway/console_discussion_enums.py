@@ -17,7 +17,17 @@ class DiscussionTurnRoleEnum(StrEnum):
     A = "a"
     MODERATOR = "moderator"
     B = "b"
+    C = "c"
+    D = "d"
+    E = "e"
     HUMAN = "human"
+
+
+class DiscussionRound1ModeEnum(StrEnum):
+    """Closed Round 1 execution modes for 4-to-6-seat Roundtable discussions."""
+
+    PARALLEL = "parallel"
+    SEQUENTIAL = "sequential"
 
 
 class DiscussionStatusEnum(StrEnum):
@@ -54,6 +64,9 @@ class DiscussionPersonaRoleScopeEnum(StrEnum):
     A = "a"
     MODERATOR = "moderator"
     B = "b"
+    C = "c"
+    D = "d"
+    E = "e"
     TRIAD = "triad"
     DEBATER = "debater"
     PACK = "pack"
@@ -65,6 +78,9 @@ class DiscussionPackSeatKeyEnum(StrEnum):
     MODERATOR = "moderator"
     A = "a"
     B = "b"
+    C = "c"
+    D = "d"
+    E = "e"
     EXTRA_0 = "extra_0"
     EXTRA_1 = "extra_1"
     EXTRA_2 = "extra_2"

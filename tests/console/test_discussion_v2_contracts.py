@@ -377,6 +377,9 @@ def test_discussion_personas_crud_normalization_and_validation(
             "a": "Build cleanly",
             "moderator": "Judge evidence",
             "b": "Break assumptions",
+            "c": None,
+            "d": None,
+            "e": None,
             "extraDebaters": [],
         }
         assert persona["defaultProfile"] is None
@@ -392,12 +395,16 @@ def test_discussion_personas_crud_normalization_and_validation(
             "a": "startup-founder-strategist-v1",
             "moderator": "business-neutral-chair-v1",
             "b": "business-customer-discovery-v1",
+            "c": None,
+            "d": None,
+            "e": None,
             "extraDebaters": pack_extra_debaters,
         }
         assert six_pack["packDefaults"] == {
             "moderatorPromptId": "neutral-inquiry",
             "maxRounds": 4,
             "enableWebSearch": True,
+            "round1Mode": None,
         }
         assert len(six_pack["seatConfigs"]) == 3
         assert six_pack["seatConfigs"][0] == {
@@ -511,6 +518,9 @@ def test_discussion_personas_crud_normalization_and_validation(
                 "a": "p-a",
                 "moderator": "p-m",
                 "b": "p-b",
+                "c": None,
+                "d": None,
+                "e": None,
                 "extraDebaters": [f"p-{idx}" for idx in range(7)],
             }
         )
@@ -537,7 +547,12 @@ def test_discussion_personas_crud_normalization_and_validation(
     for bad_rounds in (1, 7):
         with pytest.raises(ValidationError):
             DiscussionPackDefaults.model_validate(
-                {"moderatorPromptId": None, "maxRounds": bad_rounds, "enableWebSearch": None}
+                {
+                    "moderatorPromptId": None,
+                    "maxRounds": bad_rounds,
+                    "enableWebSearch": None,
+                    "round1Mode": None,
+                }
             )
     for bad_seat_payload in (
         {"seat": "extra_6", "assistantCount": None},
@@ -656,7 +671,14 @@ def test_discussion_v2_legacy_normalization_and_extended_fields(
         legacy_json = legacy_res.json()
         assert legacy_json["steps"][0]["blindParallel"] is False
         assert legacy_json["turns"][0]["latencyMs"] is None
-        assert legacy_json["personas"] == {"a": None, "moderator": None, "b": None}
+        assert legacy_json["personas"] == {
+            "a": None,
+            "moderator": None,
+            "b": None,
+            "c": None,
+            "d": None,
+            "e": None,
+        }
         assert len(legacy_json["activeSteps"]) == 1
         assert legacy_json["parentSessionId"] is None
         assert legacy_json["adrReceipt"] is None

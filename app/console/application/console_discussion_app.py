@@ -18,6 +18,7 @@ from app.console.schema.discussion.console_discussion_schema import (
     UpdateDiscussionRequest,
 )
 from app.console.utils.discussion_payload_utils import (
+    active_discussion_model_debater_count,
     forward_orchestration_json,
     normalize_discussion_harness_payload,
     normalize_discussion_list_payload,
@@ -74,11 +75,15 @@ async def _build_create_discussion_body(
     )
     if request.models is not None:
         raw_body["models"] = validate_and_serialize_discussion_models(models=request.models)
+        if request.participants is None and request.models.c is None:
+            raw_body.pop("round1Mode", None)
     if request.participants is not None:
         raw_body["participants"] = validate_and_serialize_discussion_participants(
             participants=request.participants
         )
         debater_count = sum(1 for seat in request.participants if str(seat.role) != "moderator")
+    elif request.models is not None:
+        debater_count = active_discussion_model_debater_count(models=request.models)
     else:
         debater_count = 2
 

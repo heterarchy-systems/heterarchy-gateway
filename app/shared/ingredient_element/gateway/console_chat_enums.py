@@ -17,6 +17,9 @@ class ConsoleDiscussionRoleEnum(StrEnum):
     A = "a"
     MODERATOR = "moderator"
     B = "b"
+    C = "c"
+    D = "d"
+    E = "e"
 
 
 class ConsoleChatApprovalModeEnum(StrEnum):
