@@ -651,11 +651,8 @@ async def _create_orchestration_test_schema() -> tuple[str, str, str]:
         ["options", "search_path"]
     )
     admin_dsn = parsed.set(drivername="postgresql").render_as_string(hide_password=False)
-    scoped_url = (
-        parsed.set(drivername="postgresql")
-        .update_query_dict({"options": f"-c search_path={schema_name}"})
-        .render_as_string(hide_password=False)
-    )
+    separator = "&" if "?" in admin_dsn else "?"
+    scoped_url = f"{admin_dsn}{separator}options=-c%20search_path%3D{schema_name}"
     conn = await _connect_or_provision_orchestration_test_db(
         parsed=parsed,
         admin_dsn=admin_dsn,
