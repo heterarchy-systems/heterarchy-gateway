@@ -1,23 +1,15 @@
-"""Shared active, retired, and Discussion assistant model policy checks for Gateway boundaries."""
+"""Shared active, retired, and effect-key policy checks for Gateway boundaries."""
 
-from app.shared.ingredient_element.gateway.console_governance_enums import (
-    ConsoleModelEffectEnum,
+import re
+
+from app.shared.ingredient_element.orchestration.profile_enums import (
+    CliEngineEnum,
+    RunnerEffortEnum,
 )
 
-_MODEL_EFFECT_SUFFIXES: tuple[str, ...] = tuple(effect.value for effect in ConsoleModelEffectEnum)
-_ASSISTANT_EFFORT_SUFFIXES: tuple[str, ...] = (
-    "-low",
-    "-medium",
-    "-high",
-    "-xhigh",
-    "-extra",
-)
-DISCUSSION_ASSISTANT_ALLOWED_MODELS: dict[str, str] = {
-    "gpt-6.1-terra": "codex",
-    "gpt-6-luna": "codex",
-    "gemini-4-hydrogen": "agy",
-    "gemini-4-neon": "agy",
-}
+_EFFECT_KEY_PATTERN = re.compile(r"[a-z][a-z0-9_]{0,31}")
+_PROVIDER_PREFIX_TOKENS: frozenset[str] = frozenset(engine.value for engine in CliEngineEnum)
+NATIVE_RUNNER_EFFORTS: frozenset[str] = frozenset(effort.value for effort in RunnerEffortEnum)
 _RETIRED_EXACT_IDENTITIES: tuple[str, ...] = (
     "gpt-5",
     "gpt-6-sol",
@@ -33,70 +25,54 @@ _RETIRED_PREFIXES: tuple[str, ...] = (
 )
 
 
+def is_valid_effect_key(*, effect: str) -> bool:
+    """Return True when an effect token matches the catalog effect grammar ``^[a-z][a-z0-9_]{0,31}$``.
+
+    Args:
+        effect: Candidate reasoning effect key.
+    Return:
+        True when ``effect`` is a valid lowercase catalog effect key.
+    """
+    result = _EFFECT_KEY_PATTERN.fullmatch(effect) is not None
+    return result
+
+
 def normalize_model_identity(*, model: str) -> str:
-    """Normalize a model token to lowercase without leading slash or Page effect suffix.
+    """Normalize a model token to lowercase without leading slash or trailing ``:effect``.
+
+    Strips a trailing ``:suffix`` only when the left side is non-empty and not a CLI provider
+    prefix (``codex``, ``agy``, ``claude``), and ``suffix`` matches ``^[a-z][a-z0-9_]{0,31}$``.
 
     Args:
         model: Raw model identifier supplied by a caller or exclusion rule.
     Return:
-        Lowercase model identifier with any leading ``/`` and recognized ``:effect`` stripped.
+        Lowercase model identifier with any leading ``/`` and valid ``:effect`` stripped.
     """
     normalized = model.strip().lower().lstrip("/")
-    model_id, separator, effect = normalized.rpartition(":")
-    if separator and effect in _MODEL_EFFECT_SUFFIXES:
-        normalized = model_id
+    left, separator, suffix = normalized.rpartition(":")
+    if (
+        separator
+        and left
+        and left not in _PROVIDER_PREFIX_TOKENS
+        and is_valid_effect_key(effect=suffix)
+    ):
+        normalized = left
     return normalized
-
-
-def normalize_discussion_assistant_model_base(*, model: str) -> str:
-    """Normalize a Discussion assistant model token to its canonical base family identifier.
-
-    Args:
-        model: Candidate assistant model identifier with optional ``/``, ``:effect``, or effort suffix.
-    Return:
-        Canonical lowercase base model family without effort suffixes.
-    """
-    base = normalize_model_identity(model=model)
-    for suffix in _ASSISTANT_EFFORT_SUFFIXES:
-        if base.endswith(suffix):
-            base = base[: -len(suffix)]
-            break
-    result = base
-    return result
-
-
-def is_allowed_discussion_assistant_model(*, provider: str, model: str) -> bool:
-    """Return True only when a model and provider belong to the 4-model Discussion assistant pool.
-
-    Args:
-        provider: Target CLI provider token (``codex`` or ``agy``).
-        model: Candidate assistant model identifier.
-    Return:
-        True for ``gpt-6.1-terra`` / ``gpt-6-luna`` on ``codex`` and ``gemini-4-hydrogen`` /
-        ``gemini-4-neon`` on ``agy``; False for all other active or retired models.
-    """
-    normalized_provider = provider.strip().lower()
-    base = normalize_discussion_assistant_model_base(model=model)
-    expected_provider = DISCUSSION_ASSISTANT_ALLOWED_MODELS.get(base)
-    result = (
-        not is_retired_model(model=model)
-        and expected_provider is not None
-        and expected_provider == normalized_provider
-    )
-    return result
 
 
 def is_retired_model(*, model: str) -> bool:
     """Return True when a model belongs to a retired family (GPT-5.x, GPT-6 Sol, Gemini 3.8 Flash).
 
     Args:
-        model: Candidate model identifier (with or without ``:effect`` or ``-effort`` suffix).
+        model: Candidate model identifier (with or without provider prefix, ``:effect``, or
+            ``-effort`` suffix).
     Return:
-        True if the model is retired; False for active models including ``gpt-6.1-sol`` and
-        ``gpt-6.2-sol``.
+        True if the model is retired; False for active models including ``gpt-6.1-sol``,
+        ``gpt-6.2-sol``, ``agy/claude-*``, and native ``claude-*`` models.
     """
     identity = normalize_model_identity(model=model)
-    result = identity in _RETIRED_EXACT_IDENTITIES or identity.startswith(_RETIRED_PREFIXES)
+    unprefixed = identity.removeprefix("agy/").removeprefix("claude/")
+    result = unprefixed in _RETIRED_EXACT_IDENTITIES or unprefixed.startswith(_RETIRED_PREFIXES)
     return result
 
 

@@ -14,6 +14,7 @@ from app.shared.ingredient_element.gateway.console_discussion_enums import (
     DiscussionCitationKindEnum,
     DiscussionCompactionSourceEnum,
     DiscussionConsensusOutcomeEnum,
+    DiscussionContextPresetEnum,
     DiscussionEvidenceRelationEnum,
     DiscussionEvidenceStatusEnum,
     DiscussionInterventionDispositionEnum,
@@ -23,6 +24,7 @@ from app.shared.ingredient_element.gateway.console_discussion_enums import (
     DiscussionIssueConsensusGradeEnum,
     DiscussionIssueStatusEnum,
     DiscussionMechanicalEvidenceStatusEnum,
+    DiscussionPackSeatKeyEnum,
     DiscussionPauseResolutionActionEnum,
     DiscussionPersonaRoleScopeEnum,
     DiscussionPhaseKindEnum,
@@ -72,6 +74,11 @@ type WireDiscussionActionKind = Annotated[
 type WireDiscussionPersonaRoleScope = Annotated[
     DiscussionPersonaRoleScopeEnum,
     BeforeValidator(partial(parse_wire_enum, DiscussionPersonaRoleScopeEnum)),
+]
+
+type WireDiscussionPackSeatKey = Annotated[
+    DiscussionPackSeatKeyEnum,
+    BeforeValidator(partial(parse_wire_enum, DiscussionPackSeatKeyEnum)),
 ]
 
 type WireDiscussionRecommendedMode = Annotated[
@@ -177,4 +184,9 @@ type WireDiscussionMechanicalEvidenceStatus = Annotated[
 type WireDiscussionEvidenceRelation = Annotated[
     DiscussionEvidenceRelationEnum,
     BeforeValidator(partial(parse_wire_enum, DiscussionEvidenceRelationEnum)),
+]
+
+type WireDiscussionContextPreset = Annotated[
+    DiscussionContextPresetEnum,
+    BeforeValidator(partial(parse_wire_enum, DiscussionContextPresetEnum)),
 ]

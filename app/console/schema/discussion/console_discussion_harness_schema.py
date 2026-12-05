@@ -178,6 +178,72 @@ class DiscussionFollowupStepTemplate(StrictSchemaModel):
     instruction: Annotated[str, Field(description="Step instruction text.", min_length=1)]
 
 
+class DiscussionContextBudgetPresetSchema(StrictSchemaModel):
+    """Authoritative prompt and skill token/byte limits for one Discussion context preset."""
+
+    prompt_tokens: Annotated[
+        int,
+        Field(
+            alias="promptTokens",
+            description="Maximum prompt token budget for this context preset.",
+            ge=1,
+        ),
+    ]
+    prompt_bytes: Annotated[
+        int,
+        Field(
+            alias="promptBytes",
+            description="Maximum prompt UTF-8 byte budget for this context preset.",
+            ge=1,
+        ),
+    ]
+    per_seat_skill_tokens: Annotated[
+        int,
+        Field(
+            alias="perSeatSkillTokens",
+            description="Maximum attached skill token budget per participant seat.",
+            ge=1,
+        ),
+    ]
+    session_unique_skill_tokens: Annotated[
+        int,
+        Field(
+            alias="sessionUniqueSkillTokens",
+            description="Maximum unique attached skill token budget across one session.",
+            ge=1,
+        ),
+    ]
+
+
+class DiscussionHarnessContextBudgetsSchema(StrictSchemaModel):
+    """Authoritative context preset budgets and global skill limits served by Orchestration."""
+
+    standard: Annotated[
+        DiscussionContextBudgetPresetSchema,
+        Field(description="Budget limits for the standard context preset."),
+    ]
+    deep: Annotated[
+        DiscussionContextBudgetPresetSchema,
+        Field(description="Budget limits for the deep context preset."),
+    ]
+    per_skill_cap_tokens: Annotated[
+        int,
+        Field(
+            alias="perSkillCapTokens",
+            description="Maximum instruction token budget for one attached skill.",
+            ge=1,
+        ),
+    ]
+    max_attached_skills: Annotated[
+        int,
+        Field(
+            alias="maxAttachedSkills",
+            description="Maximum number of skills attachable to a discussion session.",
+            ge=1,
+        ),
+    ]
+
+
 class DiscussionHarnessResponse(StrictSchemaModel):
     """Complete externalized Discussion Arena harness template payload from Orchestration."""
 
@@ -218,4 +284,14 @@ class DiscussionHarnessResponse(StrictSchemaModel):
     injected_steering_step: Annotated[
         DiscussionSteeringStep,
         Field(alias="injectedSteeringStep", description="Mid-run moderator steering template."),
+    ]
+    context_budgets: Annotated[
+        DiscussionHarnessContextBudgetsSchema | None,
+        Field(
+            alias="contextBudgets",
+            description=(
+                "Authoritative context budget limits served by Orchestration, or null for older "
+                "Orchestration daemons."
+            ),
+        ),
     ]

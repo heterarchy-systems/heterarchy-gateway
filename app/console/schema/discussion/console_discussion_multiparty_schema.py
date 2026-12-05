@@ -7,6 +7,7 @@ from pydantic import Field, Strict
 from app.console.schema.common.console_input_schema import ConsoleInputModel
 from app.console.schema.types.console_discussion_types import (
     WireDiscussionAssistantRunStatus,
+    WireDiscussionContextPreset,
     WireDiscussionEvidenceRelation,
     WireDiscussionEvidenceStatus,
     WireDiscussionIssueCategory,
@@ -119,6 +120,13 @@ class DiscussionParticipantAssistantSchema(StrictSchemaModel):
         str, Field(alias="modelId", description="Assistant CLI model identifier.", min_length=1)
     ]
     effect: Annotated[str, Field(description="Assistant reasoning effort.", min_length=1)]
+    attached_skills: Annotated[
+        list[str],
+        Field(
+            alias="attachedSkills",
+            description="Optional assistant-only attached skill identifiers.",
+        ),
+    ]
 
 
 class DiscussionParticipantAssistantInputSchema(ConsoleInputModel):
@@ -140,6 +148,14 @@ class DiscussionParticipantAssistantInputSchema(ConsoleInputModel):
     ]
     effect: Annotated[
         str, Strict(), Field(description="Assistant reasoning effort.", min_length=1, max_length=64)
+    ]
+    attached_skills: Annotated[
+        list[str],
+        Field(
+            alias="attachedSkills",
+            default_factory=list,
+            description="Optional assistant-only attached skill identifiers.",
+        ),
     ]
 
 
@@ -292,6 +308,13 @@ class DiscussionSpecSchema(StrictSchemaModel):
     protocol_id: Annotated[
         str, Field(alias="protocolId", description="Active moderator protocol identifier.")
     ]
+    context_preset: Annotated[
+        WireDiscussionContextPreset,
+        Field(
+            alias="contextPreset",
+            description="Frozen context window and skill budget preset ('standard' or 'deep').",
+        ),
+    ]
     moderator_system_prompt: Annotated[
         DiscussionFrozenInstructionSnapshotSchema | None,
         Field(
@@ -421,6 +444,20 @@ class DiscussionBudgetStateSchema(StrictSchemaModel):
             alias="requiredExtraCallsMax", description="Maximum additional calls needed if waiting."
         ),
     ]
+    waiting_phase_id: Annotated[
+        str | None,
+        Field(
+            alias="waitingPhaseId",
+            description="Optional round (rebuttal or extra re-ask) the budget top-up wait is for.",
+        ),
+    ]
+    top_up_declined_phases: Annotated[
+        list[str],
+        Field(
+            alias="topUpDeclinedPhases",
+            description="Optional rounds the user already declined to fund (empty when none).",
+        ),
+    ]
 
 
 class DiscussionIssueSchema(StrictSchemaModel):
@@ -462,6 +499,13 @@ class DiscussionPhasePlanAssignmentSchema(StrictSchemaModel):
     parallelizable: Annotated[bool, Field(description="True when runnable in parallel.")]
     max_response_chars: Annotated[
         int | None, Field(alias="maxResponseChars", description="Optional response length cap.")
+    ]
+    asked_by_participant_id: Annotated[
+        str | None,
+        Field(
+            alias="askedByParticipantId",
+            description="Who asked: moderator id, or a debater seat id for rebuttal rounds.",
+        ),
     ]
 
 
@@ -803,6 +847,36 @@ class DiscussionOutcomeAxesSchema(StrictSchemaModel):
             alias="evidenceReceipts",
             description="Server-verified mechanical evidence and model-relation receipts.",
         ),
+    ]
+
+
+class DiscussionEpochArchiveSchema(StrictSchemaModel):
+    """Finished continuation epoch whose deliberation state left the session-level fields."""
+
+    epoch_number: Annotated[
+        int, Field(alias="epochNumber", description="1-based number of the archived epoch.", ge=1)
+    ]
+    archived_at_ms: Annotated[
+        int, Field(alias="archivedAtMs", description="Archive timestamp in Unix ms.", ge=0)
+    ]
+    issues: Annotated[
+        list[DiscussionIssueSchema], Field(description="Issues of the archived epoch.")
+    ]
+    phase_plans: Annotated[
+        list[DiscussionPhasePlanSchema],
+        Field(alias="phasePlans", description="Phase plans of the archived epoch."),
+    ]
+    resolution_drafts: Annotated[
+        list[DiscussionResolutionDraftSchema],
+        Field(alias="resolutionDrafts", description="Resolution drafts of the archived epoch."),
+    ]
+    final_stances: Annotated[
+        list[DiscussionFinalStanceSchema],
+        Field(alias="finalStances", description="Final stances of the archived epoch."),
+    ]
+    outcome_axes: Annotated[
+        DiscussionOutcomeAxesSchema | None,
+        Field(alias="outcomeAxes", description="Authoritative outcome of the archived epoch."),
     ]
 
 

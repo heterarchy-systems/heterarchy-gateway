@@ -3,7 +3,7 @@
 from typing import Annotated
 
 from dishka.integrations.fastapi import DishkaRoute, FromDishka
-from fastapi import APIRouter, Body, Request, status
+from fastapi import APIRouter, Body, Depends, Request, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -37,6 +37,7 @@ from app.console.schema.discussion.console_discussion_handoff_schema import (
     VerifyDiscussionCitationsResponse,
 )
 from app.console.schema.discussion.console_discussion_schema import DiscussionSessionResponse
+from app.console.utils.cli_utils import ensure_local_cli_chat_request
 from app.console.utils.discussion_citation_utils import (
     read_workspace_source_snippet,
     verify_workspace_citations,
@@ -53,6 +54,7 @@ router = APIRouter(
     prefix="/diagnostics/console",
     tags=["console-discussion"],
     route_class=DishkaRoute,
+    dependencies=[Depends(ensure_local_cli_chat_request)],
 )
 
 

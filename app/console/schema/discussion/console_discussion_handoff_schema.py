@@ -16,6 +16,7 @@ from app.console.schema.discussion.console_discussion_schema import (
 )
 from app.console.schema.types.console_discussion_types import (
     WireDiscussionCitationKind,
+    WireDiscussionContextPreset,
     WireDiscussionPauseResolutionAction,
     WireDiscussionRecommendedMode,
 )
@@ -156,6 +157,13 @@ class ForkDiscussionRequest(ConsoleInputModel):
             description="Explicitly apply current bundled prompt assets when forking an incompatible or legacy session.",
         ),
     ] = False
+    context_preset: Annotated[
+        WireDiscussionContextPreset | None,
+        Field(
+            alias="contextPreset",
+            description="Optional context window and skill budget preset override ('standard' or 'deep').",
+        ),
+    ] = None
 
 
 class PlanDiscussionHandoffRequest(ConsoleInputModel):

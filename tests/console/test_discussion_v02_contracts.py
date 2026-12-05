@@ -8,6 +8,11 @@ import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
 
+from app.console.utils.discussion_skill_budget_utils import estimate_tokens_utf8
+from app.shared.ingredient_element.gateway.console_discussion_enums import (
+    DiscussionBudgetEnum,
+    DiscussionContextPresetEnum,
+)
 from app.shared.types.base_types import JsonObject, JsonValue
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
 
@@ -17,7 +22,6 @@ def _build_client(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     handler: httpx.MockTransport,
-    db_name: str,
     global_skill_roots: tuple[str, ...] = (),
     plugin_skill_roots: tuple[str, ...] = (),
 ) -> TestClient:
@@ -25,7 +29,6 @@ def _build_client(
     monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
     return (
         GatewayTestClientBuilder()
-        .with_database_url(f"sqlite+aiosqlite:///{tmp_path / db_name}")
         .with_alexandria_api_url("http://127.0.0.1:8000")
         .with_global_skill_roots(global_skill_roots)
         .with_plugin_skill_roots(plugin_skill_roots)
@@ -197,7 +200,6 @@ def test_ac20_per_seat_workspace_catalog_parity_and_ambiguous_alias_rejection(
         tmp_path=tmp_path,
         monkeypatch=monkeypatch,
         handler=httpx.MockTransport(orchestration_handler),
-        db_name="ac20_per_seat.db",
         plugin_skill_roots=(str(plugin_root),),
     )
     with client:
@@ -271,39 +273,88 @@ def test_skill_limits_reject_without_silent_truncation(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Discussion skill limits (32 count, 16,000 per-skill, 48,000 total) fail-closed without truncation."""
+    """Verify UTF-8 token estimator vectors, deduplicated skill budgets, and standard vs deep caps."""
+    golden_vectors: tuple[tuple[str, int], ...] = (
+        ("", 0),
+        ("a", 1),
+        ("abcd", 2),
+        ("가나다", 3),
+        ("Hello 토론 123", 6),
+    )
+    for sample_text, expected_tokens in golden_vectors:
+        assert estimate_tokens_utf8(text=sample_text) == expected_tokens
+
+    assert int(DiscussionBudgetEnum.MAX_EXCHANGE_REQUEST_BYTES) == 4 * 1024 * 1024
+    assert int(DiscussionBudgetEnum.MAX_SKILL_INSTRUCTION_TOKENS) == 16_000
+    assert int(DiscussionBudgetEnum.STANDARD_SEAT_SKILL_TOKENS) == 24_000
+    assert int(DiscussionBudgetEnum.DEEP_SEAT_SKILL_TOKENS) == 48_000
+    assert int(DiscussionBudgetEnum.STANDARD_TOTAL_UNIQUE_SKILL_TOKENS) == 96_000
+    assert int(DiscussionBudgetEnum.DEEP_TOTAL_UNIQUE_SKILL_TOKENS) == 160_000
+
     ws = tmp_path / "ws_limits"
+    # Exceeds 16,000-token (48,000 UTF-8 byte) per-skill cap.
     _write_skill_md(
         skill_dir=ws / ".agents" / "skills" / "oversized-single",
         name="Oversized Single",
         description="Too long",
-        body="X" * 16_005,
+        body="X" * 48_100,
     )
-    for idx in range(4):
+    # ~14,000 tokens each (~42,000 UTF-8 bytes) — valid individually (<= 16k).
+    _write_skill_md(
+        skill_dir=ws / ".agents" / "skills" / "dev-skill-guide-pack",
+        name="Dev Skill Guide Pack",
+        description="Large shared pack",
+        body="D" * 41_900,
+    )
+    _write_skill_md(
+        skill_dir=ws / ".agents" / "skills" / "seat-extra-pack",
+        name="Seat Extra Pack",
+        description="Second large pack pushing combined seat total to ~28k tok",
+        body="E" * 41_900,
+    )
+    # Two ~11,500-token packs (~34,500 B each => 23k tok/seat <= 24k standard; 32 bindings > 1 MiB wire).
+    _write_skill_md(
+        skill_dir=ws / ".agents" / "skills" / "shared-wire-a",
+        name="Shared Wire A",
+        description="Shared wire pack A",
+        body="W" * 34_400,
+    )
+    _write_skill_md(
+        skill_dir=ws / ".agents" / "skills" / "shared-wire-b",
+        name="Shared Wire B",
+        description="Shared wire pack B",
+        body="Z" * 34_400,
+    )
+    # 8 distinct ~13,000-token skills (~39,000 bytes each => ~104,000 unique tok > 96k standard).
+    for idx in range(8):
         _write_skill_md(
-            skill_dir=ws / ".agents" / "skills" / f"chunk-{idx}",
-            name=f"Chunk {idx}",
-            description="Large valid single skill",
-            body="Y" * 13_000,
+            skill_dir=ws / ".agents" / "skills" / f"unique-pack-{idx}",
+            name=f"Unique Pack {idx}",
+            description="Distinct per-scope pack",
+            body=chr(ord("A") + idx) * 38_900,
         )
 
-    upstream_mutations = 0
+    sent_bodies: list[JsonObject] = []
+    sent_wire_lengths: list[int] = []
 
-    def orchestration_handler(_request: httpx.Request) -> httpx.Response:
-        nonlocal upstream_mutations
-        upstream_mutations += 1
-        return httpx.Response(
-            status_code=status.HTTP_201_CREATED,
-            json=_minimal_session_response(),
-        )
+    def orchestration_handler(request: httpx.Request) -> httpx.Response:
+        sent_wire_lengths.append(len(request.content))
+        raw_obj: JsonValue = json.loads(request.content.decode("utf-8"))
+        if isinstance(raw_obj, dict):
+            sent_bodies.append(raw_obj)
+            response_payload = _minimal_session_response()
+            if isinstance(raw_obj.get("contextPreset"), str):
+                response_payload["contextPreset"] = raw_obj["contextPreset"]
+            return httpx.Response(status_code=status.HTTP_201_CREATED, json=response_payload)
+        return httpx.Response(status_code=status.HTTP_201_CREATED, json=_minimal_session_response())
 
     client = _build_client(
         tmp_path=tmp_path,
         monkeypatch=monkeypatch,
         handler=httpx.MockTransport(orchestration_handler),
-        db_name="skill_limits.db",
     )
     with client:
+        # 1. Single skill > 16,000 tokens fails closed with 0 upstream mutations.
         single_resp = client.post(
             "/diagnostics/console/discussions",
             json={
@@ -315,19 +366,9 @@ def test_skill_limits_reject_without_silent_truncation(
         )
         assert single_resp.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
         assert "SkillLimitExceeded" in single_resp.text
+        assert "16000-token per-skill limit" in single_resp.text
 
-        total_resp = client.post(
-            "/diagnostics/console/discussions",
-            json={
-                "goal": "Total limit",
-                "participants": _sample_three_debater_participants(),
-                "workspacePath": str(ws),
-                "attachedSkills": ["chunk-0", "chunk-1", "chunk-2", "chunk-3"],
-            },
-        )
-        assert total_resp.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-        assert "SkillLimitExceeded" in total_resp.text
-
+        # 2. > 32 attached skill entries fails closed.
         count_resp = client.post(
             "/diagnostics/console/discussions",
             json={
@@ -338,7 +379,385 @@ def test_skill_limits_reject_without_silent_truncation(
             },
         )
         assert count_resp.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-        assert upstream_mutations == 0
+        assert sent_bodies == []
+
+        # 3. Same ~14k-tok skill pack attached to Room + Moderator + Seat A + Seat B + Assistants
+        #    SUCCEEDS under default standard preset (deduplicated per-seat & session-wide).
+        shared_models: JsonObject = {
+            "a": {
+                "id": "gpt-6.2-sol",
+                "label": "A",
+                "provider": "codex",
+                "modelId": "gpt-6.2-sol",
+                "effect": "high",
+                "attachedSkills": ["dev-skill-guide-pack"],
+                "assistantCount": 2,
+                "assistant": {
+                    "id": "gpt-6-luna",
+                    "label": "Luna",
+                    "provider": "codex",
+                    "modelId": "gpt-6-luna",
+                    "effect": "medium",
+                    "attachedSkills": ["dev-skill-guide-pack"],
+                },
+            },
+            "moderator": {
+                "id": "gpt-6.2-astra",
+                "label": "Mod",
+                "provider": "codex",
+                "modelId": "gpt-6.2-astra",
+                "effect": "high",
+                "attachedSkills": ["dev-skill-guide-pack"],
+            },
+            "b": {
+                "id": "gemini-4-hydrogen",
+                "label": "B",
+                "provider": "agy",
+                "modelId": "gemini-4-hydrogen",
+                "effect": "high",
+                "attachedSkills": ["dev-skill-guide-pack"],
+                "assistantCount": 1,
+                "assistant": {
+                    "id": "gemini-4-neon",
+                    "label": "Neon",
+                    "provider": "agy",
+                    "modelId": "gemini-4-neon",
+                    "effect": "high",
+                    "attachedSkills": ["dev-skill-guide-pack"],
+                },
+            },
+        }
+        dedup_resp = client.post(
+            "/diagnostics/console/discussions",
+            json={
+                "goal": "Deduplicated shared pack across room, seats, and assistants",
+                "models": shared_models,
+                "workspacePath": str(ws),
+                "attachedSkills": ["dev-skill-guide-pack"],
+            },
+        )
+        assert dedup_resp.status_code == status.HTTP_201_CREATED, dedup_resp.text
+        assert dedup_resp.json()["contextPreset"] == DiscussionContextPresetEnum.STANDARD.value
+        assert len(sent_bodies) == 1
+
+        # 4. Per-seat union exceeding 24,000 tok fails in standard, succeeds in deep (48,000 tok).
+        seat_overflow_roster = _sample_three_debater_participants()
+        seat_1 = seat_overflow_roster[0]
+        assert isinstance(seat_1, dict)
+        seat_1["attachedSkills"] = ["seat-extra-pack"]
+        seat_std_resp = client.post(
+            "/diagnostics/console/discussions",
+            json={
+                "goal": "Seat exceeds standard 24k cap",
+                "participants": seat_overflow_roster,
+                "workspacePath": str(ws),
+                "attachedSkills": ["dev-skill-guide-pack"],
+            },
+        )
+        assert seat_std_resp.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+        assert "SkillLimitExceeded" in seat_std_resp.text
+        assert "seat 'seat-1'" in seat_std_resp.text
+        assert "24000" in seat_std_resp.text
+        assert len(sent_bodies) == 1
+
+        seat_deep_resp = client.post(
+            "/diagnostics/console/discussions",
+            json={
+                "goal": "Seat succeeds under deep 48k cap",
+                "contextPreset": "deep",
+                "participants": seat_overflow_roster,
+                "workspacePath": str(ws),
+                "attachedSkills": ["dev-skill-guide-pack"],
+            },
+        )
+        assert seat_deep_resp.status_code == status.HTTP_201_CREATED, seat_deep_resp.text
+        assert seat_deep_resp.json()["contextPreset"] == DiscussionContextPresetEnum.DEEP.value
+        assert sent_bodies[-1].get("contextPreset") == "deep"
+
+        # 5. Assistant scope union exceeding 24,000 tok fails naming 'seat-1:assistant', succeeds in deep.
+        asst_roster = _sample_three_debater_participants()
+        asst_seat_1 = asst_roster[0]
+        assert isinstance(asst_seat_1, dict)
+        asst_seat_1["assistantCount"] = 1
+        asst_seat_1["assistant"] = {
+            "id": "gpt-6-luna",
+            "label": "Luna",
+            "provider": "codex",
+            "modelId": "gpt-6-luna",
+            "effect": "medium",
+            "attachedSkills": ["seat-extra-pack"],
+        }
+        asst_std_resp = client.post(
+            "/diagnostics/console/discussions",
+            json={
+                "goal": "Assistant exceeds standard 24k cap",
+                "participants": asst_roster,
+                "workspacePath": str(ws),
+                "attachedSkills": ["dev-skill-guide-pack"],
+            },
+        )
+        assert asst_std_resp.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+        assert "SkillLimitExceeded" in asst_std_resp.text
+        assert "'seat-1:assistant'" in asst_std_resp.text
+
+        asst_deep_resp = client.post(
+            "/diagnostics/console/discussions",
+            json={
+                "goal": "Assistant succeeds in deep",
+                "contextPreset": "deep",
+                "participants": asst_roster,
+                "workspacePath": str(ws),
+                "attachedSkills": ["dev-skill-guide-pack"],
+            },
+        )
+        assert asst_deep_resp.status_code == status.HTTP_201_CREATED, asst_deep_resp.text
+
+        # 6. Session-wide unique skill cap (>96k tok in standard, <=160k tok in deep).
+        unique_roster: list[JsonValue] = [
+            {
+                "participantId": f"seat-{idx + 1}",
+                "displayName": f"Debater {idx + 1}",
+                "role": "debater",
+                "provider": "codex",
+                "modelId": "gpt-6.1-terra",
+                "effect": "medium",
+                "attachedSkills": [f"unique-pack-{idx}"],
+                "assistantCount": 1 if idx < 3 else 0,
+                "assistant": (
+                    {
+                        "id": "gpt-6-luna",
+                        "label": "Luna",
+                        "provider": "codex",
+                        "modelId": "gpt-6-luna",
+                        "effect": "medium",
+                        "attachedSkills": [f"unique-pack-{idx + 5}"],
+                    }
+                    if idx < 3
+                    else None
+                ),
+            }
+            for idx in range(5)
+        ]
+        unique_roster.append(
+            {
+                "participantId": "moderator",
+                "displayName": "Chair",
+                "role": "moderator",
+                "provider": "agy",
+                "modelId": "gemini-4-neon",
+                "effect": "high",
+            }
+        )
+        before_session_cap = len(sent_bodies)
+        unique_std_resp = client.post(
+            "/diagnostics/console/discussions",
+            json={
+                "goal": "Session unique exceeds 96k standard cap",
+                "participants": unique_roster,
+                "workspacePath": str(ws),
+            },
+        )
+        assert unique_std_resp.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+        assert "SkillLimitExceeded" in unique_std_resp.text
+        assert "96000-token session limit" in unique_std_resp.text
+        assert len(sent_bodies) == before_session_cap
+
+        unique_deep_resp = client.post(
+            "/diagnostics/console/discussions",
+            json={
+                "goal": "Session unique succeeds under 160k deep cap",
+                "contextPreset": "deep",
+                "participants": unique_roster,
+                "workspacePath": str(ws),
+            },
+        )
+        assert unique_deep_resp.status_code == status.HTTP_201_CREATED, unique_deep_resp.text
+
+        # 7. Valid 32-binding multi-party dedup payload exceeding old 1 MiB limit succeeds under 4 MiB cap.
+        large_wire_roster: list[JsonValue] = [
+            {
+                "participantId": f"seat-{idx + 1}",
+                "displayName": f"Debater {idx + 1}",
+                "role": "debater",
+                "provider": "codex",
+                "modelId": "gpt-6.1-terra",
+                "effect": "medium",
+                "attachedSkills": ["shared-wire-a", "shared-wire-b"],
+                "assistantCount": 1,
+                "assistant": {
+                    "id": "gpt-6-luna",
+                    "label": "Luna",
+                    "provider": "codex",
+                    "modelId": "gpt-6-luna",
+                    "effect": "medium",
+                    "attachedSkills": ["shared-wire-a", "shared-wire-b"],
+                },
+            }
+            for idx in range(8)
+        ]
+        large_wire_roster.append(
+            {
+                "participantId": "moderator",
+                "displayName": "Chair",
+                "role": "moderator",
+                "provider": "agy",
+                "modelId": "gemini-4-neon",
+                "effect": "high",
+            }
+        )
+        large_wire_resp = client.post(
+            "/diagnostics/console/discussions",
+            json={
+                "goal": "32 deduplicated bindings exceeding 1 MiB wire bytes succeed under 4 MiB cap",
+                "participants": large_wire_roster,
+                "workspacePath": str(ws),
+            },
+        )
+        assert large_wire_resp.status_code == status.HTTP_201_CREATED, large_wire_resp.text
+        assert sent_wire_lengths[-1] > 1_048_576
+
+
+def test_context_preset_wire_normalization_fail_closed_and_fork_budget(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify contextPreset defaults to standard on legacy readback, rejects invalid wire values, and governs Fork."""
+    ws_fork = tmp_path / "ws_preset_fork"
+    _write_skill_md(
+        skill_dir=ws_fork / ".agents" / "skills" / "fork-pack-a",
+        name="Fork Pack A",
+        description="First 14k pack",
+        body="A" * 41_900,
+    )
+    _write_skill_md(
+        skill_dir=ws_fork / ".agents" / "skills" / "fork-pack-b",
+        name="Fork Pack B",
+        description="Second 14k pack",
+        body="B" * 41_900,
+    )
+
+    fork_bodies: list[JsonObject] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path == "/v1/discussions":
+            legacy_summary: JsonObject = {
+                "sessionId": "disc-legacy-sum",
+                "title": "Legacy Summary",
+                "goal": "Goal",
+                "presetId": "standard-debate",
+                "status": "completed",
+                "workspaceId": None,
+                "workspaceName": None,
+                "workspacePath": None,
+                "models": _minimal_session_response()["models"],
+                "attachedSkills": [],
+                "roundCounter": 2,
+                "maxRounds": 4,
+                "turnCount": 4,
+                "unavailableMessage": None,
+                "stoppedByUser": False,
+                "favorite": False,
+                "revision": 2,
+                "startedAtMs": 1_764_374_400_000,
+                "stepStartedAtMs": None,
+                "createdAtMs": 1_764_374_400_000,
+                "updatedAtMs": 1_764_374_400_000,
+            }
+            deep_summary = dict(legacy_summary)
+            deep_summary["sessionId"] = "disc-deep-sum"
+            deep_summary["contextPreset"] = "deep"
+            return httpx.Response(
+                status_code=status.HTTP_200_OK,
+                json={"sessions": [legacy_summary, deep_summary]},
+            )
+        if request.method == "GET" and request.url.path == "/v1/discussions/disc-bad-preset":
+            bad_payload = _minimal_session_response(session_id="disc-bad-preset")
+            bad_payload["contextPreset"] = "ultra"
+            return httpx.Response(status_code=status.HTTP_200_OK, json=bad_payload)
+        if request.method == "GET" and request.url.path == "/v1/discussions/disc-parent-std":
+            parent_payload = _minimal_session_response(session_id="disc-parent-std")
+            parent_payload["specRevision"] = 1
+            parent_payload["spec"] = {
+                "specRevision": 1,
+                "legacyTriadUpgraded": False,
+                "protocolId": "inquiry",
+                "moderatorSystemPrompt": None,
+                "participants": [],
+                "referenceScope": None,
+                "maxConcurrency": 2,
+                "frozenAtMs": 1_764_374_400_000,
+                "specSha256": "a" * 64,
+            }
+            return httpx.Response(status_code=status.HTTP_200_OK, json=parent_payload)
+        if request.method == "POST" and request.url.path == "/v1/discussions/disc-parent-std/fork":
+            raw_obj: JsonValue = json.loads(request.content.decode("utf-8"))
+            if isinstance(raw_obj, dict):
+                fork_bodies.append(raw_obj)
+            child = _minimal_session_response(session_id="disc-child-deep")
+            child["contextPreset"] = "deep"
+            return httpx.Response(status_code=status.HTTP_201_CREATED, json=child)
+        return httpx.Response(status_code=status.HTTP_404_NOT_FOUND, json={"code": "NOT_FOUND"})
+
+    with _build_client(
+        tmp_path=tmp_path,
+        monkeypatch=monkeypatch,
+        handler=httpx.MockTransport(handler),
+    ) as client:
+        # 1. List summaries normalize omitted contextPreset -> 'standard' and preserve 'deep'.
+        list_resp = client.get("/diagnostics/console/discussions")
+        assert list_resp.status_code == status.HTTP_200_OK, list_resp.text
+        sessions = list_resp.json()["sessions"]
+        assert [item["contextPreset"] for item in sessions] == ["standard", "deep"]
+
+        # 2. Parent session with omitted contextPreset normalizes both root & spec -> 'standard'.
+        read_resp = client.get("/diagnostics/console/discussions/disc-parent-std")
+        assert read_resp.status_code == status.HTTP_200_OK, read_resp.text
+        assert read_resp.json()["contextPreset"] == "standard"
+        assert read_resp.json()["spec"]["contextPreset"] == "standard"
+
+        # 3. Invalid upstream contextPreset fails closed with 502 (never silently coerced).
+        bad_upstream = client.get("/diagnostics/console/discussions/disc-bad-preset")
+        assert bad_upstream.status_code == status.HTTP_502_BAD_GATEWAY
+
+        # 4. Invalid client contextPreset fails with 422.
+        bad_client = client.post(
+            "/diagnostics/console/discussions",
+            json={
+                "goal": "Invalid preset",
+                "contextPreset": "ultra",
+                "participants": _sample_three_debater_participants(),
+            },
+        )
+        assert bad_client.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+        # 5. Fork with ~28k combined room skills fails under inherited standard, succeeds with deep.
+        fork_std_fail = client.post(
+            "/diagnostics/console/discussions/disc-parent-std/fork",
+            json={
+                "upToTurnSeq": 1,
+                "branchLabel": "std-overflow",
+                "workspacePath": str(ws_fork),
+                "attachedSkills": ["fork-pack-a", "fork-pack-b"],
+            },
+        )
+        assert fork_std_fail.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+        assert "SkillLimitExceeded" in fork_std_fail.text
+        assert fork_bodies == []
+
+        fork_deep_ok = client.post(
+            "/diagnostics/console/discussions/disc-parent-std/fork",
+            json={
+                "upToTurnSeq": 1,
+                "branchLabel": "deep-branch",
+                "contextPreset": "deep",
+                "workspacePath": str(ws_fork),
+                "attachedSkills": ["fork-pack-a", "fork-pack-b"],
+            },
+        )
+        assert fork_deep_ok.status_code == status.HTTP_201_CREATED, fork_deep_ok.text
+        assert fork_deep_ok.json()["contextPreset"] == "deep"
+        assert len(fork_bodies) == 1
+        assert fork_bodies[0].get("contextPreset") == "deep"
 
 
 def test_fork_skill_resolution_inherits_unchanged_and_blocks_unresolved_before_mutation(
@@ -442,7 +861,6 @@ def test_fork_skill_resolution_inherits_unchanged_and_blocks_unresolved_before_m
         tmp_path=tmp_path,
         monkeypatch=monkeypatch,
         handler=httpx.MockTransport(orchestration_handler),
-        db_name="fork_skills.db",
     )
     with client:
         # 1. Unresolved Fork skill on seat-2 MUST fail with 422 and 0 POST /fork mutations.
@@ -527,7 +945,6 @@ def test_ac01_ac05_ac13_rejects_debater_prompt_roster_and_sub_2n_plus_3_budget(
         tmp_path=tmp_path,
         monkeypatch=monkeypatch,
         handler=httpx.MockTransport(orchestration_handler),
-        db_name="ac01_ac05_ac13.db",
     )
     with client:
         bad_debater = _sample_three_debater_participants()
@@ -708,7 +1125,6 @@ def test_intervention_receipt_closed_phase_draft_revision_and_builtin_prompt_gua
         tmp_path=tmp_path,
         monkeypatch=monkeypatch,
         handler=httpx.MockTransport(orchestration_handler),
-        db_name="receipt_phase_prompts.db",
     )
     with client:
         # 1. Built-in moderator prompt collisions rejected with 422 and 0 upstream mutations.
@@ -768,3 +1184,326 @@ def test_intervention_receipt_closed_phase_draft_revision_and_builtin_prompt_gua
         for bad_id in ("disc-bad-receipt", "disc-bad-phase", "disc-zero-rev"):
             bad_read = client.get(f"/diagnostics/console/discussions/{bad_id}")
             assert bad_read.status_code == status.HTTP_502_BAD_GATEWAY, bad_id
+
+
+def test_per_assistant_skills_validation_catalog_resolution_and_legacy_readback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Resolve assistant.attachedSkills alongside seat skills and normalize legacy responses."""
+    global_skills = tmp_path / "global_skills"
+    _write_skill_md(
+        skill_dir=global_skills / "counterexample",
+        name="Counterexample",
+        description="Debater counterexample rules",
+        body="DEBATER_COUNTEREXAMPLE_ONLY_BODY",
+    )
+    _write_skill_md(
+        skill_dir=global_skills / "source-check",
+        name="Source Check",
+        description="Assistant source verification rules",
+        body="ASSISTANT_SOURCE_CHECK_ONLY_BODY",
+    )
+    recorded: list[tuple[str, str, JsonValue]] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        body: JsonValue = json.loads(request.content.decode("utf-8")) if request.content else None
+        recorded.append((request.method, request.url.path, body))
+        if request.method == "POST" and request.url.path == "/v1/discussions":
+            resp = _minimal_session_response(session_id="disc-asst-skills")
+            if isinstance(body, dict) and isinstance(body.get("models"), dict):
+                resp["models"] = body["models"]
+            return httpx.Response(status.HTTP_201_CREATED, json=resp)
+        if request.method == "GET" and request.url.path == "/v1/discussions/disc-legacy-assistant":
+            legacy = _minimal_session_response(session_id="disc-legacy-assistant")
+            models_obj = legacy["models"]
+            assert isinstance(models_obj, dict)
+            seat_a = models_obj["a"]
+            assert isinstance(seat_a, dict)
+            seat_a["assistantCount"] = 1
+            seat_a["assistant"] = {
+                "id": "gpt-6-luna",
+                "label": "GPT-6 Luna",
+                "provider": "codex",
+                "modelId": "gpt-6-luna",
+                "effect": "medium",
+            }
+            legacy_spec: JsonObject = {
+                "specRevision": 1,
+                "legacyTriadUpgraded": False,
+                "protocolId": "inquiry",
+                "moderatorSystemPrompt": None,
+                "participants": [
+                    {
+                        "participantId": "seat-1",
+                        "displayName": "A",
+                        "role": "debater",
+                        "provider": "codex",
+                        "modelId": "gpt-6.1-terra",
+                        "effect": "medium",
+                        "modelHistory": [],
+                        "personaId": None,
+                        "personaSnapshot": None,
+                        "moderatorSystemPromptId": None,
+                        "moderatorSystemPromptSnapshot": None,
+                        "attachedSkills": [],
+                        "referenceScope": None,
+                        "assistantCount": 1,
+                        "assistant": {
+                            "id": "gpt-6-luna",
+                            "label": "GPT-6 Luna",
+                            "provider": "codex",
+                            "modelId": "gpt-6-luna",
+                            "effect": "medium",
+                        },
+                    }
+                ],
+                "referenceScope": None,
+                "maxConcurrency": 2,
+                "frozenAtMs": 1_764_374_400_000,
+                "specSha256": "abc123",
+            }
+            legacy["spec"] = legacy_spec
+            return httpx.Response(status.HTTP_200_OK, json=legacy)
+        return httpx.Response(status.HTTP_404_NOT_FOUND, json={"code": "NOT_FOUND"})
+
+    with _build_client(
+        tmp_path=tmp_path,
+        monkeypatch=monkeypatch,
+        handler=httpx.MockTransport(handle),
+        global_skill_roots=(str(global_skills),),
+    ) as client:
+        # 1. Multi-party create resolves both seat and assistant skills with dedup & $-stripping.
+        participants = _sample_three_debater_participants()
+        seat_1 = participants[0]
+        assert isinstance(seat_1, dict)
+        seat_1["attachedSkills"] = ["counterexample"]
+        seat_1["assistantCount"] = 2
+        seat_1["assistant"] = {
+            "id": "gpt-6-luna",
+            "label": "GPT-6 Luna",
+            "provider": "codex",
+            "modelId": "gpt-6-luna",
+            "effect": "medium",
+            "attachedSkills": [" $source-check ", "source-check", "counterexample"],
+        }
+        mp_resp = client.post(
+            "/diagnostics/console/discussions",
+            json={"goal": "Verify assistant skill isolation", "participants": participants},
+        )
+        assert mp_resp.status_code == status.HTTP_201_CREATED, mp_resp.text
+        sent_mp = recorded[-1][2]
+        assert isinstance(sent_mp, dict)
+        sent_participants = sent_mp["participants"]
+        assert isinstance(sent_participants, list)
+        sent_seat_1 = sent_participants[0]
+        assert isinstance(sent_seat_1, dict)
+        sent_assistant = sent_seat_1["assistant"]
+        assert isinstance(sent_assistant, dict)
+        assert sent_assistant["attachedSkills"] == ["source-check", "counterexample"]
+        sent_instructions = sent_mp["skillInstructions"]
+        assert isinstance(sent_instructions, list)
+        resolved_pairs = [
+            (entry["participantId"], entry["id"])
+            for entry in sent_instructions
+            if isinstance(entry, dict)
+        ]
+        assert resolved_pairs == [
+            ("seat-1", "counterexample"),
+            ("seat-1:assistant", "source-check"),
+            ("seat-1:assistant", "counterexample"),
+        ]
+        bodies_by_pair = {
+            (entry["participantId"], entry["id"]): entry["content"]
+            for entry in sent_instructions
+            if isinstance(entry, dict)
+        }
+        assert "DEBATER_COUNTEREXAMPLE_ONLY_BODY" in str(
+            bodies_by_pair[("seat-1", "counterexample")]
+        )
+        assert "ASSISTANT_SOURCE_CHECK_ONLY_BODY" in str(
+            bodies_by_pair[("seat-1:assistant", "source-check")]
+        )
+        assert "DEBATER_COUNTEREXAMPLE_ONLY_BODY" in str(
+            bodies_by_pair[("seat-1:assistant", "counterexample")]
+        )
+
+        # 2. Legacy 3-seat models resolves models.a.assistant.attachedSkills under seat-1:assistant.
+        legacy_models: JsonObject = {
+            "a": {
+                "id": "gpt-6.2-sol",
+                "label": "A",
+                "provider": "codex",
+                "modelId": "gpt-6.2-sol",
+                "effect": "high",
+                "assistantCount": 1,
+                "assistant": {
+                    "id": "gemini-4-neon",
+                    "label": "Gemini 4 Neon",
+                    "provider": "agy",
+                    "modelId": "gemini-4-neon",
+                    "effect": "high",
+                    "attachedSkills": ["$source-check"],
+                },
+            },
+            "moderator": {
+                "id": "gpt-6.2-astra",
+                "label": "Mod",
+                "provider": "codex",
+                "modelId": "gpt-6.2-astra",
+                "effect": "high",
+            },
+            "b": {
+                "id": "gemini-4-hydrogen",
+                "label": "B",
+                "provider": "agy",
+                "modelId": "gemini-4-hydrogen",
+                "effect": "high",
+            },
+        }
+        legacy_create = client.post(
+            "/diagnostics/console/discussions",
+            json={"goal": "Legacy models assistant skill", "models": legacy_models},
+        )
+        assert legacy_create.status_code == status.HTTP_201_CREATED, legacy_create.text
+        sent_legacy = recorded[-1][2]
+        assert isinstance(sent_legacy, dict)
+        sent_models = sent_legacy["models"]
+        assert isinstance(sent_models, dict)
+        sent_a = sent_models["a"]
+        assert isinstance(sent_a, dict)
+        sent_a_asst = sent_a["assistant"]
+        assert isinstance(sent_a_asst, dict)
+        assert sent_a_asst["attachedSkills"] == ["source-check"]
+        legacy_instructions = sent_legacy["skillInstructions"]
+        assert isinstance(legacy_instructions, list)
+        assert [
+            (entry["participantId"], entry["id"])
+            for entry in legacy_instructions
+            if isinstance(entry, dict)
+        ] == [("seat-1:assistant", "source-check")]
+
+        # 3. Reject invalid/unresolved/oversized assistant skill IDs pre-call with HTTP 422.
+        before_calls = len(recorded)
+        for bad_skill in ("", "   ", "$", "bad\nctrl", "x" * 201, "nonexistent-skill"):
+            bad_participants = _sample_three_debater_participants()
+            bad_seat = bad_participants[0]
+            assert isinstance(bad_seat, dict)
+            bad_seat["assistantCount"] = 1
+            bad_seat["assistant"] = {
+                "id": "gpt-6-luna",
+                "label": "GPT-6 Luna",
+                "provider": "codex",
+                "modelId": "gpt-6-luna",
+                "effect": "medium",
+                "attachedSkills": [bad_skill],
+            }
+            bad_res = client.post(
+                "/diagnostics/console/discussions",
+                json={"goal": "Reject bad assistant skill", "participants": bad_participants},
+            )
+            assert bad_res.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, bad_skill
+        assert len(recorded) == before_calls
+
+        # 4. Legacy session readback without assistant.attachedSkills normalizes losslessly to [].
+        read_legacy = client.get("/diagnostics/console/discussions/disc-legacy-assistant")
+        assert read_legacy.status_code == status.HTTP_200_OK, read_legacy.text
+        read_json = read_legacy.json()
+        assert read_json["models"]["a"]["assistant"]["attachedSkills"] == []
+        assert read_json["spec"]["participants"][0]["assistant"]["attachedSkills"] == []
+
+
+def test_multiparty_assistant_delegates_pool_to_orchestration_and_blocks_retired(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Forward a dynamic 7th assistant model to Orchestration, pass through 400, and reject retired."""
+    forwarded_models: list[str] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path == "/v1/discussions":
+            body: JsonValue = json.loads(request.content.decode("utf-8"))
+            assert isinstance(body, dict)
+            parts = body.get("participants")
+            assert isinstance(parts, list)
+            seat_0 = parts[0]
+            assert isinstance(seat_0, dict)
+            asst = seat_0.get("assistant")
+            assert isinstance(asst, dict)
+            model_id = str(asst.get("modelId", ""))
+            forwarded_models.append(model_id)
+            if model_id == "gpt-6.2-sol":
+                return httpx.Response(
+                    status.HTTP_400_BAD_REQUEST,
+                    json={
+                        "code": "INVALID_DISCUSSION_INPUT",
+                        "message": "Assistant model 'gpt-6.2-sol' is not in models.toml assistant pool",
+                        "retryable": False,
+                    },
+                )
+            return httpx.Response(
+                status.HTTP_201_CREATED,
+                json=_minimal_session_response(session_id="disc-7th-assistant"),
+            )
+        return httpx.Response(status.HTTP_404_NOT_FOUND, json={"code": "NOT_FOUND"})
+
+    with _build_client(
+        tmp_path=tmp_path,
+        monkeypatch=monkeypatch,
+        handler=httpx.MockTransport(handle),
+    ) as client:
+        # 1. Dynamic 7th assistant model passes Gateway cleanly to Orchestration.
+        seventh_participants = _sample_three_debater_participants()
+        seat_0 = seventh_participants[0]
+        assert isinstance(seat_0, dict)
+        seat_0["assistantCount"] = 1
+        seat_0["assistant"] = {
+            "id": "gemini-5-xenon",
+            "label": "Gemini 5 Xenon",
+            "provider": "agy",
+            "modelId": "gemini-5-xenon",
+            "effect": "deep",
+        }
+        ok_resp = client.post(
+            "/diagnostics/console/discussions",
+            json={
+                "goal": "7th assistant model from models.toml",
+                "participants": seventh_participants,
+            },
+        )
+        assert ok_resp.status_code == status.HTTP_201_CREATED, ok_resp.text
+        assert forwarded_models == ["gemini-5-xenon"]
+
+        # 2. Orchestration 400 INVALID_DISCUSSION_INPUT passes through intact.
+        seat_0["assistant"] = {
+            "id": "gpt-6.2-sol",
+            "label": "GPT-6.2 Sol",
+            "provider": "codex",
+            "modelId": "gpt-6.2-sol",
+            "effect": "high",
+        }
+        err_resp = client.post(
+            "/diagnostics/console/discussions",
+            json={
+                "goal": "Orchestration rejects non-pool assistant",
+                "participants": seventh_participants,
+            },
+        )
+        assert err_resp.status_code == status.HTTP_400_BAD_REQUEST, err_resp.text
+        assert err_resp.json()["code"] == "INVALID_DISCUSSION_INPUT"
+        assert forwarded_models == ["gemini-5-xenon", "gpt-6.2-sol"]
+
+        # 3. Retired assistant modelId is still blocked pre-upstream with 422 and 0 upstream calls.
+        seat_0["assistant"] = {
+            "id": "custom-alias",
+            "label": "Retired Alias",
+            "provider": "codex",
+            "modelId": "gpt-5.6-sol:deep",
+            "effect": "deep",
+        }
+        retired_resp = client.post(
+            "/diagnostics/console/discussions",
+            json={"goal": "Block retired assistant modelId", "participants": seventh_participants},
+        )
+        assert retired_resp.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, retired_resp.text
+        assert forwarded_models == ["gemini-5-xenon", "gpt-6.2-sol"]

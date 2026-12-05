@@ -15,6 +15,7 @@ from app.console.schema.discussion.console_discussion_epoch_schema import (
 from app.console.schema.discussion.console_discussion_multiparty_schema import (
     DiscussionAssistantReceiptSchema,
     DiscussionBudgetStateSchema,
+    DiscussionEpochArchiveSchema,
     DiscussionFinalStanceSchema,
     DiscussionInputBaselineSchema,
     DiscussionIssueSchema,
@@ -31,6 +32,7 @@ from app.console.schema.discussion.console_discussion_multiparty_schema import (
 from app.console.schema.types.console_discussion_types import (
     WireDiscussionActionKind,
     WireDiscussionCompactionSource,
+    WireDiscussionContextPreset,
     WireDiscussionInterventionKind,
     WireDiscussionPhaseKind,
     WireDiscussionPremiseOverrideMode,
@@ -73,6 +75,13 @@ class DiscussionSeatAssistantSpecSchema(StrictSchemaModel):
             max_length=64,
         ),
     ]
+    attached_skills: Annotated[
+        list[str],
+        Field(
+            alias="attachedSkills",
+            description="Optional assistant-only attached skill identifiers.",
+        ),
+    ]
 
 
 class DiscussionSeatSpecSchema(StrictSchemaModel):
@@ -105,6 +114,13 @@ class DiscussionSeatSpecSchema(StrictSchemaModel):
     assistant: Annotated[
         DiscussionSeatAssistantSpecSchema | None,
         Field(description="Configured backstage assistant model spec when assistantCount > 0."),
+    ]
+    attached_skills: Annotated[
+        list[str],
+        Field(
+            alias="attachedSkills",
+            description="Optional seat-scoped attached skill identifiers.",
+        ),
     ]
 
 
@@ -151,6 +167,14 @@ class DiscussionSeatAssistantInputSchema(ConsoleInputModel):
             max_length=64,
         ),
     ]
+    attached_skills: Annotated[
+        list[str],
+        Field(
+            alias="attachedSkills",
+            default_factory=list,
+            description="Optional assistant-only attached skill identifiers.",
+        ),
+    ]
 
 
 class DiscussionSeatSpecInputSchema(ConsoleInputModel):
@@ -192,6 +216,15 @@ class DiscussionSeatSpecInputSchema(ConsoleInputModel):
         DiscussionSeatAssistantInputSchema | None,
         Field(description="Backstage assistant model spec required when assistantCount >= 1."),
     ] = None
+    attached_skills: Annotated[
+        list[str],
+        Field(
+            alias="attachedSkills",
+            default_factory=list,
+            description="Optional seat-scoped attached skill identifiers.",
+            max_length=16,
+        ),
+    ]
 
 
 class DiscussionModelsInputSchema(ConsoleInputModel):
@@ -279,6 +312,13 @@ class CreateDiscussionRequest(ConsoleInputModel):
     preset_id: Annotated[
         str | None, Field(alias="presetId", description="Optional Discussion harness preset slug.")
     ] = None
+    context_preset: Annotated[
+        WireDiscussionContextPreset | None,
+        Field(
+            alias="contextPreset",
+            description="Optional context window and skill budget preset ('standard' or 'deep').",
+        ),
+    ] = None
     max_rounds: Annotated[
         int | None,
         Field(alias="maxRounds", description="Optional max rounds override.", ge=2, le=16),
@@ -329,6 +369,14 @@ class CreateDiscussionRequest(ConsoleInputModel):
     enable_web_search: Annotated[
         bool, Field(alias="enableWebSearch", description="Allow web search in CLI runs.")
     ] = True
+    enable_ui_mockups: Annotated[
+        bool,
+        Strict(),
+        Field(
+            alias="enableUiMockups",
+            description="Enable inline UI mockup generation in discussion turns and final synthesis.",
+        ),
+    ] = False
     attached_skills: Annotated[
         tuple[str, ...], Field(alias="attachedSkills", description="Skill identifiers to attach.")
     ] = ()
@@ -596,6 +644,13 @@ class DiscussionSessionResponse(StrictSchemaModel):
     preset_id: Annotated[
         str, Field(alias="presetId", description="Applied harness preset slug.", min_length=1)
     ]
+    context_preset: Annotated[
+        WireDiscussionContextPreset,
+        Field(
+            alias="contextPreset",
+            description="Applied context window and skill budget preset ('standard' or 'deep').",
+        ),
+    ]
     harness_version: Annotated[
         str, Field(alias="harnessVersion", description="Applied harness version.", min_length=1)
     ]
@@ -626,6 +681,13 @@ class DiscussionSessionResponse(StrictSchemaModel):
     ]
     enable_web_search: Annotated[
         bool, Field(alias="enableWebSearch", description="Web search toggle.")
+    ]
+    enable_ui_mockups: Annotated[
+        bool,
+        Field(
+            alias="enableUiMockups",
+            description="Enable inline UI mockup generation in discussion turns and final synthesis.",
+        ),
     ]
     round_counter: Annotated[
         int, Field(alias="roundCounter", description="Current highest round.", ge=1)
@@ -719,6 +781,13 @@ class DiscussionSessionResponse(StrictSchemaModel):
     step_attributions: Annotated[
         list[DiscussionStepAttributionSchema],
         Field(alias="stepAttributions", description="Multi-party step attribution records."),
+    ]
+    epoch_archives: Annotated[
+        list[DiscussionEpochArchiveSchema],
+        Field(
+            alias="epochArchives",
+            description="Finished continuation epochs, oldest first (empty when none).",
+        ),
     ]
     assistant_receipts: Annotated[
         list[DiscussionAssistantReceiptSchema],
@@ -816,6 +885,13 @@ class DiscussionSessionSummarySchema(StrictSchemaModel):
     title: Annotated[str, Field(description="Display title.", min_length=1)]
     goal: Annotated[str, Field(description="Discussion prompt.", min_length=1)]
     preset_id: Annotated[str, Field(alias="presetId", description="Preset slug.", min_length=1)]
+    context_preset: Annotated[
+        WireDiscussionContextPreset,
+        Field(
+            alias="contextPreset",
+            description="Applied context window and skill budget preset ('standard' or 'deep').",
+        ),
+    ]
     status: Annotated[WireDiscussionStatus, Field(description="Session lifecycle status.")]
     workspace_id: Annotated[
         str | None, Field(alias="workspaceId", description="Optional Workspace id.")

@@ -1,4 +1,4 @@
-"""Schemas for local Codex and agy CLI console chat turns and thread history."""
+"""Schemas for local Codex, agy, and Claude Code CLI console chat turns and thread history."""
 
 import re
 from typing import Annotated
@@ -19,7 +19,7 @@ from app.shared.types.wire_scalar_types import (
     reject_control_chars,
     require_clean_absolute_path,
 )
-from app.shared.utils.model_policy import require_active_model
+from app.shared.utils.model_policy import is_valid_effect_key, require_active_model
 
 _MODEL_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]{0,119}\Z")
 
@@ -53,7 +53,7 @@ class ConsoleChatEvent(StrictSchemaModel):
 
 
 class ConsoleChatRequest(ConsoleInputModel):
-    """Send one user message to a local Codex or agy CLI chat thread."""
+    """Send one user message to a local Codex, agy, or Claude Code CLI chat thread."""
 
     thread_id: Annotated[
         str, Field(description="Target chat thread identifier.", min_length=1, max_length=160)
@@ -79,7 +79,7 @@ class ConsoleChatRequest(ConsoleInputModel):
         ConsoleCliProviderEnum.CODEX
     )
     effect: Annotated[
-        str, Field(description="Lowercase CLI reasoning effect token.", max_length=40)
+        str, Field(description="Lowercase catalog reasoning effect key.", max_length=32)
     ] = "high"
     fast_mode: Annotated[bool, Field(description="Whether Fast Mode was selected.")] = False
     enable_web_search: Annotated[
@@ -140,22 +140,19 @@ class ConsoleChatRequest(ConsoleInputModel):
     @field_validator("effect")
     @classmethod
     def validate_effect(cls, value: str) -> str:
-        """Require bounded lowercase ASCII effect tokens used by the model catalog.
+        """Require bounded lowercase ASCII effect keys matching the model catalog grammar.
 
         Args:
             value: Selected reasoning effect.
         Return:
             Validated effect token.
         Raises:
-            ValueError: Effect is not a bounded lowercase ASCII token.
+            ValueError: Effect does not match ``^[a-z][a-z0-9_]{0,31}$``.
         """
-        if (
-            not 1 <= len(value) <= 16
-            or not value.isascii()
-            or not value.isalpha()
-            or value.lower() != value
-        ):
-            raise ValueError("effect must be a bounded lowercase ASCII token")
+        if not is_valid_effect_key(effect=value):
+            raise ValueError(
+                "effect must match the catalog effect key grammar ^[a-z][a-z0-9_]{0,31}$"
+            )
         return value
 
     @field_validator("message")

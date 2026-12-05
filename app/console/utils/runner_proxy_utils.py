@@ -44,6 +44,12 @@ _RUNNER_EXECUTION_STATUS_MAP: dict[str, ConsoleChatExecutionStatusEnum] = {
     ConsoleChatExecutionStatusEnum.FAILED.value: ConsoleChatExecutionStatusEnum.FAILED,
 }
 
+_CLI_ERROR_LABELS: dict[ConsoleCliProviderEnum, str] = {
+    ConsoleCliProviderEnum.CODEX: "Codex CLI",
+    ConsoleCliProviderEnum.AGY: "agy CLI",
+    ConsoleCliProviderEnum.CLAUDE: "Claude Code CLI",
+}
+
 _DEFAULT_BLOCKING_HTTP_TIMEOUT_SECONDS = 2700.0
 
 
@@ -55,6 +61,7 @@ def build_runner_run_payload(
     prompt: str,
     workspace_path: str | None,
     timeout_seconds: float | None,
+    runner_effect: str | None = None,
 ) -> RunnerRunRequestWireDict:
     """Build a strict heterarchy-runner RunRequest payload from a validated chat turn.
 
@@ -65,17 +72,20 @@ def build_runner_run_payload(
         prompt: Skill-enriched and budget-bounded prompt string.
         workspace_path: Verified local directory path or None.
         timeout_seconds: Optional turn timeout in seconds.
+        runner_effect: Optional translated native CLI runner effort token overriding
+            ``request.effect`` when a custom catalog effect key is selected.
     Return:
         Closed RunnerRunRequestWireDict matching Runner POST /v1/runs schema.
     """
     timeout_ms = max(1, int(timeout_seconds * 1000)) if timeout_seconds is not None else None
     image_paths_wire: list[JsonValue] = list(request.image_paths)
+    effective_runner_effect = runner_effect if runner_effect is not None else request.effect
     result = RunnerRunRequestWireDict(
         run_id=run_id,
         provider=request.provider.value,
         binary_override=binary_override,
         model_id=request.model_id,
-        effect=request.effect,
+        effect=effective_runner_effect,
         workspace_path=workspace_path,
         approval_mode=request.approval_mode.value,
         enable_web_search=request.enable_web_search,
@@ -374,7 +384,7 @@ def build_chat_error_reply(
     Return:
         User-facing actionable failure text referencing Settings → CLI 연결.
     """
-    cli_name = "Codex CLI" if request.provider == ConsoleCliProviderEnum.CODEX else "agy CLI"
+    cli_name = _CLI_ERROR_LABELS.get(request.provider, request.provider.value)
     guidance = "Settings → CLI 연결"
     if runner_unreachable_url is not None:
         result = (

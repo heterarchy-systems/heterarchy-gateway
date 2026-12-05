@@ -7,6 +7,7 @@ from pydantic import BeforeValidator
 
 from app.shared.ingredient_element.gateway.console_hub_enums import (
     AntigravityQuotaGroupEnum,
+    ClaudeQuotaBucketEnum,
     CliQuotaStateEnum,
 )
 from app.shared.types.wire_scalar_types import parse_wire_enum
@@ -14,6 +15,10 @@ from app.shared.types.wire_scalar_types import parse_wire_enum
 type WireAntigravityQuotaGroup = Annotated[
     AntigravityQuotaGroupEnum,
     BeforeValidator(partial(parse_wire_enum, AntigravityQuotaGroupEnum)),
+]
+type WireClaudeQuotaBucket = Annotated[
+    ClaudeQuotaBucketEnum,
+    BeforeValidator(partial(parse_wire_enum, ClaudeQuotaBucketEnum)),
 ]
 type WireCliQuotaState = Annotated[
     CliQuotaStateEnum,

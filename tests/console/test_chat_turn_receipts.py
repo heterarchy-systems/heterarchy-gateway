@@ -1,7 +1,5 @@
 """Durable chat evidence must agree with the response and commit with its messages."""
 
-from pathlib import Path
-
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
@@ -14,98 +12,104 @@ from app.shared.ingredient_element.gateway.console_chat_enums import (
     ConsoleChatExecutionStatusEnum,
 )
 from tests.shared.gateway_test_builder import GatewaySettingsBuilder
+from tests.shared.postgres_test_schema import IsolatedPostgresSchema
 
 
 @pytest.mark.asyncio
-async def test_chat_turn_receipt_survives_reopen_with_real_outcome(tmp_path: Path) -> None:
+async def test_chat_turn_receipt_survives_reopen_with_real_outcome() -> None:
     """Scheduler evidence identifies the exact turn, including failed provider outcomes."""
-    settings = (
-        GatewaySettingsBuilder()
-        .with_database_url(f"sqlite+aiosqlite:///{tmp_path / 'receipts.sqlite3'}")
-        .build_database()
-    )
-    database = ConsoleDatabase.from_settings(settings=settings)
-    await database.ensure_schema()
-    cases = {
-        "success": (ConsoleChatExecutionStatusEnum.COMPLETED, None),
-        "failure": (
-            ConsoleChatExecutionStatusEnum.FAILED,
-            ConsoleChatErrorCodeEnum.CLI_FAILED,
-        ),
-    }
-    receipt_ids: dict[str, str] = {}
-    try:
-        for name, (execution_status, error_code) in cases.items():
-            async with database.create_session() as session:
-                result = await persist_chat_result(
-                    session=session,
-                    request=ConsoleChatRequest(
-                        thread_id=f"thread-{name}", workspace_id="workspace-a", message="Check"
-                    ),
-                    reply="actual reply",
-                    execution_status=execution_status,
-                    latency_ms=7,
-                    error_code=error_code,
-                )
-                receipt_ids[name] = result.turn_id
-    finally:
-        await database.dispose()
-
-    reopened = ConsoleDatabase.from_settings(settings=settings)
-    try:
-        await reopened.ensure_schema()
-        async with reopened.create_session() as session:
+    async with IsolatedPostgresSchema() as pg_schema:
+        settings = (
+            GatewaySettingsBuilder().with_database_url(pg_schema.database_url).build_database()
+        )
+        database = ConsoleDatabase.from_settings(settings=settings)
+        await database.ensure_schema()
+        cases = {
+            "success": (ConsoleChatExecutionStatusEnum.COMPLETED, None),
+            "failure": (
+                ConsoleChatExecutionStatusEnum.FAILED,
+                ConsoleChatErrorCodeEnum.CLI_FAILED,
+            ),
+        }
+        receipt_ids: dict[str, str] = {}
+        try:
             for name, (execution_status, error_code) in cases.items():
-                row = (
-                    await session.execute(
-                        text(
-                            "SELECT thread_id, workspace_id, execution_status, error_code "
-                            "FROM console_chat_turn_receipts WHERE turn_id = :turn_id"
+                async with database.create_session() as session:
+                    result = await persist_chat_result(
+                        session=session,
+                        request=ConsoleChatRequest(
+                            thread_id=f"thread-{name}", workspace_id="workspace-a", message="Check"
                         ),
-                        {"turn_id": receipt_ids[name]},
+                        reply="actual reply",
+                        execution_status=execution_status,
+                        latency_ms=7,
+                        error_code=error_code,
                     )
-                ).one()
-                assert tuple(row) == (
-                    f"thread-{name}",
-                    "workspace-a",
-                    execution_status.value,
-                    error_code.value if error_code is not None else None,
-                )
-    finally:
-        await reopened.dispose()
+                    receipt_ids[name] = result.turn_id
+        finally:
+            await database.dispose()
+
+        reopened = ConsoleDatabase.from_settings(settings=settings)
+        try:
+            await reopened.ensure_schema()
+            async with reopened.create_session() as session:
+                for name, (execution_status, error_code) in cases.items():
+                    row = (
+                        await session.execute(
+                            text(
+                                "SELECT thread_id, workspace_id, execution_status, error_code "
+                                "FROM console_chat_turn_receipts WHERE turn_id = :turn_id"
+                            ),
+                            {"turn_id": receipt_ids[name]},
+                        )
+                    ).one()
+                    assert tuple(row) == (
+                        f"thread-{name}",
+                        "workspace-a",
+                        execution_status.value,
+                        error_code.value if error_code is not None else None,
+                    )
+        finally:
+            await reopened.dispose()
 
 
 @pytest.mark.asyncio
-async def test_receipt_write_failure_does_not_commit_chat_messages(tmp_path: Path) -> None:
+async def test_receipt_write_failure_does_not_commit_chat_messages() -> None:
     """A receipt failure cannot leave messages that appear to prove a committed turn."""
-    database = ConsoleDatabase.from_settings(
-        settings=(
-            GatewaySettingsBuilder()
-            .with_database_url(f"sqlite+aiosqlite:///{tmp_path / 'atomic.sqlite3'}")
-            .build_database()
-        )
-    )
-    try:
-        await database.ensure_schema()
-        async with database.create_session() as session:
-            await session.execute(
-                text(
-                    "CREATE TRIGGER reject_chat_receipt BEFORE INSERT "
-                    "ON console_chat_turn_receipts BEGIN "
-                    "SELECT RAISE(ABORT, 'receipt unavailable'); END"
-                )
+    async with IsolatedPostgresSchema() as pg_schema:
+        database = ConsoleDatabase.from_settings(
+            settings=(
+                GatewaySettingsBuilder().with_database_url(pg_schema.database_url).build_database()
             )
-            await session.commit()
-            with pytest.raises(IntegrityError, match="receipt unavailable"):
-                await persist_chat_result(
-                    session=session,
-                    request=ConsoleChatRequest(thread_id="thread-atomic", message="Check"),
-                    reply="actual reply",
-                    execution_status=ConsoleChatExecutionStatusEnum.COMPLETED,
-                    latency_ms=1,
+        )
+        try:
+            await database.ensure_schema()
+            async with database.create_session() as session:
+                await session.execute(
+                    text(
+                        "CREATE OR REPLACE FUNCTION reject_chat_receipt_fn() RETURNS trigger AS $$ "
+                        "BEGIN RAISE EXCEPTION 'receipt unavailable' USING ERRCODE = '23514'; "
+                        "END; $$ LANGUAGE plpgsql"
+                    )
                 )
-            await session.rollback()
-            count = await session.scalar(text("SELECT count(*) FROM chat_messages"))
-            assert count == 0
-    finally:
-        await database.dispose()
+                await session.execute(
+                    text(
+                        "CREATE TRIGGER reject_chat_receipt BEFORE INSERT "
+                        "ON console_chat_turn_receipts "
+                        "FOR EACH ROW EXECUTE FUNCTION reject_chat_receipt_fn()"
+                    )
+                )
+                await session.commit()
+                with pytest.raises(IntegrityError, match="receipt unavailable"):
+                    await persist_chat_result(
+                        session=session,
+                        request=ConsoleChatRequest(thread_id="thread-atomic", message="Check"),
+                        reply="actual reply",
+                        execution_status=ConsoleChatExecutionStatusEnum.COMPLETED,
+                        latency_ms=1,
+                    )
+                await session.rollback()
+                count = await session.scalar(text("SELECT count(*) FROM chat_messages"))
+                assert count == 0
+        finally:
+            await database.dispose()

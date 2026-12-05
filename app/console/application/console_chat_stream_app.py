@@ -19,6 +19,7 @@ from app.console.application.console_chat_app import (
     persist_chat_failure,
     persist_runner_outcome,
 )
+from app.console.application.console_model_catalog_app import resolve_runner_effect
 from app.console.application.inner_dto.types.console_wire_types import RunnerRunRequestWireDict
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.schema.chat.console_chat_schema import (
@@ -38,6 +39,7 @@ from app.console.utils.runner_proxy_utils import (
     runner_http_error_outcome,
     runner_transport_error_outcome,
 )
+from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.api_calling_box.runner_calling import (
     RunnerCalling,
     RunnerCancelOutcomeEnum,
@@ -57,9 +59,11 @@ from app.shared.sse.sse_streaming import SSE_KEEPALIVE_BYTES, DeadlineStreamingR
 from app.shared.types.http_types import is_http_2xx_success
 from app.shared.types.json_contract import decode_json
 from app.shared.types.upstream_exchange import UpstreamJsonExchange
+from app.shared.utils.model_policy import NATIVE_RUNNER_EFFORTS
 
 _LOGGER = logging.getLogger(__name__)
 _CHAT_CLEANUP_GRACE_SECONDS = float(ConsoleChatBudgetEnum.CHAT_CLEANUP_GRACE_MS) / 1000.0
+_VALID_CLI_PROVIDERS: tuple[str, ...] = tuple(member.value for member in ConsoleCliProviderEnum)
 
 
 async def _persist_failure_frame(
@@ -110,6 +114,7 @@ async def _prepare_stream_payload(
     run_id: str,
     workspace_cwd: Path | None,
     timeout_seconds: float | None,
+    runner_effect: str | None = None,
 ) -> RunnerRunRequestWireDict:
     """Prepare one RunRequest payload using a short-lived DB session.
 
@@ -119,6 +124,7 @@ async def _prepare_stream_payload(
         run_id: Gateway-generated run identifier.
         workspace_cwd: Verified working directory path or None.
         timeout_seconds: Optional configured turn timeout in seconds.
+        runner_effect: Optional translated native CLI runner effort token.
     Return:
         RunnerRunRequestWireDict ready for POST /v1/runs/stream.
     """
@@ -130,6 +136,7 @@ async def _prepare_stream_payload(
             run_id=run_id,
             workspace_cwd=workspace_cwd,
             timeout_seconds=timeout_seconds,
+            runner_effect=runner_effect,
         )
     return result
 
@@ -161,10 +168,12 @@ def _decode_started_frame(
     obj = as_json_object(value=decoded)
     if obj is not None:
         raw_provider = optional_non_empty_str(value=obj.get("provider"))
-        if raw_provider in (ConsoleCliProviderEnum.CODEX.value, ConsoleCliProviderEnum.AGY.value):
+        if raw_provider is not None and raw_provider in _VALID_CLI_PROVIDERS:
             provider = ConsoleCliProviderEnum(raw_provider)
         model_id = optional_non_empty_str(value=obj.get("model_id")) or model_id
-        effect = optional_non_empty_str(value=obj.get("effect")) or effect
+        raw_effect = optional_non_empty_str(value=obj.get("effect"))
+        if raw_effect is not None and request.effect.strip().lower() in NATIVE_RUNNER_EFFORTS:
+            effect = raw_effect
         raw_bound = obj.get("workspace_bound")
         bound = raw_bound if isinstance(raw_bound, bool) else bound
         raw_search = obj.get("web_search_enabled")
@@ -691,6 +700,8 @@ async def stream_chat_turn_sse(
     runner_stream_calling: RunnerStreamCalling,
     runner_url: str,
     workspace_cwd: Path | None = None,
+    runner_effect: str | None = None,
+    orchestration_calling: OrchestrationCalling | None = None,
 ) -> AsyncIterator[bytes]:
     """Proxy live CLI activity from Runner /v1/runs/stream and persist final turn results.
 
@@ -701,6 +712,8 @@ async def stream_chat_turn_sse(
         runner_stream_calling: Pooled Runner SSE caller.
         runner_url: Configured Runner loopback origin for error messages.
         workspace_cwd: Pre-resolved local directory or None.
+        runner_effect: Optional pre-resolved native CLI runner effort token.
+        orchestration_calling: Optional Orchestration caller for custom effect resolution.
     Return:
         Async iterator yielding UTF-8 SSE frames (`started`, `cli_event`, keepalive, `final`).
     """
@@ -710,6 +723,14 @@ async def stream_chat_turn_sse(
         if workspace_cwd is not None
         else resolve_chat_working_directory(workspace_path=request.workspace_path)
     )
+    resolved_effect = (
+        runner_effect
+        if runner_effect is not None
+        else await resolve_runner_effect(
+            effect=request.effect,
+            orchestration_calling=orchestration_calling,
+        )
+    )
     run_id = f"run-{uuid4().hex}"
     timeout_seconds = active_chat_timeout_seconds()
     payload = await _prepare_stream_payload(
@@ -718,6 +739,7 @@ async def stream_chat_turn_sse(
         run_id=run_id,
         workspace_cwd=resolved_cwd,
         timeout_seconds=timeout_seconds,
+        runner_effect=resolved_effect,
     )
 
     response: httpx.Response | None = None
@@ -738,19 +760,34 @@ async def stream_chat_turn_sse(
                 yield failure_frame
             return
 
-        async for encoded, is_final in _consume_upstream_sse_lines(
-            response=response,
-            database=database,
-            request=request,
-            run_id=run_id,
-            workspace_bound=resolved_cwd is not None,
-            timeout_seconds=timeout_seconds,
-            started=started,
-        ):
-            yield encoded
-            if is_final:
-                reached_final = True
-                should_cancel_remote = False
+        try:
+            async for encoded, is_final in _consume_upstream_sse_lines(
+                response=response,
+                database=database,
+                request=request,
+                run_id=run_id,
+                workspace_bound=resolved_cwd is not None,
+                timeout_seconds=timeout_seconds,
+                started=started,
+            ):
+                yield encoded
+                if is_final:
+                    reached_final = True
+                    should_cancel_remote = False
+        except httpx.HTTPError as error:
+            error_code, execution_status, unreachable_url = runner_transport_error_outcome(
+                error=error,
+                runner_url=runner_url,
+            )
+            yield await _persist_failure_frame(
+                database=database,
+                request=request,
+                error_code=error_code,
+                execution_status=execution_status,
+                started=started,
+                runner_unreachable_url=unreachable_url,
+            )
+            return
         if not reached_final:
             yield await _persist_failure_frame(
                 database=database,
@@ -779,14 +816,16 @@ class ConsoleChatStreamApplication:
         runner_calling: RunnerCalling,
         runner_stream_calling: RunnerStreamCalling,
         runner_url: str,
+        orchestration_calling: OrchestrationCalling | None = None,
     ) -> None:
-        """Bind application-scoped DB owner and pooled Runner callers.
+        """Bind application-scoped DB owner and pooled Runner/Orchestration callers.
 
         Args:
             database: Shared ConsoleDatabase owner for short-lived stream sessions.
             runner_calling: Pooled Runner JSON caller for disconnect cancellation.
             runner_stream_calling: Pooled Runner SSE caller.
             runner_url: Configured Runner loopback origin.
+            orchestration_calling: Optional Orchestration caller for custom effect resolution.
         Return:
             None.
         """
@@ -794,9 +833,10 @@ class ConsoleChatStreamApplication:
         self._runner_calling = runner_calling
         self._runner_stream_calling = runner_stream_calling
         self._runner_url = runner_url
+        self._orchestration_calling = orchestration_calling
 
-    def stream_turn(self, *, request: ConsoleChatRequest) -> StreamingResponse:
-        """Validate workspace binding and build an SSE StreamingResponse for one turn.
+    async def stream_turn(self, *, request: ConsoleChatRequest) -> StreamingResponse:
+        """Validate workspace binding, resolve effect, and build an SSE StreamingResponse.
 
         Args:
             request: Validated console chat request.
@@ -804,6 +844,10 @@ class ConsoleChatStreamApplication:
             StreamingResponse emitting `started`, `cli_event`, keepalive, and `final` frames.
         """
         workspace_cwd = resolve_chat_working_directory(workspace_path=request.workspace_path)
+        runner_effect = await resolve_runner_effect(
+            effect=request.effect,
+            orchestration_calling=self._orchestration_calling,
+        )
         result = DeadlineStreamingResponse(
             stream_chat_turn_sse(
                 database=self._database,
@@ -812,6 +856,7 @@ class ConsoleChatStreamApplication:
                 runner_stream_calling=self._runner_stream_calling,
                 runner_url=self._runner_url,
                 workspace_cwd=workspace_cwd,
+                runner_effect=runner_effect,
             ),
             send_timeout_seconds=float(ConsoleChatBudgetEnum.STREAM_HEARTBEAT_SECONDS * 2),
         )

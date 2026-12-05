@@ -285,7 +285,7 @@ class RunnerCalling(BaseCalling):
         """Fetch probed CLI tool availability and auth status from heterarchy-runner.
 
         Args:
-            params: Optional configured codex_path and agy_path query overrides.
+            params: Optional configured codex_path, agy_path, and claude_path query overrides.
             timeout_seconds: Bounded upstream probe timeout in seconds.
         Return:
             Upstream JSON status code and CliSettingsResponse payload.
@@ -312,7 +312,7 @@ class RunnerCalling(BaseCalling):
         """Synchronize registered CLI executable overrides to heterarchy-runner.
 
         Args:
-            body: Mapping containing codex_path and agy_path overrides.
+            body: Mapping containing codex_path, agy_path, and claude_path overrides.
             timeout_seconds: Bounded upstream configuration timeout in seconds.
         Return:
             Upstream JSON status code and echoed CLI configuration payload.
@@ -334,12 +334,12 @@ class RunnerCalling(BaseCalling):
         self,
         *,
         params: Mapping[str, str] | None = None,
-        timeout_seconds: float = 10.0,
+        timeout_seconds: float = 15.0,
     ) -> UpstreamJsonExchange:
-        """Fetch Codex and Antigravity quota snapshots from heterarchy-runner.
+        """Fetch Codex, Antigravity, and Claude Code quota snapshots from heterarchy-runner.
 
         Args:
-            params: Optional configured codex_path and agy_path query overrides.
+            params: Optional configured codex_path, agy_path, and claude_path query overrides.
             timeout_seconds: Bounded upstream quota probe timeout in seconds.
         Return:
             Upstream JSON status code and CliQuotasResponse payload.

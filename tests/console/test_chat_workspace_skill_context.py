@@ -10,6 +10,7 @@ from app.console.application.console_chat_app import build_runner_turn_context
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.schema.chat.console_chat_schema import ConsoleChatRequest
 from tests.shared.gateway_test_builder import GatewaySettingsBuilder, GatewayTestClientBuilder
+from tests.shared.postgres_test_schema import IsolatedPostgresSchema
 
 
 @pytest.mark.asyncio
@@ -22,31 +23,30 @@ async def test_workspace_skill_is_injected_into_runner_payload(tmp_path: Path) -
         "Require evidence from the exact scheduled workspace.\n",
         encoding="utf-8",
     )
-    database = ConsoleDatabase.from_settings(
-        settings=(
-            GatewaySettingsBuilder()
-            .with_database_url(f"sqlite+aiosqlite:///{tmp_path / 'skill-context.sqlite3'}")
-            .build_database()
-        )
-    )
-    try:
-        await database.ensure_schema()
-        async with database.create_session() as session:
-            payload = await build_runner_turn_context(
-                session=session,
-                request=ConsoleChatRequest(
-                    thread_id="thread-local-skill",
-                    workspace_path=str(tmp_path),
-                    message="Inspect the current task",
-                    attached_skills=("scheduled-local-contract",),
-                ),
-                run_id="run-local-skill",
-                workspace_cwd=tmp_path,
-                timeout_seconds=10.0,
+    async with IsolatedPostgresSchema() as pg_schema:
+        database = ConsoleDatabase.from_settings(
+            settings=(
+                GatewaySettingsBuilder().with_database_url(pg_schema.database_url).build_database()
             )
-        assert "Require evidence from the exact scheduled workspace." in payload["prompt"]
-    finally:
-        await database.dispose()
+        )
+        try:
+            await database.ensure_schema()
+            async with database.create_session() as session:
+                payload = await build_runner_turn_context(
+                    session=session,
+                    request=ConsoleChatRequest(
+                        thread_id="thread-local-skill",
+                        workspace_path=str(tmp_path),
+                        message="Inspect the current task",
+                        attached_skills=("scheduled-local-contract",),
+                    ),
+                    run_id="run-local-skill",
+                    workspace_cwd=tmp_path,
+                    timeout_seconds=10.0,
+                )
+            assert "Require evidence from the exact scheduled workspace." in payload["prompt"]
+        finally:
+            await database.dispose()
 
 
 def test_explicit_missing_workspace_never_falls_back_to_unbound_runner(tmp_path: Path) -> None:
@@ -58,11 +58,7 @@ def test_explicit_missing_workspace_never_falls_back_to_unbound_runner(tmp_path:
             runner_calls.append(request.url.path)
         return httpx.Response(status.HTTP_503_SERVICE_UNAVAILABLE, json={"error": "no provider"})
 
-    builder = (
-        GatewayTestClientBuilder()
-        .with_database_url(f"sqlite+aiosqlite:///{tmp_path / 'missing-workspace.sqlite3'}")
-        .with_handler(handler)
-    )
+    builder = GatewayTestClientBuilder().with_handler(handler)
     with builder.build_client() as client:
         response = client.post(
             "/diagnostics/console/chat",

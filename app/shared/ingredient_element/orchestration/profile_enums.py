@@ -8,6 +8,21 @@ class CliEngineEnum(StrEnum):
 
     CODEX = "codex"
     AGY = "agy"
+    CLAUDE = "claude"
+
+
+class RunnerEffortEnum(StrEnum):
+    """Closed native CLI runner reasoning effort tokens supported by heterarchy-runner."""
+
+    MINIMAL = "minimal"
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+    XHIGH = "xhigh"
+    MAX = "max"
+    EXTRA = "extra"
+    ULTRA = "ultra"
+    FLASH = "flash"
 
 
 class ProfileLifecycleStateEnum(StrEnum):

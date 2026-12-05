@@ -1,4 +1,4 @@
-"""Schemas for Codex and Antigravity (agy) CLI detection and path registration."""
+"""Schemas for Codex, Antigravity (agy), and Claude Code CLI detection and quotas."""
 
 from typing import Annotated
 
@@ -7,6 +7,7 @@ from pydantic import Field
 from app.console.schema.common.console_input_schema import ConsoleInputModel
 from app.console.schema.types.console_cli_types import (
     WireAntigravityQuotaGroup,
+    WireClaudeQuotaBucket,
     WireCliQuotaState,
 )
 from app.shared.base_schema import StrictSchemaModel
@@ -15,7 +16,7 @@ from app.shared.base_schema import StrictSchemaModel
 class CliToolStatus(StrictSchemaModel):
     """Detection and registration state of one CLI executable."""
 
-    tool: Annotated[str, Field(description="CLI tool key: codex or agy.")]
+    tool: Annotated[str, Field(description="CLI tool key: codex, agy, or claude.")]
     display_name: Annotated[str, Field(description="Human readable CLI name.")]
     configured_path: Annotated[
         str | None, Field(description="User-registered executable path, if any.")
@@ -85,8 +86,26 @@ class AntigravityQuotas(StrictSchemaModel):
     ]
 
 
+class ClaudeQuotaWindow(StrictSchemaModel):
+    """One reported window for a Claude Code CLI subscription quota bucket."""
+
+    bucket: Annotated[WireClaudeQuotaBucket, Field(description="Shared Claude Code quota bucket.")]
+    duration_minutes: Annotated[int, Field(description="Window duration in minutes.", gt=0)]
+    used_percent: Annotated[int, Field(description="Reported usage in percent.", ge=0, le=100)]
+    resets_at_sec: Annotated[int | None, Field(description="Reset time as Unix seconds.", ge=0)]
+
+
+class ClaudeQuotas(StrictSchemaModel):
+    """Availability of the Claude Code CLI subscription quota."""
+
+    state: Annotated[WireCliQuotaState, Field(description="Availability of Claude Code quotas.")]
+    windows: Annotated[
+        list[ClaudeQuotaWindow], Field(description="Reported quota windows.", max_length=8)
+    ]
+
+
 class CliQuotasResponse(StrictSchemaModel):
-    """Redacted quota observation from the Gateway host's configured Codex CLI."""
+    """Redacted quota observation from Codex, Antigravity, and Claude Code CLIs."""
 
     codex_state: Annotated[WireCliQuotaState, Field(description="Availability of account limits.")]
     primary: Annotated[CodexQuotaWindow | None, Field(description="Codex primary limit window.")]
@@ -94,6 +113,10 @@ class CliQuotasResponse(StrictSchemaModel):
         CodexQuotaWindow | None, Field(description="Codex secondary limit window.")
     ]
     antigravity: Annotated[AntigravityQuotas, Field(description="Antigravity model group limits.")]
+    claude: Annotated[
+        ClaudeQuotas | None,
+        Field(description="Claude Code CLI subscription limits, or null when omitted upstream."),
+    ]
     observed_at_ms: Annotated[
         int, Field(description="Read completion time in Unix milliseconds.", ge=0)
     ]
@@ -103,7 +126,7 @@ class UpdateCliPathRequest(ConsoleInputModel):
     """Register or clear one CLI executable path."""
 
     tool: Annotated[
-        str, Field(description="CLI tool key: codex or agy.", min_length=1, max_length=16)
+        str, Field(description="CLI tool key: codex, agy, or claude.", min_length=1, max_length=16)
     ]
     path: Annotated[
         str | None,

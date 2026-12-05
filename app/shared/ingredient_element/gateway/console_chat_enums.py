@@ -8,6 +8,7 @@ class ConsoleCliProviderEnum(StrEnum):
 
     CODEX = "codex"
     AGY = "agy"
+    CLAUDE = "claude"
 
 
 class ConsoleDiscussionRoleEnum(StrEnum):

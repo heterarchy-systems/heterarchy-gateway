@@ -21,13 +21,11 @@ def _build_client(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     handler: httpx.MockTransport,
-    db_name: str,
 ) -> TestClient:
     monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
     return (
         GatewayTestClientBuilder()
-        .with_database_url(f"sqlite+aiosqlite:///{tmp_path / db_name}")
         .with_alexandria_api_url("http://127.0.0.1:8000")
         .with_handler(handler.handle_request)
         .build_client()
@@ -265,7 +263,6 @@ def test_p6_legacy_and_upgraded_payloads_and_fork_prompt_bundle_flag(
         tmp_path=tmp_path,
         monkeypatch=monkeypatch,
         handler=httpx.MockTransport(handler),
-        db_name="p6_lockstep.db",
     )
     with client:
         legacy_resp = client.get("/diagnostics/console/discussions/disc-legacy")
@@ -381,7 +378,6 @@ def test_ac09_strict_redaction_rejects_leaked_assistant_report_and_invalid_enums
         tmp_path=tmp_path,
         monkeypatch=monkeypatch,
         handler=httpx.MockTransport(handler),
-        db_name="ac09_redaction.db",
     )
     with client:
         for bad_id in ("disc-leak-report", "disc-leak-brief", "disc-bad-evidence"):
@@ -431,7 +427,6 @@ def test_ac04_resume_409_incompatibility_codes_pass_through_intact(
         tmp_path=tmp_path,
         monkeypatch=monkeypatch,
         handler=httpx.MockTransport(handler),
-        db_name="ac04_resume_409.db",
     )
     with client:
         for sid, (expected_code, expected_message) in cases.items():

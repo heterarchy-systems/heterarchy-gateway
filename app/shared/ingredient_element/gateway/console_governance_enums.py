@@ -52,20 +52,6 @@ class ProposalStateEnum(StrEnum):
     BLOCKED = "BLOCKED"
 
 
-class ConsoleModelEffectEnum(StrEnum):
-    """Reasoning-effect suffixes appended to Page-selected governance models."""
-
-    LOW = "low"
-    MEDIUM = "medium"
-    HIGH = "high"
-    XHIGH = "xhigh"
-    ULTRA = "ultra"
-    MAX = "max"
-    EXTRA = "extra"
-    MINIMAL = "minimal"
-    FLASH = "flash"
-
-
 class ConsoleGovernanceBudgetEnum(IntEnum):
     """Count and time budgets for workspace organization governance and SLA elections."""
 

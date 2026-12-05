@@ -1,7 +1,7 @@
 """HTTP routes for Discussion Arena .toml persona registry CRUD."""
 
 from dishka.integrations.fastapi import DishkaRoute, FromDishka
-from fastapi import APIRouter, status
+from fastapi import APIRouter, Depends, status
 
 from app.console.application.console_discussion_persona_app import (
     ConsoleDiscussionPersonaApplication,
@@ -17,12 +17,14 @@ from app.console.schema.discussion.console_discussion_persona_schema import (
     UpsertDiscussionPersonaRequest,
     UpsertModeratorSystemPromptRequest,
 )
+from app.console.utils.cli_utils import ensure_local_cli_chat_request
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 
 router = APIRouter(
     prefix="/diagnostics/console",
     tags=["console-discussion"],
     route_class=DishkaRoute,
+    dependencies=[Depends(ensure_local_cli_chat_request)],
 )
 
 

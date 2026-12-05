@@ -8,6 +8,7 @@ class DiscussionSeatProviderEnum(StrEnum):
 
     CODEX = "codex"
     AGY = "agy"
+    CLAUDE = "claude"
 
 
 class DiscussionTurnRoleEnum(StrEnum):
@@ -56,6 +57,20 @@ class DiscussionPersonaRoleScopeEnum(StrEnum):
     TRIAD = "triad"
     DEBATER = "debater"
     PACK = "pack"
+
+
+class DiscussionPackSeatKeyEnum(StrEnum):
+    """Closed seat identifiers allowed inside Discussion Pack seat_configs entries."""
+
+    MODERATOR = "moderator"
+    A = "a"
+    B = "b"
+    EXTRA_0 = "extra_0"
+    EXTRA_1 = "extra_1"
+    EXTRA_2 = "extra_2"
+    EXTRA_3 = "extra_3"
+    EXTRA_4 = "extra_4"
+    EXTRA_5 = "extra_5"
 
 
 class DiscussionSeatRoleEnum(StrEnum):
@@ -247,11 +262,18 @@ class DiscussionEvidenceRelationEnum(StrEnum):
     INSUFFICIENT = "insufficient"
 
 
+class DiscussionContextPresetEnum(StrEnum):
+    """Closed context window and skill budget presets for Discussion sessions."""
+
+    STANDARD = "standard"
+    DEEP = "deep"
+
+
 class DiscussionBudgetEnum(IntEnum):
-    """Bounded byte and timeout limits for Discussion BFF upstream pass-through."""
+    """Bounded byte, token, and timeout limits for Discussion BFF upstream pass-through."""
 
     MAX_EXCHANGE_RESPONSE_BYTES = 8_388_608
-    MAX_EXCHANGE_REQUEST_BYTES = 1_048_576
+    MAX_EXCHANGE_REQUEST_BYTES = 4_194_304
     EXCHANGE_TIMEOUT_SECONDS = 15
     PLAN_OR_ADR_EXCHANGE_TIMEOUT_SECONDS = 1_800
     ALEXANDRIA_EXCHANGE_TIMEOUT_SECONDS = 30
@@ -264,8 +286,16 @@ class DiscussionBudgetEnum(IntEnum):
     MAX_SNIPPET_WINDOW_LINES = 120
     SNIPPET_CONTEXT_LINES = 8
     MAX_ATTACHED_SKILLS = 32
-    MAX_SKILL_INSTRUCTION_CHARS = 16_000
-    MAX_TOTAL_SKILL_CHARS = 48_000
+    MAX_SKILL_INSTRUCTION_TOKENS = 16_000
+    MAX_SKILL_INSTRUCTION_BYTES = 48_000
+    STANDARD_PROMPT_TOKENS = 80_000
+    STANDARD_PROMPT_BYTES = 240_000
+    DEEP_PROMPT_TOKENS = 200_000
+    DEEP_PROMPT_BYTES = 600_000
+    STANDARD_SEAT_SKILL_TOKENS = 24_000
+    DEEP_SEAT_SKILL_TOKENS = 48_000
+    STANDARD_TOTAL_UNIQUE_SKILL_TOKENS = 96_000
+    DEEP_TOTAL_UNIQUE_SKILL_TOKENS = 160_000
     MAX_SKILL_ID_CHARS = 200
     MAX_SKILL_SCAN_DEPTH = 3
     MAX_SKILL_FILE_READ_BYTES = 262_144

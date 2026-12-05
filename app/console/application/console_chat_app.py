@@ -9,9 +9,11 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.console_cli_app import load_cli_paths
+from app.console.application.console_model_catalog_app import resolve_runner_effect
 from app.console.application.inner_dto.console_chat_dto import RunnerChatResult
 from app.console.application.inner_dto.types.console_wire_types import RunnerRunRequestWireDict
 from app.console.database.console_chat_orm import ChatMessageORM, ChatTurnReceiptORM
+from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.schema.chat.console_chat_schema import (
     ConsoleChatDeleteResponse,
     ConsoleChatEvent,
@@ -40,6 +42,7 @@ from app.console.utils.runner_proxy_utils import (
     runner_transport_failure_result,
 )
 from app.console.utils.time_utils import now_epoch_ms
+from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.api_calling_box.runner_calling import RunnerCalling
 from app.shared.exception import BaseExcept
 from app.shared.ingredient_element.gateway.console_chat_enums import (
@@ -59,6 +62,7 @@ __all__ = [
     "persist_chat_result",
     "persist_runner_outcome",
     "run_chat_turn",
+    "run_chat_turn_with_database",
 ]
 
 _CHAT_PROCESS_TIMEOUT_SECONDS: float | None = None
@@ -317,6 +321,7 @@ async def build_runner_turn_context(
     run_id: str,
     workspace_cwd: Path | None,
     timeout_seconds: float | None,
+    runner_effect: str | None = None,
 ) -> RunnerRunRequestWireDict:
     """Assemble persisted binary override, prior thread history, skills, and Runner payload.
 
@@ -326,6 +331,7 @@ async def build_runner_turn_context(
         run_id: Gateway-assigned run identifier.
         workspace_cwd: Pre-validated local project directory or None.
         timeout_seconds: Optional turn timeout in seconds.
+        runner_effect: Optional translated native CLI runner effort token.
     Return:
         Closed RunnerRunRequestWireDict ready for POST /v1/runs or /v1/runs/stream.
     """
@@ -349,6 +355,7 @@ async def build_runner_turn_context(
         prompt=prompt,
         workspace_path=str(workspace_cwd) if workspace_cwd is not None else None,
         timeout_seconds=timeout_seconds,
+        runner_effect=runner_effect,
     )
     return result
 
@@ -419,6 +426,7 @@ async def run_chat_turn(
     runner_calling: RunnerCalling,
     runner_url: str,
     default_http_timeout_seconds: float = 10.0,
+    orchestration_calling: OrchestrationCalling | None = None,
 ) -> ConsoleChatResponse:
     """Proxy one CLI chat turn through heterarchy-runner and persist its result.
 
@@ -428,11 +436,16 @@ async def run_chat_turn(
         runner_calling: Shared heterarchy-runner caller.
         runner_url: Configured Runner loopback origin.
         default_http_timeout_seconds: Configured baseline HTTP client timeout.
+        orchestration_calling: Optional Orchestration caller for custom catalog effect translation.
     Return:
         ConsoleChatResponse with durable thread messages and Runner telemetry.
     """
     started = time.perf_counter()
     workspace_cwd = resolve_chat_working_directory(workspace_path=request.workspace_path)
+    runner_effect = await resolve_runner_effect(
+        effect=request.effect,
+        orchestration_calling=orchestration_calling,
+    )
     run_id = f"run-{uuid4().hex}"
     timeout_seconds = active_chat_timeout_seconds()
     payload = await build_runner_turn_context(
@@ -441,6 +454,7 @@ async def run_chat_turn(
         run_id=run_id,
         workspace_cwd=workspace_cwd,
         timeout_seconds=timeout_seconds,
+        runner_effect=runner_effect,
     )
     runner_result, unreachable_url = await _invoke_runner_run(
         runner_calling=runner_calling,
@@ -460,31 +474,109 @@ async def run_chat_turn(
     return result
 
 
+async def run_chat_turn_with_database(
+    *,
+    database: ConsoleDatabase,
+    request: ConsoleChatRequest,
+    runner_calling: RunnerCalling,
+    runner_url: str,
+    default_http_timeout_seconds: float = 10.0,
+    orchestration_calling: OrchestrationCalling | None = None,
+) -> ConsoleChatResponse:
+    """Proxy one CLI chat turn using short-lived DB sessions around Runner I/O.
+
+    Args:
+        database: Application-scoped ConsoleDatabase owner.
+        request: Validated chat request.
+        runner_calling: Shared heterarchy-runner caller.
+        runner_url: Configured Runner loopback origin.
+        default_http_timeout_seconds: Configured baseline HTTP client timeout.
+        orchestration_calling: Optional Orchestration caller for custom catalog effect translation.
+    Return:
+        ConsoleChatResponse with durable thread messages and Runner telemetry.
+    """
+    started = time.perf_counter()
+    workspace_cwd = resolve_chat_working_directory(workspace_path=request.workspace_path)
+    runner_effect = await resolve_runner_effect(
+        effect=request.effect,
+        orchestration_calling=orchestration_calling,
+    )
+    run_id = f"run-{uuid4().hex}"
+    timeout_seconds = active_chat_timeout_seconds()
+    await database.ensure_schema()
+    async with database.create_session() as read_session:
+        payload = await build_runner_turn_context(
+            session=read_session,
+            request=request,
+            run_id=run_id,
+            workspace_cwd=workspace_cwd,
+            timeout_seconds=timeout_seconds,
+            runner_effect=runner_effect,
+        )
+    runner_result, unreachable_url = await _invoke_runner_run(
+        runner_calling=runner_calling,
+        runner_url=runner_url,
+        payload=payload,
+        timeout_seconds=timeout_seconds,
+        default_http_timeout_seconds=default_http_timeout_seconds,
+        started=started,
+    )
+    async with database.create_session() as write_session:
+        result = await persist_runner_outcome(
+            session=write_session,
+            request=request,
+            runner_result=runner_result,
+            timeout_seconds=timeout_seconds,
+            runner_unreachable_url=unreachable_url,
+        )
+    return result
+
+
+def _require_chat_session(*, session: AsyncSession | None, operation: str) -> AsyncSession:
+    """Require an open AsyncSession for session-backed chat operations.
+
+    Args:
+        session: Optional async console database session.
+        operation: Human-readable action name for error diagnostics.
+    Return:
+        Validated AsyncSession instance.
+    """
+    if session is None:
+        raise RuntimeError(f"session is required to {operation}")
+    return session
+
+
 class ConsoleChatApplication:
     """Coordinate Runner-backed Codex and agy CLI turns and thread history persistence."""
 
     def __init__(
         self,
         *,
-        session: AsyncSession,
+        session: AsyncSession | None = None,
+        database: ConsoleDatabase | None = None,
         runner_calling: RunnerCalling | None = None,
         runner_url: str = "",
         default_http_timeout_seconds: float = 10.0,
+        orchestration_calling: OrchestrationCalling | None = None,
     ) -> None:
-        """Bind the request-scoped DB session and optional Runner upstream caller.
+        """Bind a DB owner or session and optional Runner/Orchestration upstream callers.
 
         Args:
-            session: Open async console database session.
+            session: Optional request-scoped async console database session.
+            database: Optional application-scoped ConsoleDatabase for short-lived turn sessions.
             runner_calling: Pooled heterarchy-runner caller used for POST /chat turns.
             runner_url: Validated loopback Runner origin for error reporting.
             default_http_timeout_seconds: Baseline Gateway HTTP client timeout.
+            orchestration_calling: Optional Orchestration caller for custom effect resolution.
         Return:
             None.
         """
         self._session = session
+        self._database = database
         self._runner_calling = runner_calling
         self._runner_url = runner_url
         self._default_http_timeout_seconds = default_http_timeout_seconds
+        self._orchestration_calling = orchestration_calling
 
     async def run_turn(self, *, request: ConsoleChatRequest) -> ConsoleChatResponse:
         """Execute one CLI chat turn via heterarchy-runner and persist its messages.
@@ -496,12 +588,24 @@ class ConsoleChatApplication:
         """
         if self._runner_calling is None:
             raise RuntimeError("runner_calling is required to run console chat turns")
+        if self._database is not None:
+            result = await run_chat_turn_with_database(
+                database=self._database,
+                request=request,
+                runner_calling=self._runner_calling,
+                runner_url=self._runner_url,
+                default_http_timeout_seconds=self._default_http_timeout_seconds,
+                orchestration_calling=self._orchestration_calling,
+            )
+            return result
+        session = _require_chat_session(session=self._session, operation="run console chat turns")
         result = await run_chat_turn(
-            session=self._session,
+            session=session,
             request=request,
             runner_calling=self._runner_calling,
             runner_url=self._runner_url,
             default_http_timeout_seconds=self._default_http_timeout_seconds,
+            orchestration_calling=self._orchestration_calling,
         )
         return result
 
@@ -513,7 +617,10 @@ class ConsoleChatApplication:
         Return:
             ConsoleChatHistoryResponse containing the thread messages.
         """
-        messages = await load_chat_history(session=self._session, thread_id=thread_id)
+        session = _require_chat_session(
+            session=self._session, operation="read console chat history"
+        )
+        messages = await load_chat_history(session=session, thread_id=thread_id)
         result = ConsoleChatHistoryResponse(thread_id=thread_id, messages=messages)
         return result
 
@@ -525,6 +632,9 @@ class ConsoleChatApplication:
         Return:
             ConsoleChatDeleteResponse reporting the deleted row count.
         """
-        deleted = await delete_chat_history(session=self._session, thread_id=thread_id)
+        session = _require_chat_session(
+            session=self._session, operation="delete console chat history"
+        )
+        deleted = await delete_chat_history(session=session, thread_id=thread_id)
         result = ConsoleChatDeleteResponse(thread_id=thread_id, deleted_messages=deleted)
         return result

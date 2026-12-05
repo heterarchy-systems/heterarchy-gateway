@@ -486,28 +486,38 @@ def test_profile_get_returns_the_direct_profile_body() -> None:
 
 
 def test_profile_get_preserves_execution_preference_404_and_timeout_semantics() -> None:
-    preference: JsonValue = {
-        "cliEngine": "agy",
-        "preferredModel": "gemini-4-hydrogen",
-        "preferredReasoning": "extra",
-        "capabilities": ["planning"],
-        "rolePromptDigestHex": None,
-    }
-    captured: list[httpx.Request] = []
-    ok_client = make_client(
-        "GET",
-        f"/internal/v1/agent-profiles/{_PROFILE_ID}",
-        200,
-        profile_payload(
-            execution_preference=preference,
-            include_execution_preference=True,
-        ),
-        captured,
+    preferences: tuple[JsonValue, ...] = (
+        {
+            "cliEngine": "agy",
+            "preferredModel": "gemini-4-hydrogen",
+            "preferredReasoning": "extra",
+            "capabilities": ["planning"],
+            "rolePromptDigestHex": None,
+        },
+        {
+            "cliEngine": "claude",
+            "preferredModel": "claude-fable-5-2",
+            "preferredReasoning": "max",
+            "capabilities": ["reasoning"],
+            "rolePromptDigestHex": None,
+        },
     )
-    with ok_client:
-        ok_response = ok_client.get(f"/orchestrations/profiles/{_PROFILE_ID}")
-    assert ok_response.status_code == 200, ok_response.text
-    assert ok_response.json()["executionPreference"] == preference
+    for preference in preferences:
+        captured: list[httpx.Request] = []
+        ok_client = make_client(
+            "GET",
+            f"/internal/v1/agent-profiles/{_PROFILE_ID}",
+            200,
+            profile_payload(
+                execution_preference=preference,
+                include_execution_preference=True,
+            ),
+            captured,
+        )
+        with ok_client:
+            ok_response = ok_client.get(f"/orchestrations/profiles/{_PROFILE_ID}")
+        assert ok_response.status_code == 200, ok_response.text
+        assert ok_response.json()["executionPreference"] == preference
 
     missing_body: JsonValue = {
         "code": "PROFILE_NOT_FOUND",

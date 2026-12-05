@@ -1,6 +1,6 @@
 """Shared Orchestration exchange forwarding, path segment validation, and v1/v2 normalizers."""
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from urllib.parse import quote
 
 from fastapi import status
@@ -28,13 +28,11 @@ from app.shared.exception import OrchestrationExcept
 from app.shared.ingredient_element.gateway.console_discussion_enums import (
     BuiltinModeratorPromptIdEnum,
     DiscussionBudgetEnum,
+    DiscussionContextPresetEnum,
 )
 from app.shared.types.base_types import JsonObject, JsonValue
 from app.shared.types.upstream_exchange import UpstreamExchangePolicy, UpstreamJsonExchange
-from app.shared.utils.model_policy import (
-    is_allowed_discussion_assistant_model,
-    is_retired_model,
-)
+from app.shared.utils.model_policy import is_retired_model
 
 type PayloadNormalizer = Callable[[JsonValue], JsonValue]
 
@@ -109,7 +107,7 @@ def _validate_moderator_seat(*, seat: DiscussionSeatSpecInputSchema) -> None:
 
 
 def _validate_assistant_spec(*, role: str, assistant: DiscussionSeatAssistantInputSchema) -> None:
-    """Validate that a debater assistant uses an active model in the exact 4-model allowlist.
+    """Validate non-empty debater assistant tokens and reject retired assistant models.
 
     Args:
         role: Debater seat role label (``a`` or ``b``).
@@ -121,18 +119,14 @@ def _validate_assistant_spec(*, role: str, assistant: DiscussionSeatAssistantInp
         raise console_invalid_error(
             message=f"discussion seat '{role}' assistant id, modelId, and effect must be non-empty"
         )
-    if is_retired_model(model=assistant.id) or not is_allowed_discussion_assistant_model(
-        provider=str(assistant.provider),
-        model=assistant.model_id,
-    ):
-        raise console_invalid_error(
-            message=(
-                f"discussion seat '{role}' assistant '{assistant.model_id}' on provider "
-                f"'{assistant.provider}' is not allowed "
-                "(allowed: gpt-6.1-terra/gpt-6-luna on codex, "
-                "gemini-4-hydrogen/gemini-4-neon on agy)"
+    for field_name, candidate in (("id", assistant.id), ("modelId", assistant.model_id)):
+        if is_retired_model(model=candidate):
+            raise console_invalid_error(
+                message=(
+                    f"discussion seat '{role}' assistant {field_name} '{candidate}' is retired "
+                    "(GPT-5.x, GPT-6 Sol, and Gemini 3.8 Flash are retired)"
+                )
             )
-        )
 
 
 def _validate_debater_assistant(*, role: str, seat: DiscussionSeatSpecInputSchema) -> None:
@@ -153,6 +147,37 @@ def _validate_debater_assistant(*, role: str, seat: DiscussionSeatSpecInputSchem
     _validate_assistant_spec(role=role, assistant=seat.assistant)
 
 
+def _normalize_attached_skills_list(
+    *, raw_skills: Sequence[str], owner_label: str
+) -> list[JsonValue]:
+    """Trim, strip leading ``$``, validate, and deduplicate seat/assistant skill IDs preserving order.
+
+    Args:
+        raw_skills: Client-supplied seat or assistant skill identifiers.
+        owner_label: Seat or participant label used in validation error messages.
+    Return:
+        Ordered deduplicated JSON list of normalized skill identifiers.
+    """
+    max_id_chars = int(DiscussionBudgetEnum.MAX_SKILL_ID_CHARS)
+    deduped: list[JsonValue] = []
+    seen: set[str] = set()
+    for raw_skill in raw_skills:
+        cleaned = raw_skill.strip().lstrip("$").strip()
+        if (
+            not cleaned
+            or len(cleaned) > max_id_chars
+            or "\x00" in cleaned
+            or any(ord(ch) < 32 for ch in cleaned)
+        ):
+            raise console_invalid_error(
+                message=f"{owner_label} attachedSkill identifier '{raw_skill}' is invalid"
+            )
+        if cleaned not in seen:
+            seen.add(cleaned)
+            deduped.append(cleaned)
+    return deduped
+
+
 def _serialize_validated_seat(*, role: str, seat: DiscussionSeatSpecInputSchema) -> JsonObject:
     """Validate one Discussion seat and serialize its canonical Orchestration wire object.
 
@@ -160,17 +185,25 @@ def _serialize_validated_seat(*, role: str, seat: DiscussionSeatSpecInputSchema)
         role: Discussion seat role label (``a``, ``moderator``, or ``b``).
         seat: Client-supplied seat configuration.
     Return:
-        Canonical camelCase JSON object with normalized ``assistantCount`` and ``assistant``.
+        Canonical camelCase JSON object with normalized ``assistantCount``, ``assistant``, and
+        ``attachedSkills``.
     """
     _validate_seat_base(role=role, seat=seat)
     if role == "moderator":
         _validate_moderator_seat(seat=seat)
     else:
         _validate_debater_assistant(role=role, seat=seat)
-    normalized_assistant: JsonValue = (
-        seat.assistant.model_dump(mode="json", by_alias=True)
-        if seat.assistant_count > 0 and seat.assistant is not None
-        else None
+    normalized_assistant: JsonValue = None
+    if seat.assistant_count > 0 and seat.assistant is not None:
+        assistant_dump: JsonObject = dict(seat.assistant.model_dump(mode="json", by_alias=True))
+        assistant_dump["attachedSkills"] = _normalize_attached_skills_list(
+            raw_skills=seat.assistant.attached_skills,
+            owner_label=f"discussion seat '{role}' assistant",
+        )
+        normalized_assistant = assistant_dump
+    normalized_seat_skills = _normalize_attached_skills_list(
+        raw_skills=seat.attached_skills,
+        owner_label=f"discussion seat '{role}'",
     )
     result: JsonObject = {
         "id": seat.id,
@@ -180,6 +213,7 @@ def _serialize_validated_seat(*, role: str, seat: DiscussionSeatSpecInputSchema)
         "effect": seat.effect,
         "assistantCount": seat.assistant_count,
         "assistant": normalized_assistant,
+        "attachedSkills": normalized_seat_skills,
     }
     return result
 
@@ -207,7 +241,8 @@ def validate_and_serialize_discussion_participants(
     """Validate a v0.2 multi-party roster (2..=8 debaters + 1 moderator) and serialize to JSON.
 
     Enforces unique participantId, debater-only Persona separation (AC05), moderator solo rule,
-    active model allowlist, and backstage assistant pool rules.
+    and active (non-retired) model policy. Orchestration enforces the authoritative catalog
+    assistant pool.
 
     Args:
         participants: Client-supplied multi-party participant specs.
@@ -261,21 +296,35 @@ def validate_and_serialize_discussion_participants(
                     raise console_invalid_error(
                         message=f"debater '{pid}' requires assistant spec when assistantCount >= 1"
                     )
-                if is_retired_model(
-                    model=seat.assistant.id
-                ) or not is_allowed_discussion_assistant_model(
-                    provider=str(seat.assistant.provider),
-                    model=seat.assistant.model_id,
+                if (
+                    not seat.assistant.id.strip()
+                    or not seat.assistant.model_id.strip()
+                    or not seat.assistant.effect.strip()
                 ):
                     raise console_invalid_error(
-                        message=f"debater '{pid}' assistant model '{seat.assistant.model_id}' is not allowed"
+                        message=(
+                            f"debater '{pid}' assistant id, modelId, and effect must be non-empty"
+                        )
                     )
+                for field_name, candidate in (
+                    ("id", seat.assistant.id),
+                    ("modelId", seat.assistant.model_id),
+                ):
+                    if is_retired_model(model=candidate):
+                        raise console_invalid_error(
+                            message=(
+                                f"debater '{pid}' assistant {field_name} '{candidate}' is retired"
+                            )
+                        )
 
-        normalized_assistant: JsonValue = (
-            seat.assistant.model_dump(mode="json", by_alias=True)
-            if role_str != "moderator" and seat.assistant_count > 0 and seat.assistant is not None
-            else None
-        )
+        normalized_assistant: JsonValue = None
+        if role_str != "moderator" and seat.assistant_count > 0 and seat.assistant is not None:
+            assistant_dump: JsonObject = dict(seat.assistant.model_dump(mode="json", by_alias=True))
+            assistant_dump["attachedSkills"] = _normalize_attached_skills_list(
+                raw_skills=seat.assistant.attached_skills,
+                owner_label=f"debater '{pid}' assistant",
+            )
+            normalized_assistant = assistant_dump
         ref_scope_json: JsonValue = (
             seat.reference_scope.model_dump(mode="json", by_alias=True, exclude_none=True)
             if seat.reference_scope is not None
@@ -518,17 +567,18 @@ def _normalize_harness_system(*, raw_system: JsonValue) -> JsonValue:
 
 
 def normalize_discussion_harness_payload(*, payload: JsonValue) -> JsonValue:
-    """Normalize optional v2 initial-step and system constitution fields on harness responses.
+    """Normalize optional v2 initial-step, constitution, and contextBudgets fields on harness responses.
 
     Args:
         payload: Raw decoded JSON payload from GET /v1/discussion-harness.
     Return:
-        Payload with explicit ``blindParallel`` booleans and constitution string keys.
+        Payload with explicit ``blindParallel`` booleans, constitution strings, and ``contextBudgets``.
     """
     obj = as_json_object(value=payload)
     if obj is None:
         return payload
     copied: JsonObject = dict(obj)
+    copied.setdefault("contextBudgets", None)
     if "system" in copied:
         copied["system"] = _normalize_harness_system(raw_system=copied.get("system"))
     raw_steps = as_json_array(value=copied.get("initialSteps"))
@@ -547,6 +597,18 @@ def normalize_discussion_harness_payload(*, payload: JsonValue) -> JsonValue:
     return copied
 
 
+def _normalize_assistant_payload(*, raw_assistant: JsonValue) -> JsonValue:
+    assistant_obj = as_json_object(value=raw_assistant)
+    if assistant_obj is None:
+        return raw_assistant
+    assistant_copy: JsonObject = dict(assistant_obj)
+    assistant_copy.setdefault("label", None)
+    if assistant_copy.get("attachedSkills") is None:
+        empty_assistant_skills: list[JsonValue] = []
+        assistant_copy["attachedSkills"] = empty_assistant_skills
+    return assistant_copy
+
+
 def _normalize_session_seat(*, raw_seat: JsonValue) -> JsonValue:
     seat_obj = as_json_object(value=raw_seat)
     if seat_obj is None:
@@ -555,12 +617,39 @@ def _normalize_session_seat(*, raw_seat: JsonValue) -> JsonValue:
     seat_copy.setdefault("label", None)
     seat_copy.setdefault("assistantCount", 0)
     seat_copy.setdefault("assistant", None)
-    assistant_obj = as_json_object(value=seat_copy.get("assistant"))
-    if assistant_obj is not None:
-        assistant_copy: JsonObject = dict(assistant_obj)
-        assistant_copy.setdefault("label", None)
-        seat_copy["assistant"] = assistant_copy
+    if seat_copy.get("assistant") is not None:
+        seat_copy["assistant"] = _normalize_assistant_payload(
+            raw_assistant=seat_copy.get("assistant")
+        )
+    if seat_copy.get("attachedSkills") is None:
+        empty_seat_skills: list[JsonValue] = []
+        seat_copy["attachedSkills"] = empty_seat_skills
     return seat_copy
+
+
+def _normalize_session_spec(*, raw_spec: JsonValue) -> JsonValue:
+    spec_obj = as_json_object(value=raw_spec)
+    if spec_obj is None:
+        return raw_spec
+    spec_copy: JsonObject = dict(spec_obj)
+    if spec_copy.get("contextPreset") is None:
+        spec_copy["contextPreset"] = DiscussionContextPresetEnum.STANDARD.value
+    raw_participants = as_json_array(value=spec_copy.get("participants"))
+    if raw_participants is not None:
+        normalized_participants: list[JsonValue] = []
+        for item in raw_participants:
+            seat_obj = as_json_object(value=item)
+            if seat_obj is None:
+                normalized_participants.append(item)
+                continue
+            seat_copy: JsonObject = dict(seat_obj)
+            if seat_copy.get("assistant") is not None:
+                seat_copy["assistant"] = _normalize_assistant_payload(
+                    raw_assistant=seat_copy.get("assistant")
+                )
+            normalized_participants.append(seat_copy)
+        spec_copy["participants"] = normalized_participants
+    return spec_copy
 
 
 def _normalize_session_models(*, raw_models: JsonValue) -> JsonValue:
@@ -743,6 +832,7 @@ def normalize_discussion_session_payload(*, payload: JsonValue) -> JsonValue:
         "finalStances",
         "turnAttributions",
         "stepAttributions",
+        "epochArchives",
         "assistantReceipts",
         "imagePaths",
     ):
@@ -756,6 +846,10 @@ def normalize_discussion_session_payload(*, payload: JsonValue) -> JsonValue:
         ]
     if copied.get("specRevision") is None:
         copied["specRevision"] = 0
+    if copied.get("contextPreset") is None:
+        copied["contextPreset"] = DiscussionContextPresetEnum.STANDARD.value
+    if not isinstance(copied.get("enableUiMockups"), bool):
+        copied["enableUiMockups"] = bool(copied.get("enableUiMockups", False))
     raw_plans = as_json_array(value=copied.get("planHistory"))
     if raw_plans is not None:
         normalized_plans: list[JsonValue] = []
@@ -790,6 +884,8 @@ def normalize_discussion_session_payload(*, payload: JsonValue) -> JsonValue:
         "pauseReason",
     ):
         copied.setdefault(optional_key, None)
+    if copied.get("spec") is not None:
+        copied["spec"] = _normalize_session_spec(raw_spec=copied.get("spec"))
     if copied.get("outcomeAxes") is not None:
         copied["outcomeAxes"] = _normalize_outcome_axes(raw_outcome=copied.get("outcomeAxes"))
     if copied.get("lastInterventionReceipt") is not None:
@@ -833,6 +929,8 @@ def normalize_discussion_list_payload(*, payload: JsonValue) -> JsonValue:
                 summary_copy["planCount"] = 0
             if summary_copy.get("specRevision") is None:
                 summary_copy["specRevision"] = 0
+            if summary_copy.get("contextPreset") is None:
+                summary_copy["contextPreset"] = DiscussionContextPresetEnum.STANDARD.value
             if summary_copy.get("participantCount") is None:
                 summary_copy["participantCount"] = 3
             summary_copy.setdefault("currentPhase", None)
@@ -843,8 +941,62 @@ def normalize_discussion_list_payload(*, payload: JsonValue) -> JsonValue:
     return copied
 
 
+_PACK_SEAT_NULLABLE_FIELDS: tuple[str, ...] = (
+    "personaId",
+    "profileId",
+    "provider",
+    "modelId",
+    "effect",
+    "assistantCount",
+    "assistantProvider",
+    "assistantModelId",
+    "assistantEffect",
+)
+
+
+def _normalize_pack_defaults(*, raw_defaults: JsonValue) -> JsonValue:
+    """Normalize omitted optional keys on a DiscussionPackDefaults JSON object.
+
+    Args:
+        raw_defaults: Raw JSON value of ``packDefaults`` from Orchestration.
+    Return:
+        None when absent, normalized JSON object when dict, or raw invalid value for strict rejection.
+    """
+    if raw_defaults is None:
+        return None
+    obj = as_json_object(value=raw_defaults)
+    if obj is None:
+        return raw_defaults
+    copied: JsonObject = dict(obj)
+    copied.setdefault("moderatorPromptId", None)
+    copied.setdefault("maxRounds", None)
+    copied.setdefault("enableWebSearch", None)
+    return copied
+
+
+def _normalize_pack_seat_config(*, raw_entry: JsonValue) -> JsonValue:
+    """Normalize omitted optional keys inside one DiscussionPackSeatConfig JSON object.
+
+    Args:
+        raw_entry: Raw JSON entry inside ``seatConfigs`` from Orchestration.
+    Return:
+        Normalized JSON object with explicit None/[] for omitted optional fields.
+    """
+    obj = as_json_object(value=raw_entry)
+    if obj is None:
+        return raw_entry
+    copied: JsonObject = dict(obj)
+    for field_name in _PACK_SEAT_NULLABLE_FIELDS:
+        copied.setdefault(field_name, None)
+    for list_field in ("attachedSkills", "assistantSkills"):
+        if list_field not in copied or copied[list_field] is None:
+            empty_list: list[JsonValue] = []
+            copied[list_field] = empty_list
+    return copied
+
+
 def normalize_discussion_persona_item_payload(*, payload: JsonValue) -> JsonValue:
-    """Normalize optional string/seats fields on one Orchestration persona item.
+    """Normalize optional string/seats/pack preset fields on one Orchestration persona item.
 
     Args:
         payload: Raw decoded JSON payload for DiscussionPersonaItem.
@@ -863,7 +1015,30 @@ def normalize_discussion_persona_item_payload(*, payload: JsonValue) -> JsonValu
     if raw_categories is None or len(raw_categories) == 0:
         default_categories: list[JsonValue] = ["미분류"]
         copied["categories"] = default_categories
-    copied.setdefault("seats", None)
+    raw_seats = as_json_object(value=copied.get("seats"))
+    if raw_seats is not None:
+        seats_copy: JsonObject = dict(raw_seats)
+        if "extraDebaters" not in seats_copy or seats_copy["extraDebaters"] is None:
+            empty_extra: list[JsonValue] = []
+            seats_copy["extraDebaters"] = empty_extra
+        copied["seats"] = seats_copy
+    else:
+        copied.setdefault("seats", None)
+    copied.setdefault("defaultProfile", None)
+    copied.setdefault("defaultProvider", None)
+    copied.setdefault("defaultModel", None)
+    copied.setdefault("defaultEffect", None)
+    copied["packDefaults"] = _normalize_pack_defaults(raw_defaults=copied.get("packDefaults"))
+    raw_seat_configs = copied.get("seatConfigs")
+    if "seatConfigs" not in copied or raw_seat_configs is None:
+        empty_configs: list[JsonValue] = []
+        copied["seatConfigs"] = empty_configs
+    else:
+        seat_configs_arr = as_json_array(value=raw_seat_configs)
+        if seat_configs_arr is not None:
+            copied["seatConfigs"] = [
+                _normalize_pack_seat_config(raw_entry=entry) for entry in seat_configs_arr
+            ]
     return copied
 
 
