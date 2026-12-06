@@ -10,9 +10,9 @@ from app.console.application.console_broker_app import load_broker_settings, pro
 from app.console.application.governance.console_governance_app import load_governance
 from app.console.application.hub.console_hub_app import (
     build_console_live_status,
-    read_schedule_items,
     read_skill_package_items,
 )
+from app.console.application.hub.console_schedule_app import read_schedule_items
 from app.console.application.inner_dto.types.console_wire_types import (
     McpStatusSummaryWireDict,
 )
@@ -137,40 +137,40 @@ async def _status_tool(
 
 async def _teams_tool(
     arguments: ToolArguments,
-    session: AsyncSession,
+    _session: AsyncSession,
     _orchestration_calling: OrchestrationCalling,
 ) -> str:
     """List teams of a workspace.
 
     Args:
         arguments: Tool arguments.
-        session: Open async console database session.
+        _session: Unused console database session.
         _orchestration_calling: Unused Orchestration caller.
     Return:
         JSON text.
     """
     workspace_id = _workspace_arg(arguments=arguments)
-    snapshot = await load_governance(session=session, workspace_id=workspace_id)
+    snapshot = load_governance(workspace_id=workspace_id)
     result = _dump(value=list(snapshot.teams))
     return result
 
 
 async def _elections_tool(
     arguments: ToolArguments,
-    session: AsyncSession,
+    _session: AsyncSession,
     _orchestration_calling: OrchestrationCalling,
 ) -> str:
     """List leader elections of a workspace.
 
     Args:
         arguments: Tool arguments.
-        session: Open async console database session.
+        _session: Unused console database session.
         _orchestration_calling: Unused Orchestration caller.
     Return:
         JSON text.
     """
     workspace_id = _workspace_arg(arguments=arguments)
-    snapshot = await load_governance(session=session, workspace_id=workspace_id)
+    snapshot = load_governance(workspace_id=workspace_id)
     result = _dump(value=list(snapshot.elections))
     return result
 

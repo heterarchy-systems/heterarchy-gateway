@@ -4,7 +4,7 @@ import secrets
 from typing import Annotated
 
 from pydantic import Field, ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.inner_dto.console_oauth_mcp_dto import (
@@ -109,13 +109,19 @@ def _verify_pkce_binding(
         presented_redirect_uri != expected_redirect_uri
     )
     if client_mismatch or redirect_mismatch:
-        raise OAuthGrantError("invalid_grant", "client_id or redirect_uri mismatch")
+        raise OAuthGrantError(
+            error="invalid_grant",
+            description="client_id or redirect_uri mismatch",
+        )
     if code_challenge and not verify_pkce(
         code_challenge=code_challenge,
         method=code_challenge_method,
         verifier=code_verifier,
     ):
-        raise OAuthGrantError("invalid_grant", "PKCE code_verifier verification failed")
+        raise OAuthGrantError(
+            error="invalid_grant",
+            description="PKCE code_verifier verification failed",
+        )
 
 
 __all__ = [
@@ -321,6 +327,27 @@ def _stage_token(
     )
 
 
+async def _prune_inactive_tokens(*, session: AsyncSession, now_ms: int) -> None:
+    """Delete expired or revoked OAuth token rows so oauth_tokens does not grow unbounded.
+
+    Args:
+        session: Open async console database session.
+        now_ms: Current Unix epoch timestamp in milliseconds.
+    Return:
+        None.
+    """
+    await session.execute(
+        delete(OAuthTokenORM)
+        .where(
+            or_(
+                OAuthTokenORM.revoked.is_(True),
+                OAuthTokenORM.expires_at_ms < now_ms,
+            )
+        )
+        .execution_options(synchronize_session="fetch")
+    )
+
+
 async def issue_tokens(
     *,
     session: AsyncSession,
@@ -328,7 +355,7 @@ async def issue_tokens(
     scope: str,
     with_refresh: bool,
 ) -> IssuedTokens:
-    """Issue and stage an access token (and optionally a refresh token) into the session.
+    """Prune stale tokens, then issue and stage an access token (and optional refresh token).
 
     Args:
         session: Open async console database session.
@@ -338,6 +365,7 @@ async def issue_tokens(
     Return:
         IssuedTokens.
     """
+    await _prune_inactive_tokens(session=session, now_ms=now_epoch_ms())
     token_bytes = int(OAuthMcpBudgetEnum.BEARER_TOKEN_BYTES)
     access = secrets.token_urlsafe(token_bytes)
     _stage_token(
@@ -383,15 +411,22 @@ async def _consume_pkce_record_redis(
         fail_open=False,
     )
     if raw_record is None:
-        raise OAuthGrantError("invalid_grant", "authorization code is invalid or expired")
+        raise OAuthGrantError(
+            error="invalid_grant",
+            description="authorization code is invalid or expired",
+        )
     try:
         record = _RedisOAuthPkceRecord.model_validate_json(raw_record)
     except ValidationError as error:
         raise OAuthGrantError(
-            "invalid_grant", "authorization code is invalid or expired"
+            error="invalid_grant",
+            description="authorization code is invalid or expired",
         ) from error
     if record.expires_at_ms < now_epoch_ms():
-        raise OAuthGrantError("invalid_grant", "authorization code is invalid or expired")
+        raise OAuthGrantError(
+            error="invalid_grant",
+            description="authorization code is invalid or expired",
+        )
     return record
 
 
@@ -432,11 +467,15 @@ async def exchange_authorization_code(
         if bound_client is not None:
             if OAuthGrantTypeEnum.AUTHORIZATION_CODE.value not in bound_client.grant_types:
                 raise OAuthGrantError(
-                    "unauthorized_client", "client is not allowed authorization_code"
+                    error="unauthorized_client",
+                    description="client is not allowed authorization_code",
                 )
             if bound_client.secret_sha256 is not None:
                 if client_id != bound_client.client_id:
-                    raise OAuthGrantError("invalid_client", "client authentication failed")
+                    raise OAuthGrantError(
+                        error="invalid_client",
+                        description="client authentication failed",
+                    )
                 verify_client_secret(client=bound_client, presented=client_secret)
     _verify_pkce_binding(
         expected_client_id=record.client_id,
@@ -487,20 +526,33 @@ async def exchange_refresh_token(
     )
     row = await session.scalar(stmt)
     if row is None or row.revoked or row.expires_at_ms < now_epoch_ms():
-        raise OAuthGrantError("invalid_grant", "refresh token is invalid or expired")
+        raise OAuthGrantError(
+            error="invalid_grant",
+            description="refresh token is invalid or expired",
+        )
     bound_client = (
         await load_client(session=session, client_id=row.client_id) if row.client_id else None
     )
     if bound_client is not None:
         if OAuthGrantTypeEnum.REFRESH_TOKEN.value not in bound_client.grant_types:
-            raise OAuthGrantError("unauthorized_client", "client is not allowed refresh_token")
+            raise OAuthGrantError(
+                error="unauthorized_client",
+                description="client is not allowed refresh_token",
+            )
         if bound_client.secret_sha256 is not None:
             if client_id != bound_client.client_id:
-                raise OAuthGrantError("invalid_client", "client authentication failed")
+                raise OAuthGrantError(
+                    error="invalid_client",
+                    description="client authentication failed",
+                )
             verify_client_secret(client=bound_client, presented=client_secret)
     if bool(client_id) and client_id != row.client_id:
-        raise OAuthGrantError("invalid_grant", "refresh token is invalid or expired")
+        raise OAuthGrantError(
+            error="invalid_grant",
+            description="refresh token is invalid or expired",
+        )
     row.revoked = True
+    await session.flush()
     result = await issue_tokens(
         session=session,
         client_id=row.client_id,

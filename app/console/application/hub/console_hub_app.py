@@ -6,18 +6,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.console_broker_app import load_broker_settings
-from app.console.application.governance.console_governance_app import load_governance
 from app.console.application.hub.console_schedule_app import (
-    ConsoleScheduleApplication,
-    create_schedule_entry,
-    delete_schedule_entry,
     load_console_item_metadata,
     load_schedules,
-    read_schedule_items,
-    run_schedule_now_entry,
-    toggle_schedule_entry,
-    upsert_console_item_metadata,
-    upsert_item_metadata_checked,
 )
 from app.console.application.inner_dto.console_chat_dto import ConsoleLiveStatus
 from app.console.database.console_hub_orm import SkillPackageORM
@@ -26,7 +17,6 @@ from app.console.schema.hub.console_hub_schema import (
     ConsoleItemMetaListResponse,
     SkillPackageItem,
     SkillPackagesResponse,
-    UpsertConsoleItemMetaRequest,
     UpsertSkillPackageRequest,
 )
 from app.console.utils.skill_scan_utils import (
@@ -36,31 +26,17 @@ from app.console.utils.skill_scan_utils import (
     read_codex_skills,
 )
 from app.console.utils.time_utils import next_monotonic_epoch_ms, now_epoch_ms
-from app.shared.ingredient_element.gateway.console_governance_enums import (
-    ElectionStateEnum,
-    ProposalStateEnum,
-)
 from app.shared.ingredient_element.gateway.console_hub_enums import BrokerTopologyModeEnum
 
 __all__ = [
     "ConsoleHubApplication",
-    "ConsoleScheduleApplication",
     "build_console_live_status",
     "build_skill_packages_response",
-    "create_schedule_entry",
-    "delete_schedule_entry",
     "delete_skill_package_and_list",
     "delete_skill_package_db",
     "list_skill_packages_response",
-    "load_console_item_metadata",
-    "load_schedules",
     "load_skill_packages",
-    "read_schedule_items",
     "read_skill_package_items",
-    "run_schedule_now_entry",
-    "toggle_schedule_entry",
-    "upsert_console_item_metadata",
-    "upsert_item_metadata_checked",
     "upsert_skill_package_db",
     "upsert_skill_package_from_request",
 ]
@@ -281,11 +257,11 @@ async def build_console_live_status(
 
     Args:
         session: Open async console database session.
-        workspace_id: Workspace whose governance state is summarized.
+        workspace_id: Workspace identifier requested by the caller.
     Return:
         ConsoleLiveStatus snapshot.
     """
-    governance = await load_governance(session=session, workspace_id=workspace_id)
+    _ = workspace_id
     schedules = await load_schedules(session=session)
     broker = await load_broker_settings(session=session)
     packages = await load_skill_packages(session=session)
@@ -295,18 +271,10 @@ async def build_console_live_status(
         else broker.broker_address
     )
     result = ConsoleLiveStatus(
-        teams_count=len(governance.teams),
-        leader_names=tuple(
-            f"{team.name}: {team.leader_agent_name}"
-            for team in governance.teams
-            if team.leader_agent_name
-        ),
-        open_elections_count=sum(
-            1 for e in governance.elections if e.state == ElectionStateEnum.OPEN.value
-        ),
-        open_proposals_count=sum(
-            1 for p in governance.proposals if p.state == ProposalStateEnum.OPEN.value
-        ),
+        teams_count=0,
+        leader_names=(),
+        open_elections_count=0,
+        open_proposals_count=0,
         schedules_count=len(schedules),
         enabled_schedules_count=sum(1 for item in schedules if item.enabled),
         skill_package_ids=tuple(pkg.package_id for pkg in packages),
@@ -395,19 +363,4 @@ class ConsoleHubApplication:
         """
         items = await load_console_item_metadata(session=self._session)
         result = ConsoleItemMetaListResponse(items=items)
-        return result
-
-    async def upsert_item_metadata(
-        self,
-        *,
-        payload: UpsertConsoleItemMetaRequest,
-    ) -> ConsoleItemMetaListResponse:
-        """Validate item_kind, persist metadata, and return the refreshed list.
-
-        Args:
-            payload: Validated item metadata upsert request.
-        Return:
-            ConsoleItemMetaListResponse.
-        """
-        result = await upsert_item_metadata_checked(session=self._session, payload=payload)
         return result

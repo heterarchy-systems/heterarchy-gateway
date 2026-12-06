@@ -109,9 +109,26 @@ class ChatTranscriptMessageWireDict(TypedDict, total=True, closed=True):
     content: str
 
 
-class ElectorateDigestWireDict(TypedDict, total=True, closed=True):
-    """Canonical payload hashed to produce the frozen electorate SHA-256 digest."""
+class ScopeProvisionIntentWireDict(TypedDict, total=True, closed=True):
+    """Closed JSON-ready representation of one durable scope provisioning intent record."""
 
-    scope_kind: str
-    team_id: str
-    voters: list[list[str | int]]
+    schema_version: int
+    project_id: str
+    attempt_id: str
+    status: str
+    stage: str
+    host_path: str
+    input_digest: str
+    location_id: str | None
+    location_revision: int | None
+    workspace_id: str | None
+    workspace_revision: int | None
+    locator: str | None
+    orchestration_request_id: str | None
+    expected_scope_revision: int | None
+    scope_revision: int | None
+    generation: int | None
+    delete_requested: bool
+    uncertain_reason: str | None
+    created_at_ms: int
+    updated_at_ms: int

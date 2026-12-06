@@ -1,15 +1,18 @@
 """Strict schemas for durable Console project scope provisioning intent records and diagnostics."""
 
-from enum import StrEnum
-from functools import partial
 from typing import Annotated, Literal
 
-from pydantic import BeforeValidator, Field, field_validator
+from pydantic import Field, field_validator
 
+from app.console.schema.types.console_project_scope_intent_types import (
+    WireScopeIntentUncertainReason,
+    WireScopeProvisionIntentStatus,
+    WireScopeProvisionStage,
+)
 from app.shared.base_schema import StrictSchemaModel
 from app.shared.filter_module.base_filter import BaseFilter
+from app.shared.ingredient_element.gateway.console_hub_enums import ScopeProvisionIntentStatusEnum
 from app.shared.types.wire_scalar_types import (
-    parse_wire_enum,
     reject_control_chars,
     require_non_blank_str,
 )
@@ -20,63 +23,8 @@ SCOPE_INTENTS_DEFAULT_PAGE_LIMIT = 50
 SCOPE_INTENTS_MAX_OFFSET = 10_000
 
 
-class ScopeProvisionIntentStatusEnum(StrEnum):
-    """Durable lifecycle states for a Console project scope provisioning attempt."""
-
-    IN_FLIGHT = "IN_FLIGHT"
-    CONFIRMED = "CONFIRMED"
-    UNCERTAIN = "UNCERTAIN"
-
-
-class ScopeProvisionStageEnum(StrEnum):
-    """Execution phase recorded in a durable scope provisioning intent record."""
-
-    PRE_FORGE = "pre_forge"
-    FORGE_LOCATION = "forge_location"
-    FORGE_WORKSPACE = "forge_workspace"
-    ORCHESTRATION_REGISTER = "orchestration_register"
-    ORCHESTRATION_VERIFY = "orchestration_verify"
-    CONFIRMED = "confirmed"
-
-
-class ScopeIntentUncertainReasonEnum(StrEnum):
-    """Sanitized closed reason codes explaining why a provisioning attempt ended UNCERTAIN."""
-
-    FORGE_UNCONFIRMED = "forge_unconfirmed"
-    FORGE_READBACK_MISMATCH = "forge_readback_mismatch"
-    FORGE_TIMEOUT = "forge_timeout"
-    FORGE_TRANSPORT_ERROR = "forge_transport_error"
-    FORGE_UPSTREAM_ERROR = "forge_upstream_error"
-    ORCHESTRATION_TIMEOUT = "orchestration_timeout"
-    ORCHESTRATION_TRANSPORT_ERROR = "orchestration_transport_error"
-    ORCHESTRATION_UPSTREAM_ERROR = "orchestration_upstream_error"
-    ORCHESTRATION_READBACK_MISSING = "orchestration_readback_missing"
-    ORCHESTRATION_READBACK_MISMATCH = "orchestration_readback_mismatch"
-    ORCHESTRATION_REPLAY_UNCONFIRMED = "orchestration_replay_unconfirmed"
-    PROJECT_DELETED_DURING_PROVISIONING = "project_deleted_during_provisioning"
-    WORKSPACE_TOMBSTONED = "workspace_tombstoned"
-    DELAYED_COMMIT_AFTER_DELETE = "delayed_commit_after_delete"
-    HOST_PATH_CHANGED = "host_path_changed"
-    REQUEST_CANCELLED = "request_cancelled"
-    UNEXPECTED_ERROR = "unexpected_error"
-
-
-type WireScopeProvisionIntentStatus = Annotated[
-    ScopeProvisionIntentStatusEnum,
-    BeforeValidator(partial(parse_wire_enum, ScopeProvisionIntentStatusEnum)),
-]
-type WireScopeProvisionStage = Annotated[
-    ScopeProvisionStageEnum,
-    BeforeValidator(partial(parse_wire_enum, ScopeProvisionStageEnum)),
-]
-type WireScopeIntentUncertainReason = Annotated[
-    ScopeIntentUncertainReasonEnum,
-    BeforeValidator(partial(parse_wire_enum, ScopeIntentUncertainReasonEnum)),
-]
-
-
 class ScopeProvisionIntentRecord(StrictSchemaModel):
-    """Durable versioned intent record persisted under HubMetaORM key scope_intent:{project_id}:{attempt_id}."""
+    """Durable versioned intent record persisted in the indexed console_scope_intents table."""
 
     schema_version: Annotated[
         Literal[1],
@@ -176,31 +124,6 @@ class ScopeProvisionIntentRecord(StrictSchemaModel):
     updated_at_ms: Annotated[
         int,
         Field(description="Epoch milliseconds of the last durable update.", ge=0),
-    ]
-
-
-class ScopeWorkspaceAliasRecord(StrictSchemaModel):
-    """Durable mapping between a Console project_id and an adopted distinct Forge workspace_id."""
-
-    schema_version: Annotated[
-        Literal[1],
-        Field(description="Explicit alias schema version."),
-    ]
-    project_id: Annotated[
-        str,
-        Field(description="Canonical Console project identifier.", min_length=1, max_length=128),
-    ]
-    workspace_id: Annotated[
-        str,
-        Field(
-            description="Adopted Forge Workspace UUID differing from project_id.",
-            min_length=1,
-            max_length=128,
-        ),
-    ]
-    updated_at_ms: Annotated[
-        int,
-        Field(description="Epoch milliseconds when this alias was recorded.", ge=0),
     ]
 
 

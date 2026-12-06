@@ -14,7 +14,6 @@ from app.console.application.hub.schedule.console_schedule_intent_app import (
     _schedule_action,
 )
 from app.console.database.console_hub_orm import (
-    ScheduleConfigORM,
     ScheduledOccurrenceORM,
     ScheduleORM,
 )
@@ -45,7 +44,13 @@ _UNRESOLVED_STATUSES = (
 
 
 def _occurrence_item(*, row: ScheduledOccurrenceORM) -> ScheduledOccurrenceItem:
-    """Map one durable occurrence row to its strict public projection."""
+    """Map one durable occurrence row to its strict public projection.
+
+    Args:
+        row: Persisted ScheduledOccurrenceORM row.
+    Return:
+        ScheduledOccurrenceItem representation.
+    """
     result = ScheduledOccurrenceItem(
         occurrence_id=row.occurrence_id,
         schedule_id=row.schedule_id,
@@ -66,19 +71,26 @@ async def load_pending_occurrences(
     session: AsyncSession,
     limit: int,
 ) -> PendingScheduleRunsResponse:
-    """Return a bounded ordered page of admitted, unclaimed occurrences."""
+    """Return a bounded ordered page of admitted, unclaimed occurrences.
+
+    Args:
+        session: Open async console database session.
+        limit: Maximum number of waiting occurrences to fetch.
+    Return:
+        PendingScheduleRunsResponse containing waiting runs.
+    """
     rows = await session.scalars(
         select(ScheduledOccurrenceORM)
         .join(
             ScheduleORM,
             ScheduleORM.schedule_id == ScheduledOccurrenceORM.schedule_id,
         )
-        .join(
-            ScheduleConfigORM,
-            ScheduleConfigORM.schedule_id == ScheduledOccurrenceORM.schedule_id,
-        )
         .where(ScheduledOccurrenceORM.status == ScheduleOccurrenceStatusEnum.WAITING_EXECUTOR.value)
-        .where(ScheduleORM.enabled.is_(True))
+        .where(
+            ScheduleORM.enabled.is_(True),
+            ScheduleORM.trigger_json.is_not(None),
+            ScheduleORM.action_json.is_not(None),
+        )
         .order_by(
             ScheduledOccurrenceORM.due_at_ms.asc(), ScheduledOccurrenceORM.occurrence_id.asc()
         )
@@ -107,33 +119,38 @@ async def admit_due_schedule_occurrences(
     now_ms: int,
     limit: int,
 ) -> int:
-    """Atomically coalesce due schedules into at most one occurrence per observed tick."""
-    due_configs = await session.scalars(
-        select(ScheduleConfigORM)
-        .join(ScheduleORM, ScheduleORM.schedule_id == ScheduleConfigORM.schedule_id)
+    """Atomically coalesce due schedules into at most one occurrence per observed tick.
+
+    Args:
+        session: Open async console database session.
+        now_ms: Current Unix epoch timestamp in milliseconds.
+        limit: Maximum number of due schedules to process in one tick.
+    Return:
+        Count of newly admitted occurrence rows.
+    """
+    due_schedules = await session.scalars(
+        select(ScheduleORM)
         .where(
             ScheduleORM.enabled.is_(True),
-            ScheduleConfigORM.next_run_at_ms.is_not(None),
-            ScheduleConfigORM.next_run_at_ms <= now_ms,
+            ScheduleORM.trigger_json.is_not(None),
+            ScheduleORM.action_json.is_not(None),
+            ScheduleORM.next_run_at_ms.is_not(None),
+            ScheduleORM.next_run_at_ms <= now_ms,
         )
-        .order_by(ScheduleConfigORM.next_run_at_ms.asc(), ScheduleConfigORM.schedule_id.asc())
+        .order_by(ScheduleORM.next_run_at_ms.asc(), ScheduleORM.schedule_id.asc())
         .limit(limit)
     )
     admitted = 0
-    for config in list(due_configs):
-        due_at_ms = config.next_run_at_ms
-        if due_at_ms is None:
-            continue
-        schedule = await session.get(ScheduleORM, config.schedule_id)
-        if schedule is None or not schedule.enabled:
+    for schedule in list(due_schedules):
+        due_at_ms = schedule.next_run_at_ms
+        if due_at_ms is None or schedule.trigger_json is None or schedule.action_json is None:
             continue
         try:
-            trigger = TypeAdapter(ScheduleTrigger).validate_json(config.trigger_json)
-            action = _schedule_action(config=config)
+            trigger = TypeAdapter(ScheduleTrigger).validate_json(schedule.trigger_json)
+            action = _schedule_action(schedule=schedule)
             skill_ids, skill_error = await _preflight_schedule_skills(
                 session=session,
                 schedule=schedule,
-                config=config,
                 action=action,
             )
             if trigger.kind == "once":
@@ -147,7 +164,6 @@ async def admit_due_schedule_occurrences(
         except HTTPException, ValidationError, ValueError, OSError:
             await _disable_invalid_schedule(
                 session=session,
-                config=config,
                 schedule=schedule,
                 due_at_ms=due_at_ms,
                 now_ms=now_ms,
@@ -155,17 +171,17 @@ async def admit_due_schedule_occurrences(
             )
             continue
         changed_id = await session.scalar(
-            update(ScheduleConfigORM)
+            update(ScheduleORM)
             .where(
-                ScheduleConfigORM.schedule_id == config.schedule_id,
-                ScheduleConfigORM.admission_revision == config.admission_revision,
-                ScheduleConfigORM.next_run_at_ms == due_at_ms,
+                ScheduleORM.schedule_id == schedule.schedule_id,
+                ScheduleORM.admission_revision == schedule.admission_revision,
+                ScheduleORM.next_run_at_ms == due_at_ms,
             )
             .values(
                 next_run_at_ms=next_run_at_ms,
-                admission_revision=ScheduleConfigORM.admission_revision + 1,
+                admission_revision=ScheduleORM.admission_revision + 1,
             )
-            .returning(ScheduleConfigORM.schedule_id)
+            .returning(ScheduleORM.schedule_id)
             .execution_options(synchronize_session=False)
         )
         if changed_id is None:
@@ -194,7 +210,7 @@ async def admit_due_schedule_occurrences(
             occurrence_id=f"occ-{uuid4().hex}",
             schedule_id=schedule.schedule_id,
             trigger_key=f"due:{due_at_ms}",
-            action_json=config.action_json,
+            action_json=schedule.action_json,
             workspace_id=schedule.workspace_id,
             workspace_name=schedule.workspace_name,
             prompt_text=schedule.prompt_text,
@@ -212,8 +228,12 @@ async def admit_due_schedule_occurrences(
             error=error,
         )
         session.add(occurrence)
-        schedule.last_run_at_ms = now_ms
-        schedule.last_run_status = status_value
+        await session.execute(
+            update(ScheduleORM)
+            .where(ScheduleORM.schedule_id == schedule.schedule_id)
+            .values(last_run_at_ms=now_ms, last_run_status=status_value)
+            .execution_options(synchronize_session=False)
+        )
         admitted += 1
     await session.commit()
     return admitted
@@ -222,31 +242,39 @@ async def admit_due_schedule_occurrences(
 async def _disable_invalid_schedule(
     *,
     session: AsyncSession,
-    config: ScheduleConfigORM,
     schedule: ScheduleORM,
     due_at_ms: int,
     now_ms: int,
     detail: str,
 ) -> None:
-    """Stop a corrupted or no-longer-valid intent from poisoning every timer tick."""
-    changed_id = await session.scalar(
-        update(ScheduleConfigORM)
+    """Stop a corrupted or no-longer-valid intent from poisoning every timer tick.
+
+    Args:
+        session: Open async console database session.
+        schedule: ScheduleORM row whose stored configuration failed validation.
+        due_at_ms: Observed next_run_at_ms value guarded by CAS.
+        now_ms: Current Unix epoch timestamp in milliseconds.
+        detail: Sanitized diagnostic reason recorded in last_run_status.
+    Return:
+        None.
+    """
+    await session.scalar(
+        update(ScheduleORM)
         .where(
-            ScheduleConfigORM.schedule_id == config.schedule_id,
-            ScheduleConfigORM.admission_revision == config.admission_revision,
-            ScheduleConfigORM.next_run_at_ms == due_at_ms,
+            ScheduleORM.schedule_id == schedule.schedule_id,
+            ScheduleORM.admission_revision == schedule.admission_revision,
+            ScheduleORM.next_run_at_ms == due_at_ms,
         )
         .values(
+            enabled=False,
             next_run_at_ms=None,
-            admission_revision=ScheduleConfigORM.admission_revision + 1,
+            admission_revision=ScheduleORM.admission_revision + 1,
+            last_run_at_ms=now_ms,
+            last_run_status=f"blocked_invalid_schedule: {detail[:700]}",
         )
-        .returning(ScheduleConfigORM.schedule_id)
+        .returning(ScheduleORM.schedule_id)
         .execution_options(synchronize_session=False)
     )
-    if changed_id is not None:
-        schedule.enabled = False
-        schedule.last_run_at_ms = now_ms
-        schedule.last_run_status = f"blocked_invalid_schedule: {detail[:700]}"
 
 
 async def create_manual_occurrence(
@@ -256,30 +284,41 @@ async def create_manual_occurrence(
     request_id: UUID,
     now_ms: int,
 ) -> ScheduledOccurrenceItem:
-    """Atomically admit one explicit manual run with a stable request identity."""
+    """Atomically admit one explicit manual run with a stable request identity.
+
+    Args:
+        session: Open async console database session.
+        schedule_id: Target schedule identifier.
+        request_id: Client-supplied idempotent manual execution UUID.
+        now_ms: Current Unix epoch timestamp in milliseconds.
+    Return:
+        Admitted or replayed ScheduledOccurrenceItem.
+    """
     schedule = await session.get(ScheduleORM, schedule_id)
     if schedule is None:
-        raise console_not_found_error(f"Schedule '{schedule_id}' was not found")
-    config = await session.get(ScheduleConfigORM, schedule_id)
-    if config is None:
-        raise console_conflict_error("Legacy schedule intent is inactive and must be recreated")
+        raise console_not_found_error(message=f"Schedule '{schedule_id}' was not found")
+    if schedule.trigger_json is None or schedule.action_json is None:
+        raise console_conflict_error(
+            message="Legacy schedule intent is inactive and must be recreated"
+        )
     lock_id = await session.scalar(
-        update(ScheduleConfigORM)
-        .where(ScheduleConfigORM.schedule_id == schedule_id)
-        .values(admission_revision=ScheduleConfigORM.admission_revision + 1)
-        .returning(ScheduleConfigORM.schedule_id)
+        update(ScheduleORM)
+        .where(ScheduleORM.schedule_id == schedule_id)
+        .values(admission_revision=ScheduleORM.admission_revision + 1)
+        .returning(ScheduleORM.schedule_id)
         .execution_options(synchronize_session=False)
     )
     if lock_id is None:
-        raise console_conflict_error("Schedule configuration changed; reload and retry")
+        raise console_conflict_error(message="Schedule configuration changed; reload and retry")
     schedule = await session.get(ScheduleORM, schedule_id, populate_existing=True)
-    config = await session.get(ScheduleConfigORM, schedule_id, populate_existing=True)
     if schedule is None:
-        raise console_not_found_error(f"Schedule '{schedule_id}' was not found")
-    if config is None:
-        raise console_conflict_error("Legacy schedule intent is inactive and must be recreated")
+        raise console_not_found_error(message=f"Schedule '{schedule_id}' was not found")
+    if schedule.trigger_json is None or schedule.action_json is None:
+        raise console_conflict_error(
+            message="Legacy schedule intent is inactive and must be recreated"
+        )
     if not schedule.enabled:
-        raise console_conflict_error("Paused schedules cannot be run manually")
+        raise console_conflict_error(message="Paused schedules cannot be run manually")
     trigger_key = f"manual:{request_id}"
     existing = await session.scalar(
         select(ScheduledOccurrenceORM).where(
@@ -299,17 +338,17 @@ async def create_manual_occurrence(
         .limit(1)
     )
     if unresolved_id is not None:
-        raise console_conflict_error("A previous schedule occurrence is still unresolved")
-    action = _schedule_action(config=config)
+        raise console_conflict_error(message="A previous schedule occurrence is still unresolved")
+    action = _schedule_action(schedule=schedule)
     occurrence = ScheduledOccurrenceORM(
         occurrence_id=f"occ-{uuid4().hex}",
         schedule_id=schedule_id,
         trigger_key=trigger_key,
-        action_json=config.action_json,
+        action_json=schedule.action_json,
         workspace_id=schedule.workspace_id,
         workspace_name=schedule.workspace_name,
         prompt_text=schedule.prompt_text,
-        skill_ids_json=list(config.skill_ids_json),
+        skill_ids_json=list(schedule.skill_ids_json),
         execution_kind=action.kind,
         status=ScheduleOccurrenceStatusEnum.WAITING_EXECUTOR.value,
         due_at_ms=now_ms,

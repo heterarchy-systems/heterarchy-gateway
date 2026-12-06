@@ -80,7 +80,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: heterarchy-systems/heterarchy-forge
-          ref: 7522e09350c96efc836a82623ac06ec52619a895
+          ref: fc2514dfe8d98aa3523a031d6a7c939c745ff3fd
           path: heterarchy-forge
           persist-credentials: false
 
@@ -88,7 +88,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: heterarchy-systems/heterarchy-orchestration
-          ref: 157f9c7b9d88bace48d0d28531f69c9eaf162b7d
+          ref: 62da77a52c2934543991c8d5448e1f00bbab3247
           path: heterarchy-orchestration
           persist-credentials: false
 

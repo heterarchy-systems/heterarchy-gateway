@@ -29,7 +29,6 @@ from app.console.utils.broker_utils import (
     row_to_broker_settings,
     split_host_port,
     summarize_broker_readback,
-    with_broker_probed_at,
 )
 from app.console.utils.json_field_utils import (
     as_json_object,
@@ -82,10 +81,8 @@ async def save_broker_settings(*, session: AsyncSession, settings: StoredBrokerS
             broker_address=settings.broker_address,
             operations_address=settings.operations_address,
             cluster_nodes_json=nodes_json,
-            tls_enabled=settings.tls_enabled,
             quorum_size=settings.quorum_size,
             fencing_epoch=settings.fencing_epoch,
-            probed_at_ms=settings.probed_at_ms,
             updated_at_ms=settings.updated_at_ms,
         )
     )
@@ -159,10 +156,8 @@ async def validate_broker_update(
         broker_address=request.broker_address.strip(),
         operations_address=request.operations_address.strip(),
         cluster_nodes=tuple(sorted(nodes, key=lambda node: node.node_id)),
-        tls_enabled=request.tls_enabled,
         quorum_size=resolved_quorum,
         fencing_epoch=resolved_epoch,
-        probed_at_ms=current.probed_at_ms,
         updated_at_ms=now_epoch_ms(),
     )
 
@@ -280,7 +275,7 @@ async def probe_broker_settings(
         mode=settings.mode,
         broker_address=settings.broker_address,
         operations_address=settings.operations_address,
-        tls_enabled=settings.tls_enabled,
+        tls_enabled=False,
         quorum_size=settings.quorum_size,
         fencing_epoch=settings.fencing_epoch,
         healthy=healthy,
@@ -315,7 +310,6 @@ def _broker_read_cache_key(
         settings.broker_address,
         settings.operations_address,
         nodes_key,
-        settings.tls_enabled,
         settings.quorum_size,
         settings.fencing_epoch,
         settings.updated_at_ms,
@@ -326,9 +320,8 @@ def _broker_read_cache_key(
     return f"{ConsoleCacheKeyPrefixEnum.BROKER_READ}{digest}"
 
 
-async def _probe_save_and_invalidate(
+async def _probe_and_invalidate(
     *,
-    session: AsyncSession,
     settings: StoredBrokerSettings,
     evict_snapshots: tuple[StoredBrokerSettings, ...],
     sync_status: str,
@@ -336,11 +329,10 @@ async def _probe_save_and_invalidate(
     broker_probe_loopback_host: str | None,
     cache_store: RedisCacheStore | None,
 ) -> BrokerSettingsResponse:
-    """Run a live Broker probe, persist its probe timestamp, and invalidate cached reads.
+    """Run a live Broker probe and invalidate any cached topology reads.
 
     Args:
-        session: Open async console database session.
-        settings: Active Broker settings to probe and record ``probed_at_ms`` onto.
+        settings: Active Broker settings to probe.
         evict_snapshots: Persisted settings snapshots whose cached read keys must be evicted.
         sync_status: Orchestration sync status reported in the probe response.
         orchestration_calling: Shared Orchestration caller carrying pool and authorization.
@@ -354,10 +346,6 @@ async def _probe_save_and_invalidate(
         sync_status=sync_status,
         orchestration_calling=orchestration_calling,
         broker_probe_loopback_host=broker_probe_loopback_host,
-    )
-    await save_broker_settings(
-        session=session,
-        settings=with_broker_probed_at(settings=settings, probed_at_ms=probed.probed_at_ms),
     )
     if cache_store is not None and cache_store.pool.config.enabled:
         keys = tuple(
@@ -531,8 +519,7 @@ class ConsoleBrokerApplication:
             settings=settings,
             orchestration_calling=self._orchestration_calling,
         )
-        result = await _probe_save_and_invalidate(
-            session=self._session,
+        result = await _probe_and_invalidate(
             settings=settings,
             evict_snapshots=(previous, settings),
             sync_status=sync_status,
@@ -543,7 +530,7 @@ class ConsoleBrokerApplication:
         return result
 
     async def probe_settings(self) -> BrokerSettingsResponse:
-        """Probe the current persisted Broker topology and record the probe timestamp.
+        """Probe the current persisted Broker topology and refresh cached reads.
 
         Args:
             None.
@@ -551,8 +538,7 @@ class ConsoleBrokerApplication:
             BrokerSettingsResponse with live probe diagnostics.
         """
         settings = await load_broker_settings(session=self._session)
-        result = await _probe_save_and_invalidate(
-            session=self._session,
+        result = await _probe_and_invalidate(
             settings=settings,
             evict_snapshots=(settings,),
             sync_status="not requested",
@@ -580,8 +566,8 @@ class ConsoleBrokerApplication:
             fencing_epoch=recovered_epoch,
             updated_at_ms=now_epoch_ms(),
         )
-        result = await _probe_save_and_invalidate(
-            session=self._session,
+        await save_broker_settings(session=self._session, settings=updated_settings)
+        result = await _probe_and_invalidate(
             settings=updated_settings,
             evict_snapshots=(current, updated_settings),
             sync_status=f"owner-recovered (epoch=#{recovered_epoch})",

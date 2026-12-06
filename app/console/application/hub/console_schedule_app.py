@@ -2,7 +2,7 @@
 
 from uuid import UUID, uuid4
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.hub.console_project_app import resolve_project_lock_keys
@@ -12,13 +12,17 @@ from app.console.application.hub.schedule.console_schedule_intent_app import (
     _prompt_text,
     _trigger_values,
     _validate_action_workspace,
-    create_schedule_config,
+    prepare_schedule_intent,
 )
 from app.console.application.hub.schedule.console_schedule_projection_app import (
     load_schedules_for_response,
 )
 from app.console.database.console_db_engine import ConsoleDatabase
-from app.console.database.console_hub_orm import ConsoleItemMetaORM, ScheduleConfigORM, ScheduleORM
+from app.console.database.console_hub_orm import (
+    ConsoleItemMetaORM,
+    ScheduledOccurrenceORM,
+    ScheduleORM,
+)
 from app.console.exceptions.console_exceptions import console_conflict_error, console_invalid_error
 from app.console.schema.hub.console_hub_schema import (
     ConsoleItemMeta,
@@ -41,7 +45,13 @@ from app.shared.ingredient_element.gateway.console_hub_enums import (
 
 
 async def load_schedules(*, session: AsyncSession) -> list[ScheduledJobItem]:
-    """Load schedules and their latest durable occurrence projections."""
+    """Load schedules and their latest durable occurrence projections.
+
+    Args:
+        session: Open async console database session.
+    Return:
+        Ordered list of ScheduledJobItem entries.
+    """
     result = await load_schedules_for_response(session=session)
     return result
 
@@ -51,7 +61,14 @@ async def create_schedule_entry(
     session: AsyncSession,
     payload: CreateScheduleRequest,
 ) -> SchedulesResponse:
-    """Persist one explicit trigger/action schedule intent."""
+    """Persist one explicit trigger/action schedule intent.
+
+    Args:
+        session: Open async console database session.
+        payload: Validated schedule creation request.
+    Return:
+        SchedulesResponse containing refreshed schedules.
+    """
     now_ms = now_epoch_ms()
     existing = await load_schedules(session=session)
     created_at_ms = next_monotonic_epoch_ms(
@@ -60,6 +77,13 @@ async def create_schedule_entry(
     )
     _validate_action_workspace(action=payload.action, workspace_id=payload.workspace_id)
     _, cron_expression, _, _, frequency_label = _trigger_values(trigger=payload.trigger)
+    prepared = await prepare_schedule_intent(
+        session=session,
+        trigger=payload.trigger,
+        action=payload.action,
+        skill_package_id=payload.skill_package_id,
+        now_ms=now_ms,
+    )
     schedule_id = f"sched-{uuid4().hex[: int(ConsoleHubBudgetEnum.SCHEDULE_ID_HEX_LENGTH)]}"
     session.add(
         ScheduleORM(
@@ -75,15 +99,13 @@ async def create_schedule_entry(
             last_run_at_ms=None,
             last_run_status=None,
             created_at_ms=created_at_ms,
+            trigger_json=prepared.trigger_json,
+            action_json=prepared.action_json,
+            skill_ids_json=list(prepared.skill_ids_json),
+            package_skill_ids_json=list(prepared.package_skill_ids_json),
+            next_run_at_ms=prepared.next_run_at_ms,
+            admission_revision=1,
         )
-    )
-    await create_schedule_config(
-        session=session,
-        schedule_id=schedule_id,
-        trigger=payload.trigger,
-        action=payload.action,
-        skill_package_id=payload.skill_package_id,
-        now_ms=now_ms,
     )
     await session.commit()
     result = SchedulesResponse(schedules=await load_schedules(session=session))
@@ -96,20 +118,31 @@ async def toggle_schedule_entry(
     schedule_id: str,
     payload: ToggleScheduleRequest,
 ) -> SchedulesResponse:
-    """Toggle whether future schedule occurrences may be admitted."""
-    config = await session.get(ScheduleConfigORM, schedule_id)
-    if payload.enabled and config is None:
-        raise console_conflict_error("Legacy schedule intent is inactive and must be recreated")
-    if config is not None:
+    """Toggle whether future schedule occurrences may be admitted.
+
+    Args:
+        session: Open async console database session.
+        schedule_id: Target schedule identifier.
+        payload: Validated schedule toggle request.
+    Return:
+        SchedulesResponse containing refreshed schedules.
+    """
+    row = await session.get(ScheduleORM, schedule_id)
+    has_intent = row is not None and row.trigger_json is not None and row.action_json is not None
+    if payload.enabled and not has_intent:
+        raise console_conflict_error(
+            message="Legacy schedule intent is inactive and must be recreated"
+        )
+    if row is not None:
         await session.execute(
-            update(ScheduleConfigORM)
-            .where(ScheduleConfigORM.schedule_id == schedule_id)
-            .values(admission_revision=ScheduleConfigORM.admission_revision + 1)
+            update(ScheduleORM)
+            .where(ScheduleORM.schedule_id == schedule_id)
+            .values(
+                enabled=payload.enabled,
+                admission_revision=ScheduleORM.admission_revision + 1,
+            )
             .execution_options(synchronize_session=False)
         )
-    row = await session.get(ScheduleORM, schedule_id)
-    if row is not None:
-        row.enabled = payload.enabled
         await session.commit()
     result = SchedulesResponse(schedules=await load_schedules(session=session))
     return result
@@ -121,7 +154,15 @@ async def run_schedule_now_entry(
     schedule_id: str,
     request_id: UUID,
 ) -> SchedulesResponse:
-    """Admit a real local desktop occurrence using a stable manual request identity."""
+    """Admit a real local desktop occurrence using a stable manual request identity.
+
+    Args:
+        session: Open async console database session.
+        schedule_id: Target schedule identifier.
+        request_id: Idempotent manual run request UUID.
+    Return:
+        SchedulesResponse containing refreshed schedules and latest occurrence.
+    """
     await create_manual_occurrence(
         session=session,
         schedule_id=schedule_id,
@@ -137,20 +178,38 @@ async def delete_schedule_entry(
     session: AsyncSession,
     schedule_id: str,
 ) -> SchedulesResponse:
-    """Remove a schedule while preserving its independent occurrence history."""
+    """Remove a schedule and its dependent occurrence rows atomically.
+
+    Args:
+        session: Open async console database session.
+        schedule_id: Target schedule identifier.
+    Return:
+        SchedulesResponse containing remaining schedules.
+    """
     row = await session.get(ScheduleORM, schedule_id)
-    config = await session.get(ScheduleConfigORM, schedule_id)
-    if config is not None:
-        await session.delete(config)
+    deleted_occurrences = list(
+        await session.scalars(
+            delete(ScheduledOccurrenceORM)
+            .where(ScheduledOccurrenceORM.schedule_id == schedule_id)
+            .returning(ScheduledOccurrenceORM.occurrence_id)
+        )
+    )
     if row is not None:
         await session.delete(row)
+    if row is not None or deleted_occurrences:
         await session.commit()
     result = SchedulesResponse(schedules=await load_schedules(session=session))
     return result
 
 
 async def read_schedule_items(*, session: AsyncSession) -> list[ScheduledJobItem]:
-    """Public reader for the read-only Console schedule projection."""
+    """Public reader for the read-only Console schedule projection.
+
+    Args:
+        session: Open async console database session.
+    Return:
+        Ordered list of ScheduledJobItem entries.
+    """
     result = await load_schedules(session=session)
     return result
 
@@ -279,7 +338,13 @@ async def upsert_console_item_metadata(
 
 
 def _validate_item_metadata_payload(*, payload: UpsertConsoleItemMetaRequest) -> None:
-    """Validate item_kind and execution_mode vocabularies before persisting metadata."""
+    """Validate item_kind and execution_mode vocabularies before persisting metadata.
+
+    Args:
+        payload: Item metadata upsert request to check.
+    Return:
+        None.
+    """
     valid_kinds = {kind.value for kind in ConsoleItemKindEnum}
     if payload.item_kind not in valid_kinds:
         raise console_invalid_error(message="item_kind must be thread, dag, swarm, or workspace")
@@ -288,27 +353,6 @@ def _validate_item_metadata_payload(*, payload: UpsertConsoleItemMetaRequest) ->
         valid_modes = {mode.value for mode in ConsoleExecutionModeEnum}
         if cleaned_mode and cleaned_mode not in valid_modes:
             raise console_invalid_error(message="execution_mode must be dag, swarm, or chat")
-
-
-async def upsert_item_metadata_checked(
-    *,
-    session: AsyncSession,
-    payload: UpsertConsoleItemMetaRequest,
-) -> ConsoleItemMetaListResponse:
-    """Validate item_kind and execution_mode, persist metadata, and return response.
-
-    Args:
-        session: Open async console database session.
-        payload: Item metadata upsert request.
-    Return:
-        ConsoleItemMetaListResponse with updated records.
-    Raises:
-        HTTPException: item_kind or execution_mode is outside allowed vocabularies.
-    """
-    _validate_item_metadata_payload(payload=payload)
-    items = await upsert_console_item_metadata(session=session, payload=payload)
-    result = ConsoleItemMetaListResponse(items=items)
-    return result
 
 
 async def upsert_item_metadata_locked(
@@ -421,6 +465,7 @@ class ConsoleScheduleApplication:
 
         Args:
             schedule_id: Target schedule identifier.
+            payload: Manual schedule execution request carrying request_id.
         Return:
             Updated SchedulesResponse with the durable occurrence status.
         """

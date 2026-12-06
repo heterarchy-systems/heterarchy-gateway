@@ -17,7 +17,11 @@ from app.console.application.hub.console_project_lock_registry import (
     canonical_path_lock_keys,
 )
 from app.console.database.console_db_engine import ConsoleDatabase
-from app.console.database.console_hub_orm import ConsoleItemMetaORM, ConsoleProjectORM, HubMetaORM
+from app.console.database.console_hub_orm import (
+    ConsoleItemMetaORM,
+    ConsoleProjectORM,
+    ConsoleScopeIntentORM,
+)
 from app.console.exceptions.console_exceptions import console_conflict_error
 from app.console.schema.hub.console_hub_schema import (
     BatchDeleteConsoleProjectsResponse,
@@ -27,18 +31,12 @@ from app.console.schema.hub.console_hub_schema import (
 )
 from app.console.schema.hub.console_project_scope_intent_schema import (
     ScopeProvisionIntentRecord,
-    ScopeWorkspaceAliasRecord,
 )
 from app.console.utils.time_utils import next_monotonic_epoch_ms, now_epoch_ms
 from app.shared.ingredient_element.gateway.console_hub_enums import ConsoleItemKindEnum
 from app.shared.types.json_contract import decode_json
 
-SCOPE_INTENT_KEY_PREFIX = "scope_intent:"
-SCOPE_ALIAS_KEY_PREFIX = "scope_alias:"
-
 __all__ = [
-    "SCOPE_ALIAS_KEY_PREFIX",
-    "SCOPE_INTENT_KEY_PREFIX",
     "ConsoleProjectApplication",
     "batch_delete_console_projects_db",
     "batch_delete_console_projects_locked",
@@ -50,7 +48,6 @@ __all__ = [
     "load_workspace_alias_maps",
     "resolve_project_lock_keys",
     "resolve_upsert_lock_keys",
-    "upsert_console_project_db",
     "upsert_console_project_db_with_target",
 ]
 
@@ -124,18 +121,14 @@ async def find_console_project_host_path(
     return result
 
 
-def _parse_alias_record_lenient(*, raw_value: str) -> ScopeWorkspaceAliasRecord | None:
-    """Parse one HubMetaORM scope_alias JSON record, returning None on corruption."""
-    try:
-        decoded = decode_json(payload=raw_value.encode("utf-8"))
-        parsed = ScopeWorkspaceAliasRecord.model_validate(decoded)
-    except ValidationError, ValueError:
-        return None
-    return parsed
-
-
 def _parse_intent_record_lenient(*, raw_value: str) -> ScopeProvisionIntentRecord | None:
-    """Parse one HubMetaORM scope_intent JSON record, returning None on corruption."""
+    """Parse one ConsoleScopeIntentORM JSON payload, returning None on corruption.
+
+    Args:
+        raw_value: Raw UTF-8 JSON payload stored in ConsoleScopeIntentORM.
+    Return:
+        Validated ScopeProvisionIntentRecord or None when malformed.
+    """
     try:
         decoded = decode_json(payload=raw_value.encode("utf-8"))
         parsed = ScopeProvisionIntentRecord.model_validate(decoded)
@@ -151,7 +144,16 @@ def _record_alias_edge(
     project_id: str,
     workspace_id: str,
 ) -> None:
-    """Insert one bidirectional project_id <-> workspace_id edge when distinct."""
+    """Insert one bidirectional project_id <-> workspace_id edge when distinct.
+
+    Args:
+        project_to_workspaces: Forward map from project_id to adopted workspace_ids.
+        workspace_to_projects: Reverse map from adopted workspace_id to project_ids.
+        project_id: Canonical Console project identifier.
+        workspace_id: Adopted Forge Workspace identifier.
+    Return:
+        None.
+    """
     if not project_id or not workspace_id or project_id == workspace_id:
         return
     project_to_workspaces.setdefault(project_id, set()).add(workspace_id)
@@ -162,7 +164,7 @@ async def load_workspace_alias_maps(
     *,
     session: AsyncSession,
 ) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
-    """Load bidirectional project_id <-> adopted workspace_id maps from durable HubMetaORM rows.
+    """Load bidirectional project_id <-> adopted workspace_id maps from console_projects and intents.
 
     Args:
         session: Open async console database session.
@@ -171,30 +173,23 @@ async def load_workspace_alias_maps(
     """
     project_to_workspaces: dict[str, set[str]] = {}
     workspace_to_projects: dict[str, set[str]] = {}
-    alias_rows = (
+    project_alias_rows = (
         await session.execute(
-            select(HubMetaORM.key, HubMetaORM.value).where(
-                HubMetaORM.key.like(f"{SCOPE_ALIAS_KEY_PREFIX}%")
+            select(ConsoleProjectORM.project_id, ConsoleProjectORM.adopted_workspace_id).where(
+                ConsoleProjectORM.adopted_workspace_id.is_not(None)
             )
         )
     ).all()
-    for _key, raw_value in alias_rows:
-        alias = _parse_alias_record_lenient(raw_value=raw_value)
-        if alias is not None:
+    for project_id, adopted_workspace_id in project_alias_rows:
+        if adopted_workspace_id is not None:
             _record_alias_edge(
                 project_to_workspaces=project_to_workspaces,
                 workspace_to_projects=workspace_to_projects,
-                project_id=alias.project_id,
-                workspace_id=alias.workspace_id,
+                project_id=project_id,
+                workspace_id=adopted_workspace_id,
             )
-    intent_rows = (
-        await session.execute(
-            select(HubMetaORM.key, HubMetaORM.value).where(
-                HubMetaORM.key.like(f"{SCOPE_INTENT_KEY_PREFIX}%")
-            )
-        )
-    ).all()
-    for _key, raw_value in intent_rows:
+    intent_rows = (await session.execute(select(ConsoleScopeIntentORM.payload_json))).scalars()
+    for raw_value in intent_rows:
         intent = _parse_intent_record_lenient(raw_value=raw_value)
         if intent is not None and intent.workspace_id is not None:
             _record_alias_edge(
@@ -247,7 +242,7 @@ async def resolve_project_lock_keys(
     """Resolve the complete canonical sorted lock key set for project/workspace IDs and paths.
 
     Opens a short independent DB session, performs column-projection lookups across
-    ``console_projects`` and ``hub_meta`` alias records, and closes the session before returning.
+    ``console_projects`` and ``console_scope_intents``, and closes the session before returning.
 
     Args:
         database: Application-scoped ConsoleDatabase owner.
@@ -368,7 +363,14 @@ async def _clear_workspace_tombstones(
     session: AsyncSession,
     workspace_ids: Sequence[str],
 ) -> None:
-    """Clear deleted flags when a user explicitly re-registers a local project."""
+    """Clear deleted flags when a user explicitly re-registers a local project.
+
+    Args:
+        session: Open async console database session.
+        workspace_ids: Project and adopted workspace identifiers to unhide.
+    Return:
+        None.
+    """
     cleaned_ids = sorted({item.strip() for item in workspace_ids if item.strip()})
     if not cleaned_ids:
         return
@@ -434,12 +436,25 @@ async def _mark_intents_delete_requested(
     tombstone_ids: set[str],
     now_ms: int,
 ) -> None:
-    """Mark all valid durable scope_intent rows matching deleted projects/workspaces as delete_requested."""
+    """Mark valid durable console_scope_intents rows matching deleted projects as delete_requested.
+
+    Args:
+        session: Open async console database session.
+        canonical_project_ids: Canonical Console project IDs resolved through alias closure.
+        tombstone_ids: Complete set of project and adopted workspace IDs being tombstoned.
+        now_ms: Current monotonic epoch timestamp in milliseconds.
+    Return:
+        None.
+    """
+    if not canonical_project_ids:
+        return
     rows = await session.scalars(
-        select(HubMetaORM).where(HubMetaORM.key.like(f"{SCOPE_INTENT_KEY_PREFIX}%"))
+        select(ConsoleScopeIntentORM).where(
+            ConsoleScopeIntentORM.project_id.in_(sorted(canonical_project_ids))
+        )
     )
     for row in rows:
-        parsed = _parse_intent_record_lenient(raw_value=row.value)
+        parsed = _parse_intent_record_lenient(raw_value=row.payload_json)
         if parsed is None:
             continue
         matches_project = parsed.project_id in canonical_project_ids
@@ -448,6 +463,7 @@ async def _mark_intents_delete_requested(
             continue
         if parsed.delete_requested:
             continue
+        next_updated_ms = max(now_ms, parsed.updated_at_ms)
         updated = ScopeProvisionIntentRecord(
             schema_version=parsed.schema_version,
             project_id=parsed.project_id,
@@ -468,9 +484,10 @@ async def _mark_intents_delete_requested(
             delete_requested=True,
             uncertain_reason=parsed.uncertain_reason,
             created_at_ms=parsed.created_at_ms,
-            updated_at_ms=max(now_ms, parsed.updated_at_ms),
+            updated_at_ms=next_updated_ms,
         )
-        row.value = updated.model_dump_json()
+        row.payload_json = updated.model_dump_json()
+        row.updated_at_ms = next_updated_ms
 
 
 async def load_hidden_workspace_ids(*, session: AsyncSession) -> list[str]:
@@ -523,11 +540,11 @@ async def upsert_console_project_db_with_target(
     )
     if by_id is not None and by_path is not None and by_id.project_id != by_path.project_id:
         raise console_conflict_error(
-            "Specified project_id and host_path refer to different existing Console projects"
+            message="Specified project_id and host_path refer to different existing Console projects"
         )
     if by_id is not None and by_id.host_path != payload.host_path:
         raise console_conflict_error(
-            "Changing host_path for an existing Console project_id is not permitted"
+            message="Changing host_path for an existing Console project_id is not permitted"
         )
     existing = by_path if by_path is not None else by_id
     timestamp = next_monotonic_epoch_ms(
@@ -549,6 +566,7 @@ async def upsert_console_project_db_with_target(
                 project_id=resolved_id,
                 display_name=payload.display_name,
                 host_path=payload.host_path,
+                adopted_workspace_id=None,
                 created_at_ms=timestamp,
                 updated_at_ms=timestamp,
             )
@@ -565,30 +583,10 @@ async def upsert_console_project_db_with_target(
     except IntegrityError as error:
         await session.rollback()
         raise console_conflict_error(
-            "Console project registration conflicted with an existing project row"
+            message="Console project registration conflicted with an existing project row"
         ) from error
     projects = await load_console_projects(session=session)
     return (projects, resolved_id)
-
-
-async def upsert_console_project_db(
-    *,
-    session: AsyncSession,
-    payload: UpsertConsoleProjectRequest,
-) -> list[ConsoleProjectItem]:
-    """Insert or update one ConsoleProjectORM row and return the refreshed list.
-
-    Args:
-        session: Open async console database session.
-        payload: Validated project upsert request.
-    Return:
-        Refreshed list of persisted ConsoleProjectItem objects.
-    """
-    projects, _resolved_id = await upsert_console_project_db_with_target(
-        session=session,
-        payload=payload,
-    )
-    return projects
 
 
 async def _atomic_delete_and_tombstone(
@@ -596,7 +594,14 @@ async def _atomic_delete_and_tombstone(
     session: AsyncSession,
     raw_ids: Sequence[str],
 ) -> None:
-    """Atomically delete local projects, tombstone all aliased workspace IDs, and mark intents."""
+    """Atomically delete local projects, tombstone all aliased workspace IDs, and mark intents.
+
+    Args:
+        session: Open async console database session.
+        raw_ids: Requested project or workspace identifiers to delete and tombstone.
+    Return:
+        None.
+    """
     seed_ids = {item.strip() for item in raw_ids if item.strip()}
     if not seed_ids:
         return
@@ -765,50 +770,4 @@ class ConsoleProjectApplication:
         """
         projects = await load_console_projects(session=self._session)
         result = ConsoleProjectsResponse(projects=projects)
-        return result
-
-    async def upsert_project(
-        self,
-        *,
-        payload: UpsertConsoleProjectRequest,
-    ) -> ConsoleProjectsResponse:
-        """Register or update a local Console project and return the updated list.
-
-        Args:
-            payload: Validated project upsert payload.
-        Return:
-            Updated ConsoleProjectsResponse.
-        """
-        projects = await upsert_console_project_db(session=self._session, payload=payload)
-        result = ConsoleProjectsResponse(projects=projects)
-        return result
-
-    async def delete_project(self, *, project_id: str) -> ConsoleProjectsResponse:
-        """Remove a persisted Console project and return remaining entries.
-
-        Args:
-            project_id: Target project identifier.
-        Return:
-            Updated ConsoleProjectsResponse.
-        """
-        projects = await delete_console_project_db(session=self._session, project_id=project_id)
-        result = ConsoleProjectsResponse(projects=projects)
-        return result
-
-    async def batch_delete_projects(
-        self,
-        *,
-        project_ids: list[str],
-    ) -> BatchDeleteConsoleProjectsResponse:
-        """Delete multiple local projects and tombstone hidden workspace IDs atomically.
-
-        Args:
-            project_ids: Validated list of project or workspace IDs.
-        Return:
-            BatchDeleteConsoleProjectsResponse containing remaining projects and hidden IDs.
-        """
-        result = await batch_delete_console_projects_db(
-            session=self._session,
-            project_ids=project_ids,
-        )
         return result

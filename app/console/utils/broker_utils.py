@@ -90,13 +90,11 @@ def default_broker_settings() -> StoredBrokerSettings:
                 node_id=3, broker_address="127.0.0.1:8813", operations_address="127.0.0.1:9813"
             ),
         ),
-        tls_enabled=False,
         quorum_size=derive_topology_quorum(
             mode=BrokerTopologyModeEnum.SINGLE_NODE.value,
             node_count=1,
         ),
         fencing_epoch=int(ConsoleBrokerBudgetEnum.DEFAULT_FENCING_EPOCH),
-        probed_at_ms=0,
         updated_at_ms=now_epoch_ms(),
     )
     return result
@@ -126,38 +124,9 @@ def row_to_broker_settings(row: BrokerSettingsORM) -> StoredBrokerSettings:
         broker_address=row.broker_address,
         operations_address=row.operations_address,
         cluster_nodes=nodes,
-        tls_enabled=row.tls_enabled,
         quorum_size=row.quorum_size,
         fencing_epoch=row.fencing_epoch,
-        probed_at_ms=row.probed_at_ms,
         updated_at_ms=row.updated_at_ms,
-    )
-    return result
-
-
-def with_broker_probed_at(
-    settings: StoredBrokerSettings,
-    *,
-    probed_at_ms: int,
-) -> StoredBrokerSettings:
-    """Create an updated StoredBrokerSettings carrying the new probe timestamp.
-
-    Args:
-        settings: Persisted Broker settings snapshot.
-        probed_at_ms: Recorded probe epoch milliseconds.
-    Return:
-        New immutable StoredBrokerSettings instance.
-    """
-    result = StoredBrokerSettings(
-        mode=settings.mode,
-        broker_address=settings.broker_address,
-        operations_address=settings.operations_address,
-        cluster_nodes=settings.cluster_nodes,
-        tls_enabled=settings.tls_enabled,
-        quorum_size=settings.quorum_size,
-        fencing_epoch=settings.fencing_epoch,
-        probed_at_ms=probed_at_ms,
-        updated_at_ms=settings.updated_at_ms,
     )
     return result
 

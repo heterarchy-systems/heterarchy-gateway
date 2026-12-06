@@ -1,9 +1,9 @@
-"""Async SQLAlchemy engine, session factory, schema initialization, and meta helpers."""
+"""Async SQLAlchemy engine, session factory, and idempotent schema convergence."""
 
 import asyncio
 
-from sqlalchemy import inspect, select, text
-from sqlalchemy.engine import Connection, make_url
+from sqlalchemy import inspect, text
+from sqlalchemy.engine import Connection, Inspector, make_url
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -14,11 +14,10 @@ from sqlalchemy.sql.elements import TextClause
 
 from app.console.database import (  # noqa: F401 - register ORM tables on ConsoleOrmBase metadata
     console_chat_orm,
-    console_governance_orm,
     console_hub_orm,
     console_oauth_mcp_orm,
 )
-from app.console.database.console_hub_orm import HubMetaORM
+from app.console.database.console_hub_meta_migration import promote_legacy_hub_meta_rows_sync
 from app.console.database.console_orm_base import ConsoleOrmBase
 from app.shared.settings_modules.database_settings import DatabaseSettings
 
@@ -37,9 +36,144 @@ _CONSOLE_ITEM_METADATA_COLUMN_MIGRATIONS: tuple[tuple[str, TextClause], ...] = (
     ),
 )
 
+_SCHEDULE_MERGED_COLUMN_MIGRATIONS: tuple[tuple[str, tuple[TextClause, ...]], ...] = (
+    (
+        "trigger_json",
+        (text("ALTER TABLE schedules ADD COLUMN IF NOT EXISTS trigger_json TEXT"),),
+    ),
+    (
+        "action_json",
+        (text("ALTER TABLE schedules ADD COLUMN IF NOT EXISTS action_json TEXT"),),
+    ),
+    (
+        "skill_ids_json",
+        (
+            text(
+                "ALTER TABLE schedules "
+                "ADD COLUMN IF NOT EXISTS skill_ids_json JSONB NOT NULL DEFAULT '[]'::jsonb"
+            ),
+            text("ALTER TABLE schedules ALTER COLUMN skill_ids_json DROP DEFAULT"),
+        ),
+    ),
+    (
+        "package_skill_ids_json",
+        (
+            text(
+                "ALTER TABLE schedules "
+                "ADD COLUMN IF NOT EXISTS package_skill_ids_json JSONB NOT NULL DEFAULT '[]'::jsonb"
+            ),
+            text("ALTER TABLE schedules ALTER COLUMN package_skill_ids_json DROP DEFAULT"),
+        ),
+    ),
+    (
+        "next_run_at_ms",
+        (text("ALTER TABLE schedules ADD COLUMN IF NOT EXISTS next_run_at_ms BIGINT"),),
+    ),
+    (
+        "admission_revision",
+        (
+            text(
+                "ALTER TABLE schedules "
+                "ADD COLUMN IF NOT EXISTS admission_revision BIGINT NOT NULL DEFAULT 0"
+            ),
+            text("ALTER TABLE schedules ALTER COLUMN admission_revision DROP DEFAULT"),
+        ),
+    ),
+)
+
+_OBSOLETE_DROP_TABLE_STATEMENTS: tuple[tuple[str, TextClause], ...] = (
+    ("oauth_codes", text("DROP TABLE IF EXISTS oauth_codes")),
+    ("governance_proposals", text("DROP TABLE IF EXISTS governance_proposals")),
+    ("leader_elections", text("DROP TABLE IF EXISTS leader_elections")),
+    ("org_teams", text("DROP TABLE IF EXISTS org_teams")),
+)
+
+
+def _migrate_console_projects_and_schedules_sync(
+    *,
+    connection: Connection,
+    inspector: Inspector,
+    existing_tables: set[str],
+) -> None:
+    """Converge console_projects, schedules, schedule_configs, and broker_settings columns.
+
+    Args:
+        connection: Active synchronous SQLAlchemy connection.
+        inspector: SQLAlchemy inspector bound to connection.
+        existing_tables: Table names observed prior to cleanup.
+    Return:
+        None.
+    """
+    existing_meta_cols = {col["name"] for col in inspector.get_columns("console_item_metadata")}
+    for column_name, pg_ddl in _CONSOLE_ITEM_METADATA_COLUMN_MIGRATIONS:
+        if column_name not in existing_meta_cols:
+            connection.execute(pg_ddl)
+
+    existing_project_cols = {col["name"] for col in inspector.get_columns("console_projects")}
+    if "adopted_workspace_id" not in existing_project_cols:
+        connection.execute(
+            text(
+                "ALTER TABLE console_projects "
+                "ADD COLUMN IF NOT EXISTS adopted_workspace_id VARCHAR(128)"
+            )
+        )
+    project_indexes = {
+        index["name"]
+        for index in inspector.get_indexes("console_projects")
+        if index["name"] is not None
+    }
+    if "ix_console_projects_adopted_workspace_id" not in project_indexes:
+        connection.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_console_projects_adopted_workspace_id "
+                "ON console_projects (adopted_workspace_id)"
+            )
+        )
+
+    existing_schedule_cols = {col["name"] for col in inspector.get_columns("schedules")}
+    for column_name, ddl_statements in _SCHEDULE_MERGED_COLUMN_MIGRATIONS:
+        if column_name not in existing_schedule_cols:
+            for stmt in ddl_statements:
+                connection.execute(stmt)
+    schedule_indexes = {
+        index["name"] for index in inspector.get_indexes("schedules") if index["name"] is not None
+    }
+    if "ix_schedules_next_run_at_ms" not in schedule_indexes:
+        connection.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_schedules_next_run_at_ms "
+                "ON schedules (next_run_at_ms)"
+            )
+        )
+
+    if "schedule_configs" in existing_tables:
+        connection.execute(
+            text(
+                """
+                UPDATE schedules AS s
+                SET trigger_json = c.trigger_json,
+                    action_json = c.action_json,
+                    skill_ids_json = c.skill_ids_json,
+                    package_skill_ids_json = c.package_skill_ids_json,
+                    next_run_at_ms = c.next_run_at_ms,
+                    admission_revision = c.admission_revision
+                FROM schedule_configs AS c
+                WHERE s.schedule_id = c.schedule_id
+                  AND s.trigger_json IS NULL
+                """
+            )
+        )
+        connection.execute(text("DROP TABLE IF EXISTS schedule_configs"))
+
+    existing_broker_cols = {col["name"] for col in inspector.get_columns("broker_settings")}
+    if "tls_enabled" in existing_broker_cols:
+        connection.execute(text("ALTER TABLE broker_settings DROP COLUMN IF EXISTS tls_enabled"))
+    if "probed_at_ms" in existing_broker_cols:
+        connection.execute(text("ALTER TABLE broker_settings DROP COLUMN IF EXISTS probed_at_ms"))
+
 
 def _ensure_console_schema_sync(connection: Connection) -> None:
-    """Create missing Console ORM tables and add missing metadata columns idempotently.
+    """Create missing Console ORM tables and converge legacy schemas idempotently to 0004.
 
     Args:
         connection: Synchronous SQLAlchemy connection bridged from AsyncEngine.
@@ -51,10 +185,16 @@ def _ensure_console_schema_sync(connection: Connection) -> None:
     expected_tables = set(ConsoleOrmBase.metadata.tables.keys())
     if not expected_tables.issubset(existing_tables):
         ConsoleOrmBase.metadata.create_all(connection)
-    existing_columns = {column["name"] for column in inspector.get_columns("console_item_metadata")}
-    for column_name, pg_ddl in _CONSOLE_ITEM_METADATA_COLUMN_MIGRATIONS:
-        if column_name not in existing_columns:
-            connection.execute(pg_ddl)
+        inspector = inspect(connection)
+    _migrate_console_projects_and_schedules_sync(
+        connection=connection,
+        inspector=inspector,
+        existing_tables=existing_tables,
+    )
+    promote_legacy_hub_meta_rows_sync(connection=connection)
+    for table_name, drop_stmt in _OBSOLETE_DROP_TABLE_STATEMENTS:
+        if table_name in existing_tables:
+            connection.execute(drop_stmt)
 
 
 def _build_async_engine(*, settings: DatabaseSettings) -> tuple[AsyncEngine, str]:
@@ -147,7 +287,7 @@ class ConsoleDatabase:
         return result
 
     async def ensure_schema(self) -> None:
-        """Create all Console ORM tables and migrate columns idempotently on first DB access.
+        """Create all Console ORM tables and converge legacy schemas idempotently on first DB access.
 
         Args:
             None.
@@ -193,34 +333,3 @@ class ConsoleDatabase:
             None.
         """
         await self._engine.dispose()
-
-
-async def read_meta_flag(*, session: AsyncSession, key: str) -> bool:
-    """Report whether a hub_meta marker key exists.
-
-    Args:
-        session: Open async console database session.
-        key: Marker key.
-    Return:
-        True when the marker exists.
-    """
-    existing = await session.scalar(select(HubMetaORM.key).where(HubMetaORM.key == key))
-    result = existing is not None
-    return result
-
-
-async def save_meta_flag(*, session: AsyncSession, key: str) -> None:
-    """Persist a hub_meta marker key idempotently.
-
-    Args:
-        session: Open async console database session.
-        key: Marker key.
-    Return:
-        None.
-    """
-    existing = await session.get(HubMetaORM, key)
-    if existing is None:
-        session.add(HubMetaORM(key=key, value="1"))
-    else:
-        existing.value = "1"
-    await session.flush()

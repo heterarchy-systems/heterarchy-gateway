@@ -101,12 +101,6 @@ def test_governance_workspace_filter_and_oauth_authorize_filter(
         empty_gov = client.get("/diagnostics/console/governance", params={"workspace_id": ""})
         assert empty_gov.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
-        empty_del = client.delete(
-            "/diagnostics/console/governance/teams/team-none",
-            params={"workspace_id": ""},
-        )
-        assert empty_del.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-
         receipt = client.get("/oauth/authorize")
         assert receipt.status_code == status.HTTP_200_OK
         assert receipt.json()["status"] == "authorized"

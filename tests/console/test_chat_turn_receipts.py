@@ -4,7 +4,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
-from app.console.application.console_chat_app import persist_chat_result
+from app.console.application.console_chat_app import delete_chat_history, persist_chat_result
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.schema.chat.console_chat_schema import ConsoleChatRequest
 from app.shared.ingredient_element.gateway.console_chat_enums import (
@@ -20,7 +20,9 @@ async def test_chat_turn_receipt_survives_reopen_with_real_outcome() -> None:
     """Scheduler evidence identifies the exact turn, including failed provider outcomes."""
     async with IsolatedPostgresSchema() as pg_schema:
         settings = (
-            GatewaySettingsBuilder().with_database_url(pg_schema.database_url).build_database()
+            GatewaySettingsBuilder()
+            .with_database_url(value=pg_schema.database_url)
+            .build_database()
         )
         database = ConsoleDatabase.from_settings(settings=settings)
         await database.ensure_schema()
@@ -79,7 +81,9 @@ async def test_receipt_write_failure_does_not_commit_chat_messages() -> None:
     async with IsolatedPostgresSchema() as pg_schema:
         database = ConsoleDatabase.from_settings(
             settings=(
-                GatewaySettingsBuilder().with_database_url(pg_schema.database_url).build_database()
+                GatewaySettingsBuilder()
+                .with_database_url(value=pg_schema.database_url)
+                .build_database()
             )
         )
         try:
@@ -111,5 +115,58 @@ async def test_receipt_write_failure_does_not_commit_chat_messages() -> None:
                 await session.rollback()
                 count = await session.scalar(text("SELECT count(*) FROM chat_messages"))
                 assert count == 0
+        finally:
+            await database.dispose()
+
+
+@pytest.mark.asyncio
+async def test_delete_chat_history_prunes_thread_turn_receipts_without_touching_others() -> None:
+    """Deleting a chat thread must atomically remove its console_chat_turn_receipts rows."""
+    async with IsolatedPostgresSchema() as pg_schema:
+        database = ConsoleDatabase.from_settings(
+            settings=(
+                GatewaySettingsBuilder()
+                .with_database_url(value=pg_schema.database_url)
+                .build_database()
+            )
+        )
+        try:
+            await database.ensure_schema()
+            async with database.create_session() as session:
+                await persist_chat_result(
+                    session=session,
+                    request=ConsoleChatRequest(thread_id="thread-drop", message="drop me"),
+                    reply="drop reply",
+                    execution_status=ConsoleChatExecutionStatusEnum.COMPLETED,
+                    latency_ms=3,
+                )
+                await persist_chat_result(
+                    session=session,
+                    request=ConsoleChatRequest(thread_id="thread-keep", message="keep me"),
+                    reply="keep reply",
+                    execution_status=ConsoleChatExecutionStatusEnum.COMPLETED,
+                    latency_ms=4,
+                )
+                deleted = await delete_chat_history(session=session, thread_id="thread-drop")
+                assert deleted == 2
+
+                dropped_msgs = await session.scalar(
+                    text("SELECT count(*) FROM chat_messages WHERE thread_id = 'thread-drop'")
+                )
+                dropped_receipts = await session.scalar(
+                    text(
+                        "SELECT count(*) FROM console_chat_turn_receipts "
+                        "WHERE thread_id = 'thread-drop'"
+                    )
+                )
+                kept_receipts = await session.scalar(
+                    text(
+                        "SELECT count(*) FROM console_chat_turn_receipts "
+                        "WHERE thread_id = 'thread-keep'"
+                    )
+                )
+                assert dropped_msgs == 0
+                assert dropped_receipts == 0
+                assert kept_receipts == 1
         finally:
             await database.dispose()

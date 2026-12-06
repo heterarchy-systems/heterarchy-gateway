@@ -8,8 +8,18 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 
-from tests.shared.gateway_test_builder import GatewayTestClientBuilder
+from app.console.application.oauth_mcp.console_oauth_mcp_store import (
+    OAuthTokenKindEnum,
+    exchange_refresh_token,
+    issue_tokens,
+)
+from app.console.database.console_db_engine import ConsoleDatabase
+from app.console.database.console_oauth_mcp_orm import OAuthTokenORM
+from app.console.utils.time_utils import now_epoch_ms
+from tests.shared.gateway_test_builder import GatewaySettingsBuilder, GatewayTestClientBuilder
+from tests.shared.postgres_test_schema import IsolatedPostgresSchema
 
 _EXPECTED_TOOLS = [
     "heterarchy_status",
@@ -264,7 +274,7 @@ def test_mcp_initialize_tools_list_and_tools_call(client: TestClient) -> None:
         },
     ).json()
     assert teams["result"]["isError"] is False
-    assert "Core Autonomous Team" in teams["result"]["content"][0]["text"]
+    assert teams["result"]["content"][0]["text"] == "[]"
 
     for name in _EXPECTED_TOOLS:
         called = client.post(
@@ -311,3 +321,74 @@ def test_proxied_mcp_requires_oauth_bearer(client: TestClient) -> None:
     assert status_body["active_tokens_count"] == 1
     assert status_body["mcp_endpoint_url"] == "http://testserver/mcp"
     assert status_body["mcp_tools"] == _EXPECTED_TOOLS
+
+
+@pytest.mark.asyncio
+async def test_oauth_token_issue_and_refresh_prunes_expired_and_revoked_rows() -> None:
+    """Issuing or rotating tokens must prune expired and revoked rows from oauth_tokens."""
+    async with IsolatedPostgresSchema() as pg_schema:
+        database = ConsoleDatabase.from_settings(
+            settings=(
+                GatewaySettingsBuilder().with_database_url(pg_schema.database_url).build_database()
+            )
+        )
+        try:
+            await database.ensure_schema()
+            now_ms = now_epoch_ms()
+            async with database.create_session() as session:
+                session.add_all(
+                    [
+                        OAuthTokenORM(
+                            token_sha256="a" * 64,
+                            token_kind=OAuthTokenKindEnum.ACCESS.value,
+                            client_id="cli-stale",
+                            scope="mcp",
+                            expires_at_ms=now_ms - 1_000,
+                            revoked=False,
+                            created_at_ms=now_ms - 2_000,
+                        ),
+                        OAuthTokenORM(
+                            token_sha256="b" * 64,
+                            token_kind=OAuthTokenKindEnum.REFRESH.value,
+                            client_id="cli-stale",
+                            scope="mcp",
+                            expires_at_ms=now_ms + 60_000,
+                            revoked=True,
+                            created_at_ms=now_ms - 2_000,
+                        ),
+                    ]
+                )
+                await session.commit()
+
+                issued = await issue_tokens(
+                    session=session,
+                    client_id="cli-live",
+                    scope="mcp",
+                    with_refresh=True,
+                )
+                await session.commit()
+                assert issued.refresh_token is not None
+
+                remaining_after_issue = list(
+                    await session.scalars(
+                        text("SELECT token_sha256 FROM oauth_tokens ORDER BY token_sha256")
+                    )
+                )
+                assert "a" * 64 not in remaining_after_issue
+                assert "b" * 64 not in remaining_after_issue
+                assert len(remaining_after_issue) == 2
+
+                rotated = await exchange_refresh_token(
+                    session=session,
+                    refresh_token=issued.refresh_token,
+                    client_id="cli-live",
+                )
+                assert rotated.refresh_token is not None
+                revoked_count = await session.scalar(
+                    text("SELECT count(*) FROM oauth_tokens WHERE revoked IS TRUE")
+                )
+                total_count = await session.scalar(text("SELECT count(*) FROM oauth_tokens"))
+                assert revoked_count == 0
+                assert total_count == 3
+        finally:
+            await database.dispose()

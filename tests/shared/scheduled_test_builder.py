@@ -30,19 +30,21 @@ class ScheduledTestBuilder:
         self.database_url, self.schema_name = build_test_database_url()
 
     def client(self) -> TestClient:
-        return GatewayTestClientBuilder().with_database_url(self.database_url).build_client()
+        return GatewayTestClientBuilder().with_database_url(value=self.database_url).build_client()
 
     def daemon_client(self, *, handler: RequestHandler) -> TestClient:
         return (
             GatewayTestClientBuilder()
-            .with_database_url(self.database_url)
+            .with_database_url(value=self.database_url)
             .with_schedule_daemon_execution(enabled=True)
-            .with_handler(handler)
+            .with_handler(handler=handler)
             .build_client()
         )
 
     def database(self) -> ConsoleDatabase:
-        settings = GatewaySettingsBuilder().with_database_url(self.database_url).build_database()
+        settings = (
+            GatewaySettingsBuilder().with_database_url(value=self.database_url).build_database()
+        )
         return ConsoleDatabase.from_settings(settings=settings)
 
     def request(self, *, due_ms: int, thread_id: str = "scheduled-thread") -> dict[str, JsonValue]:
@@ -125,6 +127,12 @@ class ScheduledTestBuilder:
                         last_run_at_ms=1,
                         last_run_status="TRIGGERED · Dispatched to General",
                         created_at_ms=1,
+                        trigger_json=None,
+                        action_json=None,
+                        skill_ids_json=[],
+                        package_skill_ids_json=[],
+                        next_run_at_ms=None,
+                        admission_revision=0,
                     )
                 )
                 await session.commit()

@@ -101,7 +101,7 @@ async def load_chat_history(*, session: AsyncSession, thread_id: str) -> list[Co
 
 
 async def delete_chat_history(*, session: AsyncSession, thread_id: str) -> int:
-    """Delete all persisted messages belonging to one chat thread.
+    """Delete all persisted messages and turn receipts belonging to one chat thread.
 
     Args:
         session: Open async console database session.
@@ -115,6 +115,9 @@ async def delete_chat_history(*, session: AsyncSession, thread_id: str) -> int:
             .where(ChatMessageORM.thread_id == thread_id)
             .returning(ChatMessageORM.seq_id)
         )
+    )
+    await session.execute(
+        delete(ChatTurnReceiptORM).where(ChatTurnReceiptORM.thread_id == thread_id)
     )
     await session.commit()
     result = len(deleted_ids)

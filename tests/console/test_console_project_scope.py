@@ -81,21 +81,38 @@ def _setup_operator_auth(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dic
     return {"Authorization": f"Bearer {_OPERATOR_TOKEN}"}
 
 
-def _read_hub_meta_rows(pg_schema: IsolatedPostgresSchema, prefix: str) -> dict[str, str]:
+def _read_scope_intent_rows(
+    pg_schema: IsolatedPostgresSchema,
+) -> dict[tuple[str, str], str]:
     rows = pg_schema.fetch_rows_sync(
-        sql="SELECT key, value FROM hub_meta WHERE key LIKE $1 ORDER BY key ASC",
-        args=(f"{prefix}%",),
+        sql=(
+            "SELECT project_id, attempt_id, payload_json "
+            "FROM console_scope_intents ORDER BY project_id ASC, attempt_id ASC"
+        ),
     )
-    return {str(row[0]): str(row[1]) for row in rows}
+    return {(str(row[0]), str(row[1])): str(row[2]) for row in rows}
 
 
-def _insert_hub_meta_row(pg_schema: IsolatedPostgresSchema, *, key: str, value: str) -> None:
+def _insert_scope_intent_row(
+    pg_schema: IsolatedPostgresSchema,
+    *,
+    project_id: str,
+    attempt_id: str,
+    status_value: str,
+    updated_at_ms: int,
+    payload_json: str,
+) -> None:
     pg_schema.execute_sync(
         sql=(
-            "INSERT INTO hub_meta (key, value) VALUES ($1, $2) "
-            "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"
+            "INSERT INTO console_scope_intents "
+            "(project_id, attempt_id, status, updated_at_ms, payload_json) "
+            "VALUES ($1, $2, $3, $4, $5) "
+            "ON CONFLICT (project_id, attempt_id) DO UPDATE SET "
+            "status = EXCLUDED.status, "
+            "updated_at_ms = EXCLUDED.updated_at_ms, "
+            "payload_json = EXCLUDED.payload_json"
         ),
-        args=(key, value),
+        args=(project_id, attempt_id, status_value, updated_at_ms, payload_json),
     )
 
 
@@ -128,17 +145,21 @@ def _delete_project_directly_in_db(
             args=(target_id, target_id),
         )
     rows = pg_schema.fetch_rows_sync(
-        sql="SELECT key, value FROM hub_meta WHERE key LIKE $1",
-        args=(f"scope_intent:{project_id}:%",),
+        sql="SELECT attempt_id, payload_json FROM console_scope_intents WHERE project_id = $1",
+        args=(project_id,),
     )
-    for key, raw in rows:
+    for attempt_id, raw in rows:
         parsed = json.loads(str(raw))
         if isinstance(parsed, dict):
             parsed["delete_requested"] = True
             parsed["updated_at_ms"] = 1_700_000_099_999
             pg_schema.execute_sync(
-                sql="UPDATE hub_meta SET value = $1 WHERE key = $2",
-                args=(json.dumps(parsed), str(key)),
+                sql=(
+                    "UPDATE console_scope_intents "
+                    "SET updated_at_ms = $1, payload_json = $2 "
+                    "WHERE project_id = $3 AND attempt_id = $4"
+                ),
+                args=(1_700_000_099_999, json.dumps(parsed), project_id, str(attempt_id)),
             )
 
 
@@ -1400,10 +1421,13 @@ def test_capacity_exceeded_corrupted_and_unknown_version_intents_block_with_zero
         )
 
         # 1. Corrupted intent record for this project -> 409 and 0 remote calls.
-        _insert_hub_meta_row(
+        _insert_scope_intent_row(
             pg_schema,
-            key=f"scope_intent:{_PROJECT_UUID}:corrupt-1",
-            value="{not valid json",
+            project_id=_PROJECT_UUID,
+            attempt_id="corrupt-1",
+            status_value="UNCERTAIN",
+            updated_at_ms=1_700_000_000_000,
+            payload_json="{not valid json",
         )
         remote_calls.clear()
         corrupt_resp = client.post(f"/diagnostics/console/projects/{_PROJECT_UUID}/ensure-scope")
@@ -1412,13 +1436,16 @@ def test_capacity_exceeded_corrupted_and_unknown_version_intents_block_with_zero
 
         # 2. Unknown schema_version record -> 409 and 0 remote calls.
         pg_schema.execute_sync(
-            sql="DELETE FROM hub_meta WHERE key = $1",
-            args=(f"scope_intent:{_PROJECT_UUID}:corrupt-1",),
+            sql="DELETE FROM console_scope_intents WHERE project_id = $1 AND attempt_id = $2",
+            args=(_PROJECT_UUID, "corrupt-1"),
         )
-        _insert_hub_meta_row(
+        _insert_scope_intent_row(
             pg_schema,
-            key=f"scope_intent:{_PROJECT_UUID}:future-v99",
-            value=json.dumps(
+            project_id=_PROJECT_UUID,
+            attempt_id="future-v99",
+            status_value="UNCERTAIN",
+            updated_at_ms=1_700_000_000_000,
+            payload_json=json.dumps(
                 {
                     "schema_version": 99,
                     "project_id": _PROJECT_UUID,
@@ -1435,7 +1462,7 @@ def test_capacity_exceeded_corrupted_and_unknown_version_intents_block_with_zero
         assert remote_calls == []
 
         # 3. Record count / byte cap exceeded -> 409, 0 remote calls, existing records preserved.
-        pg_schema.execute_sync(sql="DELETE FROM hub_meta WHERE key LIKE 'scope_intent:%'")
+        pg_schema.execute_sync(sql="DELETE FROM console_scope_intents")
         valid_record_template = {
             "schema_version": 1,
             "project_id": "12345678-1234-4234-8234-1234567890ab",
@@ -1461,9 +1488,12 @@ def test_capacity_exceeded_corrupted_and_unknown_version_intents_block_with_zero
         # Fill 512 records to hit record cap without touching internal constants.
         pg_schema.execute_sync(
             sql=(
-                "INSERT INTO hub_meta (key, value) "
-                "SELECT 'scope_intent:12345678-1234-4234-8234-1234567890ab:attempt-' || "
-                "lpad(i::text, 4, '0'), "
+                "INSERT INTO console_scope_intents "
+                "(project_id, attempt_id, status, updated_at_ms, payload_json) "
+                "SELECT '12345678-1234-4234-8234-1234567890ab', "
+                "'attempt-' || lpad(i::text, 4, '0'), "
+                "'UNCERTAIN', "
+                "1700000000000, "
                 'replace($1, \'"attempt_id": ""\', '
                 "'\"attempt_id\": \"attempt-' || lpad(i::text, 4, '0') || '\"') "
                 "FROM generate_series(0, 511) AS s(i)"
@@ -1475,7 +1505,12 @@ def test_capacity_exceeded_corrupted_and_unknown_version_intents_block_with_zero
         assert cap_resp.status_code == status.HTTP_409_CONFLICT
         assert remote_calls == []
         # Must NOT delete existing records to make room.
-        assert len(_read_hub_meta_rows(pg_schema, "scope_intent:")) == 512
+        assert len(_read_scope_intent_rows(pg_schema)) == 512
+        # Verify hub_meta stays completely clean of scope_intent:* and scope_alias:* rows.
+        stale_hub_rows = pg_schema.fetch_rows_sync(
+            sql="SELECT key FROM hub_meta WHERE key LIKE 'scope_%'",
+        )
+        assert stale_hub_rows == []
 
 
 def test_authenticated_scope_intents_diagnostics_after_delete_and_pagination(

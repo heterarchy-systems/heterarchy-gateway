@@ -8,7 +8,6 @@ class ConsoleBrokerBudgetEnum(IntEnum):
 
     PROBE_TIMEOUT_MS = 500
     SYNC_TIMEOUT_MS = 2_000
-    DEFAULT_QUORUM_SIZE = 2
     DEFAULT_FENCING_EPOCH = 1
     REQUIRED_CLUSTER_NODES = 3
     PROBE_CACHE_TTL_SECONDS = 10
@@ -238,3 +237,44 @@ class ConsoleRuntimeMetaKeyEnum(StrEnum):
     PUBLIC_DOMAIN = "runtime:public_domain"
     EXCLUDED_BUILD_ROOT = "runtime:excluded_build_root"
     UPDATED_AT_MS = "runtime:updated_at_ms"
+
+
+class ScopeProvisionIntentStatusEnum(StrEnum):
+    """Durable lifecycle states for a Console project scope provisioning attempt."""
+
+    IN_FLIGHT = "IN_FLIGHT"
+    CONFIRMED = "CONFIRMED"
+    UNCERTAIN = "UNCERTAIN"
+
+
+class ScopeProvisionStageEnum(StrEnum):
+    """Execution phase recorded in a durable scope provisioning intent record."""
+
+    PRE_FORGE = "pre_forge"
+    FORGE_LOCATION = "forge_location"
+    FORGE_WORKSPACE = "forge_workspace"
+    ORCHESTRATION_REGISTER = "orchestration_register"
+    ORCHESTRATION_VERIFY = "orchestration_verify"
+    CONFIRMED = "confirmed"
+
+
+class ScopeIntentUncertainReasonEnum(StrEnum):
+    """Sanitized closed reason codes explaining why a provisioning attempt ended UNCERTAIN."""
+
+    FORGE_UNCONFIRMED = "forge_unconfirmed"
+    FORGE_READBACK_MISMATCH = "forge_readback_mismatch"
+    FORGE_TIMEOUT = "forge_timeout"
+    FORGE_TRANSPORT_ERROR = "forge_transport_error"
+    FORGE_UPSTREAM_ERROR = "forge_upstream_error"
+    ORCHESTRATION_TIMEOUT = "orchestration_timeout"
+    ORCHESTRATION_TRANSPORT_ERROR = "orchestration_transport_error"
+    ORCHESTRATION_UPSTREAM_ERROR = "orchestration_upstream_error"
+    ORCHESTRATION_READBACK_MISSING = "orchestration_readback_missing"
+    ORCHESTRATION_READBACK_MISMATCH = "orchestration_readback_mismatch"
+    ORCHESTRATION_REPLAY_UNCONFIRMED = "orchestration_replay_unconfirmed"
+    PROJECT_DELETED_DURING_PROVISIONING = "project_deleted_during_provisioning"
+    WORKSPACE_TOMBSTONED = "workspace_tombstoned"
+    DELAYED_COMMIT_AFTER_DELETE = "delayed_commit_after_delete"
+    HOST_PATH_CHANGED = "host_path_changed"
+    REQUEST_CANCELLED = "request_cancelled"
+    UNEXPECTED_ERROR = "unexpected_error"

@@ -12,6 +12,7 @@ import httpx
 import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 
 from app.console.application.hub.schedule.console_schedule_swarm_executor import (
     _format_launch_prompt,
@@ -44,7 +45,7 @@ _RUNS = "/diagnostics/console/schedule-runs"
 
 
 def test_manual_admission_replay_and_racing_desktops_grant_only_once(tmp_path: Path) -> None:
-    builder = ScheduledTestBuilder(tmp_path)
+    builder = ScheduledTestBuilder(root=tmp_path)
     with builder.client() as client:
         response = client.post(_SCHEDULES, json=builder.request(due_ms=now_epoch_ms() + 86_400_000))
         assert response.status_code == status.HTTP_200_OK, response.text
@@ -90,7 +91,7 @@ def test_manual_admission_replay_and_racing_desktops_grant_only_once(tmp_path: P
 
 
 def test_completed_requires_exact_source_receipt_and_cannot_be_downgraded(tmp_path: Path) -> None:
-    builder = ScheduledTestBuilder(tmp_path)
+    builder = ScheduledTestBuilder(root=tmp_path)
     with builder.client() as client:
         created = client.post(_SCHEDULES, json=builder.request(due_ms=now_epoch_ms() + 86_400_000))
         schedule_id = (
@@ -131,7 +132,7 @@ def test_completed_requires_exact_source_receipt_and_cannot_be_downgraded(tmp_pa
 
 
 def test_unknown_outcome_blocks_new_manual_occurrence_across_restart(tmp_path: Path) -> None:
-    builder = ScheduledTestBuilder(tmp_path)
+    builder = ScheduledTestBuilder(root=tmp_path)
     with builder.client() as client:
         created = client.post(_SCHEDULES, json=builder.request(due_ms=now_epoch_ms() + 86_400_000))
         schedule_id = (
@@ -182,7 +183,7 @@ def test_unknown_outcome_blocks_new_manual_occurrence_across_restart(tmp_path: P
 
 
 def test_once_due_and_pause_do_not_grant_an_early_or_paused_execution(tmp_path: Path) -> None:
-    builder = ScheduledTestBuilder(tmp_path)
+    builder = ScheduledTestBuilder(root=tmp_path)
     due = now_epoch_ms() + 86_400_000
     with builder.client() as client:
         response = client.post(_SCHEDULES, json=builder.request(due_ms=due))
@@ -214,7 +215,7 @@ def test_once_due_and_pause_do_not_grant_an_early_or_paused_execution(tmp_path: 
 
 
 def test_legacy_metadata_and_forwarded_calls_never_authorize_execution(tmp_path: Path) -> None:
-    builder = ScheduledTestBuilder(tmp_path)
+    builder = ScheduledTestBuilder(root=tmp_path)
     asyncio.run(builder.insert_legacy())
     with builder.client() as client:
         schedules = SchedulesResponse.model_validate_json(client.get(_SCHEDULES).content).schedules
@@ -233,7 +234,7 @@ def test_legacy_metadata_and_forwarded_calls_never_authorize_execution(tmp_path:
 
 
 def test_two_timer_instances_admit_only_one_due_occurrence(tmp_path: Path) -> None:
-    builder = ScheduledTestBuilder(tmp_path)
+    builder = ScheduledTestBuilder(root=tmp_path)
     due = now_epoch_ms() + 86_400_000
 
     async def concurrent_ticks() -> list[int]:
@@ -256,7 +257,7 @@ def test_two_timer_instances_admit_only_one_due_occurrence(tmp_path: Path) -> No
 def test_discussion_reports_follow_real_source_lifecycle(
     tmp_path: Path, terminal_source_status: str, terminal_report_status: str
 ) -> None:
-    builder = ScheduledTestBuilder(tmp_path)
+    builder = ScheduledTestBuilder(root=tmp_path)
     source = _minimal_session_response(session_id="scheduled-discussion-source")
     source["workspaceId"] = None
     source["workspaceName"] = "General"
@@ -274,7 +275,9 @@ def test_discussion_reports_follow_real_source_lifecycle(
         )
 
     client_builder = (
-        GatewayTestClientBuilder().with_database_url(builder.database_url).with_handler(handler)
+        GatewayTestClientBuilder()
+        .with_database_url(value=builder.database_url)
+        .with_handler(handler=handler)
     )
     payload = builder.request(due_ms=now_epoch_ms() + 86_400_000)
     payload["action"] = {
@@ -332,7 +335,7 @@ def test_discussion_reports_follow_real_source_lifecycle(
 def test_missed_cron_ticks_coalesce_without_hiding_unresolved_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    builder = ScheduledTestBuilder(tmp_path)
+    builder = ScheduledTestBuilder(root=tmp_path)
     creation_time = int(datetime(2040, 1, 1, tzinfo=UTC).timestamp() * 1000)
     monkeypatch.setattr(
         "app.console.application.hub.schedule.console_schedule_intent_app.now_epoch_ms",
@@ -366,7 +369,7 @@ def test_missed_cron_ticks_coalesce_without_hiding_unresolved_run(
 def test_swarm_receipts_use_source_snapshot_and_do_not_confuse_active_with_running(
     tmp_path: Path,
 ) -> None:
-    builder = ScheduledTestBuilder(tmp_path)
+    builder = ScheduledTestBuilder(root=tmp_path)
     workspace_id, location_id, run_id = str(uuid4()), str(uuid4()), str(uuid4())
     source_state = ["ACTIVE"]
 
@@ -429,7 +432,9 @@ def test_swarm_receipts_use_source_snapshot_and_do_not_confuse_active_with_runni
         },
     }
     client_builder = (
-        GatewayTestClientBuilder().with_database_url(builder.database_url).with_handler(handler)
+        GatewayTestClientBuilder()
+        .with_database_url(value=builder.database_url)
+        .with_handler(handler=handler)
     )
     with client_builder.build_client() as client:
         action = payload["action"]
@@ -528,7 +533,7 @@ def _wait_for_terminal_occurrence(
 
 
 def test_daemon_executes_scheduled_chat_without_desktop_client(tmp_path: Path) -> None:
-    builder = ScheduledTestBuilder(tmp_path)
+    builder = ScheduledTestBuilder(root=tmp_path)
     runner_calls: list[JsonObject] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -557,7 +562,7 @@ def test_daemon_executes_scheduled_chat_without_desktop_client(tmp_path: Path) -
             json={"request_id": str(uuid4())},
         )
         assert triggered.status_code == status.HTTP_200_OK, triggered.text
-        final = _wait_for_terminal_occurrence(client)
+        final = _wait_for_terminal_occurrence(client=client)
         assert str(final.status) == "completed"
         assert final.execution_id is not None
         assert len(runner_calls) == 1
@@ -567,7 +572,7 @@ def test_daemon_executes_scheduled_chat_without_desktop_client(tmp_path: Path) -
 
 
 def test_daemon_executes_scheduled_discussion_without_desktop_client(tmp_path: Path) -> None:
-    builder = ScheduledTestBuilder(tmp_path)
+    builder = ScheduledTestBuilder(root=tmp_path)
     session_id = "disc-daemon-01"
     poll_count = [0]
 
@@ -633,7 +638,7 @@ def test_daemon_executes_scheduled_discussion_without_desktop_client(tmp_path: P
             json={"request_id": str(uuid4())},
         )
         assert triggered.status_code == status.HTTP_200_OK, triggered.text
-        final = _wait_for_terminal_occurrence(client)
+        final = _wait_for_terminal_occurrence(client=client)
         assert str(final.status) == "completed"
         assert final.execution_id == session_id
 
@@ -826,7 +831,7 @@ def test_daemon_executes_lease_free_readonly_swarm_and_blocks_conflicting_write_
 
     ro_dir = tmp_path / "ro"
     ro_dir.mkdir()
-    ro_builder = ScheduledTestBuilder(ro_dir)
+    ro_builder = ScheduledTestBuilder(root=ro_dir)
     swarm_payload = ro_builder.request(due_ms=now_epoch_ms() + 86_400_000)
     swarm_payload["workspace_id"] = workspace_id
     swarm_payload["action"] = {
@@ -853,7 +858,7 @@ def test_daemon_executes_lease_free_readonly_swarm_and_blocks_conflicting_write_
         assert created.status_code == status.HTTP_200_OK, created.text
         sched_id = SchedulesResponse.model_validate_json(created.content).schedules[0].schedule_id
         client.post(f"{_SCHEDULES}/{sched_id}/run-now", json={"request_id": str(uuid4())})
-        final_ro = _wait_for_terminal_occurrence(client)
+        final_ro = _wait_for_terminal_occurrence(client=client)
         assert str(final_ro.status) == "completed", final_ro.error
         assert final_ro.execution_id == run_id
 
@@ -867,7 +872,7 @@ def test_daemon_executes_lease_free_readonly_swarm_and_blocks_conflicting_write_
     live_conflict[0] = True
     rw_dir = tmp_path / "rw"
     rw_dir.mkdir()
-    rw_builder = ScheduledTestBuilder(rw_dir)
+    rw_builder = ScheduledTestBuilder(root=rw_dir)
     write_payload = dict(swarm_payload)
     write_action = dict(swarm_payload["action"])  # type: ignore[arg-type]
     write_req = dict(write_action["request"])  # type: ignore[arg-type]
@@ -881,7 +886,7 @@ def test_daemon_executes_lease_free_readonly_swarm_and_blocks_conflicting_write_
             SchedulesResponse.model_validate_json(created_rw.content).schedules[0].schedule_id
         )
         client.post(f"{_SCHEDULES}/{rw_sched_id}/run-now", json={"request_id": str(uuid4())})
-        final_rw = _wait_for_terminal_occurrence(client)
+        final_rw = _wait_for_terminal_occurrence(client=client)
         assert str(final_rw.status) == "blocked"
         assert final_rw.execution_id is None
         assert final_rw.error is not None and "blocked_authority" in final_rw.error
@@ -1131,7 +1136,7 @@ def test_thin_scheduled_swarm_executor_maps_styles_slots_and_terminal_states(
 
     case_dir = tmp_path / case_id
     case_dir.mkdir()
-    builder = ScheduledTestBuilder(case_dir)
+    builder = ScheduledTestBuilder(root=case_dir)
     payload = builder.request(due_ms=now_epoch_ms() + 86_400_000)
     payload["workspace_id"] = workspace_id
     payload["action"] = {
@@ -1185,7 +1190,7 @@ def test_thin_scheduled_swarm_executor_maps_styles_slots_and_terminal_states(
         assert created.status_code == status.HTTP_200_OK, created.text
         sched_id = SchedulesResponse.model_validate_json(created.content).schedules[0].schedule_id
         client.post(f"{_SCHEDULES}/{sched_id}/run-now", json={"request_id": str(uuid4())})
-        final = _wait_for_terminal_occurrence(client)
+        final = _wait_for_terminal_occurrence(client=client)
         assert str(final.status) == expected_occurrence_status, (case_id, final.error)
         assert final.execution_id == run_id
 
@@ -1260,3 +1265,47 @@ def test_resolve_terminal_report_rejects_derived_unresolved_dispositions_after_i
             assert detail is not None and disposition is not None and disposition in detail, case_id
         else:
             assert detail is None, case_id
+
+
+def test_delete_schedule_prunes_dependent_occurrences_without_touching_others(
+    tmp_path: Path,
+) -> None:
+    """Deleting a schedule must atomically remove its scheduled_occurrences rows."""
+    builder = ScheduledTestBuilder(root=tmp_path)
+    due = now_epoch_ms() + 86_400_000
+    with builder.client() as client:
+        first_id = (
+            SchedulesResponse.model_validate_json(
+                client.post(_SCHEDULES, json=builder.request(due_ms=due)).content
+            )
+            .schedules[0]
+            .schedule_id
+        )
+        second_resp = SchedulesResponse.model_validate_json(
+            client.post(
+                _SCHEDULES, json=builder.request(due_ms=due, thread_id="scheduled-thread-2")
+            ).content
+        )
+        second_id = next(s.schedule_id for s in second_resp.schedules if s.schedule_id != first_id)
+        assert asyncio.run(builder.admit(now_ms=due)) == 2
+
+        deleted = client.delete(f"{_SCHEDULES}/{first_id}")
+        assert deleted.status_code == status.HTTP_200_OK, deleted.text
+
+    async def _count_occurrences() -> tuple[int, int]:
+        database = builder.database()
+        try:
+            async with database.create_session() as session:
+                first_count = await session.scalar(
+                    text("SELECT count(*) FROM scheduled_occurrences WHERE schedule_id = :sid"),
+                    {"sid": first_id},
+                )
+                second_count = await session.scalar(
+                    text("SELECT count(*) FROM scheduled_occurrences WHERE schedule_id = :sid"),
+                    {"sid": second_id},
+                )
+                return (int(first_count or 0), int(second_count or 0))
+        finally:
+            await database.dispose()
+
+    assert asyncio.run(_count_occurrences()) == (0, 1)

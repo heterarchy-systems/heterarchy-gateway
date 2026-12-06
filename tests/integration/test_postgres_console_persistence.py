@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from uuid import uuid4
 
@@ -22,7 +23,7 @@ from app.console.database.console_hub_orm import (
     BrokerSettingsORM,
     ConsoleItemMetaORM,
     ConsoleProjectORM,
-    ScheduleConfigORM,
+    ConsoleScopeIntentORM,
     ScheduledOccurrenceORM,
     ScheduleORM,
     SkillPackageORM,
@@ -36,10 +37,20 @@ from tests.shared.postgres_test_schema import default_test_database_url
 _EXPECTED_JSONB_COLUMNS: dict[str, tuple[str, ...]] = {
     "chat_messages": ("attached_skills",),
     "skill_packages": ("skill_ids",),
-    "schedule_configs": ("skill_ids_json", "package_skill_ids_json"),
+    "schedules": ("skill_ids_json", "package_skill_ids_json"),
     "scheduled_occurrences": ("skill_ids_json",),
     "oauth_clients": ("redirect_uris", "grant_types", "response_types"),
 }
+
+_DROPPED_TABLES_0004: frozenset[str] = frozenset(
+    {
+        "oauth_codes",
+        "org_teams",
+        "leader_elections",
+        "governance_proposals",
+        "schedule_configs",
+    }
+)
 
 _GATEWAY_ROOT = Path(__file__).resolve().parents[2]
 
@@ -48,7 +59,9 @@ def _resolve_live_postgres_settings() -> DatabaseSettings | None:
     """Build PostgreSQL DatabaseSettings targeting the dedicated test database only."""
     try:
         settings = (
-            GatewaySettingsBuilder().with_database_url(default_test_database_url()).build_database()
+            GatewaySettingsBuilder()
+            .with_database_url(value=default_test_database_url())
+            .build_database()
         )
     except ValidationError:
         return None
@@ -151,7 +164,6 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
         async with admin_engine.begin() as admin_conn:
             await admin_conn.execute(text(f'CREATE SCHEMA "{schema_name}"'))
 
-        # Apply Alembic migrations from scratch inside the isolated schema using a connection bridge.
         def _run_upgrade(sync_conn: Connection) -> None:
             sync_conn.execute(
                 text(
@@ -168,12 +180,17 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
         async with isolated_engine.begin() as conn:
             await conn.run_sync(_run_upgrade)
             tables, col_types, idx_names, current_rev = await conn.run_sync(
-                lambda sync_conn: _inspect_schema_parity(sync_conn, schema_name=schema_name)
+                lambda sync_conn: _inspect_schema_parity(
+                    connection=sync_conn, schema_name=schema_name
+                )
             )
 
         expected_tables = set(ConsoleOrmBase.metadata.tables.keys())
-        assert expected_tables.issubset(tables)
-        assert current_rev == "0003_console_projects_meta"
+        assert tables - {"alembic_version"} == expected_tables
+        assert _DROPPED_TABLES_0004.isdisjoint(tables)
+        assert current_rev == "0004_schema_cleanup"
+        assert "tls_enabled" not in col_types["broker_settings"]
+        assert "probed_at_ms" not in col_types["broker_settings"]
 
         for table_name, table in ConsoleOrmBase.metadata.tables.items():
             expected_cols = {col.name for col in table.columns}
@@ -225,8 +242,18 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
                     project_id="pg-proj-1",
                     display_name="PG Test Project",
                     host_path=str(_GATEWAY_ROOT / "pg-test-project"),
+                    adopted_workspace_id="ws-adopted-1",
                     created_at_ms=1_700_000_000_001,
                     updated_at_ms=1_700_000_000_001,
+                )
+            )
+            session.add(
+                ConsoleScopeIntentORM(
+                    project_id="pg-proj-1",
+                    attempt_id="pg-attempt-1",
+                    status="CONFIRMED",
+                    updated_at_ms=1_700_000_000_002,
+                    payload_json='{"schema_version":1,"project_id":"pg-proj-1"}',
                 )
             )
             session.add(
@@ -265,18 +292,12 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
                     last_run_at_ms=None,
                     last_run_status=None,
                     created_at_ms=1_700_000_000_005,
-                )
-            )
-            session.add(
-                ScheduleConfigORM(
-                    schedule_id="pg-sched-1",
                     trigger_json='{"kind":"cron"}',
                     action_json='{"kind":"chat"}',
                     skill_ids_json=["skill-a"],
                     package_skill_ids_json=["skill-b"],
                     next_run_at_ms=1_700_000_060_000,
                     admission_revision=1,
-                    created_at_ms=1_700_000_000_005,
                 )
             )
             session.add(
@@ -323,6 +344,12 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
             )
             assert msg is not None
             assert msg.attached_skills == ["codegraph-operator", "codebase-refactor-guardian"]
+            project = await verify_session.get(ConsoleProjectORM, "pg-proj-1")
+            assert project is not None
+            assert project.adopted_workspace_id == "ws-adopted-1"
+            intent = await verify_session.get(ConsoleScopeIntentORM, ("pg-proj-1", "pg-attempt-1"))
+            assert intent is not None
+            assert intent.status == "CONFIRMED"
             meta = await verify_session.get(ConsoleItemMetaORM, ("chat", "pg-thread-1"))
             assert meta is not None
             assert meta.parent_item_id == "pg-proj-1"
@@ -337,10 +364,8 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
                     broker_address="127.0.0.1:8811",
                     operations_address="127.0.0.1:9811",
                     cluster_nodes_json="[]",
-                    tls_enabled=False,
                     quorum_size=1,
                     fencing_epoch=1,
-                    probed_at_ms=1,
                     updated_at_ms=1,
                 )
             )
@@ -358,7 +383,9 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
                 )
             )
             remaining_tables, _, _, downgraded_rev = await conn.run_sync(
-                lambda sync_conn: _inspect_schema_parity(sync_conn, schema_name=schema_name)
+                lambda sync_conn: _inspect_schema_parity(
+                    connection=sync_conn, schema_name=schema_name
+                )
             )
             assert remaining_tables == {"alembic_version"}
             assert downgraded_rev is None
@@ -370,12 +397,242 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
                 )
             )
             restored_tables, _, _, restored_rev = await conn.run_sync(
-                lambda sync_conn: _inspect_schema_parity(sync_conn, schema_name=schema_name)
+                lambda sync_conn: _inspect_schema_parity(
+                    connection=sync_conn, schema_name=schema_name
+                )
             )
-            assert expected_tables.issubset(restored_tables)
-            assert restored_rev == "0003_console_projects_meta"
+            assert restored_tables - {"alembic_version"} == expected_tables
+            assert restored_rev == "0004_schema_cleanup"
     finally:
         await isolated_engine.dispose()
         async with admin_engine.begin() as admin_conn:
             await admin_conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema_name}" CASCADE'))
+        await admin_engine.dispose()
+
+
+def _seed_pre_0004_legacy_rows(connection: Connection) -> None:
+    """Populate a revision-0003 schema with legacy KV/table rows that 0004 must migrate or drop."""
+    connection.execute(
+        text(
+            "INSERT INTO oauth_codes "
+            "(code_sha256, client_id, redirect_uri, scope, code_challenge, "
+            "code_challenge_method, expires_at_ms, used, created_at_ms) "
+            "VALUES ('c1', 'cli-1', 'http://127.0.0.1/cb', 'mcp', 'ch', 'S256', 999, false, 1)"
+        )
+    )
+    connection.execute(
+        text(
+            "INSERT INTO org_teams (team_id, workspace_id, doc_json, created_at_ms) "
+            "VALUES ('team-1', 'ws-1', '{}', 1)"
+        )
+    )
+    connection.execute(
+        text(
+            "INSERT INTO leader_elections "
+            "(election_id, workspace_id, team_id, doc_json, opened_at_ms) "
+            "VALUES ('el-1', 'ws-1', 'team-1', '{}', 1)"
+        )
+    )
+    connection.execute(
+        text(
+            "INSERT INTO governance_proposals "
+            "(proposal_id, workspace_id, doc_json, created_at_ms) "
+            "VALUES ('prop-1', 'ws-1', '{}', 1)"
+        )
+    )
+    connection.execute(
+        text(
+            "INSERT INTO console_projects "
+            "(project_id, display_name, host_path, created_at_ms, updated_at_ms) "
+            "VALUES ('proj-1', 'Alpha', '/tmp/alpha', 10, 20)"
+        )
+    )
+    alias_payload = json.dumps(
+        {
+            "schema_version": 1,
+            "project_id": "proj-1",
+            "workspace_id": "ws-adopted-99",
+            "updated_at_ms": 30,
+        }
+    )
+    intent_payload = json.dumps(
+        {
+            "schema_version": 1,
+            "project_id": "proj-1",
+            "attempt_id": "att-1",
+            "status": "CONFIRMED",
+            "updated_at_ms": 40,
+        }
+    )
+    connection.execute(
+        text("INSERT INTO hub_meta (key, value) VALUES (:k, :v)"),
+        [
+            {"k": "governance_seeded_v1:ws-1", "v": "1"},
+            {"k": "scope_alias:proj-1", "v": alias_payload},
+            {"k": "scope_intent:proj-1:att-1", "v": intent_payload},
+            {"k": "scope_intent:proj-1:corrupt-1", "v": "{bad json"},
+            {"k": "cli_path:codex", "v": "/usr/local/bin/codex"},
+        ],
+    )
+    connection.execute(
+        text(
+            "INSERT INTO schedules "
+            "(schedule_id, title, workspace_id, workspace_name, prompt_text, cron_expression, "
+            "frequency_label, skill_package_id, enabled, last_run_at_ms, last_run_status, "
+            "created_at_ms) VALUES "
+            "('sched-active', 'Active', 'ws-1', 'WS', 'run', '0 * * * *', 'hourly', NULL, "
+            "true, NULL, NULL, 100), "
+            "('sched-legacy', 'Legacy', NULL, 'Gen', 'old', '* * * * *', 'min', NULL, "
+            "true, 50, 'TRIGGERED', 90)"
+        )
+    )
+    connection.execute(
+        text(
+            "INSERT INTO schedule_configs "
+            "(schedule_id, trigger_json, action_json, skill_ids_json, package_skill_ids_json, "
+            "next_run_at_ms, admission_revision, created_at_ms) VALUES "
+            '(\'sched-active\', \'{"kind":"cron"}\', \'{"kind":"chat"}\', '
+            "'[\"skill-x\"]'::jsonb, '[\"skill-y\"]'::jsonb, 200, 3, 100)"
+        )
+    )
+    connection.execute(
+        text(
+            "INSERT INTO broker_settings "
+            "(settings_id, mode, broker_address, operations_address, cluster_nodes_json, "
+            "tls_enabled, quorum_size, fencing_epoch, probed_at_ms, updated_at_ms) VALUES "
+            "(1, 'single_node', '127.0.0.1:8811', '127.0.0.1:9811', '[]', true, 1, 5, 777, 888)"
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_postgres_0003_to_0004_alembic_and_ensure_schema_converge_identically() -> None:
+    """Both Alembic 0004 and ConsoleDatabase.ensure_schema() must converge 0003 data identically."""
+    settings = await _require_live_postgres()
+    admin_engine = create_async_engine(settings.database_url)
+    expected_tables = set(ConsoleOrmBase.metadata.tables.keys())
+
+    try:
+        for mode in ("alembic", "ensure_schema"):
+            schema_name = f"gw_pg_mig_{mode}_{uuid4().hex[:8]}"
+            isolated_engine = create_async_engine(
+                settings.database_url,
+                pool_size=2,
+                max_overflow=1,
+                connect_args={"server_settings": {"search_path": schema_name}},
+            )
+            try:
+                async with admin_engine.begin() as admin_conn:
+                    await admin_conn.execute(text(f'CREATE SCHEMA "{schema_name}"'))
+
+                def _upgrade_to_0003_and_seed(sync_conn: Connection) -> None:
+                    sync_conn.execute(
+                        text(
+                            "CREATE TABLE IF NOT EXISTS alembic_version "
+                            "(version_num VARCHAR(255) NOT NULL PRIMARY KEY)"
+                        )
+                    )
+                    _run_alembic_with_connection(
+                        connection=sync_conn,
+                        action="upgrade",
+                        target="0003_console_projects_meta",
+                    )
+                    _seed_pre_0004_legacy_rows(connection=sync_conn)
+
+                async with isolated_engine.begin() as conn:
+                    await conn.run_sync(_upgrade_to_0003_and_seed)
+                    if mode == "alembic":
+                        await conn.run_sync(
+                            lambda sync_conn: _run_alembic_with_connection(
+                                connection=sync_conn,
+                                action="upgrade",
+                                target="head",
+                            )
+                        )
+                    else:
+                        await conn.run_sync(_ensure_console_schema_sync)
+
+                    tables, col_types, idx_names, _rev = await conn.run_sync(
+                        lambda sync_conn, target_schema=schema_name: _inspect_schema_parity(
+                            connection=sync_conn, schema_name=target_schema
+                        )
+                    )
+                    assert tables - {"alembic_version"} == expected_tables, mode
+                    assert _DROPPED_TABLES_0004.isdisjoint(tables), mode
+                    assert "tls_enabled" not in col_types["broker_settings"], mode
+                    assert "probed_at_ms" not in col_types["broker_settings"], mode
+                    assert (
+                        "ix_console_projects_adopted_workspace_id" in idx_names["console_projects"]
+                    )
+                    assert "ix_schedules_next_run_at_ms" in idx_names["schedules"]
+
+                    hub_keys = list(
+                        await conn.scalars(text("SELECT key FROM hub_meta ORDER BY key"))
+                    )
+                    assert hub_keys == ["cli_path:codex"], mode
+
+                    adopted_ws = await conn.scalar(
+                        text(
+                            "SELECT adopted_workspace_id FROM console_projects "
+                            "WHERE project_id = 'proj-1'"
+                        )
+                    )
+                    assert adopted_ws == "ws-adopted-99", mode
+
+                    intents = (
+                        await conn.execute(
+                            text(
+                                "SELECT attempt_id, status, updated_at_ms, payload_json "
+                                "FROM console_scope_intents WHERE project_id = 'proj-1' "
+                                "ORDER BY attempt_id ASC"
+                            )
+                        )
+                    ).all()
+                    assert len(intents) == 2, mode
+                    assert intents[0][0] == "att-1" and intents[0][1] == "CONFIRMED"
+                    assert intents[0][2] == 40
+                    assert intents[1][0] == "corrupt-1" and intents[1][3] == "{bad json"
+
+                    active_sched = (
+                        await conn.execute(
+                            text(
+                                "SELECT trigger_json, action_json, skill_ids_json, "
+                                "package_skill_ids_json, next_run_at_ms, admission_revision "
+                                "FROM schedules WHERE schedule_id = 'sched-active'"
+                            )
+                        )
+                    ).one()
+                    assert tuple(active_sched) == (
+                        '{"kind":"cron"}',
+                        '{"kind":"chat"}',
+                        ["skill-x"],
+                        ["skill-y"],
+                        200,
+                        3,
+                    ), mode
+
+                    legacy_sched = (
+                        await conn.execute(
+                            text(
+                                "SELECT trigger_json, action_json, skill_ids_json, "
+                                "admission_revision FROM schedules WHERE schedule_id = 'sched-legacy'"
+                            )
+                        )
+                    ).one()
+                    assert tuple(legacy_sched) == (None, None, [], 0), mode
+
+                    broker_row = (
+                        await conn.execute(
+                            text(
+                                "SELECT mode, broker_address, fencing_epoch "
+                                "FROM broker_settings WHERE settings_id = 1"
+                            )
+                        )
+                    ).one()
+                    assert tuple(broker_row) == ("single_node", "127.0.0.1:8811", 5), mode
+            finally:
+                await isolated_engine.dispose()
+                async with admin_engine.begin() as admin_conn:
+                    await admin_conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema_name}" CASCADE'))
+    finally:
         await admin_engine.dispose()

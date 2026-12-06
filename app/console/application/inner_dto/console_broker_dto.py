@@ -13,8 +13,6 @@ class StoredBrokerSettings:
     broker_address: str
     operations_address: str
     cluster_nodes: tuple[BrokerNodeStatusItem, ...]
-    tls_enabled: bool
     quorum_size: int
     fencing_epoch: int
-    probed_at_ms: int
     updated_at_ms: int

@@ -6,10 +6,7 @@ from dishka.integrations.fastapi import DishkaRoute, FromDishka
 from fastapi import APIRouter, Depends, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.console.application.hub.console_hub_app import (
-    ConsoleHubApplication,
-    ConsoleScheduleApplication,
-)
+from app.console.application.hub.console_hub_app import ConsoleHubApplication
 from app.console.application.hub.console_mcp_discovery_app import ConsoleMcpDiscoveryApplication
 from app.console.application.hub.console_project_app import (
     ConsoleProjectApplication,
@@ -22,7 +19,10 @@ from app.console.application.hub.console_project_scope_app import (
     list_scope_intent_records,
     verify_operator_bearer_authorization,
 )
-from app.console.application.hub.console_schedule_app import upsert_item_metadata_locked
+from app.console.application.hub.console_schedule_app import (
+    ConsoleScheduleApplication,
+    upsert_item_metadata_locked,
+)
 from app.console.application.hub.console_schedule_receipt_app import (
     claim_schedule_occurrence,
     report_schedule_occurrence,
@@ -408,10 +408,7 @@ async def list_console_project_scope_intents_route(
     authorization = request.headers.get("x-orchestration-authorization") or request.headers.get(
         "authorization"
     )
-    await verify_operator_bearer_authorization(
-        database=database,
-        authorization=authorization,
-    )
+    await verify_operator_bearer_authorization(authorization=authorization)
     result = await list_scope_intent_records(database=database, filters=checked)
     return result
 

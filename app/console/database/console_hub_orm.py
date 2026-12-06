@@ -37,7 +37,7 @@ class SkillPackageORM(ConsoleOrmBase):
 
 
 class ScheduleORM(ConsoleOrmBase):
-    """Recurring or one-shot workspace automation schedule."""
+    """Recurring or one-shot workspace automation schedule with inline intent configuration."""
 
     __tablename__ = "schedules"
 
@@ -53,21 +53,12 @@ class ScheduleORM(ConsoleOrmBase):
     last_run_at_ms: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     last_run_status: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at_ms: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
-
-
-class ScheduleConfigORM(ConsoleOrmBase):
-    """Immutable typed trigger/action snapshots for schedules created after the intent cutover."""
-
-    __tablename__ = "schedule_configs"
-
-    schedule_id: Mapped[str] = mapped_column(String(128), primary_key=True)
-    trigger_json: Mapped[str] = mapped_column(Text, nullable=False)
-    action_json: Mapped[str] = mapped_column(Text, nullable=False)
+    trigger_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    action_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     skill_ids_json: Mapped[list[str]] = mapped_column(JSON_COLUMN_TYPE, nullable=False)
     package_skill_ids_json: Mapped[list[str]] = mapped_column(JSON_COLUMN_TYPE, nullable=False)
     next_run_at_ms: Mapped[int | None] = mapped_column(BigInteger, nullable=True, index=True)
     admission_revision: Mapped[int] = mapped_column(BigInteger, nullable=False)
-    created_at_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
 
 class ScheduledOccurrenceORM(ConsoleOrmBase):
@@ -118,7 +109,7 @@ class ConsoleItemMetaORM(ConsoleOrmBase):
 
 
 class BrokerSettingsORM(ConsoleOrmBase):
-    """Singleton row storing Console Broker topology and last probe timestamps."""
+    """Singleton row storing Console Broker topology settings."""
 
     __tablename__ = "broker_settings"
     __table_args__ = (CheckConstraint("settings_id = 1", name="ck_broker_settings_singleton"),)
@@ -128,10 +119,8 @@ class BrokerSettingsORM(ConsoleOrmBase):
     broker_address: Mapped[str] = mapped_column(String(255), nullable=False)
     operations_address: Mapped[str] = mapped_column(String(255), nullable=False)
     cluster_nodes_json: Mapped[str] = mapped_column(Text, nullable=False)
-    tls_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False)
     quorum_size: Mapped[int] = mapped_column(Integer, nullable=False)
     fencing_epoch: Mapped[int] = mapped_column(Integer, nullable=False)
-    probed_at_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
     updated_at_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
 
@@ -143,5 +132,22 @@ class ConsoleProjectORM(ConsoleOrmBase):
     project_id: Mapped[str] = mapped_column(String(128), primary_key=True)
     display_name: Mapped[str] = mapped_column(String(255), nullable=False)
     host_path: Mapped[str] = mapped_column(String(1024), nullable=False, unique=True)
+    adopted_workspace_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     created_at_ms: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
     updated_at_ms: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+
+
+class ConsoleScopeIntentORM(ConsoleOrmBase):
+    """Durable scope provisioning intent record for one Console project attempt."""
+
+    __tablename__ = "console_scope_intents"
+    __table_args__ = (
+        Index("ix_console_scope_intents_status_updated", "status", "updated_at_ms"),
+        Index("ix_console_scope_intents_project_updated", "project_id", "updated_at_ms"),
+    )
+
+    project_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    attempt_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    updated_at_ms: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    payload_json: Mapped[str] = mapped_column(Text, nullable=False)

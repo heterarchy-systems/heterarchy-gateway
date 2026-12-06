@@ -9,7 +9,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.console.application.hub.console_scheduled_run_app import _occurrence_item
 from app.console.application.hub.schedule.console_schedule_source_app import _action_from_json
 from app.console.database.console_hub_orm import (
-    ScheduleConfigORM,
     ScheduledOccurrenceORM,
     ScheduleORM,
 )
@@ -21,7 +20,13 @@ from app.shared.ingredient_element.gateway.console_hub_enums import ScheduleOccu
 
 
 async def load_schedules_for_response(*, session: AsyncSession) -> list[ScheduledJobItem]:
-    """Load schedule list with typed trigger/action and its latest durable occurrence."""
+    """Load schedule list with typed trigger/action and its latest durable occurrence.
+
+    Args:
+        session: Open async console database session.
+    Return:
+        Ordered list of ScheduledJobItem projections.
+    """
     schedules = list(
         await session.scalars(
             select(ScheduleORM).order_by(
@@ -30,7 +35,6 @@ async def load_schedules_for_response(*, session: AsyncSession) -> list[Schedule
             )
         )
     )
-    configs = {item.schedule_id: item for item in await session.scalars(select(ScheduleConfigORM))}
     ranked_occurrences = select(
         ScheduledOccurrenceORM.occurrence_id.label("occurrence_id"),
         func.row_number()
@@ -73,15 +77,15 @@ async def load_schedules_for_response(*, session: AsyncSession) -> list[Schedule
         latest_by_schedule.setdefault(occurrence.schedule_id, occurrence)
     result: list[ScheduledJobItem] = []
     for schedule in schedules:
-        config = configs.get(schedule.schedule_id)
-        if config is None:
+        has_intent = schedule.trigger_json is not None and schedule.action_json is not None
+        if not has_intent:
             trigger = None
             action = None
             next_run_at_ms = None
         else:
-            trigger = TypeAdapter(ScheduleTrigger).validate_json(config.trigger_json)
-            action = _action_from_json(action_json=config.action_json)
-            next_run_at_ms = config.next_run_at_ms
+            trigger = TypeAdapter(ScheduleTrigger).validate_json(schedule.trigger_json or "")
+            action = _action_from_json(action_json=schedule.action_json or "")
+            next_run_at_ms = schedule.next_run_at_ms
         latest = latest_by_schedule.get(schedule.schedule_id)
         result.append(
             ScheduledJobItem(
@@ -93,11 +97,11 @@ async def load_schedules_for_response(*, session: AsyncSession) -> list[Schedule
                 cron_expression=schedule.cron_expression,
                 frequency_label=schedule.frequency_label,
                 skill_package_id=schedule.skill_package_id,
-                enabled=schedule.enabled and config is not None,
-                last_run_at_ms=schedule.last_run_at_ms if config is not None else None,
+                enabled=schedule.enabled and has_intent,
+                last_run_at_ms=schedule.last_run_at_ms if has_intent else None,
                 last_run_status=(
                     schedule.last_run_status
-                    if config is not None
+                    if has_intent
                     else ("legacy_unverified" if schedule.last_run_status is not None else None)
                 ),
                 created_at_ms=schedule.created_at_ms,

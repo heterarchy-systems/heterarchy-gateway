@@ -12,7 +12,6 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from alembic import context
 from app.console.database import (  # noqa: F401 - register ORM models on metadata
     console_chat_orm,
-    console_governance_orm,
     console_hub_orm,
     console_oauth_mcp_orm,
 )
@@ -22,7 +21,7 @@ from app.shared.settings_modules.database_settings import DatabaseSettings
 config = context.config
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = ConsoleOrmBase.metadata
 

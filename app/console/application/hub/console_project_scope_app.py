@@ -22,13 +22,11 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 import httpx
 from fastapi import HTTPException, status
 from pydantic import TypeAdapter, ValidationError
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.hub.console_project_app import (
-    SCOPE_ALIAS_KEY_PREFIX,
-    SCOPE_INTENT_KEY_PREFIX,
     resolve_project_lock_keys,
     resolve_upsert_lock_keys,
     upsert_console_project_db_with_target,
@@ -40,10 +38,13 @@ from app.console.application.hub.console_project_lock_registry import (
 from app.console.application.inner_dto.console_project_scope_intent_dto import (
     ScopeFenceSnapshotDto,
     ScopeProvisionIntentDto,
-    ScopeWorkspaceAliasDto,
 )
 from app.console.database.console_db_engine import ConsoleDatabase
-from app.console.database.console_hub_orm import ConsoleItemMetaORM, ConsoleProjectORM, HubMetaORM
+from app.console.database.console_hub_orm import (
+    ConsoleItemMetaORM,
+    ConsoleProjectORM,
+    ConsoleScopeIntentORM,
+)
 from app.console.exceptions.console_exceptions import (
     console_bad_request_error,
     console_conflict_error,
@@ -58,14 +59,10 @@ from app.console.schema.hub.console_hub_schema import (
 )
 from app.console.schema.hub.console_project_scope_intent_schema import (
     SCOPE_INTENT_SCHEMA_VERSION,
-    ScopeIntentUncertainReasonEnum,
     ScopeProvisionIntentItem,
     ScopeProvisionIntentRecord,
     ScopeProvisionIntentsFilter,
     ScopeProvisionIntentsResponse,
-    ScopeProvisionIntentStatusEnum,
-    ScopeProvisionStageEnum,
-    ScopeWorkspaceAliasRecord,
 )
 from app.console.utils.json_field_utils import (
     as_json_object,
@@ -119,7 +116,12 @@ from app.shared.ingredient_element.forge.forge_enums import (
     LocationStateEnum,
     WorkspaceInventoryEntryStatusEnum,
 )
-from app.shared.ingredient_element.gateway.console_hub_enums import ConsoleItemKindEnum
+from app.shared.ingredient_element.gateway.console_hub_enums import (
+    ConsoleItemKindEnum,
+    ScopeIntentUncertainReasonEnum,
+    ScopeProvisionIntentStatusEnum,
+    ScopeProvisionStageEnum,
+)
 from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
 from app.shared.types.base_types import JsonObject, JsonValue
 from app.shared.types.json_contract import decode_json
@@ -193,16 +195,6 @@ class _ProvisionUncertainError(Exception):
         self.mark_delete_requested = mark_delete_requested
 
 
-def _intent_storage_key(*, project_id: str, attempt_id: str) -> str:
-    """Build the canonical HubMetaORM key for a durable scope provisioning intent."""
-    return f"{SCOPE_INTENT_KEY_PREFIX}{project_id}:{attempt_id}"
-
-
-def _alias_storage_key(*, project_id: str) -> str:
-    """Build the canonical HubMetaORM key for a persisted project_id -> workspace_id alias."""
-    return f"{SCOPE_ALIAS_KEY_PREFIX}{project_id}"
-
-
 def _compute_input_digest(*, project_id: str, host_path: str) -> str:
     """Compute a deterministic SHA-256 hex digest of the local provisioning input."""
     seed = f"scope-intent-input-v1:{project_id}:{host_path}".encode()
@@ -212,12 +204,6 @@ def _compute_input_digest(*, project_id: str, host_path: str) -> str:
 def _serialize_intent_dto(*, dto: ScopeProvisionIntentDto) -> str:
     """Validate an intent DTO through its StrictSchemaModel and dump canonical JSON."""
     record = ScopeProvisionIntentRecord.model_validate(dto.to_dict())
-    return record.model_dump_json()
-
-
-def _serialize_alias_dto(*, dto: ScopeWorkspaceAliasDto) -> str:
-    """Validate an alias DTO through its StrictSchemaModel and dump canonical JSON."""
-    record = ScopeWorkspaceAliasRecord.model_validate(dto.to_dict())
     return record.model_dump_json()
 
 
@@ -282,27 +268,15 @@ def _with_intent_update(
     )
 
 
-def _parse_intent_key_parts(*, key: str) -> tuple[str, str] | None:
-    """Split ``scope_intent:{project_id}:{attempt_id}`` into ``(project_id, attempt_id)``."""
-    if not key.startswith(SCOPE_INTENT_KEY_PREFIX):
-        return None
-    remainder = key[len(SCOPE_INTENT_KEY_PREFIX) :]
-    project_id, sep, attempt_id = remainder.partition(":")
-    if not sep or not project_id or not attempt_id or ":" in attempt_id:
-        return None
-    return (project_id, attempt_id)
-
-
 def _validate_stored_intent_row(
     *,
-    key: str,
+    project_id: str,
+    attempt_id: str,
     raw_value: str,
 ) -> tuple[ScopeProvisionIntentRecord | None, str | None]:
     """Validate one stored intent row; returns ``(record, None)`` or ``(None, issue_tag)``."""
-    parts = _parse_intent_key_parts(key=key)
-    if parts is None:
+    if not project_id or not attempt_id:
         return (None, "corrupted_key")
-    key_project_id, key_attempt_id = parts
     try:
         decoded = decode_json(payload=raw_value.encode("utf-8"))
     except ValueError:
@@ -319,40 +293,8 @@ def _validate_stored_intent_row(
         record = ScopeProvisionIntentRecord.model_validate(obj)
     except ValidationError:
         return (None, "corrupted_schema")
-    if record.project_id != key_project_id or record.attempt_id != key_attempt_id:
+    if record.project_id != project_id or record.attempt_id != attempt_id:
         return (None, "corrupted_key_mismatch")
-    return (record, None)
-
-
-def _validate_stored_alias_row(
-    *,
-    key: str,
-    raw_value: str,
-) -> tuple[ScopeWorkspaceAliasRecord | None, str | None]:
-    """Validate one stored scope_alias row; returns ``(record, None)`` or ``(None, issue_tag)``."""
-    if not key.startswith(SCOPE_ALIAS_KEY_PREFIX):
-        return (None, "corrupted_alias_key")
-    key_project_id = key[len(SCOPE_ALIAS_KEY_PREFIX) :]
-    if not key_project_id:
-        return (None, "corrupted_alias_key")
-    try:
-        decoded = decode_json(payload=raw_value.encode("utf-8"))
-    except ValueError:
-        return (None, "corrupted_alias_json")
-    obj = as_json_object(value=decoded)
-    if obj is None:
-        return (None, "corrupted_alias_json")
-    raw_version = optional_strict_int(value=obj.get("schema_version"))
-    if raw_version is None:
-        return (None, "corrupted_alias_version")
-    if raw_version != SCOPE_INTENT_SCHEMA_VERSION:
-        return (None, "unknown_alias_version")
-    try:
-        record = ScopeWorkspaceAliasRecord.model_validate(obj)
-    except ValidationError:
-        return (None, "corrupted_alias_schema")
-    if record.project_id != key_project_id:
-        return (None, "corrupted_alias_mismatch")
     return (record, None)
 
 
@@ -361,7 +303,7 @@ async def _read_db_fence_snapshot(
     session: AsyncSession,
     project_id: str,
     workspace_id: str | None,
-    intent_key: str | None,
+    attempt_id: str | None,
 ) -> ScopeFenceSnapshotDto:
     """Read one point-in-time DB fence snapshot using column-projection selects only."""
     project_row = (
@@ -370,21 +312,12 @@ async def _read_db_fence_snapshot(
                 ConsoleProjectORM.project_id,
                 ConsoleProjectORM.display_name,
                 ConsoleProjectORM.host_path,
+                ConsoleProjectORM.adopted_workspace_id,
             ).where(ConsoleProjectORM.project_id == project_id)
         )
     ).one_or_none()
 
-    adopted_workspace_id: str | None = None
-    alias_raw = await session.scalar(
-        select(HubMetaORM.value).where(HubMetaORM.key == _alias_storage_key(project_id=project_id))
-    )
-    if alias_raw is not None:
-        alias_rec, _issue = _validate_stored_alias_row(
-            key=_alias_storage_key(project_id=project_id),
-            raw_value=alias_raw,
-        )
-        if alias_rec is not None:
-            adopted_workspace_id = alias_rec.workspace_id
+    adopted_workspace_id = project_row[3] if project_row is not None else None
 
     candidate_ids = sorted(
         {
@@ -404,18 +337,25 @@ async def _read_db_fence_snapshot(
     )
 
     delete_requested = False
-    if intent_key is not None:
+    if attempt_id is not None:
         raw_intent = await session.scalar(
-            select(HubMetaORM.value).where(HubMetaORM.key == intent_key)
+            select(ConsoleScopeIntentORM.payload_json).where(
+                ConsoleScopeIntentORM.project_id == project_id,
+                ConsoleScopeIntentORM.attempt_id == attempt_id,
+            )
         )
         if raw_intent is not None:
             parsed_intent, issue = _validate_stored_intent_row(
-                key=intent_key,
+                project_id=project_id,
+                attempt_id=attempt_id,
                 raw_value=raw_intent,
             )
             if issue is not None:
                 raise console_conflict_error(
-                    "Durable scope intent record is corrupted or uses an unsupported schema version"
+                    message=(
+                        "Durable scope intent record is corrupted or uses an unsupported "
+                        "schema version"
+                    )
                 )
             if parsed_intent is not None and parsed_intent.delete_requested:
                 delete_requested = True
@@ -440,55 +380,57 @@ async def _check_intent_store_health_and_budget(
     """Enforce fail-closed corruption, unknown-version, and capacity bounds before remote calls."""
     if planned_new_bytes > SCOPE_INTENT_MAX_RECORD_BYTES:
         raise console_conflict_error(
-            "Durable scope intent record exceeds per-record byte limit; refusing remote mutation"
+            message=(
+                "Durable scope intent record exceeds per-record byte limit; refusing remote mutation"
+            )
         )
 
-    alias_key = _alias_storage_key(project_id=project_id)
-    alias_raw = await session.scalar(select(HubMetaORM.value).where(HubMetaORM.key == alias_key))
-    if alias_raw is not None:
-        _alias_rec, alias_issue = _validate_stored_alias_row(key=alias_key, raw_value=alias_raw)
-        if alias_issue is not None:
-            raise console_conflict_error(
-                "Persisted workspace alias record is corrupted or uses an unknown schema version; "
-                "refusing remote provisioning"
-            )
-
-    rows = (
+    budget_row = (
         await session.execute(
-            select(HubMetaORM.key, HubMetaORM.value).where(
-                HubMetaORM.key.like(f"{SCOPE_INTENT_KEY_PREFIX}%")
-            )
+            select(
+                func.count(),
+                func.coalesce(
+                    func.sum(func.octet_length(ConsoleScopeIntentORM.payload_json)),
+                    0,
+                ),
+            ).select_from(ConsoleScopeIntentORM)
+        )
+    ).one()
+    total_count = budget_row[0]
+    total_bytes = int(budget_row[1])
+
+    project_rows = (
+        await session.execute(
+            select(
+                ConsoleScopeIntentORM.project_id,
+                ConsoleScopeIntentORM.attempt_id,
+                ConsoleScopeIntentORM.payload_json,
+            ).where(ConsoleScopeIntentORM.project_id == project_id)
         )
     ).all()
-    total_count = 0
-    total_bytes = 0
-    project_prefix = f"{SCOPE_INTENT_KEY_PREFIX}{project_id}:"
-    for raw_key, raw_value in rows:
-        key_str = raw_key
-        val_str = raw_value
-        total_count += 1
-        total_bytes += len(key_str.encode("utf-8")) + len(val_str.encode("utf-8"))
-        parts = _parse_intent_key_parts(key=key_str)
-        is_related = parts is None or key_str.startswith(project_prefix)
-        record, issue = _validate_stored_intent_row(key=key_str, raw_value=val_str)
-        if is_related and issue is not None:
+    for row_project_id, row_attempt_id, raw_value in project_rows:
+        _record, issue = _validate_stored_intent_row(
+            project_id=row_project_id,
+            attempt_id=row_attempt_id,
+            raw_value=raw_value,
+        )
+        if issue is not None:
             raise console_conflict_error(
-                "Durable scope intent record is corrupted or uses an unknown schema version; "
-                "refusing remote provisioning"
-            )
-        if record is not None and record.project_id == project_id and issue is not None:
-            raise console_conflict_error(
-                "Durable scope intent record is corrupted or uses an unknown schema version; "
-                "refusing remote provisioning"
+                message=(
+                    "Durable scope intent record is corrupted or uses an unknown schema version; "
+                    "refusing remote provisioning"
+                )
             )
 
     if total_count + 1 > SCOPE_INTENT_MAX_RECORDS:
         raise console_conflict_error(
-            "Durable scope intent record count limit reached; refusing new remote provisioning"
+            message=(
+                "Durable scope intent record count limit reached; refusing new remote provisioning"
+            )
         )
     if total_bytes + planned_new_bytes > SCOPE_INTENT_MAX_TOTAL_BYTES:
         raise console_conflict_error(
-            "Durable scope intent byte budget reached; refusing new remote provisioning"
+            message=("Durable scope intent byte budget reached; refusing new remote provisioning")
         )
 
 
@@ -508,17 +450,20 @@ async def _run_t0_fence_and_validate_project(
             session=session,
             project_id=project_id,
             workspace_id=None,
-            intent_key=None,
+            attempt_id=None,
         )
         if (
             not snapshot.project_exists
             or snapshot.host_path is None
             or snapshot.display_name is None
         ):
-            raise console_not_found_error(f"Console project '{project_id}' was not found")
+            raise console_not_found_error(message=f"Console project '{project_id}' was not found")
         if snapshot.tombstoned_id is not None:
             raise console_conflict_error(
-                f"Console project '{project_id}' or its workspace alias is tombstoned as deleted"
+                message=(
+                    f"Console project '{project_id}' or its workspace alias is tombstoned "
+                    "as deleted"
+                )
             )
         await _check_intent_store_health_and_budget(
             session=session,
@@ -562,9 +507,12 @@ async def _commit_in_flight_intent(
         created_at_ms=now_ms,
         updated_at_ms=now_ms,
     )
-    key = _intent_storage_key(project_id=project_id, attempt_id=attempt_id)
     serialized = _serialize_intent_dto(dto=intent)
-    planned_bytes = len(key.encode("utf-8")) + len(serialized.encode("utf-8"))
+    planned_bytes = (
+        len(project_id.encode("utf-8"))
+        + len(attempt_id.encode("utf-8"))
+        + len(serialized.encode("utf-8"))
+    )
 
     session = database.create_session()
     try:
@@ -572,27 +520,41 @@ async def _commit_in_flight_intent(
             session=session,
             project_id=project_id,
             workspace_id=None,
-            intent_key=None,
+            attempt_id=None,
         )
         if not snapshot.project_exists or snapshot.host_path != host_path:
             raise console_conflict_error(
-                f"Console project '{project_id}' changed or was deleted before provisioning started"
+                message=(
+                    f"Console project '{project_id}' changed or was deleted before "
+                    "provisioning started"
+                )
             )
         if snapshot.tombstoned_id is not None:
             raise console_conflict_error(
-                f"Console project '{project_id}' or its workspace alias is tombstoned as deleted"
+                message=(
+                    f"Console project '{project_id}' or its workspace alias is tombstoned "
+                    "as deleted"
+                )
             )
         await _check_intent_store_health_and_budget(
             session=session,
             project_id=project_id,
             planned_new_bytes=planned_bytes,
         )
-        session.add(HubMetaORM(key=key, value=serialized))
+        session.add(
+            ConsoleScopeIntentORM(
+                project_id=project_id,
+                attempt_id=attempt_id,
+                status=intent.status.value,
+                updated_at_ms=intent.updated_at_ms,
+                payload_json=serialized,
+            )
+        )
         await session.commit()
     except SQLAlchemyError as error:
         await session.rollback()
         raise console_conflict_error(
-            "Failed to durably commit pre-mutation scope intent; refusing remote call"
+            message="Failed to durably commit pre-mutation scope intent; refusing remote call"
         ) from error
     finally:
         await session.close()
@@ -606,13 +568,16 @@ async def _persist_intent_update(
     preserve_delete_requested: bool = True,
 ) -> ScopeProvisionIntentDto:
     """Persist an updated intent record in a short independent session, preserving delete flags."""
-    key = _intent_storage_key(project_id=intent.project_id, attempt_id=intent.attempt_id)
     session = database.create_session()
     try:
-        existing = await session.get(HubMetaORM, key)
+        existing = await session.get(ConsoleScopeIntentORM, (intent.project_id, intent.attempt_id))
         effective_delete = intent.delete_requested
         if preserve_delete_requested and existing is not None:
-            parsed, issue = _validate_stored_intent_row(key=key, raw_value=existing.value)
+            parsed, issue = _validate_stored_intent_row(
+                project_id=intent.project_id,
+                attempt_id=intent.attempt_id,
+                raw_value=existing.payload_json,
+            )
             if issue is None and parsed is not None and parsed.delete_requested:
                 effective_delete = True
         final_intent = _with_intent_update(
@@ -623,9 +588,19 @@ async def _persist_intent_update(
         )
         serialized = _serialize_intent_dto(dto=final_intent)
         if existing is None:
-            session.add(HubMetaORM(key=key, value=serialized))
+            session.add(
+                ConsoleScopeIntentORM(
+                    project_id=final_intent.project_id,
+                    attempt_id=final_intent.attempt_id,
+                    status=final_intent.status.value,
+                    updated_at_ms=final_intent.updated_at_ms,
+                    payload_json=serialized,
+                )
+            )
         else:
-            existing.value = serialized
+            existing.status = final_intent.status.value
+            existing.updated_at_ms = final_intent.updated_at_ms
+            existing.payload_json = serialized
         await session.commit()
     except SQLAlchemyError:
         await session.rollback()
@@ -641,23 +616,16 @@ async def _persist_adopted_workspace_alias(
     project_id: str,
     workspace_id: str,
 ) -> None:
-    """Persist a distinct project_id -> adopted workspace_id binding in HubMetaORM."""
+    """Persist a distinct adopted workspace_id directly on the console_projects row."""
     if workspace_id == project_id:
         return
-    alias_dto = ScopeWorkspaceAliasDto(
-        project_id=project_id,
-        workspace_id=workspace_id,
-        updated_at_ms=now_epoch_ms(),
-    )
-    key = _alias_storage_key(project_id=project_id)
-    serialized = _serialize_alias_dto(dto=alias_dto)
     session = database.create_session()
     try:
-        existing = await session.get(HubMetaORM, key)
-        if existing is None:
-            session.add(HubMetaORM(key=key, value=serialized))
-        else:
-            existing.value = serialized
+        await session.execute(
+            update(ConsoleProjectORM)
+            .where(ConsoleProjectORM.project_id == project_id)
+            .values(adopted_workspace_id=workspace_id)
+        )
         await session.commit()
     except SQLAlchemyError:
         await session.rollback()
@@ -682,7 +650,7 @@ def _resolve_project_directory(*, raw_path: str) -> tuple[Path, Path, str]:
         or not candidate.is_dir()
     ):
         raise console_bad_request_error(
-            "Console project host_path must be an existing non-symlink directory"
+            message="Console project host_path must be an existing non-symlink directory"
         )
     resolved_dir = candidate.resolve(strict=True)
     if (
@@ -691,7 +659,10 @@ def _resolve_project_directory(*, raw_path: str) -> tuple[Path, Path, str]:
         or is_forbidden_workspace_directory(resolved_dir=resolved_dir)
     ):
         raise console_bad_request_error(
-            "Console project host_path cannot target filesystem root, sensitive directories, or excluded build roots"
+            message=(
+                "Console project host_path cannot target filesystem root, sensitive "
+                "directories, or excluded build roots"
+            )
         )
     return (resolved_dir, resolved_dir.parent, resolved_dir.name)
 
@@ -933,7 +904,9 @@ def _validate_forge_workspace_fields(
             reason=ScopeIntentUncertainReasonEnum.FORGE_READBACK_MISMATCH,
             stage=ScopeProvisionStageEnum.FORGE_WORKSPACE,
             public_error=console_conflict_error(
-                f"Forge {op.value} workspace location_id does not match the expected location"
+                message=(
+                    f"Forge {op.value} workspace location_id does not match the expected location"
+                )
             ),
             mark_delete_requested=False,
         )
@@ -947,7 +920,9 @@ def _validate_forge_workspace_fields(
             reason=ScopeIntentUncertainReasonEnum.FORGE_READBACK_MISMATCH,
             stage=ScopeProvisionStageEnum.FORGE_WORKSPACE,
             public_error=console_conflict_error(
-                f"Forge {op.value} decoded workspace root_path does not match project host_path"
+                message=(
+                    f"Forge {op.value} decoded workspace root_path does not match project host_path"
+                )
             ),
             mark_delete_requested=False,
         )
@@ -958,7 +933,10 @@ def _validate_forge_workspace_fields(
             reason=ScopeIntentUncertainReasonEnum.FORGE_READBACK_MISMATCH,
             stage=ScopeProvisionStageEnum.FORGE_WORKSPACE,
             public_error=console_conflict_error(
-                f"Forge {op.value} workspace root_fingerprint does not match probed root_fingerprint"
+                message=(
+                    f"Forge {op.value} workspace root_fingerprint does not match probed "
+                    "root_fingerprint"
+                )
             ),
             mark_delete_requested=False,
         )
@@ -987,7 +965,7 @@ async def _probe_and_verify_forge_workspace(
             reason=ScopeIntentUncertainReasonEnum.FORGE_READBACK_MISMATCH,
             stage=ScopeProvisionStageEnum.FORGE_WORKSPACE,
             public_error=console_conflict_error(
-                "Forge workspace.registration_probe returned a mismatched locator"
+                message="Forge workspace.registration_probe returned a mismatched locator"
             ),
             mark_delete_requested=False,
         )
@@ -1004,7 +982,9 @@ async def _probe_and_verify_forge_workspace(
             reason=ScopeIntentUncertainReasonEnum.FORGE_READBACK_MISMATCH,
             stage=ScopeProvisionStageEnum.FORGE_WORKSPACE,
             public_error=console_conflict_error(
-                "Forge workspace.registration_probe root_fingerprint drifted during readback"
+                message=(
+                    "Forge workspace.registration_probe root_fingerprint drifted during readback"
+                )
             ),
             mark_delete_requested=False,
         )
@@ -1079,7 +1059,10 @@ async def _find_registered_workspace_by_root(
                         reason=ScopeIntentUncertainReasonEnum.FORGE_READBACK_MISMATCH,
                         stage=ScopeProvisionStageEnum.FORGE_WORKSPACE,
                         public_error=console_conflict_error(
-                            "Forge inventory workspace is no longer confirmed by registration_probe"
+                            message=(
+                                "Forge inventory workspace is no longer confirmed by "
+                                "registration_probe"
+                            )
                         ),
                         mark_delete_requested=False,
                     )
@@ -1091,7 +1074,9 @@ async def _find_registered_workspace_by_root(
                         reason=ScopeIntentUncertainReasonEnum.FORGE_READBACK_MISMATCH,
                         stage=ScopeProvisionStageEnum.FORGE_WORKSPACE,
                         public_error=console_conflict_error(
-                            "Forge registration_probe identity drifted from inventory entry"
+                            message=(
+                                "Forge registration_probe identity drifted from inventory entry"
+                            )
                         ),
                         mark_delete_requested=False,
                     )
@@ -1134,7 +1119,7 @@ def _match_location_entry(
             continue
         if entry["state"] != LocationStateEnum.ENABLED:
             raise console_conflict_error(
-                "Registered Forge Location for this project is currently disabled"
+                message="Registered Forge Location for this project is currently disabled"
             )
         revision = entry["revision"] if entry["revision"] >= 1 else 1
         return (entry["location_id"], revision)
@@ -1191,7 +1176,10 @@ async def _ensure_forge_location(
                 reason=ScopeIntentUncertainReasonEnum.FORGE_TIMEOUT,
                 stage=ScopeProvisionStageEnum.FORGE_LOCATION,
                 public_error=console_conflict_error(
-                    "Forge location.register timed out and readback did not confirm the location"
+                    message=(
+                        "Forge location.register timed out and readback did not confirm "
+                        "the location"
+                    )
                 ),
                 mark_delete_requested=False,
             ) from error
@@ -1251,7 +1239,9 @@ async def _reconfirm_forge_workspace_via_readback(
             reason=failure_reason,
             stage=ScopeProvisionStageEnum.FORGE_WORKSPACE,
             public_error=console_conflict_error(
-                "Forge readback did not find an enabled location after unconfirmed registration"
+                message=(
+                    "Forge readback did not find an enabled location after unconfirmed registration"
+                )
             ),
             mark_delete_requested=False,
         )
@@ -1274,7 +1264,10 @@ async def _reconfirm_forge_workspace_via_readback(
             reason=failure_reason,
             stage=ScopeProvisionStageEnum.FORGE_WORKSPACE,
             public_error=console_conflict_error(
-                "Forge workspace registration was unconfirmed and readback probe found no workspace"
+                message=(
+                    "Forge workspace registration was unconfirmed and readback probe found "
+                    "no workspace"
+                )
             ),
             mark_delete_requested=False,
         )
@@ -1377,7 +1370,7 @@ async def _ensure_forge_workspace(
             reason=ScopeIntentUncertainReasonEnum.FORGE_READBACK_MISMATCH,
             stage=ScopeProvisionStageEnum.FORGE_WORKSPACE,
             public_error=console_conflict_error(
-                "Forge workspace.register returned a mismatched locator"
+                message="Forge workspace.register returned a mismatched locator"
             ),
             mark_delete_requested=False,
         )
@@ -1468,14 +1461,13 @@ async def _run_t1_fence_and_update_intent(
     expected_revision: int | None,
 ) -> ScopeProvisionIntentDto:
     """Execute T1 DB fence right before Orchestration register_scope / final verify."""
-    intent_key = _intent_storage_key(project_id=project_id, attempt_id=intent.attempt_id)
     session = database.create_session()
     try:
         snapshot = await _read_db_fence_snapshot(
             session=session,
             project_id=project_id,
             workspace_id=str(forge_ws.workspace_id),
-            intent_key=intent_key,
+            attempt_id=intent.attempt_id,
         )
     finally:
         await session.close()
@@ -1485,7 +1477,9 @@ async def _run_t1_fence_and_update_intent(
             reason=ScopeIntentUncertainReasonEnum.PROJECT_DELETED_DURING_PROVISIONING,
             stage=next_stage,
             public_error=console_conflict_error(
-                f"Console project '{project_id}' was deleted before Orchestration registration"
+                message=(
+                    f"Console project '{project_id}' was deleted before Orchestration registration"
+                )
             ),
             mark_delete_requested=True,
         )
@@ -1494,7 +1488,10 @@ async def _run_t1_fence_and_update_intent(
             reason=ScopeIntentUncertainReasonEnum.HOST_PATH_CHANGED,
             stage=next_stage,
             public_error=console_conflict_error(
-                f"Console project '{project_id}' host_path drifted before Orchestration registration"
+                message=(
+                    f"Console project '{project_id}' host_path drifted before Orchestration "
+                    "registration"
+                )
             ),
             mark_delete_requested=False,
         )
@@ -1503,7 +1500,9 @@ async def _run_t1_fence_and_update_intent(
             reason=ScopeIntentUncertainReasonEnum.WORKSPACE_TOMBSTONED,
             stage=next_stage,
             public_error=console_conflict_error(
-                f"Console project '{project_id}' or adopted workspace is tombstoned as deleted"
+                message=(
+                    f"Console project '{project_id}' or adopted workspace is tombstoned as deleted"
+                )
             ),
             mark_delete_requested=True,
         )
@@ -1536,14 +1535,13 @@ async def _run_t2_fence_and_confirm_intent(
     confirmed_scope: RegisteredWorkspaceScopeDict,
 ) -> ScopeProvisionIntentDto:
     """Execute T2 DB fence immediately after fetch_workspace_scope readback and confirm intent."""
-    intent_key = _intent_storage_key(project_id=project_id, attempt_id=intent.attempt_id)
     session = database.create_session()
     try:
         snapshot = await _read_db_fence_snapshot(
             session=session,
             project_id=project_id,
             workspace_id=str(forge_ws.workspace_id),
-            intent_key=intent_key,
+            attempt_id=intent.attempt_id,
         )
         if (
             not snapshot.project_exists
@@ -1578,15 +1576,28 @@ async def _run_t2_fence_and_confirm_intent(
                 ),
                 uncertain_reason=reason,
             )
-            existing = await session.get(HubMetaORM, intent_key)
+            existing = await session.get(ConsoleScopeIntentORM, (project_id, intent.attempt_id))
             serialized = _serialize_intent_dto(dto=uncertain_dto)
             if existing is None:
-                session.add(HubMetaORM(key=intent_key, value=serialized))
+                session.add(
+                    ConsoleScopeIntentORM(
+                        project_id=project_id,
+                        attempt_id=intent.attempt_id,
+                        status=uncertain_dto.status.value,
+                        updated_at_ms=uncertain_dto.updated_at_ms,
+                        payload_json=serialized,
+                    )
+                )
             else:
-                existing.value = serialized
+                existing.status = uncertain_dto.status.value
+                existing.updated_at_ms = uncertain_dto.updated_at_ms
+                existing.payload_json = serialized
             await session.commit()
             raise console_conflict_error(
-                f"Console project '{project_id}' was deleted or modified before scope confirmation completed"
+                message=(
+                    f"Console project '{project_id}' was deleted or modified before scope "
+                    "confirmation completed"
+                )
             )
 
         confirmed_dto = _with_intent_update(
@@ -1603,12 +1614,22 @@ async def _run_t2_fence_and_confirm_intent(
             delete_requested=False,
             clear_uncertain_reason=True,
         )
-        existing = await session.get(HubMetaORM, intent_key)
+        existing = await session.get(ConsoleScopeIntentORM, (project_id, intent.attempt_id))
         serialized = _serialize_intent_dto(dto=confirmed_dto)
         if existing is None:
-            session.add(HubMetaORM(key=intent_key, value=serialized))
+            session.add(
+                ConsoleScopeIntentORM(
+                    project_id=project_id,
+                    attempt_id=intent.attempt_id,
+                    status=confirmed_dto.status.value,
+                    updated_at_ms=confirmed_dto.updated_at_ms,
+                    payload_json=serialized,
+                )
+            )
         else:
-            existing.value = serialized
+            existing.status = confirmed_dto.status.value
+            existing.updated_at_ms = confirmed_dto.updated_at_ms
+            existing.payload_json = serialized
         await session.commit()
     except SQLAlchemyError:
         await session.rollback()
@@ -1720,7 +1741,7 @@ async def _ensure_orchestration_scope_with_fences(
         raise _ProvisionUncertainError(
             reason=reason,
             stage=ScopeProvisionStageEnum.ORCHESTRATION_VERIFY,
-            public_error=console_conflict_error(detail),
+            public_error=console_conflict_error(message=detail),
             mark_delete_requested=False,
         )
 
@@ -1804,7 +1825,7 @@ async def _execute_phase_one_under_lock(
     """Run T0 fence, directory validation, IN_FLIGHT commit, Forge ensure, and alias recording."""
     cleaned_id = project_id.strip()
     if not cleaned_id:
-        raise console_bad_request_error("Project identifier must not be blank")
+        raise console_bad_request_error(message="Project identifier must not be blank")
 
     display_name, host_path = await _run_t0_fence_and_validate_project(
         database=database,
@@ -1975,7 +1996,7 @@ async def _provision_project_scope_locked(
     """Acquire canonical APP locks and execute full two-phase fenced provisioning."""
     cleaned_id = project_id.strip()
     if not cleaned_id:
-        raise console_bad_request_error("Project identifier must not be blank")
+        raise console_bad_request_error(message="Project identifier must not be blank")
 
     async def _resolve() -> tuple[str, ...]:
         keys = await resolve_project_lock_keys(database=database, target_ids=(cleaned_id,))
@@ -2145,20 +2166,17 @@ def _read_expected_operator_token() -> str | None:
 
 async def verify_operator_bearer_authorization(
     *,
-    database: ConsoleDatabase,
     authorization: str | None,
 ) -> None:
     """Enforce operator authentication strictly via the configured host operator.token.
 
     Args:
-        database: Application-scoped ConsoleDatabase owner (retained for signature stability).
         authorization: Explicit request Authorization / X-Orchestration-Authorization header value.
     Return:
         None when authenticated.
     Raises:
         HTTPException: 401 Unauthorized when operator bearer credentials are missing or invalid.
     """
-    _ = database
     presented = _extract_presented_bearer_token(authorization=authorization)
     if not presented:
         raise console_unauthorized_error(
@@ -2195,8 +2213,14 @@ async def list_scope_intent_records(
         }
         rows = (
             await session.execute(
-                select(HubMetaORM.key, HubMetaORM.value).where(
-                    HubMetaORM.key.like(f"{SCOPE_INTENT_KEY_PREFIX}%")
+                select(
+                    ConsoleScopeIntentORM.project_id,
+                    ConsoleScopeIntentORM.attempt_id,
+                    ConsoleScopeIntentORM.payload_json,
+                ).order_by(
+                    ConsoleScopeIntentORM.updated_at_ms.desc(),
+                    ConsoleScopeIntentORM.project_id.asc(),
+                    ConsoleScopeIntentORM.attempt_id.asc(),
                 )
             )
         ).all()
@@ -2206,8 +2230,12 @@ async def list_scope_intent_records(
     corrupted_count = 0
     matched: list[ScopeProvisionIntentRecord] = []
     target_status = filters.status.value if filters.status is not None else None
-    for raw_key, raw_value in rows:
-        record, issue = _validate_stored_intent_row(key=raw_key, raw_value=raw_value)
+    for row_project_id, row_attempt_id, raw_value in rows:
+        record, issue = _validate_stored_intent_row(
+            project_id=row_project_id,
+            attempt_id=row_attempt_id,
+            raw_value=raw_value,
+        )
         if issue is not None or record is None:
             corrupted_count += 1
             continue
@@ -2250,26 +2278,6 @@ async def list_scope_intent_records(
         has_more=has_more,
         corrupted_count=corrupted_count,
     )
-
-
-def _select_upserted_project_id(
-    *,
-    projects: list[ConsoleProjectItem],
-    payload: UpsertConsoleProjectRequest,
-) -> str | None:
-    """Resolve the persisted project_id matching an upsert request."""
-    by_path = next(
-        (item.project_id for item in projects if item.host_path == payload.host_path),
-        None,
-    )
-    if by_path is not None:
-        return by_path
-    if payload.project_id is not None:
-        return next(
-            (item.project_id for item in projects if item.project_id == payload.project_id),
-            None,
-        )
-    return None
 
 
 class ConsoleProjectScopeApplication:
@@ -2333,71 +2341,5 @@ class ConsoleProjectScopeApplication:
             forge_calling=self._forge_calling,
             orchestration_calling=self._orchestration_calling,
             payload=payload,
-        )
-        return result
-
-    async def try_ensure_scope_for_upserted_project(
-        self,
-        *,
-        projects: list[ConsoleProjectItem],
-        payload: UpsertConsoleProjectRequest,
-    ) -> EnsureConsoleProjectScopeResponse | None:
-        """Best-effort scope provisioning for an already-persisted project upsert result.
-
-        Preserves durable intent persistence and structured warning logging when returning None.
-
-        Args:
-            projects: Refreshed persisted Console project list returned after upsert.
-            payload: Original project upsert request payload.
-        Return:
-            EnsureConsoleProjectScopeResponse on success, or None when skipped or unavailable.
-        """
-        project_id = _select_upserted_project_id(projects=projects, payload=payload)
-        if project_id is None:
-            empty_result: EnsureConsoleProjectScopeResponse | None = None
-            return empty_result
-        try:
-            result: (
-                EnsureConsoleProjectScopeResponse | None
-            ) = await _provision_project_scope_locked(
-                database=self._database,
-                lock_registry=self._lock_registry,
-                forge_calling=self._forge_calling,
-                orchestration_calling=self._orchestration_calling,
-                project_id=project_id,
-            )
-        except (
-            BaseExcept,
-            httpx.HTTPError,
-            HTTPException,
-            OSError,
-            ValueError,
-            ValidationError,
-        ) as error:
-            _log_best_effort_provisioning_warning(project_id=project_id, error=error)
-            result = None
-        return result
-
-    async def list_scope_intents(
-        self,
-        *,
-        authorization: str | None,
-        filters: ScopeProvisionIntentsFilter,
-    ) -> ScopeProvisionIntentsResponse:
-        """Authenticate operator credentials and return bounded durable scope intent diagnostics.
-
-        Args:
-            authorization: Explicit caller Authorization / X-Orchestration-Authorization header.
-            filters: Validated pagination and project/status query filter.
-        Return:
-            Paginated ScopeProvisionIntentsResponse including deleted project records.
-        """
-        await verify_operator_bearer_authorization(
-            database=self._database,
-            authorization=authorization,
-        )
-        result = await list_scope_intent_records(
-            database=self._database,
-            filters=filters,
         )
         return result

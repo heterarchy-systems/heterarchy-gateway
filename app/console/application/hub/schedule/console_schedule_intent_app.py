@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 from pathlib import Path
 
 from pydantic import TypeAdapter
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.console.database.console_hub_orm import ScheduleConfigORM, ScheduleORM, SkillPackageORM
+from app.console.database.console_hub_orm import ScheduleORM, SkillPackageORM
 from app.console.exceptions.console_exceptions import console_invalid_error
 from app.console.schema.hub.console_schedule_schema import (
     ScheduledAction,
@@ -22,8 +23,25 @@ from app.console.utils.schedule_time_utils import next_cron_run_at_ms
 from app.console.utils.time_utils import now_epoch_ms
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PreparedScheduleIntent:
+    """Validated inline schedule intent columns ready to persist on ScheduleORM."""
+
+    trigger_json: str
+    action_json: str
+    skill_ids_json: tuple[str, ...]
+    package_skill_ids_json: tuple[str, ...]
+    next_run_at_ms: int | None
+
+
 def _prompt_text(*, action: ScheduledAction) -> str:
-    """Select the user-provided objective from the explicit action variant."""
+    """Select the user-provided objective from the explicit action variant.
+
+    Args:
+        action: Validated ScheduledAction union variant.
+    Return:
+        Objective prompt text associated with the action.
+    """
     if isinstance(action, ScheduledChatAction):
         result = action.request.message
     elif isinstance(action, ScheduledDiscussionAction):
@@ -36,7 +54,13 @@ def _prompt_text(*, action: ScheduledAction) -> str:
 
 
 def _action_attached_skills(*, action: ScheduledAction) -> list[str]:
-    """Read skill identifiers already declared inside a typed chat or Discussion action."""
+    """Read skill identifiers already declared inside a typed chat or Discussion action.
+
+    Args:
+        action: Validated ScheduledAction union variant.
+    Return:
+        Deduplicated list of trimmed skill identifiers.
+    """
     if isinstance(action, ScheduledChatAction):
         source = action.request.attached_skills
     elif isinstance(action, ScheduledDiscussionAction):
@@ -48,7 +72,13 @@ def _action_attached_skills(*, action: ScheduledAction) -> list[str]:
 
 
 def _workspace_root_for_action(*, action: ScheduledAction) -> Path | None:
-    """Select the action's declared local root for workspace-scoped skill lookup."""
+    """Select the action's declared local root for workspace-scoped skill lookup.
+
+    Args:
+        action: Validated ScheduledAction union variant.
+    Return:
+        Declared workspace Path when configured, otherwise None.
+    """
     if isinstance(action, ScheduledChatAction):
         raw_path = action.request.workspace_path
     elif isinstance(action, ScheduledDiscussionAction):
@@ -64,7 +94,13 @@ def _resolve_explicit_workspace_root(
     *,
     path: Path,
 ) -> tuple[Path | None, str | None]:
-    """Require an explicitly configured local workspace directory to remain available."""
+    """Require an explicitly configured local workspace directory to remain available.
+
+    Args:
+        path: Declared workspace directory path.
+    Return:
+        Tuple of ``(resolved_directory, error_detail)``.
+    """
     if not path.is_absolute() or path.is_symlink():
         return (None, "Configured workspace path is not a valid absolute directory")
     try:
@@ -80,16 +116,23 @@ async def _preflight_schedule_skills(
     *,
     session: AsyncSession,
     schedule: ScheduleORM,
-    config: ScheduleConfigORM,
     action: ScheduledAction,
 ) -> tuple[list[str], str | None]:
-    """Resolve the immutable package/action skill set before any executor effect is permitted."""
+    """Resolve the immutable package/action skill set before any executor effect is permitted.
+
+    Args:
+        session: Open async console database session.
+        schedule: Persisted ScheduleORM row under evaluation.
+        action: Validated ScheduledAction payload.
+    Return:
+        Tuple of ``(resolved_skill_ids, preflight_error_detail)``.
+    """
     if schedule.skill_package_id is not None:
         package = await session.get(SkillPackageORM, schedule.skill_package_id)
         if package is None:
             return ([], "Selected skill package was removed; recreate this schedule")
         current_package_ids = list(package.skill_ids)
-        if current_package_ids != list(config.package_skill_ids_json):
+        if current_package_ids != list(schedule.package_skill_ids_json):
             return ([], "Selected skill package changed; recreate this schedule")
     root = _workspace_root_for_action(action=action)
     workspace_root: Path | None = None
@@ -100,7 +143,7 @@ async def _preflight_schedule_skills(
         )
         if path_error is not None:
             return ([], path_error)
-    skill_ids = list(config.skill_ids_json)
+    skill_ids = list(schedule.skill_ids_json)
     if not skill_ids:
         return ([], None)
     _loaded, unresolved = await asyncio.to_thread(
@@ -117,7 +160,14 @@ async def _preflight_schedule_skills(
 
 
 def _validate_action_workspace(*, action: ScheduledAction, workspace_id: str | None) -> None:
-    """Reject an action whose declared target conflicts with the schedule workspace."""
+    """Reject an action whose declared target conflicts with the schedule workspace.
+
+    Args:
+        action: Validated ScheduledAction union variant.
+        workspace_id: Schedule-level target workspace identifier.
+    Return:
+        None.
+    """
     action_workspace: str | None
     if isinstance(action, ScheduledChatAction):
         action_workspace = action.request.workspace_id
@@ -134,7 +184,13 @@ def _validate_action_workspace(*, action: ScheduledAction, workspace_id: str | N
 
 
 def _trigger_values(*, trigger: ScheduleTrigger) -> tuple[str, str, int | None, str, str]:
-    """Return trigger JSON, display cron, initial due instant, timezone, and label."""
+    """Return trigger JSON, display cron, initial due instant, timezone, and label.
+
+    Args:
+        trigger: Validated one-shot or cron ScheduleTrigger.
+    Return:
+        Tuple of ``(trigger_json, cron_expression, due_at_ms, timezone, frequency_label)``.
+    """
     trigger_json = trigger.model_dump_json(by_alias=True)
     if trigger.kind == "once":
         due_at_ms = trigger.run_at_ms
@@ -153,23 +209,39 @@ def _trigger_values(*, trigger: ScheduleTrigger) -> tuple[str, str, int | None, 
     return (trigger_json, cron_expression, due_at_ms, timezone, frequency_label)
 
 
-def _schedule_action(*, config: ScheduleConfigORM) -> ScheduledAction:
-    """Re-validate the persisted action snapshot before exposing it to the executor."""
+def _schedule_action(*, schedule: ScheduleORM) -> ScheduledAction:
+    """Re-validate the persisted action snapshot before exposing it to the executor.
 
-    result = TypeAdapter(ScheduledAction).validate_json(config.action_json)
+    Args:
+        schedule: ScheduleORM row containing serialized action_json.
+    Return:
+        Validated ScheduledAction union instance.
+    """
+    if schedule.action_json is None:
+        raise ValueError("Schedule is missing action_json configuration")
+    result = TypeAdapter(ScheduledAction).validate_json(schedule.action_json)
     return result
 
 
-async def create_schedule_config(
+async def prepare_schedule_intent(
     *,
     session: AsyncSession,
-    schedule_id: str,
     trigger: ScheduleTrigger,
     action: ScheduledAction,
     skill_package_id: str | None,
     now_ms: int,
-) -> None:
-    """Persist an immutable trigger/action snapshot and resolved skill IDs."""
+) -> PreparedScheduleIntent:
+    """Validate and prepare immutable trigger/action/skill columns for a ScheduleORM row.
+
+    Args:
+        session: Open async console database session.
+        trigger: Validated ScheduleTrigger model.
+        action: Validated ScheduledAction model.
+        skill_package_id: Optional referenced SkillPackageORM identifier.
+        now_ms: Current Unix epoch timestamp in milliseconds.
+    Return:
+        PreparedScheduleIntent ready for ORM persistence.
+    """
     package_skill_ids: list[str] = []
     if skill_package_id is not None:
         package = await session.get(SkillPackageORM, skill_package_id)
@@ -180,15 +252,11 @@ async def create_schedule_config(
     trigger_json, _, first_due_ms, _, _ = _trigger_values(trigger=trigger)
     if trigger.kind == "once" and trigger.run_at_ms <= now_ms:
         raise console_invalid_error(message="One-shot schedule time must be in the future")
-    session.add(
-        ScheduleConfigORM(
-            schedule_id=schedule_id,
-            trigger_json=trigger_json,
-            action_json=action.model_dump_json(by_alias=True),
-            skill_ids_json=skill_ids,
-            package_skill_ids_json=package_skill_ids,
-            next_run_at_ms=first_due_ms,
-            admission_revision=1,
-            created_at_ms=now_ms,
-        )
+    result = PreparedScheduleIntent(
+        trigger_json=trigger_json,
+        action_json=action.model_dump_json(by_alias=True),
+        skill_ids_json=tuple(skill_ids),
+        package_skill_ids_json=tuple(package_skill_ids),
+        next_run_at_ms=first_due_ms,
     )
+    return result
