@@ -277,17 +277,17 @@ class _AsyncTestOverrideProvider(Provider):
             await pool.aclose()
 
 
-def _configure_isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def _configure_isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Isolate Gateway runtime state dir and provide a local operator token for Orchestration sync."""
     state_dir = tmp_path / "state"
     state_dir.mkdir(parents=True, exist_ok=True)
     (state_dir / "operator.token").write_text("Bearer test-operator-token\n", encoding="utf-8")
     monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(state_dir))
-    monkeypatch.setenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", str(state_dir))
     monkeypatch.delenv("GATEWAY_PUBLIC_ORIGIN", raising=False)
     monkeypatch.delenv("GATEWAY_MCP_REQUIRE_OAUTH", raising=False)
     monkeypatch.delenv("HETERARCHY_EXCLUDED_BUILD_ROOT", raising=False)
     monkeypatch.delenv("HETERARCHY_RUST_BUILD_ROOT", raising=False)
+    return state_dir
 
 
 def _write_executable(directory: Path, name: str) -> Path:
@@ -312,9 +312,15 @@ def _build_async_gateway_app(
     redis_url: str,
     redis_key_prefix: str,
     redis_enabled: bool,
+    local_auth_fallback_dir: Path | None = None,
 ) -> FastAPI:
     """Assemble a real FastAPI app backed by isolated PostgreSQL, async transport, and test Redis."""
-    settings = GatewaySettingsBuilder().with_redis_url(redis_url).build()
+    settings = (
+        GatewaySettingsBuilder()
+        .with_redis_url(redis_url)
+        .with_local_auth_fallback_dir(path=local_auth_fallback_dir)
+        .build()
+    )
     container = make_async_container(
         SharedProvider(settings),
         _AsyncTestOverrideProvider(
@@ -431,7 +437,7 @@ async def test_cli_settings_caches_clean_sync_only_and_invalidates_on_path_and_r
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Settings cache skips failed Orchestration sync, caches clean sync EX 30, and invalidates on updates."""
-    _configure_isolated_env(tmp_path, monkeypatch)
+    state_dir = _configure_isolated_env(tmp_path, monkeypatch)
     orch_healthy = False
     runner_settings_calls = 0
     runner_quota_calls = 0
@@ -494,6 +500,7 @@ async def test_cli_settings_caches_clean_sync_only_and_invalidates_on_path_and_r
             GatewayTestClientBuilder()
             .with_redis_url(redis_url)
             .with_redis_key_prefix(prefix)
+            .with_local_auth_fallback_dir(path=state_dir)
             .with_handler(handle_sync)
             .build_app()
         )

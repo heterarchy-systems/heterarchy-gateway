@@ -1,7 +1,6 @@
 """Gateway composition root wiring Dishka DI, routers, exceptions, and lifespan."""
 
 import logging
-import os
 import sys
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
@@ -69,7 +68,7 @@ from app.shared.settings_modules.gateway_settings import (
 )
 from app.shared.settings_modules.orchestration_settings import OrchestrationSettings
 from app.shared.tracing.request_trace import TraceStore
-from app.shared.utils.file_safety import read_bounded_utf8_text
+from app.shared.utils.file_safety import is_non_symlink_directory, read_bounded_utf8_text
 
 _LOCAL_FALLBACK_BEARER_MAX_BYTES = 16_384
 _DEFAULT_FORGE_CREDENTIAL_FILE = "forge-api.token"
@@ -408,7 +407,8 @@ class SharedProvider(Provider):
             redis_url=runtime_settings.redis_url,
             orchestration_base_url=orchestration_settings.orchestration_base_url,
             fallback_authorization_loader=lambda: _read_local_fallback_bearer(
-                token_filename=_DEFAULT_OPERATOR_CREDENTIAL_FILE
+                fallback_dir=runtime_settings.local_auth_fallback_dir,
+                token_filename=_DEFAULT_OPERATOR_CREDENTIAL_FILE,
             ),
         )
         reconciler.start(client=client)
@@ -450,14 +450,16 @@ class SharedProvider(Provider):
                 client=client,
                 base_url=forge_settings.forge_base_url,
                 authorization=_read_local_fallback_bearer(
-                    token_filename=_DEFAULT_FORGE_CREDENTIAL_FILE
+                    fallback_dir=runtime_settings.local_auth_fallback_dir,
+                    token_filename=_DEFAULT_FORGE_CREDENTIAL_FILE,
                 ),
             ),
             orchestration_caller_factory=lambda: OrchestrationCalling(
                 client=client,
                 base_url=orchestration_settings.orchestration_base_url,
                 authorization=_read_local_fallback_bearer(
-                    token_filename=_DEFAULT_OPERATOR_CREDENTIAL_FILE
+                    fallback_dir=runtime_settings.local_auth_fallback_dir,
+                    token_filename=_DEFAULT_OPERATOR_CREDENTIAL_FILE,
                 ),
             ),
         )
@@ -499,6 +501,7 @@ class SharedProvider(Provider):
         self,
         client: httpx.AsyncClient,
         forge_settings: ForgeSettings,
+        runtime_settings: GatewayRuntimeSettings,
         request: Request,
     ) -> ForgeCalling:
         """Provide a request-scoped Forge upstream caller.
@@ -506,12 +509,15 @@ class SharedProvider(Provider):
         Args:
             client: Shared bounded asynchronous HTTP client.
             forge_settings: Bound ForgeSettings supplying the Forge base URL.
+            runtime_settings: Bound GatewayRuntimeSettings supplying local auth fallback policy.
             request: Current HTTP request carrying caller-scoped authorization.
         Return:
             Configured ForgeCalling instance.
         """
         authorization = _forwarded_authorization(
-            request=request, mixed_header_name="x-forge-authorization"
+            request=request,
+            mixed_header_name="x-forge-authorization",
+            local_auth_fallback_dir=runtime_settings.local_auth_fallback_dir,
         )
         caller = ForgeCalling(
             client=client,
@@ -525,6 +531,7 @@ class SharedProvider(Provider):
         self,
         client: httpx.AsyncClient,
         orchestration_settings: OrchestrationSettings,
+        runtime_settings: GatewayRuntimeSettings,
         request: Request,
     ) -> OrchestrationCalling:
         """Provide a request-scoped Orchestration upstream caller.
@@ -532,12 +539,15 @@ class SharedProvider(Provider):
         Args:
             client: Shared bounded asynchronous HTTP client.
             orchestration_settings: Bound OrchestrationSettings supplying the base URL.
+            runtime_settings: Bound GatewayRuntimeSettings supplying local auth fallback policy.
             request: Current HTTP request carrying caller-scoped authorization.
         Return:
             Configured OrchestrationCalling instance.
         """
         authorization = _forwarded_authorization(
-            request=request, mixed_header_name="x-orchestration-authorization"
+            request=request,
+            mixed_header_name="x-orchestration-authorization",
+            local_auth_fallback_dir=runtime_settings.local_auth_fallback_dir,
         )
         caller = OrchestrationCalling(
             client=client,
@@ -626,7 +636,9 @@ class SharedProvider(Provider):
         caller = OrchestrationEventCalling(
             base_url=orchestration_settings.orchestration_base_url,
             authorization=_forwarded_authorization(
-                request=request, mixed_header_name="x-orchestration-authorization"
+                request=request,
+                mixed_header_name="x-orchestration-authorization",
+                local_auth_fallback_dir=runtime_settings.local_auth_fallback_dir,
             ),
             timeout_seconds=runtime_settings.http_timeout_seconds,
             transport=None,
@@ -637,18 +649,22 @@ class SharedProvider(Provider):
             await caller.aclose()
 
 
-def _read_local_fallback_bearer(*, token_filename: str) -> str | None:
-    """Read an optional local runtime bearer token when configured for desktop GUI use.
+def _read_local_fallback_bearer(
+    *,
+    fallback_dir: Path | None,
+    token_filename: str,
+) -> str | None:
+    """Read an optional local runtime bearer token from immutable GatewayRuntimeSettings.
 
     Args:
-        token_filename: Token file name inside GATEWAY_LOCAL_AUTH_FALLBACK_DIR.
+        fallback_dir: Validated immutable local auth fallback directory, or None when disabled.
+        token_filename: Token file name inside ``fallback_dir``.
     Return:
-        Formatted Bearer token header value, or None if unconfigured/missing.
+        Formatted Bearer token header value, or None if disabled/missing/unsafe.
     """
-    fallback_dir = os.environ.get("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", "").strip()
-    if not fallback_dir:
+    if fallback_dir is None or not is_non_symlink_directory(path=fallback_dir):
         return None
-    token_path = Path(fallback_dir).expanduser() / token_filename
+    token_path = fallback_dir / token_filename
     raw_text = read_bounded_utf8_text(
         path=token_path,
         max_bytes=_LOCAL_FALLBACK_BEARER_MAX_BYTES,
@@ -660,12 +676,18 @@ def _read_local_fallback_bearer(*, token_filename: str) -> str | None:
     return result
 
 
-def _forwarded_authorization(request: Request, mixed_header_name: str) -> str | None:
+def _forwarded_authorization(
+    *,
+    request: Request,
+    mixed_header_name: str,
+    local_auth_fallback_dir: Path | None,
+) -> str | None:
     """Select one request-scoped bearer credential for a backend owner.
 
     Args:
         request: Current Gateway request.
         mixed_header_name: Backend-specific header used by mixed composition routes.
+        local_auth_fallback_dir: Immutable local loopback auth fallback directory or None.
     Return:
         The selected authorization value, if the caller supplied one or a local fallback is set.
     """
@@ -690,7 +712,10 @@ def _forwarded_authorization(request: Request, mixed_header_name: str) -> str | 
         if mixed_header_name == "x-forge-authorization"
         else _DEFAULT_OPERATOR_CREDENTIAL_FILE
     )
-    fallback = _read_local_fallback_bearer(token_filename=token_filename)
+    fallback = _read_local_fallback_bearer(
+        fallback_dir=local_auth_fallback_dir,
+        token_filename=token_filename,
+    )
     return fallback
 
 

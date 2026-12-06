@@ -63,6 +63,28 @@ def _validate_skill_roots(*, value: list[str], label: str) -> list[str]:
     return normalized
 
 
+def _validate_optional_absolute_dir(*, value: Path | str | None, label: str) -> Path | None:
+    """Validate an optional bounded absolute directory path without NUL bytes.
+
+    Args:
+        value: Raw directory path from settings or None.
+        label: Field label used in validation errors.
+    Return:
+        Expanded absolute Path when configured, or None when disabled.
+    """
+    if value is None:
+        return None
+    raw = str(value).strip()
+    expanded = (
+        Path(raw).expanduser()
+        if raw and len(raw) <= _MAX_SKILL_ROOT_CHARS and "\x00" not in raw
+        else None
+    )
+    if expanded is None or not expanded.is_absolute():
+        raise ValueError(f"{label} must be a non-empty bounded absolute path without NUL bytes")
+    return expanded
+
+
 class GatewayRuntimeSettings(GatewayBaseSettings):
     """Gateway HTTP pool, diagnostics, and simulation policy from gateway_settings.env."""
 
@@ -119,6 +141,12 @@ class GatewayRuntimeSettings(GatewayBaseSettings):
         Literal["orchestration.log", "orchestration-managed.log"] | None,
         Field(description="Log filename for the running local Orchestration daemon."),
     ] = None
+    local_auth_fallback_dir: Annotated[
+        Path | None,
+        Field(
+            description="Optional local loopback bearer-token directory (disabled when None).",
+        ),
+    ] = None
     runner_url: Annotated[
         str,
         Field(
@@ -152,6 +180,25 @@ class GatewayRuntimeSettings(GatewayBaseSettings):
             description="Redis TCP URL for Console notification Pub/Sub and 3-day TTL storage.",
         ),
     ] = "redis://127.0.0.1:6379/0"
+
+    @field_validator("local_auth_fallback_dir", mode="before")
+    @classmethod
+    def validate_gateway_local_auth_fallback_dir(
+        cls,
+        value: Path | str | None,
+    ) -> Path | None:
+        """Validate and normalize the optional local loopback bearer-token directory.
+
+        Args:
+            value: Raw directory path from gateway_settings.env or None.
+        Return:
+            Expanded absolute Path when configured, or None when disabled.
+        """
+        result = _validate_optional_absolute_dir(
+            value=value,
+            label="local_auth_fallback_dir",
+        )
+        return result
 
     @field_validator("runner_url")
     @classmethod

@@ -153,6 +153,7 @@ def test_module_env_examples_cover_exact_schema_fields_and_load(
                     "runtime_log_dir",
                     "runtime_log_file",
                     "orchestration_log_filename",
+                    "local_auth_fallback_dir",
                 }
                 if model is GatewayRuntimeSettings
                 else set()

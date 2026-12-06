@@ -14,6 +14,7 @@ from uuid import uuid4
 import httpx
 import pytest
 from fastapi import status
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.oauth_mcp.console_mcp_tools_app import call_mcp_tool
@@ -34,7 +35,7 @@ from app.shared.redis.resp_wire import (
     RedisRespError,
     read_resp_frame,
 )
-from tests.shared.gateway_test_builder import GatewayTestClientBuilder
+from tests.shared.gateway_test_builder import GatewaySettingsBuilder, GatewayTestClientBuilder
 
 
 def _pkce_pair() -> tuple[str, str]:
@@ -54,7 +55,6 @@ async def test_public_ingress_blocks_forwarded_non_loopback_and_fallback_token_i
     token_dir.mkdir(mode=0o700)
     (token_dir / "operator.token").write_text("Bearer secret-operator-token\n", encoding="utf-8")
     (token_dir / "forge-api.token").write_text("Bearer secret-forge-token\n", encoding="utf-8")
-    monkeypatch.setenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", str(token_dir))
     monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
 
     observed_upstream: list[tuple[str, str, str | None]] = []
@@ -65,7 +65,12 @@ async def test_public_ingress_blocks_forwarded_non_loopback_and_fallback_token_i
         )
         return httpx.Response(status.HTTP_200_OK, json={"ok": True})
 
-    app = GatewayTestClientBuilder().with_handler(handler).build_app()
+    app = (
+        GatewayTestClientBuilder()
+        .with_local_auth_fallback_dir(path=token_dir)
+        .with_handler(handler)
+        .build_app()
+    )
     sample_ws = str(uuid4())
     local_only_probes: tuple[tuple[str, str], ...] = (
         ("GET", "/diagnostics/daemon-logs"),
@@ -285,10 +290,14 @@ async def test_oauth_hardening_escalation_open_redirect_binding_rate_limit_and_t
     token_dir = tmp_path / "auth"
     token_dir.mkdir(mode=0o700)
     (token_dir / "operator.token").write_text("Bearer real-operator-secret\n", encoding="utf-8")
-    monkeypatch.setenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", str(token_dir))
     monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
 
-    with GatewayTestClientBuilder().with_test_redis().build_client() as client:
+    with (
+        GatewayTestClientBuilder()
+        .with_test_redis()
+        .with_local_auth_fallback_dir(path=token_dir)
+        .build_client()
+    ) as client:
         # 1. Invalid / unsafe redirect URIs rejected at registration.
         for bad_uri in (
             "javascript:alert(1)",
@@ -572,3 +581,43 @@ async def test_resp_wire_enforces_frame_size_array_depth_and_crlf_bounds() -> No
     valid = await read_resp_frame(reader=_reader_with(b"*2\r\n$2\r\nOK\r\n:42\r\n"))
     assert valid == ["OK", 42]
     assert os.name != ""
+
+
+def test_local_auth_fallback_dir_is_frozen_at_startup_and_rejects_relative_or_symlink_paths(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reject relative/blank paths at startup, reject symlink dirs, and ignore runtime env mutation."""
+    bad_nul_path = f"{tmp_path}/bad\x00path"
+    for invalid_dir in ("relative/auth", "./auth", "../auth", "", "   ", bad_nul_path):
+        with pytest.raises(ValidationError):
+            GatewaySettingsBuilder().with_local_auth_fallback_dir(path=Path(invalid_dir)).build()
+
+    injected_dir = tmp_path / "injected-auth"
+    injected_dir.mkdir(mode=0o700)
+    (injected_dir / "operator.token").write_text("Bearer hijacked-token\n", encoding="utf-8")
+
+    seen_auth: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_auth.append(request.headers.get("authorization"))
+        return httpx.Response(status.HTTP_200_OK, json={"sessions": []})
+
+    # App built with local_auth_fallback_dir=None: mutating os.environ afterwards must have ZERO effect.
+    with GatewayTestClientBuilder().with_handler(handler).build_client() as client:
+        monkeypatch.setenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", str(injected_dir))
+        client.get("/diagnostics/console/discussions")
+    assert seen_auth == [None]
+
+    # Symlinked fallback directory must fail closed (never follow directory symlink).
+    symlink_dir = tmp_path / "symlink-auth"
+    symlink_dir.symlink_to(injected_dir, target_is_directory=True)
+    seen_auth.clear()
+    with (
+        GatewayTestClientBuilder()
+        .with_local_auth_fallback_dir(path=symlink_dir)
+        .with_handler(handler)
+        .build_client()
+    ) as sym_client:
+        sym_client.get("/diagnostics/console/discussions")
+    assert seen_auth == [None]

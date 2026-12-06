@@ -65,6 +65,7 @@ from app.console.utils.time_utils import now_epoch_ms
 from app.shared.api_calling_box.forge_calling import ForgeCalling
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.redis.redis_store import RedisCacheStore
+from app.shared.settings_modules.gateway_settings import GatewayRuntimeSettings
 from app.shared.utils.query_validation import checked_query_filter
 
 router = APIRouter(
@@ -402,13 +403,17 @@ async def list_console_project_scope_intents_route(
     request: Request,
     filters: Annotated[ScopeProvisionIntentsFilter, Query()],
     database: FromDishka[ConsoleDatabase],
+    runtime_settings: FromDishka[GatewayRuntimeSettings],
 ) -> ScopeProvisionIntentsResponse:
     """List durable scope provisioning intent records (including deleted projects) for operators."""
     checked = checked_query_filter(request=request, filters=filters)
     authorization = request.headers.get("x-orchestration-authorization") or request.headers.get(
         "authorization"
     )
-    await verify_operator_bearer_authorization(authorization=authorization)
+    await verify_operator_bearer_authorization(
+        authorization=authorization,
+        local_auth_fallback_dir=runtime_settings.local_auth_fallback_dir,
+    )
     result = await list_scope_intent_records(database=database, filters=checked)
     return result
 

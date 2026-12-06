@@ -221,7 +221,6 @@ async def test_broker_read_cache_coalesces_polls_and_invalidates_on_probe_update
     auth_dir = tmp_path / "auth"
     auth_dir.mkdir(parents=True)
     (auth_dir / "operator.token").write_text("broker-op-token\n", encoding="utf-8")
-    monkeypatch.setenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", str(auth_dir))
     monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
 
     sock_broker, addr_broker = _open_listener()
@@ -303,6 +302,7 @@ async def test_broker_read_cache_coalesces_polls_and_invalidates_on_probe_update
                 GatewayTestClientBuilder()
                 .with_redis_url(redis_url)
                 .with_redis_key_prefix("brk:")
+                .with_local_auth_fallback_dir(path=auth_dir)
                 .with_handler(handler)
                 .build_app()
             )

@@ -41,6 +41,23 @@ def _open_regular_fd(
     return result
 
 
+def is_non_symlink_directory(*, path: Path) -> bool:
+    """Return whether ``path`` exists as a directory and is not a symbolic link.
+
+    Args:
+        path: Candidate filesystem directory path to inspect.
+    Return:
+        True when ``path`` exists as a real non-symlink directory, else False.
+    """
+    try:
+        dir_stat = path.lstat()
+    except OSError:
+        result = False
+        return result
+    result = not stat.S_ISLNK(dir_stat.st_mode) and stat.S_ISDIR(dir_stat.st_mode)
+    return result
+
+
 def is_regular_non_symlink_file(*, path: Path) -> bool:
     """Return whether ``path`` is a regular file and not a symbolic link.
 

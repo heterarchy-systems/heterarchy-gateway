@@ -86,13 +86,17 @@ def _build_runtime_client(
     state_dir.mkdir(parents=True, exist_ok=True)
     (state_dir / "operator.token").write_text("Bearer test-operator-token\n", encoding="utf-8")
     monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(state_dir))
-    monkeypatch.setenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", str(state_dir))
     monkeypatch.setenv("GATEWAY_CONSOLE_MEDIA_DIR", str(tmp_path / "media"))
     monkeypatch.delenv("GATEWAY_PUBLIC_ORIGIN", raising=False)
     monkeypatch.delenv("GATEWAY_MCP_REQUIRE_OAUTH", raising=False)
     monkeypatch.delenv("HETERARCHY_EXCLUDED_BUILD_ROOT", raising=False)
     monkeypatch.delenv("HETERARCHY_RUST_BUILD_ROOT", raising=False)
-    return GatewayTestClientBuilder().with_handler(recorder.handle).build_client()
+    return (
+        GatewayTestClientBuilder()
+        .with_local_auth_fallback_dir(path=state_dir)
+        .with_handler(recorder.handle)
+        .build_client()
+    )
 
 
 def test_runtime_settings_lifecycle_updates_oauth_mcp_origins_and_enforces_build_root(

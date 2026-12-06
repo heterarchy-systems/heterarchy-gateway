@@ -14,7 +14,6 @@ import base64
 import hashlib
 import hmac
 import logging
-import os
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
@@ -126,7 +125,7 @@ from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamR
 from app.shared.types.base_types import JsonObject, JsonValue
 from app.shared.types.json_contract import decode_json
 from app.shared.types.wire_scalar_types import parse_wire_uuid, require_non_nil_uuid
-from app.shared.utils.file_safety import read_bounded_utf8_text
+from app.shared.utils.file_safety import is_non_symlink_directory, read_bounded_utf8_text
 
 logger = logging.getLogger(__name__)
 
@@ -2149,12 +2148,17 @@ def _extract_presented_bearer_token(*, authorization: str | None) -> str:
     return remainder.strip()
 
 
-def _read_expected_operator_token() -> str | None:
-    """Read the locally configured operator bearer token from GATEWAY_LOCAL_AUTH_FALLBACK_DIR."""
-    fallback_dir = os.environ.get("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", "").strip()
-    if not fallback_dir:
+def _read_expected_operator_token(*, fallback_dir: Path | None) -> str | None:
+    """Read the locally configured operator bearer token from immutable GatewayRuntimeSettings.
+
+    Args:
+        fallback_dir: Immutable local auth fallback directory from GatewayRuntimeSettings, or None.
+    Return:
+        Stripped raw operator bearer secret, or None when disabled/missing/unsafe.
+    """
+    if fallback_dir is None or not is_non_symlink_directory(path=fallback_dir):
         return None
-    token_path = Path(fallback_dir).expanduser() / "operator.token"
+    token_path = fallback_dir / "operator.token"
     raw_text = read_bounded_utf8_text(path=token_path, max_bytes=_OPERATOR_TOKEN_MAX_BYTES)
     if raw_text is None:
         return None
@@ -2167,11 +2171,13 @@ def _read_expected_operator_token() -> str | None:
 async def verify_operator_bearer_authorization(
     *,
     authorization: str | None,
+    local_auth_fallback_dir: Path | None,
 ) -> None:
     """Enforce operator authentication strictly via the configured host operator.token.
 
     Args:
         authorization: Explicit request Authorization / X-Orchestration-Authorization header value.
+        local_auth_fallback_dir: Immutable local auth fallback directory from GatewayRuntimeSettings.
     Return:
         None when authenticated.
     Raises:
@@ -2183,7 +2189,7 @@ async def verify_operator_bearer_authorization(
             message="Operator bearer authentication is required to inspect scope intents",
             challenge=_OPERATOR_AUTH_CHALLENGE,
         )
-    expected_operator = _read_expected_operator_token()
+    expected_operator = _read_expected_operator_token(fallback_dir=local_auth_fallback_dir)
     if expected_operator is not None and hmac.compare_digest(presented, expected_operator):
         return
     raise console_unauthorized_error(

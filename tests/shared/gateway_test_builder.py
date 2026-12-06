@@ -1,6 +1,7 @@
 """Typed builders and mock transport providers for Gateway HTTP route tests."""
 
 from collections.abc import AsyncIterator, Callable
+from pathlib import Path
 from typing import Literal, Self
 from uuid import uuid4
 
@@ -133,7 +134,11 @@ class _MockHttpProvider(Provider):
         """
         caller = OrchestrationEventCalling(
             base_url=orchestration_settings.orchestration_base_url,
-            authorization=_forwarded_authorization(request, "x-orchestration-authorization"),
+            authorization=_forwarded_authorization(
+                request=request,
+                mixed_header_name="x-orchestration-authorization",
+                local_auth_fallback_dir=runtime_settings.local_auth_fallback_dir,
+            ),
             timeout_seconds=runtime_settings.http_timeout_seconds,
             transport=httpx.MockTransport(self._handler),
         )
@@ -165,6 +170,7 @@ class GatewaySettingsBuilder:
         self._global_skill_roots: list[str] = []
         self._plugin_skill_roots: list[str] = []
         self._broker_probe_loopback_host: Literal["host.docker.internal"] | None = None
+        self._local_auth_fallback_dir: Path | None = None
         self._runner_url = "http://127.0.0.1:8800"
         self._alexandria_api_url = "http://127.0.0.1:8000"
         self._redis_url = "redis://127.0.0.1:6379/0"
@@ -216,6 +222,10 @@ class GatewaySettingsBuilder:
         self._broker_probe_loopback_host = host
         return self
 
+    def with_local_auth_fallback_dir(self, *, path: Path | None) -> Self:
+        self._local_auth_fallback_dir = path
+        return self
+
     def with_runner_url(self, value: str) -> Self:
         self._runner_url = value
         return self
@@ -253,6 +263,7 @@ class GatewaySettingsBuilder:
             global_skill_roots=self._global_skill_roots,
             plugin_skill_roots=self._plugin_skill_roots,
             broker_probe_loopback_host=self._broker_probe_loopback_host,
+            local_auth_fallback_dir=self._local_auth_fallback_dir,
             runner_url=self._runner_url,
             alexandria_api_url=self._alexandria_api_url,
             redis_url=self._redis_url,
@@ -312,6 +323,10 @@ class GatewayTestClientBuilder:
         host: Literal["host.docker.internal"] | None,
     ) -> Self:
         self._settings_builder.with_broker_probe_loopback_host(host)
+        return self
+
+    def with_local_auth_fallback_dir(self, *, path: Path | None) -> Self:
+        self._settings_builder.with_local_auth_fallback_dir(path=path)
         return self
 
     def with_database_url(self, value: str) -> Self:

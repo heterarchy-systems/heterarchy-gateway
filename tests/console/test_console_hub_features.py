@@ -897,7 +897,6 @@ def test_broker_upstream_readback_and_probe_detail(
     auth_dir = tmp_path / "auth"
     auth_dir.mkdir(parents=True)
     (auth_dir / "operator.token").write_text("secret-op-token\n", encoding="utf-8")
-    monkeypatch.setenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", str(auth_dir))
     original_open_connection = asyncio.open_connection
     probe_addresses: list[tuple[str, int]] = []
 
@@ -1012,6 +1011,7 @@ def test_broker_upstream_readback_and_probe_detail(
     with (
         GatewayTestClientBuilder()
         .with_broker_probe_loopback_host("host.docker.internal")
+        .with_local_auth_fallback_dir(path=auth_dir)
         .with_handler(handler)
         .build_client()
     ) as broker_client:

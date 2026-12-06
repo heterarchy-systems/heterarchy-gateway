@@ -422,7 +422,11 @@ class _StreamTestOverrideProvider(Provider):
     ) -> AsyncIterator[OrchestrationEventCalling]:
         caller = OrchestrationEventCalling(
             base_url=orchestration_settings.orchestration_base_url,
-            authorization=_forwarded_authorization(request, "x-orchestration-authorization"),
+            authorization=_forwarded_authorization(
+                request=request,
+                mixed_header_name="x-orchestration-authorization",
+                local_auth_fallback_dir=runtime_settings.local_auth_fallback_dir,
+            ),
             timeout_seconds=runtime_settings.http_timeout_seconds,
             transport=self._transport,
         )

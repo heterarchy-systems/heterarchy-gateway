@@ -27,6 +27,7 @@ MODULE_ENV_PAYLOADS: dict[SettingsModule, dict[str, str]] = {
         "GATEWAY_HOST": "127.0.0.1",
         "GATEWAY_PORT": "7979",
         "GATEWAY_BROKER_PROBE_LOOPBACK_HOST": "null",
+        "GATEWAY_LOCAL_AUTH_FALLBACK_DIR": "null",
         "GATEWAY_RUNNER_URL": "http://127.0.0.1:8800",
         "GATEWAY_ALEXANDRIA_API_URL": "http://127.0.0.1:8000",
     },

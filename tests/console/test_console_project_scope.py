@@ -61,8 +61,18 @@ class _AsyncMockHttpProvider(Provider):
             yield client
 
 
-def _build_async_app(*, database_url: str, handler: AsyncRequestHandler) -> FastAPI:
-    settings = GatewaySettingsBuilder().with_database_url(database_url).build()
+def _build_async_app(
+    *,
+    database_url: str,
+    handler: AsyncRequestHandler,
+    local_auth_fallback_dir: Path | None = None,
+) -> FastAPI:
+    settings = (
+        GatewaySettingsBuilder()
+        .with_database_url(database_url)
+        .with_local_auth_fallback_dir(path=local_auth_fallback_dir)
+        .build()
+    )
     container = make_async_container(
         SharedProvider(settings),
         _AsyncMockHttpProvider(handler),
@@ -77,7 +87,6 @@ def _setup_operator_auth(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dic
     (auth_dir / "forge-api.token").write_text("forge-secret-token", encoding="utf-8")
     (auth_dir / "operator.token").write_text(_OPERATOR_TOKEN, encoding="utf-8")
     monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
-    monkeypatch.setenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", str(auth_dir))
     return {"Authorization": f"Bearer {_OPERATOR_TOKEN}"}
 
 
@@ -178,7 +187,6 @@ def test_console_project_ensure_scope_idempotent_auth_isolation_and_upsert_autop
     (auth_dir / "forge-api.token").write_text("forge-secret-token", encoding="utf-8")
     (auth_dir / "operator.token").write_text("operator-fallback-token", encoding="utf-8")
     monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(state_dir))
-    monkeypatch.setenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", str(auth_dir))
 
     project_dir = tmp_path / "herterarchy"
     project_dir.mkdir()
@@ -317,7 +325,12 @@ def test_console_project_ensure_scope_idempotent_auth_isolation_and_upsert_autop
 
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
 
-    with GatewayTestClientBuilder().with_handler(handle).build_client() as client:
+    with (
+        GatewayTestClientBuilder()
+        .with_local_auth_fallback_dir(path=auth_dir)
+        .with_handler(handle)
+        .build_client()
+    ) as client:
         missing = client.post(f"/diagnostics/console/projects/{_PROJECT_UUID}/ensure-scope")
         assert missing.status_code == status.HTTP_404_NOT_FOUND
         assert calls == []
@@ -705,7 +718,12 @@ def test_ensure_scope_rejects_replayed_register_receipt_after_unregister(
             )
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
 
-    with GatewayTestClientBuilder().with_handler(handle).build_client() as client:
+    with (
+        GatewayTestClientBuilder()
+        .with_local_auth_fallback_dir(path=tmp_path / "gateway-auth")
+        .with_handler(handle)
+        .build_client()
+    ) as client:
         created = client.post(
             "/diagnostics/console/projects",
             json={
@@ -864,7 +882,11 @@ def test_concurrent_upsert_same_new_path_lock_serialization(
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
 
     async def exercise() -> None:
-        app = _build_async_app(database_url=pg_schema.database_url, handler=handle)
+        app = _build_async_app(
+            database_url=pg_schema.database_url,
+            handler=handle,
+            local_auth_fallback_dir=tmp_path / "gateway-auth",
+        )
         async with (
             app.router.lifespan_context(app),
             httpx.AsyncClient(
@@ -1024,7 +1046,11 @@ def test_delete_race_by_adopted_workspace_id_fences_and_tombstones_both_ids(
 
     async def exercise() -> None:
         nonlocal pause_before_orch
-        app = _build_async_app(database_url=pg_schema.database_url, handler=handle)
+        app = _build_async_app(
+            database_url=pg_schema.database_url,
+            handler=handle,
+            local_auth_fallback_dir=tmp_path / "gateway-auth",
+        )
         async with (
             app.router.lifespan_context(app),
             httpx.AsyncClient(
@@ -1185,7 +1211,11 @@ def test_intent_in_flight_and_uncertain_preserved_across_app_restart(
     async def exercise() -> None:
         nonlocal mode
         # App instance 1: produce an UNCERTAIN record (timeout) and an IN_FLIGHT record (cancelled).
-        app1 = _build_async_app(database_url=pg_schema.database_url, handler=handle)
+        app1 = _build_async_app(
+            database_url=pg_schema.database_url,
+            handler=handle,
+            local_auth_fallback_dir=tmp_path / "gateway-auth",
+        )
         async with (
             app1.router.lifespan_context(app1),
             httpx.AsyncClient(
@@ -1213,7 +1243,11 @@ def test_intent_in_flight_and_uncertain_preserved_across_app_restart(
                 await cancelled_task
 
         # App instance 2: brand new FastAPI + Dishka container over the same PostgreSQL schema.
-        app2 = _build_async_app(database_url=pg_schema.database_url, handler=handle)
+        app2 = _build_async_app(
+            database_url=pg_schema.database_url,
+            handler=handle,
+            local_auth_fallback_dir=tmp_path / "gateway-auth",
+        )
         async with (
             app2.router.lifespan_context(app2),
             httpx.AsyncClient(
@@ -1346,7 +1380,12 @@ def test_subsequent_success_preserves_prior_uncertain_intent_and_single_none_rea
             )
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
 
-    with GatewayTestClientBuilder().with_handler(handle).build_client() as client:
+    with (
+        GatewayTestClientBuilder()
+        .with_local_auth_fallback_dir(path=tmp_path / "gateway-auth")
+        .with_handler(handle)
+        .build_client()
+    ) as client:
         # Upsert attempt sees scope=None on readback -> records UNCERTAIN (single None read does not clear).
         assert (
             client.post(
@@ -1405,6 +1444,7 @@ def test_capacity_exceeded_corrupted_and_unknown_version_intents_block_with_zero
         IsolatedPostgresSchema() as pg_schema,
         GatewayTestClientBuilder()
         .with_database_url(pg_schema.database_url)
+        .with_local_auth_fallback_dir(path=tmp_path / "gateway-auth")
         .with_handler(handle)
         .build_client() as client,
     ):
@@ -1525,7 +1565,12 @@ def test_authenticated_scope_intents_diagnostics_after_delete_and_pagination(
     def handle(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(status.HTTP_503_SERVICE_UNAVAILABLE, json={"detail": "down"})
 
-    with GatewayTestClientBuilder().with_handler(handle).build_client() as client:
+    with (
+        GatewayTestClientBuilder()
+        .with_local_auth_fallback_dir(path=tmp_path / "gateway-auth")
+        .with_handler(handle)
+        .build_client()
+    ) as client:
         # Unauthenticated or wrong token rejected with 401.
         assert (
             client.get("/diagnostics/console/projects/scope-intents").status_code
@@ -1714,6 +1759,7 @@ def test_delayed_commit_after_delete_is_not_treated_as_completed(
         pg_schema,
         GatewayTestClientBuilder()
         .with_database_url(pg_schema.database_url)
+        .with_local_auth_fallback_dir(path=tmp_path / "gateway-auth")
         .with_handler(handle)
         .build_client() as client,
     ):
@@ -1834,7 +1880,12 @@ def test_forge_unconfirmed_workspace_register_reprobes_and_fails_closed_uncertai
             orch_register_calls += 1
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
 
-    with GatewayTestClientBuilder().with_handler(handle).build_client() as client:
+    with (
+        GatewayTestClientBuilder()
+        .with_local_auth_fallback_dir(path=tmp_path / "gateway-auth")
+        .with_handler(handle)
+        .build_client()
+    ) as client:
         assert (
             client.post(
                 "/diagnostics/console/projects",
@@ -1906,7 +1957,10 @@ def test_upsert_best_effort_failure_persists_uncertain_intent_and_zero_open_sess
 
     with (
         caplog.at_level("WARNING"),
-        GatewayTestClientBuilder().with_handler(handle).build_client() as client,
+        GatewayTestClientBuilder()
+        .with_local_auth_fallback_dir(path=tmp_path / "gateway-auth")
+        .with_handler(handle)
+        .build_client() as client,
     ):
         resp = client.post(
             "/diagnostics/console/projects",
@@ -2000,7 +2054,12 @@ def test_intent_commit_failure_sends_zero_remote_calls(
         remote_calls.append(request.url.path)
         return httpx.Response(status.HTTP_200_OK, json={})
 
-    with GatewayTestClientBuilder().with_handler(handle).build_client() as client:
+    with (
+        GatewayTestClientBuilder()
+        .with_local_auth_fallback_dir(path=tmp_path / "gateway-auth")
+        .with_handler(handle)
+        .build_client()
+    ) as client:
         assert (
             client.post(
                 "/diagnostics/console/projects",
@@ -2164,7 +2223,12 @@ def test_forge_5_field_mismatch_fails_closed_and_timeout_readback_recovers_uncer
     # Keep unused import warning clean by verifying module constant is intact.
     assert console_project_scope_app.SCOPE_INTENT_MAX_RECORDS == 512
 
-    with GatewayTestClientBuilder().with_handler(handle).build_client() as client:
+    with (
+        GatewayTestClientBuilder()
+        .with_local_auth_fallback_dir(path=tmp_path / "gateway-auth")
+        .with_handler(handle)
+        .build_client()
+    ) as client:
         assert (
             client.post(
                 "/diagnostics/console/projects",
