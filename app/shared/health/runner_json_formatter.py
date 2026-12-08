@@ -122,11 +122,7 @@ def _build_base_fields(*, record: logging.LogRecord) -> dict[str, JsonValue]:
     Return:
         Ordered dictionary beginning with ``"message"`` and optional HTTP access attributes.
     """
-    if (
-        record.name == "uvicorn.access"
-        and isinstance(record.args, tuple)
-        and len(record.args) == 5
-    ):
+    if record.name == "uvicorn.access" and isinstance(record.args, tuple) and len(record.args) == 5:
         client_addr, method, full_path, http_version, status_code = record.args
         raw_status: int | str = (
             status_code
