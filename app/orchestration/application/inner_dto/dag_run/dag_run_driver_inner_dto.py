@@ -136,6 +136,7 @@ class LaunchAutonomousDagRunCommandDto:
     prior_wave_context: str | None
     reused_roster_names: tuple[str, ...] | None
     team_id: UUID | None
+    organization_id: UUID | None
     acceptance_criteria: tuple[DagRunAcceptanceCriterionInputDto, ...] | None
     capture_baseline: bool | None
 
@@ -197,6 +198,7 @@ class LaunchAutonomousDagRunCommandDto:
                 list(self.reused_roster_names) if self.reused_roster_names is not None else None
             ),
             team_id=self.team_id,
+            organization_id=self.organization_id,
             acceptance_criteria=criteria_payloads,
             capture_baseline=self.capture_baseline,
         ).to_body()

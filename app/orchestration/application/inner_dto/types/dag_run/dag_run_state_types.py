@@ -57,6 +57,7 @@ class DagRunDict(TypedDict, total=True, closed=True):
     replayed: bool
     excludedModels: list[str]
     teamId: UUID | None
+    organizationId: UUID | None
 
 
 class DagRunMemberIdentityDict(TypedDict, total=True, closed=True):

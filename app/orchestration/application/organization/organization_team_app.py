@@ -66,7 +66,14 @@ def _to_scope_dto(scope: WorkspaceQueryScopeSchema) -> WorkspaceQueryScopeDto:
     return result
 
 
-def _to_team_record_dto(team: TeamRecordSchema) -> TeamRecordDto:
+def to_team_record_dto(team: TeamRecordSchema) -> TeamRecordDto:
+    """Convert one validated TeamWire record into its immutable DTO.
+
+    Args:
+        team: Strictly validated source Team record.
+    Return:
+        Immutable Team record DTO.
+    """
     creator = TeamCreatorDto(
         key=team.created_by.key,
         display_name=team.created_by.display_name,
@@ -90,12 +97,21 @@ def _to_team_record_dto(team: TeamRecordSchema) -> TeamRecordDto:
     return result
 
 
-def _to_member_record_dto(
+def to_member_record_dto(
     member: TeamMemberRecordSchema,
     *,
     expected_workspace_id: UUID,
     expected_team_id: UUID,
 ) -> TeamMemberRecordDto:
+    """Convert one TeamMemberWire record fenced to its Workspace (or Organization) and Team.
+
+    Args:
+        member: Strictly validated source membership record.
+        expected_workspace_id: Path Workspace UUID, or native organizationId.
+        expected_team_id: Path Team UUID.
+    Return:
+        Immutable membership record DTO.
+    """
     if member.workspace_id != expected_workspace_id or member.team_id != expected_team_id:
         raise ValueError("Team mutation membership escaped its Workspace or Team path")
     result = TeamMemberRecordDto(
@@ -175,7 +191,7 @@ def _parse_team_retire_response(
     ):
         raise ValueError("Team retire response violates its source scope or identity fence")
     membership = (
-        _to_member_record_dto(
+        to_member_record_dto(
             member=schema.mutation.membership,
             expected_workspace_id=expected_workspace_id,
             expected_team_id=expected_team_id,
@@ -184,7 +200,7 @@ def _parse_team_retire_response(
         else None
     )
     initial_members = tuple(
-        _to_member_record_dto(
+        to_member_record_dto(
             member=member,
             expected_workspace_id=expected_workspace_id,
             expected_team_id=expected_team_id,
@@ -192,7 +208,7 @@ def _parse_team_retire_response(
         for member in schema.mutation.initial_members
     )
     receipt = TeamMutationReceiptDto(
-        team=_to_team_record_dto(team=schema.mutation.team),
+        team=to_team_record_dto(team=schema.mutation.team),
         membership=membership,
         initial_members=initial_members,
         created=schema.mutation.created,

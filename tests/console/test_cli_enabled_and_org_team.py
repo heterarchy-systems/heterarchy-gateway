@@ -25,6 +25,7 @@ _LOCATION_ID = "00000000-0000-0000-0000-000000000010"
 _RUN_ID = "00000000-0000-0000-0000-000000000002"
 _REQUEST_ID = "00000000-0000-0000-0000-000000000007"
 _TEAM_ID = "00000000-0000-0000-0000-000000000077"
+_ORGANIZATION_ID = "00000000-0000-0000-0000-000000000078"
 _LOOPBACK_HEADERS = {"host": "127.0.0.1:7979"}
 
 
@@ -237,6 +238,8 @@ class _IntegratedMockBackend:
             launched_run: JsonObject = dict(raw_run)
             if self.return_team_id_on_run and "teamId" in body:
                 launched_run["teamId"] = body["teamId"]
+            if self.return_team_id_on_run and "organizationId" in body:
+                launched_run["organizationId"] = body["organizationId"]
             return httpx.Response(
                 status.HTTP_201_CREATED,
                 json={
@@ -554,7 +557,49 @@ def test_console_dag_run_launch_forwards_and_reads_back_team_id(
         )
         assert with_team.status_code == status.HTTP_201_CREATED, with_team.text
         assert backend.launch_bodies[-1]["teamId"] == _TEAM_ID
+        assert "organizationId" not in backend.launch_bodies[-1]
         assert with_team.json()["run"]["teamId"] == _TEAM_ID
+        assert with_team.json()["run"]["organizationId"] is None
+
+        # 1b) A native Organization Team forwards organizationId beside teamId and reads it back.
+        with_organization = client.post(
+            launch_endpoint,
+            headers=_LOOPBACK_HEADERS,
+            json={
+                "requestId": _REQUEST_ID,
+                "prompt": "Execute with native organization team",
+                "scope": _forge_scope_dict(),
+                "count": 3,
+                "provider": "claude",
+                "modelId": "claude-opus-4-7",
+                "effect": "high",
+                "teamId": _TEAM_ID,
+                "organizationId": _ORGANIZATION_ID,
+            },
+        )
+        assert with_organization.status_code == status.HTTP_201_CREATED, with_organization.text
+        assert backend.launch_bodies[-1]["teamId"] == _TEAM_ID
+        assert backend.launch_bodies[-1]["organizationId"] == _ORGANIZATION_ID
+        assert with_organization.json()["run"]["organizationId"] == _ORGANIZATION_ID
+
+        # 1c) organizationId without teamId is rejected at the BFF edge before any launch.
+        forwarded_launches = len(backend.launch_bodies)
+        organization_only = client.post(
+            launch_endpoint,
+            headers=_LOOPBACK_HEADERS,
+            json={
+                "requestId": _REQUEST_ID,
+                "prompt": "Organization without team",
+                "scope": _forge_scope_dict(),
+                "count": 2,
+                "provider": "claude",
+                "modelId": "claude-opus-4-7",
+                "effect": "high",
+                "organizationId": _ORGANIZATION_ID,
+            },
+        )
+        assert organization_only.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+        assert len(backend.launch_bodies) == forwarded_launches
 
         # 2) Launching without teamId omits teamId upstream and validates run.teamId as None.
         without_team = client.post(
@@ -572,7 +617,9 @@ def test_console_dag_run_launch_forwards_and_reads_back_team_id(
         )
         assert without_team.status_code == status.HTTP_201_CREATED, without_team.text
         assert "teamId" not in backend.launch_bodies[-1]
+        assert "organizationId" not in backend.launch_bodies[-1]
         assert without_team.json()["run"]["teamId"] is None
+        assert without_team.json()["run"]["organizationId"] is None
 
         # 3) Nil UUID teamId is rejected with 422.
         nil_team = client.post(

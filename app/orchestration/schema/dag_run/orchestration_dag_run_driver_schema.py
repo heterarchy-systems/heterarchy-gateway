@@ -1,7 +1,8 @@
 """Strict request and response contracts for autonomous DAG-run launch operations."""
 
 from functools import partial
-from typing import Annotated
+from typing import Annotated, Self
+from uuid import UUID
 
 from pydantic import AfterValidator, Field, JsonValue, field_validator, model_validator
 
@@ -81,6 +82,7 @@ _LAUNCH_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
     ("priorWaveContext", None),
     ("reusedRosterNames", None),
     ("teamId", None),
+    ("organizationId", None),
     ("acceptanceCriteria", None),
     ("captureBaseline", None),
 )
@@ -168,6 +170,27 @@ def require_unique_acceptance_criterion_ids(
     if len(set(ids)) != len(ids):
         raise ValueError("Acceptance criterion ids must be unique")
     result = criteria
+    return result
+
+
+def require_team_for_organization[RequestT](
+    *,
+    organization_id: UUID | None,
+    team_id: UUID | None,
+    request: RequestT,
+) -> RequestT:
+    """Reject a DagRun launch naming organizationId without teamId.
+
+    Args:
+        organization_id: Optional native Organization UUID.
+        team_id: Optional Organization Team UUID.
+        request: Launch request returned unchanged when valid.
+    Return:
+        The unchanged launch request.
+    """
+    if organization_id is not None and team_id is None:
+        raise ValueError("organizationId requires teamId")
+    result = request
     return result
 
 
@@ -385,6 +408,13 @@ class LaunchAutonomousDagRunRequest(StrictSchemaModel):
             description="Optional Organization Team UUID staffing Coordinator, Workers, and Verifier.",
         ),
     ]
+    organization_id: Annotated[
+        NonNilCanonicalDagRunUUID | None,
+        Field(
+            alias="organizationId",
+            description="Optional native Organization UUID owning teamId; requires teamId.",
+        ),
+    ]
     acceptance_criteria: Annotated[
         list[DagRunAcceptanceCriterionInputSchema] | None,
         Field(
@@ -458,6 +488,22 @@ class LaunchAutonomousDagRunRequest(StrictSchemaModel):
         result = require_unique_acceptance_criterion_ids(criteria=value)
         return result
 
+    @model_validator(mode="after")
+    def validate_organization_requires_team(self) -> Self:
+        """Reject organizationId without the teamId it scopes.
+
+        Args:
+            None.
+        Return:
+            Validated launch request.
+        """
+        result = require_team_for_organization(
+            organization_id=self.organization_id,
+            team_id=self.team_id,
+            request=self,
+        )
+        return result
+
     def to_inner_dto(self) -> LaunchAutonomousDagRunCommandDto:
         """Convert the validated launch request into an immutable command DTO.
 
@@ -528,6 +574,7 @@ class LaunchAutonomousDagRunRequest(StrictSchemaModel):
                 label="Reused roster name",
             ),
             team_id=self.team_id,
+            organization_id=self.organization_id,
             acceptance_criteria=(
                 tuple(criterion.to_inner_dto() for criterion in self.acceptance_criteria)
                 if self.acceptance_criteria is not None

@@ -94,6 +94,12 @@ from app.orchestration.schema.organization.orchestration_leadership_schema impor
     LeadershipViewResponse,
     OperatorLeadershipMutationResponse,
 )
+from app.orchestration.schema.organization.orchestration_native_organization_schema import (
+    OrganizationCreateResponse,
+    OrganizationLedgerResponse,
+    OrganizationListResponse,
+    OrganizationTeamMutationResponse,
+)
 from app.orchestration.schema.organization.orchestration_team_schema import (
     TeamMemberPageResponse,
     TeamMutationResponse,
@@ -168,6 +174,15 @@ def create_contract_catalog() -> dict[ContractName, type[BaseModel]]:
         ContractName.ORCHESTRATION_LEADERSHIP_VACATE: OperatorLeadershipMutationResponse,
         ContractName.ORCHESTRATION_WORK_CREDIT_SCORES: WorkCreditScoreSnapshotResponse,
         ContractName.ORCHESTRATION_WORK_CREDIT_TEAM_SCORES: WorkCreditScoreSnapshotResponse,
+        ContractName.ORCHESTRATION_ORGANIZATION_LIST: OrganizationListResponse,
+        ContractName.ORCHESTRATION_ORGANIZATION_CREATE: OrganizationCreateResponse,
+        ContractName.ORCHESTRATION_ORGANIZATION_LEDGER: OrganizationLedgerResponse,
+        ContractName.ORCHESTRATION_ORGANIZATION_TEAM_CREATE: OrganizationTeamMutationResponse,
+        ContractName.ORCHESTRATION_ORGANIZATION_TEAM_MEMBER_ADD: OrganizationTeamMutationResponse,
+        ContractName.ORCHESTRATION_ORGANIZATION_TEAM_MEMBER_REMOVE: (
+            OrganizationTeamMutationResponse
+        ),
+        ContractName.ORCHESTRATION_ORGANIZATION_TEAM_RETIRE: OrganizationTeamMutationResponse,
         ContractName.ORCHESTRATION_DAG_RUN_CREATE: CreateDagRunResponse,
         ContractName.ORCHESTRATION_DAG_RUN_FORGE_CREATE: ForgeCreateDagRunResponse,
         ContractName.ORCHESTRATION_DAG_RUN_LAUNCH: LaunchAutonomousDagRunResponse,

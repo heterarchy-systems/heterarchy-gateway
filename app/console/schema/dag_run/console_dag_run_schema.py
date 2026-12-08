@@ -1,6 +1,6 @@
 """Strict request and response contracts for the Console DAG-run launch preflight BFF."""
 
-from typing import Annotated
+from typing import Annotated, Self
 
 from pydantic import Field, JsonValue, field_validator, model_validator
 
@@ -13,6 +13,7 @@ from app.orchestration.schema.dag_run.orchestration_dag_run_driver_schema import
     DagRunAcceptanceCriterionInputSchema,
     NonBlankDagRunDriverText,
     fill_optional_wire_keys,
+    require_team_for_organization,
     require_unique_acceptance_criterion_ids,
 )
 from app.orchestration.schema.dag_run.orchestration_dag_run_run_schema import (
@@ -66,6 +67,7 @@ _CONSOLE_LAUNCH_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
     ("priorWaveContext", None),
     ("reusedRosterNames", None),
     ("teamId", None),
+    ("organizationId", None),
     ("acceptanceCriteria", None),
     ("captureBaseline", None),
 )
@@ -341,6 +343,13 @@ class ConsoleLaunchDagRunRequest(StrictSchemaModel):
             description="Optional Organization Team UUID staffing Coordinator, Workers, and Verifier.",
         ),
     ]
+    organization_id: Annotated[
+        NonNilCanonicalDagRunUUID | None,
+        Field(
+            alias="organizationId",
+            description="Optional native Organization UUID owning teamId; requires teamId.",
+        ),
+    ]
     acceptance_criteria: Annotated[
         list[DagRunAcceptanceCriterionInputSchema] | None,
         Field(
@@ -371,6 +380,22 @@ class ConsoleLaunchDagRunRequest(StrictSchemaModel):
             Validated list or None.
         """
         result = require_unique_acceptance_criterion_ids(criteria=value)
+        return result
+
+    @model_validator(mode="after")
+    def validate_organization_requires_team(self) -> Self:
+        """Reject organizationId without the teamId it scopes.
+
+        Args:
+            None.
+        Return:
+            Validated launch request.
+        """
+        result = require_team_for_organization(
+            organization_id=self.organization_id,
+            team_id=self.team_id,
+            request=self,
+        )
         return result
 
     @model_validator(mode="before")

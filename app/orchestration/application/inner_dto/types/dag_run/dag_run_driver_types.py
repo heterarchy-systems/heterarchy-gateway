@@ -65,6 +65,7 @@ class LaunchAutonomousDagRunRequestDict(TypedDict, total=True, closed=True):
     priorWaveContext: NotRequired[str]
     reusedRosterNames: NotRequired[list[str]]
     teamId: NotRequired[str]
+    organizationId: NotRequired[str]
     acceptanceCriteria: NotRequired[list[DagRunAcceptanceCriterionRequestDict]]
     captureBaseline: NotRequired[bool]
 

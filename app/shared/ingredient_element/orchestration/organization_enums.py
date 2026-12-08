@@ -57,6 +57,42 @@ class WorkCreditSubjectKindEnum(StrEnum):
     LEGACY_PARTICIPANT = "legacy_participant"
 
 
+class OrganizationStateEnum(StrEnum):
+    """Native Organization lifecycle states serialized as uppercase HTTP labels."""
+
+    ACTIVE = "ACTIVE"
+    ARCHIVED = "ARCHIVED"
+
+
+class OrganizationTeamLeadershipStateEnum(StrEnum):
+    """Native Organization Team leadership states serialized as uppercase HTTP labels."""
+
+    LEADERLESS = "LEADERLESS"
+    ACTIVE = "ACTIVE"
+
+
+class OrganizationTeamLeadershipBasisEnum(StrEnum):
+    """Reason the current native Organization Team leadership state was recorded."""
+
+    CREATED = "CREATED"
+    MERIT_SELECTED = "MERIT_SELECTED"
+    RECALLED = "RECALLED"
+    SUCCESSOR = "SUCCESSOR"
+    VACATED = "VACATED"
+
+
+class OrganizationLimitEnum(IntEnum):
+    """Native Organization request bounds mirrored from the frozen slice-1 contract."""
+
+    MIN_TEAM_MEMBERS = 2
+    MAX_TEAM_MEMBERS = 8
+    MAX_DISPLAY_NAME_CHARS = 128
+    MAX_PURPOSE_CHARS = 2_048
+    MAX_TEAM_NAME_CHARS = 128
+    MAX_TEAM_PURPOSE_CHARS = 2_048
+    MAX_ROLE_CHARS = 64
+
+
 class OrganizationBudgetEnum(IntEnum):
     """Authoritative read page ceilings mirrored from Orchestration Operations."""
 

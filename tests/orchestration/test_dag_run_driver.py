@@ -18,6 +18,8 @@ _FORGE_SESSION_ID = "00000000-0000-0000-0000-000000000008"
 _PARTICIPANT_ID = "00000000-0000-0000-0000-000000000006"
 _LOCATION_ID = "00000000-0000-0000-0000-000000000010"
 _WORKTREE_PATH = "/workspaces/heterarchy-worktree"
+_TEAM_ID = "00000000-0000-0000-0000-000000000077"
+_ORGANIZATION_ID = "00000000-0000-0000-0000-000000000078"
 
 _GATEWAY_LAUNCH_PATH = f"/orchestrations/workspaces/{_WORKSPACE_ID}/dag-runs/launch"
 _SOURCE_LAUNCH_PATH = f"/v1/workspaces/{_WORKSPACE_ID}/dag-runs/launch"
@@ -164,25 +166,30 @@ def test_launch_dag_run_forwards_omitted_and_full_payloads_and_checks_replay_sta
         "startFromWaveIndex": 1,
         "priorWaveContext": "Wave 0 summary",
         "reusedRosterNames": ["coordinator"],
+        "teamId": _TEAM_ID,
+        "organizationId": _ORGANIZATION_ID,
         "acceptanceCriteria": [
             {"id": "tests-pass", "text": "All workspace tests pass"},
             {"id": "0-docs", "text": "README documents the new flag"},
         ],
         "captureBaseline": False,
     }
+    full_reply = _launch_response_payload(replayed=True, driver_status="RUNNING")
+    assert isinstance(full_reply, dict) and isinstance(full_reply["run"], dict)
+    full_reply["run"] = {
+        **full_reply["run"],
+        "teamId": _TEAM_ID,
+        "organizationId": _ORGANIZATION_ID,
+    }
     captured_full: list[httpx.Request] = []
-    client_full = make_client(
-        "POST",
-        _SOURCE_LAUNCH_PATH,
-        200,
-        _launch_response_payload(replayed=True, driver_status="RUNNING"),
-        captured_full,
-    )
+    client_full = make_client("POST", _SOURCE_LAUNCH_PATH, 200, full_reply, captured_full)
     with client_full:
         full_resp = client_full.post(_GATEWAY_LAUNCH_PATH, json=full_request)
 
     assert full_resp.status_code == 200, full_resp.text
     assert full_resp.json()["replayed"] is True
+    assert full_resp.json()["run"]["teamId"] == _TEAM_ID
+    assert full_resp.json()["run"]["organizationId"] == _ORGANIZATION_ID
     forwarded_full = decode_json(captured_full[0].content)
     assert isinstance(forwarded_full, dict)
     assert forwarded_full["approvalMode"] == "workspace-write"
@@ -204,6 +211,8 @@ def test_launch_dag_run_forwards_omitted_and_full_payloads_and_checks_replay_sta
         {"id": "0-docs", "text": "README documents the new flag"},
     ]
     assert forwarded_full["captureBaseline"] is False
+    assert forwarded_full["teamId"] == _TEAM_ID
+    assert forwarded_full["organizationId"] == _ORGANIZATION_ID
 
     captured_mismatch: list[httpx.Request] = []
     client_mismatch = make_client(
@@ -240,6 +249,12 @@ def test_launch_dag_run_rejects_invalid_inputs_and_foreign_scope_before_transpor
         "blank_excluded_model": request_with_field(base, "excludedModels", [""]),
         "blank_reused_roster": request_with_field(base, "reusedRosterNames", ["  "]),
         "unknown_extra_field": request_with_field(base, "unexpectedField", True),
+        "organization_without_team": request_with_field(base, "organizationId", _ORGANIZATION_ID),
+        "nil_organization": request_with_field(
+            request_with_field(base, "teamId", _TEAM_ID),
+            "organizationId",
+            "00000000-0000-0000-0000-000000000000",
+        ),
         **{
             f"acceptance_{case_id}": request_with_field(base, "acceptanceCriteria", criteria)
             for case_id, criteria in invalid_acceptance_criteria_cases().items()

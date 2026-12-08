@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import json
 from collections.abc import Iterator
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -38,6 +39,8 @@ _EXPECTED_TOOLS = [
     "heterarchy_delete_schedule",
     "heterarchy_run_schedule_now",
     "heterarchy_broker_status",
+    "heterarchy_list_organizations",
+    "heterarchy_get_organization_ledger",
 ]
 _ZERO_ARG_READ_TOOLS = [
     "heterarchy_status",
@@ -530,4 +533,98 @@ def test_mcp_teams_and_elections_tools_read_live_orchestration_for_canonical_uui
     assert seen_paths == [
         f"/internal/v1/workspaces/{workspace_id}/teams",
         f"/internal/v1/workspaces/{workspace_id}/leadership",
+    ]
+
+
+def test_mcp_native_organization_tools_read_orchestration_and_surface_rejections(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Organization MCP tools return Orchestration JSON and turn backend rejections into isError."""
+    organization_id = "00000000-0000-7000-8000-000000000201"
+    missing_id = "00000000-0000-7000-8000-000000000299"
+    organization: dict[str, JsonValue] = {
+        "organizationId": organization_id,
+        "displayName": "Research Org",
+        "purpose": "",
+        "state": "ACTIVE",
+        "revision": 1,
+        "orchestrator": {
+            "profileId": "00000000-0000-7000-8000-000000000202",
+            "participationId": "00000000-0000-7000-8000-000000000203",
+            "displayName": "Astra",
+        },
+        "createdAtMs": 1_700_000_000_000,
+        "updatedAtMs": 1_700_000_000_000,
+    }
+    ledger: dict[str, JsonValue] = {
+        "organization": organization,
+        "capacity": {
+            "teamsUsed": 0,
+            "teamsLimit": 4,
+            "agentsUsed": 1,
+            "agentsLimit": 12,
+            "teamMembersLimit": 8,
+        },
+        "teams": [],
+    }
+    routes: RouteResponseTable = {
+        ("GET", "/internal/v1/organizations"): (200, {"organizations": [organization]}),
+        ("GET", f"/internal/v1/organizations/{organization_id}/ledger"): (200, ledger),
+        ("GET", f"/internal/v1/organizations/{missing_id}/ledger"): (
+            404,
+            {"code": "ORGANIZATION_NOT_FOUND", "message": "no such org", "retryable": False},
+        ),
+    }
+    seen_paths: list[str] = []
+
+    def record_request(request: httpx.Request) -> None:
+        seen_paths.append(request.url.path)
+
+    def call(client: TestClient, name: str, arguments: dict[str, JsonValue]) -> tuple[bool, str]:
+        reply = client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": name,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": arguments},
+            },
+        ).json()
+        result_body = reply["result"]
+        text = result_body["content"][0]["text"]
+        is_error = result_body["isError"]
+        assert isinstance(text, str) and isinstance(is_error, bool)
+        result = is_error, text
+        return result
+
+    monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.delenv("GATEWAY_MCP_REQUIRE_OAUTH", raising=False)
+    monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
+    with (
+        GatewayTestClientBuilder()
+        .with_test_redis()
+        .with_route_table(routes, on_match=record_request)
+        .build_client() as test_client
+    ):
+        listed = call(test_client, "heterarchy_list_organizations", {})
+        found = call(
+            test_client, "heterarchy_get_organization_ledger", {"organization_id": organization_id}
+        )
+        missing = call(
+            test_client, "heterarchy_get_organization_ledger", {"organization_id": missing_id}
+        )
+        malformed = call(
+            test_client, "heterarchy_get_organization_ledger", {"organization_id": "org-1"}
+        )
+
+    assert listed == (False, json.dumps({"organizations": [organization]}, indent=2))
+    assert found == (False, json.dumps(ledger, indent=2))
+    assert missing[0] is True
+    assert "404 ORGANIZATION_NOT_FOUND" in missing[1]
+    assert malformed[0] is True
+    assert seen_paths == [
+        "/internal/v1/organizations",
+        f"/internal/v1/organizations/{organization_id}/ledger",
+        f"/internal/v1/organizations/{missing_id}/ledger",
     ]

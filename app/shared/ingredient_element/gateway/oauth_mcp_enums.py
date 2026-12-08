@@ -134,3 +134,5 @@ class HeterarchyMcpToolNameEnum(StrEnum):
     DELETE_SCHEDULE = "heterarchy_delete_schedule"
     RUN_SCHEDULE_NOW = "heterarchy_run_schedule_now"
     BROKER_STATUS = "heterarchy_broker_status"
+    LIST_ORGANIZATIONS = "heterarchy_list_organizations"
+    GET_ORGANIZATION_LEDGER = "heterarchy_get_organization_ledger"

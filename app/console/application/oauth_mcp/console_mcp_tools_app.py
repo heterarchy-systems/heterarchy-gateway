@@ -17,6 +17,12 @@ from app.console.application.hub.console_schedule_runner import ConsoleScheduleR
 from app.console.application.inner_dto.types.console_wire_types import (
     McpStatusSummaryWireDict,
 )
+from app.console.application.oauth_mcp.console_mcp_organization_tools_app import (
+    list_organizations_input_schema,
+    list_organizations_mcp_tool,
+    organization_ledger_input_schema,
+    organization_ledger_mcp_tool,
+)
 from app.console.application.oauth_mcp.console_mcp_schedule_tools_app import (
     create_schedule_input_schema,
     create_schedule_mcp_tool,
@@ -49,6 +55,7 @@ from app.orchestration.schema.organization.orchestration_leadership_schema impor
 from app.orchestration.schema.organization.orchestration_team_schema import TeamPageResponse
 from app.shared.api_calling_box.forge_calling import ForgeCalling
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
+from app.shared.exception import OrchestrationExcept
 from app.shared.filter_module.organization_filter import LeadershipViewFilter, TeamListFilter
 from app.shared.ingredient_element.gateway.oauth_mcp_enums import HeterarchyMcpToolNameEnum
 from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
@@ -324,6 +331,8 @@ _TOOL_SCHEMAS: dict[HeterarchyMcpToolNameEnum, McpToolInputSchema] = {
         allow_request_id=True
     ),
     HeterarchyMcpToolNameEnum.BROKER_STATUS: _empty_schema(),
+    HeterarchyMcpToolNameEnum.LIST_ORGANIZATIONS: list_organizations_input_schema(),
+    HeterarchyMcpToolNameEnum.GET_ORGANIZATION_LEDGER: organization_ledger_input_schema(),
 }
 
 _TOOLS: tuple[tuple[HeterarchyMcpToolNameEnum, str, ToolRunner | None], ...] = (
@@ -382,6 +391,18 @@ _TOOLS: tuple[tuple[HeterarchyMcpToolNameEnum, str, ToolRunner | None], ...] = (
         HeterarchyMcpToolNameEnum.BROKER_STATUS,
         "Probe the configured Broker single-node or cluster topology for live reachability.",
         _broker_tool,
+    ),
+    (
+        HeterarchyMcpToolNameEnum.LIST_ORGANIZATIONS,
+        "List native Organizations (project-independent) with their Orchestrator, state and "
+        "revision. Read-only.",
+        list_organizations_mcp_tool,
+    ),
+    (
+        HeterarchyMcpToolNameEnum.GET_ORGANIZATION_LEDGER,
+        "Read one native Organization ledger: capacity usage (teams/agents caps) and every Team "
+        "with leadership and joined members. Read-only.",
+        organization_ledger_mcp_tool,
     ),
 )
 
@@ -477,6 +498,21 @@ async def call_mcp_tool(
             text = await runner(arguments, session, orchestration_calling)
         else:
             raise RuntimeError(f"Tool '{name}' has no bound handler")
+    except OrchestrationExcept as upstream_error:
+        await session.rollback()
+        rejected = McpToolCallResult(
+            content=[
+                McpTextContent(
+                    type="text",
+                    text=(
+                        f"{name} rejected by Orchestration ({upstream_error.status_code} "
+                        f"{upstream_error.code}): {upstream_error.message[:500]}"
+                    ),
+                )
+            ],
+            is_error=True,
+        )
+        return rejected
     except (HTTPException, ValidationError, ValueError) as validation_error:
         await session.rollback()
         detail = (

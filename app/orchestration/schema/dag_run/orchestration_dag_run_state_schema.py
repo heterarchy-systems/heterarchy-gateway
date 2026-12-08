@@ -33,6 +33,7 @@ _RUN_OPTIONAL_NULLABLE_KEYS: tuple[str, ...] = (
     "convergedDiffDigestHex",
     "settlementRequestId",
     "teamId",
+    "organizationId",
 )
 _MEMBER_OPTIONAL_NULLABLE_KEYS: tuple[str, ...] = (
     "parentMemberId",
@@ -130,6 +131,13 @@ class DagRunSchema(StrictSchemaModel):
         Field(
             alias="teamId",
             description="Bound Organization Team UUID, when staffed by a Team.",
+        ),
+    ]
+    organization_id: Annotated[
+        DagRunUUID | None,
+        Field(
+            alias="organizationId",
+            description="Bound native Organization UUID, when staffed by its Team.",
         ),
     ]
 

@@ -10,6 +10,10 @@ from app.shared.ingredient_element.orchestration.organization_enums import (
     ElectionStateEnum,
     LeadershipReviewPhaseEnum,
     LeadershipStateEnum,
+    OrganizationLimitEnum,
+    OrganizationStateEnum,
+    OrganizationTeamLeadershipBasisEnum,
+    OrganizationTeamLeadershipStateEnum,
     TeamMembershipStateEnum,
     TeamStateEnum,
     WorkCreditSubjectKindEnum,
@@ -19,6 +23,8 @@ from app.shared.types.wire_scalar_types import (
     UInt64,
     parse_wire_enum,
     parse_wire_uuid,
+    reject_control_chars,
+    require_non_blank_str,
     require_non_nil_uuid,
 )
 
@@ -76,4 +82,52 @@ type LeadershipReviewPhase = Annotated[
 type WorkCreditSubjectKind = Annotated[
     WorkCreditSubjectKindEnum,
     BeforeValidator(partial(parse_wire_enum, WorkCreditSubjectKindEnum)),
+]
+type OrganizationState = Annotated[
+    OrganizationStateEnum,
+    BeforeValidator(partial(parse_wire_enum, OrganizationStateEnum)),
+]
+type OrganizationTeamLeadershipState = Annotated[
+    OrganizationTeamLeadershipStateEnum,
+    BeforeValidator(partial(parse_wire_enum, OrganizationTeamLeadershipStateEnum)),
+]
+type OrganizationTeamLeadershipBasis = Annotated[
+    OrganizationTeamLeadershipBasisEnum,
+    BeforeValidator(partial(parse_wire_enum, OrganizationTeamLeadershipBasisEnum)),
+]
+type PositiveOrganizationRevision = Annotated[Int64, Field(ge=1)]
+type NonNegativeOrganizationCount = Annotated[Int64, Field(ge=0)]
+type OrganizationTeamMaxMembers = Annotated[
+    int,
+    Field(
+        ge=int(OrganizationLimitEnum.MIN_TEAM_MEMBERS),
+        le=int(OrganizationLimitEnum.MAX_TEAM_MEMBERS),
+    ),
+]
+type OrganizationDisplayName = Annotated[
+    str,
+    Field(min_length=1, max_length=int(OrganizationLimitEnum.MAX_DISPLAY_NAME_CHARS)),
+    AfterValidator(
+        partial(reject_control_chars, allow_newlines=False, label="Organization displayName")
+    ),
+]
+type OrganizationPurpose = Annotated[
+    str,
+    Field(max_length=int(OrganizationLimitEnum.MAX_PURPOSE_CHARS)),
+]
+type OrganizationTeamName = Annotated[
+    str,
+    Field(min_length=1, max_length=int(OrganizationLimitEnum.MAX_TEAM_NAME_CHARS)),
+    AfterValidator(partial(require_non_blank_str, label="Organization Team name")),
+]
+type OrganizationTeamPurpose = Annotated[
+    str,
+    Field(max_length=int(OrganizationLimitEnum.MAX_TEAM_PURPOSE_CHARS)),
+]
+type OrganizationTeamRole = Annotated[
+    str,
+    Field(min_length=1, max_length=int(OrganizationLimitEnum.MAX_ROLE_CHARS)),
+    AfterValidator(
+        partial(reject_control_chars, allow_newlines=False, label="Organization Team role")
+    ),
 ]

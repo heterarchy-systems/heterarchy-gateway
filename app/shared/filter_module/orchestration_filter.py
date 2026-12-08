@@ -255,6 +255,10 @@ class LaunchDagRunOptionalFilter(BaseFilter):
         WireUUID | None,
         Field(alias="teamId", description="Optional Organization Team UUID."),
     ] = None
+    organization_id: Annotated[
+        WireUUID | None,
+        Field(alias="organizationId", description="Optional native Organization UUID."),
+    ] = None
     acceptance_criteria: Annotated[
         list[JsonObject] | None,
         Field(
