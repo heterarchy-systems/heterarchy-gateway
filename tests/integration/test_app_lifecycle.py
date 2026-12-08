@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import sys
@@ -8,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.bootstrap import create_app
+from app.shared.health.runner_json_formatter import RunnerJsonLogFormatter
 from app.shared.ingredient_element.gateway.settings_module_enums import SettingsModule
 from tests.shared.module_env_builder import MODULE_ENV_PAYLOADS, ModuleEnvWorkspaceBuilder
 from tests.shared.postgres_test_schema import IsolatedPostgresSchema
@@ -110,8 +112,14 @@ def test_access_logs_keep_failed_health_checks_and_other_requests(
             },
         ).apply()
         logger = logging.getLogger("uvicorn.access")
+        error_logger = logging.getLogger("uvicorn.error")
+        app_probe_logger = logging.getLogger("app.console.lifecycle_probe")
         stdout_handler = logging.StreamHandler(sys.stdout)
+        stderr_handler = logging.StreamHandler(sys.stderr)
+        original_stderr_formatter = logging.Formatter("%(levelname)s:%(message)s")
+        stderr_handler.setFormatter(original_stderr_formatter)
         logger.addHandler(stdout_handler)
+        error_logger.addHandler(stderr_handler)
         try:
             with (
                 TestClient(create_app()) as client,
@@ -125,6 +133,8 @@ def test_access_logs_keep_failed_health_checks_and_other_requests(
                 assert len(rotating_handlers) == 1
                 assert rotating_handlers[0].maxBytes == 10 * 1024 * 1024
                 assert rotating_handlers[0].backupCount == 3
+                assert isinstance(rotating_handlers[0].formatter, RunnerJsonLogFormatter)
+                assert isinstance(stderr_handler.formatter, RunnerJsonLogFormatter)
                 assert stdout_handler not in logger.handlers
                 for method, path, code in (
                     ("GET", "/health", 200),
@@ -144,26 +154,58 @@ def test_access_logs_keep_failed_health_checks_and_other_requests(
                     ("GET", "/diagnostics/daemon-logs", 200),
                 ):
                     logger.info('%s - "%s %s HTTP/%s" %d', "local", method, path, "1.1", code)
+                app_probe_logger.warning(
+                    "updated CLI executable configuration",
+                    extra={"fields": {"codex_configured": True}},
+                )
                 response = client.get("/diagnostics/daemon-logs", params={"tailLines": 10})
             assert stdout_handler in logger.handlers
+            assert stderr_handler.formatter is original_stderr_formatter
         finally:
             logger.removeHandler(stdout_handler)
+            error_logger.removeHandler(stderr_handler)
+        expected_access_tuples = [
+            ("GET", "/health/ready", 503),
+            ("GET", "/diagnostics/console/broker", 403),
+            ("GET", "/diagnostics/console/cli/quotas", 502),
+            ("GET", "/v1/discussion-completions?limit=200", 401),
+            ("POST", "/diagnostics/console/broker", 200),
+            ("GET", "/diagnostics/daemon-logs", 200),
+        ]
         expected_messages = [
-            'local - "GET /health/ready HTTP/1.1" 503',
-            'local - "GET /diagnostics/console/broker HTTP/1.1" 403',
-            'local - "GET /diagnostics/console/cli/quotas HTTP/1.1" 502',
-            'local - "GET /v1/discussion-completions?limit=200 HTTP/1.1" 401',
-            'local - "POST /diagnostics/console/broker HTTP/1.1" 200',
-            'local - "GET /diagnostics/daemon-logs HTTP/1.1" 200',
+            f'local - "{method} {path} HTTP/1.1" {code}'
+            for method, path, code in expected_access_tuples
         ]
         assert [
             record.getMessage() for record in caplog.records if record.name == logger.name
         ] == expected_messages
         assert response.status_code == 200
         logs = {entry["service"]: entry["lines"] for entry in response.json()["services"]}
-        assert len(logs["gateway"]) == len(expected_messages)
-        for line, expected in zip(logs["gateway"], expected_messages, strict=True):
-            assert line.endswith(expected)
+        assert len(logs["gateway"]) == len(expected_access_tuples) + 1
+        for line, (method, path, code) in zip(
+            logs["gateway"][:-1], expected_access_tuples, strict=True
+        ):
+            parsed = json.loads(line)
+            assert list(parsed.keys()) == ["timestamp", "level", "fields", "target"]
+            assert parsed["timestamp"].endswith("Z")
+            assert parsed["level"] == "INFO"
+            assert parsed["target"] == "heterarchy_gateway::access"
+            assert parsed["fields"] == {
+                "message": "completed HTTP request",
+                "client_addr": "local",
+                "method": method,
+                "path": path,
+                "http_version": "1.1",
+                "status": code,
+            }
+        app_entry = json.loads(logs["gateway"][-1])
+        assert list(app_entry.keys()) == ["timestamp", "level", "fields", "target"]
+        assert app_entry["level"] == "WARN"
+        assert app_entry["target"] == "heterarchy_gateway::console::lifecycle_probe"
+        assert app_entry["fields"] == {
+            "message": "updated CLI executable configuration",
+            "codex_configured": True,
+        }
         assert logs["forge"] == ["Forge started"]
         assert logs["orchestration"] == ["Orchestration started"]
         assert logs["runner"] == ["Runner started"]
