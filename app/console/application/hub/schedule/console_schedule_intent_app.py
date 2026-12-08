@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from pathlib import Path
+from uuid import UUID
 
 from pydantic import TypeAdapter
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -32,6 +33,58 @@ class PreparedScheduleIntent:
     skill_ids_json: tuple[str, ...]
     package_skill_ids_json: tuple[str, ...]
     next_run_at_ms: int | None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ScheduleTeamTarget:
+    """Normalized schedule team target: none, legacy workspace team, or native Organization team."""
+
+    team_id: str | None
+    organization_id: str | None
+
+
+def _is_canonical_non_nil_uuid(*, value: str) -> bool:
+    """Report whether a value is a canonical lowercase hyphenated non-nil UUID.
+
+    Args:
+        value: Trimmed identifier candidate.
+    Return:
+        True when the value round-trips as a canonical non-nil UUID.
+    """
+    try:
+        parsed = UUID(value)
+    except ValueError:
+        return False
+    return parsed.int != 0 and str(parsed) == value
+
+
+def resolve_schedule_team_target(
+    *, team_id: str | None, organization_id: str | None
+) -> ScheduleTeamTarget:
+    """Normalize and validate the exactly-one team target of a schedule.
+
+    Args:
+        team_id: Optional raw Team identifier.
+        organization_id: Optional raw native Organization identifier.
+    Return:
+        ScheduleTeamTarget with blank values collapsed to None.
+    """
+    cleaned_team = team_id.strip() if team_id is not None and team_id.strip() else None
+    cleaned_org = (
+        organization_id.strip() if organization_id is not None and organization_id.strip() else None
+    )
+    if cleaned_org is None:
+        return ScheduleTeamTarget(team_id=cleaned_team, organization_id=None)
+    if cleaned_team is None:
+        raise console_invalid_error(message="organization_id requires team_id")
+    if not (
+        _is_canonical_non_nil_uuid(value=cleaned_org)
+        and _is_canonical_non_nil_uuid(value=cleaned_team)
+    ):
+        raise console_invalid_error(
+            message="Native Organization team targets require canonical lowercase UUIDs"
+        )
+    return ScheduleTeamTarget(team_id=cleaned_team, organization_id=cleaned_org)
 
 
 def _prompt_text(*, action: ScheduledAction) -> str:

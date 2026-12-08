@@ -329,6 +329,15 @@ class ScheduledJobItem(StrictSchemaModel):
     team_name: Annotated[
         str | None, Field(description="Optional assigned Organization Team display name.")
     ]
+    organization_id: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Native Organization UUID owning team_id; null for no team or a legacy "
+                "workspace-scoped team."
+            )
+        ),
+    ]
     created_by_kind: Annotated[
         ScheduleCreatorKindEnum, Field(description="Origin category that created this schedule.")
     ]
@@ -392,6 +401,16 @@ class CreateScheduleRequest(ConsoleInputModel):
     team_name: Annotated[
         str | None,
         Field(description="Optional assigned Organization Team display name.", max_length=255),
+    ] = None
+    organization_id: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Optional native Organization UUID; requires team_id and makes the Organization "
+                "ledger the team authority."
+            ),
+            max_length=128,
+        ),
     ] = None
     created_by_kind: Annotated[
         WireScheduleCreatorKind,
@@ -461,6 +480,16 @@ class UpdateScheduleRequest(ConsoleInputModel):
     team_name: Annotated[
         str | None,
         Field(description="Optional assigned Organization Team display name.", max_length=255),
+    ] = None
+    organization_id: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Optional native Organization UUID; requires team_id and makes the Organization "
+                "ledger the team authority."
+            ),
+            max_length=128,
+        ),
     ] = None
     inject_prior_summary: Annotated[
         bool,

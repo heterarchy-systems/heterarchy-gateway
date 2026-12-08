@@ -378,6 +378,30 @@ def test_differential_autonomy_gate_approval_toggle_and_update_lifecycle(tmp_pat
             "pending_ceo_approval",
             False,
         ),
+        "agent_native_team_write_dag_subhourly_escalates": (
+            {
+                "title": "Rapid Native Team Write DAG",
+                "workspace_id": ws_id,
+                "workspace_name": "Core Workspace",
+                "skill_package_id": None,
+                "team_id": team_id,
+                "organization_id": str(uuid4()),
+                "created_by_kind": "agent_mcp",
+                "trigger": {
+                    "kind": "cron",
+                    "cron_expression": "*/20 * * * *",
+                    "timezone": "Asia/Seoul",
+                },
+                "action": _dag_action_payload(
+                    workspace_id=ws_id,
+                    location_id=loc_id,
+                    host_path=str(tmp_path),
+                    approval_mode="approve_for_me",
+                ),
+            },
+            "pending_ceo_approval",
+            False,
+        ),
     }
 
     created_by_case: dict[str, ScheduledJobItem] = {}
@@ -997,7 +1021,390 @@ def test_team_roster_resolution_prior_summary_continuity_and_fail_closed_blockin
         )
         assert str(dag_done.status) == "completed"
         assert dag_launches[0]["teamId"] == team_id
+        assert "organizationId" not in dag_launches[0]
         assert dag_done.result_summary == "Settled 3 verification nodes cleanly."
+
+
+def _native_ledger_payload(
+    *,
+    organization_id: str,
+    orchestrator_profile_id: str,
+    team_id: str,
+    team_state: str,
+    leadership_state: str,
+    leader: tuple[str, str],
+    members: list[tuple[str, str, str | None]],
+) -> JsonObject:
+    """Build a native Organization ledger with one Team; leader is (participationId, profileId)."""
+    is_led = leadership_state == "ACTIVE"
+    return {
+        "organization": {
+            "organizationId": organization_id,
+            "displayName": "Research Org",
+            "purpose": "Project-independent research",
+            "state": "ACTIVE",
+            "revision": 1,
+            "orchestrator": {
+                "profileId": orchestrator_profile_id,
+                "participationId": str(uuid4()),
+                "displayName": "Org Orchestrator",
+            },
+            "createdAtMs": 1_700_000_000_000,
+            "updatedAtMs": 1_700_000_000_000,
+        },
+        "capacity": {
+            "teamsUsed": 1,
+            "teamsLimit": 4,
+            "agentsUsed": len(members) + 1,
+            "agentsLimit": 12,
+            "teamMembersLimit": 8,
+        },
+        "teams": [
+            {
+                "team": {
+                    "teamId": team_id,
+                    "workspaceId": organization_id,
+                    "name": "Research Team",
+                    "purpose": "Research lane",
+                    "state": team_state,
+                    "revision": 2,
+                    "createdBy": {
+                        "key": "operator",
+                        "displayName": "Operator",
+                        "participationId": None,
+                        "profileId": None,
+                        "participantId": None,
+                        "sessionId": None,
+                    },
+                    "createdAtMs": 1_700_000_001_000,
+                    "updatedAtMs": 1_700_000_001_000,
+                    "formedAtMs": 1_700_000_001_000,
+                },
+                "maxMembers": 8,
+                "leadership": {
+                    "state": leadership_state,
+                    "leaderParticipationId": leader[0] if is_led else None,
+                    "leaderProfileId": leader[1] if is_led else None,
+                    "revision": 1,
+                    "basis": "MERIT_SELECTED" if is_led else "CREATED",
+                    "updatedAtMs": 1_700_000_001_000,
+                },
+                "members": [
+                    {
+                        "workspaceId": organization_id,
+                        "teamId": team_id,
+                        "participationId": participation_id,
+                        "profileId": profile_id,
+                        "displayName": None,
+                        "role": role,
+                        "state": "joined",
+                        "revision": 1,
+                        "joinedAtMs": 1_700_000_001_000,
+                        "leftAtMs": None,
+                    }
+                    for participation_id, profile_id, role in members
+                ],
+            }
+        ],
+    }
+
+
+def test_native_organization_team_schedules_resolve_from_ledger_without_fallback(
+    tmp_path: Path,
+) -> None:
+    """Verify native team validation, ledger-only roster/coordinator, fail-closed blocking, DAG body."""
+    builder = ScheduledTestBuilder(root=tmp_path)
+    ws_id, loc_id, org_id, team_id = (str(uuid4()) for _ in range(4))
+    orchestrator_prof, leader_prof, member_a_prof, member_b_prof = (str(uuid4()) for _ in range(4))
+    leader_part = str(uuid4())
+    dag_run_id = str(uuid4())
+    scope_dict = {
+        "workspace_id": ws_id,
+        "workspace_revision": 1,
+        "locator": {"location_id": loc_id, "expected_revision": 1, "relative_root": "repo"},
+    }
+    locator = expected_forge_locator(scope=ForgeWorkspaceScope.model_validate(scope_dict))
+    profile_models = {
+        orchestrator_prof: ("Org Orchestrator", "codex", "gpt-6.2-astra"),
+        leader_prof: ("Chief Researcher", "claude", "claude-opus-4-7"),
+        member_a_prof: ("Security Auditor", "codex", "gpt-6.2-sol"),
+        member_b_prof: ("Systems Builder", "agy", "gemini-3.1-pro"),
+    }
+    ledger_state: dict[str, str] = {"team": "active", "leadership": "ACTIVE", "status": "ok"}
+    seen_paths: list[str] = []
+    disc_creates: list[JsonObject] = []
+    dag_launches: list[JsonObject] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        now_ms = now_epoch_ms()
+        path = request.url.path
+        seen_paths.append(path)
+        if request.method == "GET" and path == f"/internal/v1/organizations/{org_id}/ledger":
+            if ledger_state["status"] != "ok":
+                return httpx.Response(
+                    status.HTTP_404_NOT_FOUND,
+                    json={
+                        "code": "ORGANIZATION_NOT_FOUND",
+                        "message": "organization is not registered",
+                        "retryable": False,
+                    },
+                )
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json=_native_ledger_payload(
+                    organization_id=org_id,
+                    orchestrator_profile_id=orchestrator_prof,
+                    team_id=team_id,
+                    team_state=ledger_state["team"],
+                    leadership_state=ledger_state["leadership"],
+                    leader=(leader_part, leader_prof),
+                    members=[
+                        (leader_part, leader_prof, "Lead"),
+                        (str(uuid4()), member_a_prof, "Reviewer"),
+                        (str(uuid4()), member_b_prof, None),
+                    ],
+                ),
+            )
+        if request.method == "GET" and path.startswith("/internal/v1/agent-profiles/"):
+            prof_id = path.rsplit("/", 1)[-1]
+            name, engine, model = profile_models[prof_id]
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json=_profile_payload(
+                    profile_id=prof_id,
+                    display_name=name,
+                    cli_engine=engine,
+                    preferred_model=model,
+                    now_ms=now_ms,
+                ),
+            )
+        if path == "/v1/discussions" or path.startswith("/v1/discussions/disc-native-"):
+            if request.method == "POST":
+                disc_creates.append(json.loads(request.content.decode("utf-8")))
+            doc = _minimal_session_response(session_id=f"disc-native-{len(disc_creates)}")
+            doc["status"] = "completed"
+            doc["createdAtMs"] = now_ms
+            doc["updatedAtMs"] = now_ms
+            created = status.HTTP_201_CREATED if request.method == "POST" else status.HTTP_200_OK
+            return httpx.Response(created, json=doc)
+        if request.method == "POST" and path.startswith("/api/v1/commands/"):
+            cmd = json.loads(request.content.decode("utf-8"))
+            result: JsonObject = (
+                {
+                    "entries": [
+                        {
+                            "location_id": loc_id,
+                            "display_name": "local",
+                            "state": "enabled",
+                            "revision": 1,
+                        }
+                    ]
+                }
+                if cmd["op"] == "location.list"
+                else {
+                    "location_id": loc_id,
+                    "location_revision": 1,
+                    "entries": [
+                        {
+                            "status": "registered",
+                            "locator": locator,
+                            "display_name": "repo",
+                            "workspace": {
+                                "workspace_id": ws_id,
+                                "workspace_revision": 1,
+                                "location_id": loc_id,
+                                "root_path_base64": "L3RtcC9yZXBv",
+                                "root_fingerprint": "a" * 32,
+                                "created_at_ms": now_ms - 10_000,
+                                "updated_at_ms": now_ms,
+                            },
+                        }
+                    ],
+                }
+            )
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={
+                    "forge_api": 1,
+                    "request_id": cmd["request_id"],
+                    "ok": True,
+                    "result": result,
+                },
+            )
+        if request.method == "GET" and path == f"/internal/v1/workspaces/{ws_id}/scopes":
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={
+                    "workspaceId": ws_id,
+                    "scope": {
+                        "workspaceId": ws_id,
+                        "locationId": loc_id,
+                        "locationRevision": 1,
+                        "workspaceRevision": 1,
+                        "locator": locator,
+                        "active": True,
+                        "revision": 1,
+                        "generation": 1,
+                        "updatedAtMs": now_ms,
+                        "replayed": False,
+                    },
+                },
+            )
+        if request.method == "POST" and path == f"/v1/workspaces/{ws_id}/dag-runs/launch":
+            dag_launches.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(
+                status.HTTP_201_CREATED,
+                json={
+                    "run": run_payload(
+                        workspace_id=ws_id,
+                        dag_run_id=dag_run_id,
+                        state="ACTIVE",
+                        created_at_ms=now_ms,
+                    ),
+                    "members": [],
+                    "driverStatus": "RUNNING",
+                    "replayed": False,
+                },
+            )
+        if request.method == "GET" and path == f"/v1/workspaces/{ws_id}/dag-runs/{dag_run_id}":
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={
+                    "run": run_payload(
+                        workspace_id=ws_id,
+                        dag_run_id=dag_run_id,
+                        state="SETTLED",
+                        created_at_ms=now_ms,
+                    ),
+                    "members": [],
+                    "verdicts": [],
+                    "acceptanceCriteria": [],
+                    "driverStatus": "IDLE",
+                    "terminalDisposition": "DELIVERED",
+                    "terminalSummary": "Native team DAG settled.",
+                },
+            )
+        return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": f"unhandled {path}"})
+
+    def run_and_wait(*, client: TestClient, schedule_id: str) -> ScheduledOccurrenceItem:
+        client.post(f"{_SCHEDULES}/{schedule_id}/run-now", json={"request_id": str(uuid4())})
+        queued = _find_schedule(client=client, schedule_id=schedule_id).last_occurrence
+        assert queued is not None
+        return _wait_for_schedule_occurrence(
+            client=client, schedule_id=schedule_id, expected_occurrence_id=queued.occurrence_id
+        )
+
+    disc_payload: dict[str, JsonValue] = {
+        "title": "Native Team Research Council",
+        "workspace_id": None,
+        "workspace_name": "General",
+        "skill_package_id": None,
+        "team_id": team_id,
+        "team_name": "Research Team",
+        "organization_id": org_id,
+        "created_by_kind": "agent_mcp",
+        "inject_prior_summary": False,
+        "trigger": {"kind": "cron", "cron_expression": "0 9 * * 1", "timezone": "Asia/Seoul"},
+        "action": _discussion_action_payload(workspace_id=None, goal="Rank research bets"),
+    }
+    with builder.daemon_client(handler=handler) as client:
+        invalid_targets: dict[str, dict[str, JsonValue]] = {
+            "organization_without_team": {**disc_payload, "team_id": None},
+            "non_canonical_organization": {**disc_payload, "organization_id": org_id.upper()},
+        }
+        for case_id, payload in invalid_targets.items():
+            rejected = client.post(_SCHEDULES, json=payload)
+            assert rejected.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, case_id
+
+        created = client.post(_SCHEDULES, json=disc_payload)
+        assert created.status_code == status.HTTP_200_OK, created.text
+        disc_sched = SchedulesResponse.model_validate_json(created.content).schedules[0]
+        assert (disc_sched.organization_id, disc_sched.team_id) == (org_id, team_id)
+        assert str(disc_sched.approval_state) == "approved"
+
+        led = run_and_wait(client=client, schedule_id=disc_sched.schedule_id)
+        assert str(led.status) == "completed", led.error
+        led_models = disc_creates[0]["models"]
+        assert isinstance(led_models, dict)
+        assert led_models["moderator"]["modelId"] == "claude-opus-4-7"
+        assert led_models["moderator"]["label"] == "Chief Researcher · Lead"
+        assert [led_models[k]["modelId"] for k in ("a", "b")] == ["gpt-6.2-sol", "gemini-3.1-pro"]
+
+        ledger_state["leadership"] = "LEADERLESS"
+        leaderless = run_and_wait(client=client, schedule_id=disc_sched.schedule_id)
+        assert str(leaderless.status) == "completed", leaderless.error
+        orch_models = disc_creates[1]["models"]
+        assert isinstance(orch_models, dict)
+        assert orch_models["moderator"]["modelId"] == "gpt-6.2-astra"
+        assert [orch_models[k]["modelId"] for k in ("a", "b", "c")] == [
+            "claude-opus-4-7",
+            "gpt-6.2-sol",
+            "gemini-3.1-pro",
+        ]
+
+        ledger_state["team"] = "retired"
+        retired = run_and_wait(client=client, schedule_id=disc_sched.schedule_id)
+        assert str(retired.status) == "blocked"
+        assert retired.error is not None and "blocked_team_retired" in retired.error
+
+        ledger_state["team"], ledger_state["status"] = "active", "missing"
+        unreadable = run_and_wait(client=client, schedule_id=disc_sched.schedule_id)
+        assert str(unreadable.status) == "blocked"
+        assert unreadable.error is not None and "blocked_org_ledger" in unreadable.error
+        assert "ORGANIZATION_NOT_FOUND" in unreadable.error
+        assert len(disc_creates) == 2
+        assert not [p for p in seen_paths if p.startswith("/internal/v1/workspaces/")]
+        ledger_state["status"] = "ok"
+
+        update_body = {
+            key: disc_payload[key]
+            for key in ("workspace_id", "workspace_name", "trigger", "action", "team_id")
+        }
+        orphan_update = client.put(
+            f"{_SCHEDULES}/{disc_sched.schedule_id}",
+            json={**update_body, "title": "Orphaned", "team_id": None, "organization_id": org_id},
+        )
+        assert orphan_update.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+        kept_update = client.put(
+            f"{_SCHEDULES}/{disc_sched.schedule_id}",
+            json={**update_body, "title": "Renamed Council", "organization_id": org_id},
+        )
+        assert kept_update.status_code == status.HTTP_200_OK, kept_update.text
+        renamed = _find_schedule(client=client, schedule_id=disc_sched.schedule_id)
+        assert (renamed.title, renamed.organization_id) == ("Renamed Council", org_id)
+
+        dag_created = client.post(
+            _SCHEDULES,
+            json={
+                "title": "Native Team DAG",
+                "workspace_id": ws_id,
+                "workspace_name": "Core Workspace",
+                "skill_package_id": None,
+                "team_id": team_id,
+                "organization_id": org_id,
+                "created_by_kind": "agent_mcp",
+                "trigger": {
+                    "kind": "once",
+                    "run_at_ms": now_epoch_ms() + 86_400_000,
+                    "timezone": "Asia/Seoul",
+                },
+                "action": _dag_action_payload(
+                    workspace_id=ws_id,
+                    location_id=loc_id,
+                    host_path=str(tmp_path),
+                    approval_mode="ask_for_approval",
+                ),
+            },
+        )
+        assert dag_created.status_code == status.HTTP_200_OK, dag_created.text
+        dag_sched_id = next(
+            item.schedule_id
+            for item in SchedulesResponse.model_validate_json(dag_created.content).schedules
+            if item.schedule_id != disc_sched.schedule_id
+        )
+        dag_done = run_and_wait(client=client, schedule_id=dag_sched_id)
+        assert str(dag_done.status) == "completed", dag_done.error
+        assert (dag_launches[0]["organizationId"], dag_launches[0]["teamId"]) == (org_id, team_id)
 
 
 def test_concurrent_non_blocking_runner_startup_reattach_and_unknown_resolution(
@@ -1619,6 +2026,64 @@ def test_discussion_schedule_handoff_route_and_mcp_schedule_tools(tmp_path: Path
         assert not is_err_list, list_json
         listed = json.loads(list_json)
         assert len(listed) == 1 and listed[0]["schedule_id"] == mcp_disc.schedule_id
+        assert listed[0]["organization_id"] is None
+
+        # Native Organization team target: accepted, returned, filtered, and paired with team_id
+        native_org_id, native_team_id = str(uuid4()), str(uuid4())
+        native_args: JsonObject = {
+            "title": "MCP Native Team Full Access Chat",
+            "action_kind": "chat",
+            "prompt": "Inspect research sandboxes",
+            "offset_minutes": 30,
+            "full_access": True,
+            "team_id": native_team_id,
+            "organization_id": native_org_id,
+        }
+        is_err_orphan, _ = _call_mcp_tool(
+            client=client,
+            headers=mcp_headers,
+            name="heterarchy_create_schedule",
+            arguments={**native_args, "team_id": None},
+        )
+        assert is_err_orphan
+        is_err_native, native_json = _call_mcp_tool(
+            client=client,
+            headers=mcp_headers,
+            name="heterarchy_create_schedule",
+            arguments=native_args,
+        )
+        assert not is_err_native, native_json
+        mcp_native = ScheduledJobItem.model_validate_json(native_json)
+        assert (mcp_native.organization_id, mcp_native.team_id) == (native_org_id, native_team_id)
+        assert str(mcp_native.approval_state) == "pending_ceo_approval"
+        assert mcp_native.enabled is False
+        is_err_org_list, org_list_json = _call_mcp_tool(
+            client=client,
+            headers=mcp_headers,
+            name="heterarchy_list_schedules",
+            arguments={"organization_id": native_org_id},
+        )
+        assert not is_err_org_list, org_list_json
+        assert [item["schedule_id"] for item in json.loads(org_list_json)] == [
+            mcp_native.schedule_id
+        ]
+        is_err_clear_team, _ = _call_mcp_tool(
+            client=client,
+            headers=mcp_headers,
+            name="heterarchy_update_schedule",
+            arguments={"schedule_id": mcp_native.schedule_id, "team_id": ""},
+        )
+        assert is_err_clear_team
+        is_err_clear_org, clear_org_json = _call_mcp_tool(
+            client=client,
+            headers=mcp_headers,
+            name="heterarchy_update_schedule",
+            arguments={"schedule_id": mcp_native.schedule_id, "organization_id": ""},
+        )
+        assert not is_err_clear_org, clear_org_json
+        legacy_item = ScheduledJobItem.model_validate_json(clear_org_json)
+        assert (legacy_item.organization_id, legacy_item.team_id) == (None, native_team_id)
+        assert str(legacy_item.approval_state) == "pending_ceo_approval"
 
         # Trigger approved schedule via heterarchy_run_schedule_now and wait for daemon completion
         is_err_run, run_json = _call_mcp_tool(

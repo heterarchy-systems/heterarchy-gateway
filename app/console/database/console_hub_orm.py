@@ -56,6 +56,7 @@ class ScheduleORM(ConsoleOrmBase):
     updated_at_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
     team_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     team_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    organization_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_by_kind: Mapped[str] = mapped_column(String(32), nullable=False)
     source_session_id: Mapped[str | None] = mapped_column(String(160), nullable=True)
     approval_state: Mapped[str] = mapped_column(String(32), nullable=False)

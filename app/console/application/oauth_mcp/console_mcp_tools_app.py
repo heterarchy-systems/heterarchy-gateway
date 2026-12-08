@@ -361,7 +361,8 @@ _TOOLS: tuple[tuple[HeterarchyMcpToolNameEnum, str, ToolRunner | None], ...] = (
     (
         HeterarchyMcpToolNameEnum.LIST_SCHEDULES,
         "List workspace and team schedules with cron/once cadence, approval_state, and recent "
-        "occurrence summaries (supports workspace_id, team_id, approval_state filters).",
+        "occurrence summaries (supports workspace_id, team_id, organization_id, approval_state "
+        "filters).",
         _schedules_tool,
     ),
     (

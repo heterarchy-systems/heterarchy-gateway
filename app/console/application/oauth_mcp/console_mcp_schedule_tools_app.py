@@ -25,6 +25,7 @@ from app.console.application.hub.schedule.console_schedule_intent_app import (
     _trigger_values,
     _validate_action_workspace,
     prepare_schedule_intent,
+    resolve_schedule_team_target,
 )
 from app.console.application.oauth_mcp.console_mcp_schedule_helpers_app import (
     optional_mcp_bool,
@@ -98,10 +99,10 @@ async def list_schedules_mcp_tool(
     arguments: ToolArguments,
     session: AsyncSession,
 ) -> str:
-    """List schedules with optional workspace_id, team_id, and approval_state filters.
+    """List schedules with optional workspace, team, organization, and approval_state filters.
 
     Args:
-        arguments: Optional filter fields (workspace_id, team_id, approval_state).
+        arguments: Optional filter fields (workspace_id, team_id, organization_id, approval_state).
         session: Open async console database session.
     Return:
         Formatted JSON array of matching ScheduledJobItem objects.
@@ -109,13 +110,20 @@ async def list_schedules_mcp_tool(
     schedules = await read_schedule_items(session=session)
     ws_filter = optional_non_empty_str(value=arguments.get("workspace_id"))
     team_filter = optional_non_empty_str(value=arguments.get("team_id"))
+    org_filter = optional_non_empty_str(value=arguments.get("organization_id"))
     state_filter = optional_non_empty_str(value=arguments.get("approval_state"))
     filtered: list[ScheduledJobItem] = [
         item
         for item in schedules
-        if (ws_filter is None or item.workspace_id == ws_filter)
-        and (team_filter is None or item.team_id == team_filter)
-        and (state_filter is None or str(item.approval_state) == state_filter)
+        if all(
+            expected is None or expected == observed
+            for expected, observed in (
+                (ws_filter, item.workspace_id),
+                (team_filter, item.team_id),
+                (org_filter, item.organization_id),
+                (state_filter, str(item.approval_state)),
+            )
+        )
     ]
     payload = [item.model_dump(mode="json", by_alias=True) for item in filtered]
     return json.dumps(payload, ensure_ascii=False, indent=2)
@@ -266,6 +274,7 @@ async def create_schedule_mcp_tool(
             frequency_label=optional_non_empty_str(value=arguments.get("frequency_label")),
             team_id=optional_non_empty_str(value=arguments.get("team_id")),
             team_name=optional_non_empty_str(value=arguments.get("team_name")),
+            organization_id=optional_non_empty_str(value=arguments.get("organization_id")),
             created_by_kind=ScheduleCreatorKindEnum.AGENT_MCP,
             source_session_id=optional_non_empty_str(value=arguments.get("source_session_id")),
             inject_prior_summary=optional_mcp_bool(
@@ -373,10 +382,17 @@ async def update_schedule_mcp_tool(
 
     new_title = optional_non_empty_str(value=arguments.get("title")) or row.title
     new_label = optional_non_empty_str(value=arguments.get("frequency_label")) or default_label
-    new_team_id = (
-        optional_non_empty_str(value=arguments.get("team_id"))
-        if "team_id" in arguments
-        else row.team_id
+    team_target = resolve_schedule_team_target(
+        team_id=(
+            optional_non_empty_str(value=arguments.get("team_id"))
+            if "team_id" in arguments
+            else row.team_id
+        ),
+        organization_id=(
+            optional_non_empty_str(value=arguments.get("organization_id"))
+            if "organization_id" in arguments
+            else row.organization_id
+        ),
     )
     new_team_name = (
         optional_non_empty_str(value=arguments.get("team_name"))
@@ -397,8 +413,9 @@ async def update_schedule_mcp_tool(
             prompt_text=_prompt_text(action=new_action).strip(),
             cron_expression=cron_expression,
             frequency_label=new_label,
-            team_id=new_team_id,
+            team_id=team_target.team_id,
             team_name=new_team_name,
+            organization_id=team_target.organization_id,
             inject_prior_summary=new_inject,
             approval_state=approval_state,
             escalation_reason=escalation_reason,

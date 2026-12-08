@@ -37,6 +37,7 @@ class ScheduledRunContext:
 
     title: str
     team_id: str | None
+    organization_id: str | None
     cron_expression: str
     inject_prior_summary: bool
     prior_summary: str | None
@@ -110,6 +111,7 @@ async def load_prior_occurrence_context(
         schedule = await session.get(ScheduleORM, schedule_id)
         title = schedule.title if schedule is not None else "Scheduled Run"
         team_id = schedule.team_id if schedule is not None else None
+        organization_id = schedule.organization_id if schedule is not None else None
         cron_expression = schedule.cron_expression if schedule is not None else ""
         inject_prior = schedule.inject_prior_summary if schedule is not None else False
         prior_summary: str | None = None
@@ -144,6 +146,7 @@ async def load_prior_occurrence_context(
     return ScheduledRunContext(
         title=title,
         team_id=team_id,
+        organization_id=organization_id,
         cron_expression=cron_expression,
         inject_prior_summary=inject_prior,
         prior_summary=prior_summary,

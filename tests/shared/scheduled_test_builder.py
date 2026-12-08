@@ -130,6 +130,7 @@ class ScheduledTestBuilder:
                         updated_at_ms=1,
                         team_id=None,
                         team_name=None,
+                        organization_id=None,
                         created_by_kind="user",
                         source_session_id=None,
                         approval_state="approved",

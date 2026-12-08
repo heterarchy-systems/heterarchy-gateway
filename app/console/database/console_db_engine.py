@@ -88,6 +88,10 @@ _SCHEDULE_MERGED_COLUMN_MIGRATIONS: tuple[tuple[str, tuple[TextClause, ...]], ..
         (text("ALTER TABLE schedules ADD COLUMN IF NOT EXISTS team_name VARCHAR(255)"),),
     ),
     (
+        "organization_id",
+        (text("ALTER TABLE schedules ADD COLUMN IF NOT EXISTS organization_id VARCHAR(128)"),),
+    ),
+    (
         "created_by_kind",
         (
             text(

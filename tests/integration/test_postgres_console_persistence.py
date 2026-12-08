@@ -188,7 +188,7 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
         expected_tables = set(ConsoleOrmBase.metadata.tables.keys())
         assert tables - {"alembic_version"} == expected_tables
         assert _DROPPED_TABLES_0004.isdisjoint(tables)
-        assert current_rev == "0005_org_autonomous_schedules"
+        assert current_rev == "0006_schedule_native_org"
         assert "tls_enabled" not in col_types["broker_settings"]
         assert "probed_at_ms" not in col_types["broker_settings"]
 
@@ -295,6 +295,7 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
                     updated_at_ms=1_700_000_000_005,
                     team_id="11111111-2222-4333-8444-555555555555",
                     team_name="Ops Team",
+                    organization_id="22222222-3333-4444-8555-666666666666",
                     created_by_kind="user",
                     source_session_id=None,
                     approval_state="approved",
@@ -359,6 +360,9 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
             intent = await verify_session.get(ConsoleScopeIntentORM, ("pg-proj-1", "pg-attempt-1"))
             assert intent is not None
             assert intent.status == "CONFIRMED"
+            sched = await verify_session.get(ScheduleORM, "pg-sched-1")
+            assert sched is not None
+            assert sched.organization_id == "22222222-3333-4444-8555-666666666666"
             meta = await verify_session.get(ConsoleItemMetaORM, ("chat", "pg-thread-1"))
             assert meta is not None
             assert meta.parent_item_id == "pg-proj-1"
@@ -411,7 +415,7 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
                 )
             )
             assert restored_tables - {"alembic_version"} == expected_tables
-            assert restored_rev == "0005_org_autonomous_schedules"
+            assert restored_rev == "0006_schedule_native_org"
     finally:
         await isolated_engine.dispose()
         async with admin_engine.begin() as admin_conn:
@@ -632,6 +636,19 @@ async def test_postgres_0003_to_0004_alembic_and_ensure_schema_converge_identica
                     ).one()
                     assert tuple(legacy_sched) == (None, None, [], 0), mode
 
+                    team_targets = (
+                        await conn.execute(
+                            text(
+                                "SELECT schedule_id, team_id, organization_id FROM schedules "
+                                "ORDER BY schedule_id"
+                            )
+                        )
+                    ).all()
+                    assert [tuple(row) for row in team_targets] == [
+                        ("sched-active", None, None),
+                        ("sched-legacy", None, None),
+                    ], mode
+
                     broker_row = (
                         await conn.execute(
                             text(
@@ -646,4 +663,84 @@ async def test_postgres_0003_to_0004_alembic_and_ensure_schema_converge_identica
                 async with admin_engine.begin() as admin_conn:
                     await admin_conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema_name}" CASCADE'))
     finally:
+        await admin_engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_postgres_0005_to_0006_keeps_legacy_team_schedules_and_rolls_back() -> None:
+    """0006 adds a NULL organization_id to existing team schedules and its downgrade keeps rows."""
+    settings = await _require_live_postgres()
+    schema_name = f"gw_pg_0006_{uuid4().hex[:8]}"
+    admin_engine = create_async_engine(settings.database_url)
+    isolated_engine = create_async_engine(
+        settings.database_url,
+        pool_size=2,
+        max_overflow=1,
+        connect_args={"server_settings": {"search_path": schema_name}},
+    )
+    select_row = text(
+        "SELECT schedule_id, team_id, team_name, approval_state, admission_revision "
+        "FROM schedules WHERE schedule_id = 'sched-team'"
+    )
+    expected_row = ("sched-team", "11111111-2222-4333-8444-555555555555", "Ops", "approved", 4)
+    try:
+        async with admin_engine.begin() as admin_conn:
+            await admin_conn.execute(text(f'CREATE SCHEMA "{schema_name}"'))
+
+        def _upgrade_to_0005_and_seed(sync_conn: Connection) -> None:
+            sync_conn.execute(
+                text(
+                    "CREATE TABLE IF NOT EXISTS alembic_version "
+                    "(version_num VARCHAR(255) NOT NULL PRIMARY KEY)"
+                )
+            )
+            _run_alembic_with_connection(
+                connection=sync_conn, action="upgrade", target="0005_org_autonomous_schedules"
+            )
+            sync_conn.execute(
+                text(
+                    "INSERT INTO schedules (schedule_id, title, workspace_id, workspace_name, "
+                    "prompt_text, cron_expression, frequency_label, skill_package_id, enabled, "
+                    "last_run_at_ms, last_run_status, created_at_ms, updated_at_ms, team_id, "
+                    "team_name, created_by_kind, source_session_id, approval_state, "
+                    "escalation_reason, inject_prior_summary, trigger_json, action_json, "
+                    "skill_ids_json, package_skill_ids_json, next_run_at_ms, admission_revision) "
+                    "VALUES ('sched-team', 'Team', 'ws-1', 'WS', 'run', '0 * * * *', 'hourly', "
+                    "NULL, true, NULL, NULL, 1, 1, '11111111-2222-4333-8444-555555555555', 'Ops', "
+                    "'user', NULL, 'approved', NULL, true, '{}', '{}', '[]'::jsonb, '[]'::jsonb, "
+                    "NULL, 4)"
+                )
+            )
+
+        async with isolated_engine.begin() as conn:
+            await conn.run_sync(_upgrade_to_0005_and_seed)
+            await conn.run_sync(
+                lambda sync_conn: _run_alembic_with_connection(
+                    connection=sync_conn, action="upgrade", target="head"
+                )
+            )
+            assert tuple((await conn.execute(select_row)).one()) == expected_row
+            organization_id = await conn.scalar(
+                text("SELECT organization_id FROM schedules WHERE schedule_id = 'sched-team'")
+            )
+            assert organization_id is None
+            await conn.run_sync(
+                lambda sync_conn: _run_alembic_with_connection(
+                    connection=sync_conn,
+                    action="downgrade",
+                    target="0005_org_autonomous_schedules",
+                )
+            )
+            _, col_types, _, rev = await conn.run_sync(
+                lambda sync_conn: _inspect_schema_parity(
+                    connection=sync_conn, schema_name=schema_name
+                )
+            )
+            assert rev == "0005_org_autonomous_schedules"
+            assert "organization_id" not in col_types["schedules"]
+            assert tuple((await conn.execute(select_row)).one()) == expected_row
+    finally:
+        await isolated_engine.dispose()
+        async with admin_engine.begin() as admin_conn:
+            await admin_conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema_name}" CASCADE'))
         await admin_engine.dispose()

@@ -18,6 +18,7 @@ from app.console.application.hub.schedule.console_schedule_intent_app import (
     _trigger_values,
     _validate_action_workspace,
     prepare_schedule_intent,
+    resolve_schedule_team_target,
 )
 from app.console.application.hub.schedule.console_schedule_projection_app import (
     load_schedules_for_response,
@@ -86,6 +87,9 @@ async def create_schedule_entry(
         existing_timestamps=[item.created_at_ms for item in existing],
     )
     _validate_action_workspace(action=payload.action, workspace_id=payload.workspace_id)
+    team_target = resolve_schedule_team_target(
+        team_id=payload.team_id, organization_id=payload.organization_id
+    )
     _, cron_expression, _, _, default_frequency_label = _trigger_values(trigger=payload.trigger)
     frequency_label = (
         payload.frequency_label.strip()
@@ -125,16 +129,13 @@ async def create_schedule_entry(
             last_run_status=None,
             created_at_ms=created_at_ms,
             updated_at_ms=created_at_ms,
-            team_id=(
-                payload.team_id.strip()
-                if payload.team_id is not None and payload.team_id.strip()
-                else None
-            ),
+            team_id=team_target.team_id,
             team_name=(
                 payload.team_name.strip()
                 if payload.team_name is not None and payload.team_name.strip()
                 else None
             ),
+            organization_id=team_target.organization_id,
             created_by_kind=creator_kind.value,
             source_session_id=(
                 payload.source_session_id.strip()

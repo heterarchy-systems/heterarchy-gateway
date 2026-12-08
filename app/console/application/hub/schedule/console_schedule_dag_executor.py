@@ -223,6 +223,7 @@ def _build_launch_request(
     request: ScheduledDagRequest,
     ctx: ResolvedScheduledDagContext,
     skill_ids: list[str],
+    organization_id: UUID | None,
     effective_prompt: str | None = None,
     team_id: UUID | None = None,
 ) -> LaunchAutonomousDagRunRequest:
@@ -233,6 +234,7 @@ def _build_launch_request(
         request: Validated ScheduledDagRequest snapshot.
         ctx: Verified Forge/Orchestration DAG scope and permissions context.
         skill_ids: Ordered skill identifiers attached to the schedule.
+        organization_id: Native Organization UUID owning team_id, or None for a legacy team.
         effective_prompt: Optional continuity-prefixed prompt override.
         team_id: Optional canonical Organization Team UUID for roster staffing.
     Return:
@@ -267,7 +269,7 @@ def _build_launch_request(
         priorWaveContext=None,
         reusedRosterNames=None,
         teamId=team_id,
-        organizationId=None,
+        organizationId=organization_id,
         acceptanceCriteria=None,
         captureBaseline=None,
     )
@@ -432,6 +434,7 @@ async def execute_scheduled_dag_on_backend(
     request: ScheduledDagRequest,
     skill_ids: list[str],
     timeout_floor_seconds: float,
+    organization_id: UUID | None,
     effective_prompt: str | None = None,
     team_id: UUID | None = None,
 ) -> None:
@@ -448,6 +451,7 @@ async def execute_scheduled_dag_on_backend(
         request: Validated ScheduledDagRequest snapshot.
         skill_ids: Ordered skill identifiers attached to the schedule.
         timeout_floor_seconds: Baseline timeout floor in seconds.
+        organization_id: Native Organization UUID owning team_id, or None for a legacy team.
         effective_prompt: Optional continuity-prefixed prompt override.
         team_id: Optional canonical Organization Team UUID for roster staffing.
     Return:
@@ -474,6 +478,7 @@ async def execute_scheduled_dag_on_backend(
                 request=request,
                 ctx=ctx,
                 skill_ids=skill_ids,
+                organization_id=organization_id,
                 effective_prompt=effective_prompt,
                 team_id=team_id,
             )

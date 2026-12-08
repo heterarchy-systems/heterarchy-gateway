@@ -69,7 +69,7 @@ _VALID_CLI_PROVIDERS = {item.value for item in ConsoleCliProviderEnum}
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class _ResolvedMemberModel:
+class ResolvedMemberModel:
     """Validated CLI provider, model identifier, effect, and display label from an Agent Profile."""
 
     provider: str
@@ -99,12 +99,12 @@ def _infer_cli_provider(*, model_id: str, provider_family: str, fallback: str) -
     return fallback
 
 
-def _extract_profile_model(
+def extract_profile_model(
     *,
     profile: ProfileResponse | None,
     fallback_provider: str,
     fallback_effect: str,
-) -> _ResolvedMemberModel | None:
+) -> ResolvedMemberModel | None:
     """Extract a validated active model specification from an Orchestration ProfileResponse.
 
     Args:
@@ -112,7 +112,7 @@ def _extract_profile_model(
         fallback_provider: Fallback CLI provider string.
         fallback_effect: Fallback reasoning effect slug.
     Return:
-        Validated _ResolvedMemberModel when the profile is active and has an active model, else None.
+        Validated ResolvedMemberModel when the profile is active and has an active model, else None.
     """
     if profile is None or str(profile.lifecycle_state) != ProfileLifecycleStateEnum.ACTIVE.value:
         return None
@@ -140,7 +140,7 @@ def _extract_profile_model(
         else fallback_effect
     )
     label = profile.display_name.strip() or profile.stable_name.strip() or cleaned_model
-    return _ResolvedMemberModel(
+    return ResolvedMemberModel(
         provider=provider,
         model_id=cleaned_model,
         effect=cleaned_effect,
@@ -182,7 +182,7 @@ async def _fetch_confirmed_leadership(
     return None
 
 
-async def _fetch_profiles_by_id(
+async def fetch_profiles_by_id(
     *,
     calling: OrchestrationCalling,
     profile_ids: set[UUID],
@@ -250,10 +250,10 @@ async def apply_live_team_leader_to_chat_request(
             leader_profile_id = None
     if leader_profile_id is None:
         return request
-    profiles = await _fetch_profiles_by_id(
+    profiles = await fetch_profiles_by_id(
         calling=orchestration_calling, profile_ids={leader_profile_id}
     )
-    resolved = _extract_profile_model(
+    resolved = extract_profile_model(
         profile=profiles.get(leader_profile_id),
         fallback_provider=request.provider.value,
         fallback_effect=request.effect,
@@ -284,7 +284,7 @@ def _default_codex_seat(*, model_id: str) -> DiscussionSeatSpecInputSchema:
     )
 
 
-def _fallback_discussion_seats(
+def configured_discussion_seats(
     *,
     request: CreateDiscussionRequest,
 ) -> tuple[DiscussionSeatSpecInputSchema, tuple[DiscussionSeatSpecInputSchema, ...]]:
@@ -350,7 +350,7 @@ def _seat_from_profile_or_fallback(
     Return:
         Validated DiscussionSeatSpecInputSchema.
     """
-    resolved = _extract_profile_model(
+    resolved = extract_profile_model(
         profile=profile,
         fallback_provider=str(fallback.provider),
         fallback_effect=fallback.effect,
@@ -483,9 +483,9 @@ async def apply_live_team_roster_to_discussion_request(
     profile_ids = {m.profile_id for m in active_members if m.profile_id is not None}
     if leader_pid is not None:
         profile_ids.add(leader_pid)
-    profiles = await _fetch_profiles_by_id(calling=orchestration_calling, profile_ids=profile_ids)
+    profiles = await fetch_profiles_by_id(calling=orchestration_calling, profile_ids=profile_ids)
 
-    fallback_mod, fallback_debaters = _fallback_discussion_seats(request=request)
+    fallback_mod, fallback_debaters = configured_discussion_seats(request=request)
     leader_label = (
         leadership.leader_display_name
         if leadership is not None and leadership.leader_display_name
@@ -508,7 +508,27 @@ async def apply_live_team_roster_to_discussion_request(
     ]
     while len(debater_seats) < 2:
         debater_seats.append(fallback_debaters[len(debater_seats) % len(fallback_debaters)])
+    result = discussion_request_with_seats(
+        request=request, moderator_seat=moderator_seat, debater_seats=debater_seats
+    )
+    return result
 
+
+def discussion_request_with_seats(
+    *,
+    request: CreateDiscussionRequest,
+    moderator_seat: DiscussionSeatSpecInputSchema,
+    debater_seats: list[DiscussionSeatSpecInputSchema],
+) -> CreateDiscussionRequest:
+    """Lay out one Moderator and at least two debater seats as models or multiparty participants.
+
+    Args:
+        request: Base CreateDiscussionRequest configured on the schedule.
+        moderator_seat: Resolved Moderator seat.
+        debater_seats: Resolved debater seats (two or more).
+    Return:
+        CreateDiscussionRequest using the five-seat models layout, or participants beyond five.
+    """
     if len(debater_seats) <= 5:
         padded = [*debater_seats, None, None, None]
         resolved_models = DiscussionModelsInputSchema(

@@ -143,6 +143,7 @@ async def load_schedules_for_response(*, session: AsyncSession) -> list[Schedule
                 updated_at_ms=schedule.updated_at_ms,
                 team_id=schedule.team_id,
                 team_name=schedule.team_name,
+                organization_id=schedule.organization_id,
                 created_by_kind=ScheduleCreatorKindEnum(schedule.created_by_kind),
                 source_session_id=schedule.source_session_id,
                 approval_state=ScheduleApprovalStateEnum(schedule.approval_state),

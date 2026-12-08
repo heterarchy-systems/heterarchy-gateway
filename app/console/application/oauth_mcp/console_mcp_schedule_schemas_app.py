@@ -27,6 +27,10 @@ def list_schedules_input_schema() -> McpToolInputSchema:
                 type="string",
                 description="Optional Organization Team UUID filter.",
             ),
+            "organization_id": McpToolPropertySchema(
+                type="string",
+                description="Optional native Organization UUID filter.",
+            ),
             "approval_state": McpToolPropertySchema(
                 type="string",
                 description="Optional approval_state filter: approved, pending_ceo_approval, or rejected.",
@@ -103,6 +107,13 @@ def create_schedule_input_schema() -> McpToolInputSchema:
             "team_name": McpToolPropertySchema(
                 type="string",
                 description="Optional Organization Team display name.",
+            ),
+            "organization_id": McpToolPropertySchema(
+                type="string",
+                description=(
+                    "Optional native Organization UUID owning team_id (requires team_id); the "
+                    "Organization ledger then supplies the roster and coordinator."
+                ),
             ),
             "skill_package_id": McpToolPropertySchema(
                 type="string",
@@ -193,6 +204,13 @@ def update_schedule_input_schema() -> McpToolInputSchema:
             "team_name": McpToolPropertySchema(
                 type="string",
                 description="Optional updated Team display name (empty string clears).",
+            ),
+            "organization_id": McpToolPropertySchema(
+                type="string",
+                description=(
+                    "Optional updated native Organization UUID (empty string clears; requires "
+                    "team_id)."
+                ),
             ),
             "enabled": McpToolPropertySchema(
                 type="boolean",

@@ -13,6 +13,7 @@ from app.console.application.hub.schedule.console_schedule_intent_app import (
     _trigger_values,
     _validate_action_workspace,
     prepare_schedule_intent,
+    resolve_schedule_team_target,
 )
 from app.console.application.hub.schedule.console_schedule_projection_app import (
     load_schedules_for_response,
@@ -269,6 +270,9 @@ async def update_schedule_entry(
         raise console_not_found_error(message=f"Schedule '{schedule_id}' was not found")
     now_ms = now_epoch_ms()
     _validate_action_workspace(action=payload.action, workspace_id=payload.workspace_id)
+    team_target = resolve_schedule_team_target(
+        team_id=payload.team_id, organization_id=payload.organization_id
+    )
     _, cron_expression, _, _, default_label = _trigger_values(trigger=payload.trigger)
     prepared = await prepare_schedule_intent(
         session=session,
@@ -299,8 +303,9 @@ async def update_schedule_entry(
             cron_expression=cron_expression,
             frequency_label=frequency_label,
             skill_package_id=payload.skill_package_id,
-            team_id=_clean_optional_text(value=payload.team_id, max_chars=128),
+            team_id=team_target.team_id,
             team_name=_clean_optional_text(value=payload.team_name, max_chars=255),
+            organization_id=team_target.organization_id,
             inject_prior_summary=payload.inject_prior_summary,
             approval_state=approval_state,
             enabled=effective_enabled,

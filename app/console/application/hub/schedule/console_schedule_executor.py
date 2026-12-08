@@ -30,6 +30,11 @@ from app.console.application.hub.schedule.console_schedule_dag_executor import (
 from app.console.application.hub.schedule.console_schedule_dag_scope_app import (
     ScheduleBlockedPreflightError,
 )
+from app.console.application.hub.schedule.console_schedule_native_team_app import (
+    apply_native_team_roster_to_discussion_request,
+    parse_native_team_target,
+    resolve_native_team_roster,
+)
 from app.console.application.hub.schedule.console_schedule_reconciler_app import (
     INTERRUPTED_OCCURRENCE_STATUSES,
     monitor_discussion_until_terminal,
@@ -131,10 +136,11 @@ async def _execute_claimed_chat(
             "attached_skills": tuple(merged_skills),
         }
     )
+    # Native Organization teams never consult workspace-scoped leadership; chat keeps its model.
     chat_request = await apply_live_team_leader_to_chat_request(
         request=base_chat_req,
         workspace_id=pending.workspace_id,
-        team_id=run_ctx.team_id,
+        team_id=run_ctx.team_id if run_ctx.organization_id is None else None,
         orchestration_calling=orchestration_calling,
     )
     response = await run_chat_turn_with_database(
@@ -223,12 +229,22 @@ async def _execute_claimed_discussion(
             "attached_skills": tuple(merged_skills),
         }
     )
-    disc_request = await apply_live_team_roster_to_discussion_request(
-        request=base_disc_req,
-        workspace_id=pending.workspace_id,
-        team_id=run_ctx.team_id,
-        orchestration_calling=orchestration_calling,
+    native_target = parse_native_team_target(
+        organization_id=run_ctx.organization_id, team_id=run_ctx.team_id
     )
+    if native_target is None:
+        disc_request = await apply_live_team_roster_to_discussion_request(
+            request=base_disc_req,
+            workspace_id=pending.workspace_id,
+            team_id=run_ctx.team_id,
+            orchestration_calling=orchestration_calling,
+        )
+    else:
+        disc_request = await apply_native_team_roster_to_discussion_request(
+            request=base_disc_req,
+            target=native_target,
+            orchestration_calling=orchestration_calling,
+        )
     async with database.create_session() as lookup_session:
         created = await ConsoleDiscussionApplication(
             orchestration_calling=orchestration_calling
@@ -357,6 +373,11 @@ async def _execute_claimed_occurrence(
                 prior_summary=run_ctx.prior_summary,
                 prior_completed_at_ms=run_ctx.prior_completed_at_ms,
             )
+            native_target = parse_native_team_target(
+                organization_id=run_ctx.organization_id, team_id=run_ctx.team_id
+            )
+            if native_target is not None:
+                await resolve_native_team_roster(calling=calling, target=native_target)
             team_uuid = parse_canonical_non_nil_uuid(raw_value=run_ctx.team_id)
             await execute_scheduled_dag_on_backend(
                 database=database,
@@ -369,6 +390,9 @@ async def _execute_claimed_occurrence(
                 request=action.request,
                 skill_ids=pending.skill_ids,
                 timeout_floor_seconds=runtime_settings.http_timeout_seconds,
+                organization_id=(
+                    native_target.organization_id if native_target is not None else None
+                ),
                 effective_prompt=effective_prompt,
                 team_id=team_uuid,
             )
