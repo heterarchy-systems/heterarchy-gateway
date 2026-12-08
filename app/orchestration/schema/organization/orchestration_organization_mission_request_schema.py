@@ -53,7 +53,7 @@ class OrganizationMissionCreateRequest(StrictSchemaModel):
     ]
     purpose: Annotated[
         MissionPurpose,
-        Field(description="Non-blank Mission purpose of 1..=2048 UTF-8 bytes."),
+        Field(description="Non-blank Mission purpose of 1..=1024 UTF-8 bytes."),
     ]
 
     def to_inner_dto(self) -> OrganizationMissionCreateCommandDto:
@@ -109,7 +109,7 @@ class OrganizationMissionObligationInputSchema(StrictSchemaModel):
     ]
     acceptance_criteria: Annotated[
         MissionAcceptanceCriteria,
-        Field(alias="acceptanceCriteria", description="Criteria of 1..=8192 UTF-8 bytes."),
+        Field(alias="acceptanceCriteria", description="Criteria of 1..=2048 UTF-8 bytes."),
     ]
 
     def to_inner_dto(self) -> OrganizationMissionObligationInputDto:
@@ -162,7 +162,7 @@ class OrganizationMissionPlanPublishRequest(StrictSchemaModel):
     obligations: Annotated[
         list[OrganizationMissionObligationInputSchema],
         Field(
-            description="Pre-declared obligations (1..=64).",
+            description="Pre-declared obligations (1..=32).",
             min_length=int(OrganizationMissionLimitEnum.MIN_OBLIGATIONS),
             max_length=int(OrganizationMissionLimitEnum.MAX_OBLIGATIONS),
         ),
@@ -230,7 +230,9 @@ class OrganizationMissionSubmissionRecordRequest(StrictSchemaModel):
         NonNilCanonicalOrganizationUUID,
         Field(alias="obligationId", description="Obligation UUID."),
     ]
-    summary: Annotated[MissionText, Field(description="Submission summary of 1..=2048 chars.")]
+    summary: Annotated[
+        MissionText, Field(description="Submission summary of 1..=1024 UTF-8 bytes.")
+    ]
     dag_run_id: Annotated[
         NonNilCanonicalOrganizationUUID | None,
         Field(alias="dagRunId", description="Team-staffed DagRun reference, or null."),
@@ -282,7 +284,7 @@ class OrganizationMissionVerdictRecordRequest(StrictSchemaModel):
         NonNilCanonicalOrganizationUUID,
         Field(alias="verifierParticipationId", description="Verifier participation UUID."),
     ]
-    rationale: Annotated[MissionText, Field(description="Rationale of 1..=2048 chars.")]
+    rationale: Annotated[MissionText, Field(description="Rationale of 1..=1024 UTF-8 bytes.")]
 
     @model_validator(mode="after")
     def validate_cited_submission(self) -> Self:
@@ -356,7 +358,7 @@ class OrganizationMissionCandidateEvidenceRecordRequest(StrictSchemaModel):
         Field(alias="evidenceId", description="Caller-chosen evidence UUID."),
     ]
     kind: Annotated[CandidateEvidenceKind, Field(description="SUBSTANTIVE_WORK or QUALIFICATION.")]
-    summary: Annotated[MissionText, Field(description="Evidence summary of 1..=2048 chars.")]
+    summary: Annotated[MissionText, Field(description="Evidence summary of 1..=1024 UTF-8 bytes.")]
     submission_id: Annotated[
         NonNilCanonicalOrganizationUUID | None,
         Field(alias="submissionId", description="Cited submission of the candidate, or null."),
@@ -453,7 +455,7 @@ class OrganizationMissionDispositionReplanRequest(StrictSchemaModel):
         PositiveMissionRevision,
         Field(alias="expectedFactRevision", description="Expected current fact revision."),
     ]
-    reason: Annotated[MissionText, Field(description="Replan reason of 1..=2048 chars.")]
+    reason: Annotated[MissionText, Field(description="Replan reason of 1..=1024 UTF-8 bytes.")]
 
     def to_inner_dto(self) -> OrganizationMissionDispositionReplanCommandDto:
         """Convert the validated request into an immutable command DTO.

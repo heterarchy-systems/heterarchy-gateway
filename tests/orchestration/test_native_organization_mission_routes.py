@@ -229,7 +229,7 @@ def test_mission_routes_forward_exact_requests_and_round_trip_strict_responses()
 
 
 def test_mission_requests_violating_contract_bounds_are_rejected_before_transport() -> None:
-    multibyte_purpose = "가" * 700  # 700 chars, 2100 UTF-8 bytes
+    multibyte_purpose = "가" * 342  # 342 chars, 1026 UTF-8 bytes
     nine_candidates: list[JsonValue] = [
         f"00000000-0000-7000-8000-{index:012d}" for index in range(600, 609)
     ]
@@ -248,9 +248,9 @@ def test_mission_requests_violating_contract_bounds_are_rejected_before_transpor
             _publish_body(weight="3"),
         ),
         "weight_float": (f"{_PUBLIC}/{MISSION_ID}/plan/publish", _publish_body(weight=3.0)),
-        "sixty_five_obligations": (
+        "thirty_three_obligations": (
             f"{_PUBLIC}/{MISSION_ID}/plan/publish",
-            _publish_body(obligation_count=65),
+            _publish_body(obligation_count=33),
         ),
         "nine_candidates": (
             f"{_PUBLIC}/{MISSION_ID}/plan/publish",
@@ -260,7 +260,7 @@ def test_mission_requests_violating_contract_bounds_are_rejected_before_transpor
             f"{_PUBLIC}/{MISSION_ID}/dispositions/evaluate",
             _evaluate_body(revalidated=nine_candidates),
         ),
-        "purpose_over_2048_bytes": (
+        "purpose_over_1024_bytes": (
             f"{_PUBLIC}/create",
             {"requestId": _REQUEST_ID, "missionId": MISSION_ID, "purpose": multibyte_purpose},
         ),

@@ -212,11 +212,11 @@ class OrganizationMeritLeaderlessReasonEnum(StrEnum):
 class OrganizationMissionLimitEnum(IntEnum):
     """Native Organization Mission request bounds mirrored from the frozen slice-2 contract."""
 
-    MAX_PURPOSE_BYTES = 2_048
-    MAX_ACCEPTANCE_CRITERIA_BYTES = 8_192
-    MAX_TEXT_CHARS = 2_048
+    MAX_PURPOSE_BYTES = 1_024
+    MAX_ACCEPTANCE_CRITERIA_BYTES = 2_048
+    MAX_TEXT_CHARS = 1_024
     MIN_OBLIGATION_WEIGHT = 1
     MAX_OBLIGATION_WEIGHT = 1_000_000
     MIN_OBLIGATIONS = 1
-    MAX_OBLIGATIONS = 64
+    MAX_OBLIGATIONS = 32
     MAX_CANDIDATES = 8
