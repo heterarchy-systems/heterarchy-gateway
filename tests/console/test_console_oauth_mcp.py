@@ -6,8 +6,10 @@ from collections.abc import Iterator
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import JsonValue
 from sqlalchemy import text
 
 from app.console.application.oauth_mcp.console_oauth_mcp_store import (
@@ -18,7 +20,11 @@ from app.console.application.oauth_mcp.console_oauth_mcp_store import (
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.database.console_oauth_mcp_orm import OAuthTokenORM
 from app.console.utils.time_utils import now_epoch_ms
-from tests.shared.gateway_test_builder import GatewaySettingsBuilder, GatewayTestClientBuilder
+from tests.shared.gateway_test_builder import (
+    GatewaySettingsBuilder,
+    GatewayTestClientBuilder,
+    RouteResponseTable,
+)
 from tests.shared.postgres_test_schema import IsolatedPostgresSchema
 
 _EXPECTED_TOOLS = [
@@ -392,3 +398,124 @@ async def test_oauth_token_issue_and_refresh_prunes_expired_and_revoked_rows() -
                 assert total_count == 3
         finally:
             await database.dispose()
+
+
+def test_mcp_teams_and_elections_tools_read_live_orchestration_for_canonical_uuid(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """MCP teams and elections tools call Orchestration for valid UUIDs and return [] otherwise."""
+    workspace_id = "00000000-0000-7000-8000-000000000101"
+    team_id = "00000000-0000-7000-8000-000000000102"
+    election_id = "00000000-0000-7000-8000-000000000103"
+    seen_paths: list[str] = []
+
+    def record_request(request: httpx.Request) -> None:
+        seen_paths.append(request.url.path)
+
+    team_payload: dict[str, JsonValue] = {
+        "items": [
+            {
+                "teamId": team_id,
+                "workspaceId": workspace_id,
+                "name": "Core Ops",
+                "purpose": "Consensus ledger",
+                "state": "active",
+                "revision": 3,
+                "createdAtMs": 1_700_000_000_000,
+                "updatedAtMs": 1_700_000_001_000,
+                "formedAtMs": 1_700_000_000_500,
+            }
+        ],
+        "truncated": False,
+    }
+    leadership_payload: dict[str, JsonValue] = {
+        "leadership": {
+            "workspaceId": workspace_id,
+            "activityId": None,
+            "teamId": None,
+            "state": "electing",
+            "leadershipRevision": 2,
+            "leaderParticipationId": None,
+            "leaderProfileId": None,
+            "leaderParticipantId": None,
+            "leaderDisplayName": None,
+            "stabilizationUntilMs": None,
+            "updatedAtMs": 1_700_000_002_000,
+            "currentElection": {
+                "electionId": election_id,
+                "state": "electing",
+                "ballotDeadlineMs": 1_700_000_302_000,
+                "deadlinePassed": False,
+                "electorateSize": 4,
+                "castYes": 2,
+                "castNo": 0,
+                "castAbstain": 1,
+            },
+        },
+        "reviewHistory": {"entries": [], "nextCursor": None},
+    }
+    routes: RouteResponseTable = {
+        ("GET", f"/internal/v1/workspaces/{workspace_id}/teams"): (200, team_payload),
+        ("GET", f"/internal/v1/workspaces/{workspace_id}/leadership"): (200, leadership_payload),
+    }
+
+    monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.delenv("GATEWAY_MCP_REQUIRE_OAUTH", raising=False)
+    monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
+    with (
+        GatewayTestClientBuilder()
+        .with_test_redis()
+        .with_route_table(routes, on_match=record_request)
+        .build_client() as test_client
+    ):
+        teams_resp = test_client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "tools/call",
+                "params": {
+                    "name": "heterarchy_list_teams",
+                    "arguments": {"workspace_id": workspace_id},
+                },
+            },
+        ).json()
+        assert teams_resp["result"]["isError"] is False
+        assert team_id in teams_resp["result"]["content"][0]["text"]
+        assert "Core Ops" in teams_resp["result"]["content"][0]["text"]
+
+        elections_resp = test_client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 11,
+                "method": "tools/call",
+                "params": {
+                    "name": "heterarchy_list_elections",
+                    "arguments": {"workspace_id": workspace_id},
+                },
+            },
+        ).json()
+        assert elections_resp["result"]["isError"] is False
+        assert election_id in elections_resp["result"]["content"][0]["text"]
+
+        non_uuid_elections = test_client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 12,
+                "method": "tools/call",
+                "params": {
+                    "name": "heterarchy_list_elections",
+                    "arguments": {"workspace_id": "workspace-0"},
+                },
+            },
+        ).json()
+        assert non_uuid_elections["result"]["isError"] is False
+        assert non_uuid_elections["result"]["content"][0]["text"] == "[]"
+
+    assert seen_paths == [
+        f"/internal/v1/workspaces/{workspace_id}/teams",
+        f"/internal/v1/workspaces/{workspace_id}/leadership",
+    ]

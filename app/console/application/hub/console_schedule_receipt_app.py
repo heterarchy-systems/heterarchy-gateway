@@ -266,7 +266,7 @@ async def report_schedule_occurrence(
         occurrence_id: Claimed schedule occurrence identifier.
         payload: Executor receipt status, source execution ID, and optional error.
         now_ms: Current Unix epoch timestamp in milliseconds.
-        orchestration_calling: Optional Orchestration caller for Swarm source verification.
+        orchestration_calling: Optional Orchestration caller for DAG-run source verification.
     Return:
         Updated ScheduledOccurrenceItem projection.
     """

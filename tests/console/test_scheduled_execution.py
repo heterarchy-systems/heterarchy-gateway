@@ -14,11 +14,11 @@ from fastapi import status
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
-from app.console.application.hub.schedule.console_schedule_swarm_executor import (
+from app.console.application.hub.schedule.console_schedule_dag_executor import (
     _format_launch_prompt,
     _resolve_terminal_report,
 )
-from app.console.application.hub.schedule.console_schedule_swarm_scope_app import (
+from app.console.application.hub.schedule.console_schedule_dag_scope_app import (
     expected_forge_locator,
 )
 from app.console.schema.hub.console_schedule_schema import (
@@ -36,7 +36,7 @@ from app.shared.ingredient_element.gateway.console_chat_enums import (
 )
 from app.shared.types.base_types import JsonObject
 from tests.console.test_discussion_v02_contracts import _minimal_session_response
-from tests.orchestration.test_swarm_runs import channel_payload, member_payload, run_payload
+from tests.orchestration.test_dag_run_routes import member_payload, run_payload
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
 from tests.shared.scheduled_test_builder import ScheduledTestBuilder
 
@@ -366,7 +366,7 @@ def test_missed_cron_ticks_coalesce_without_hiding_unresolved_run(
         assert len(pending.runs) == 1
 
 
-def test_swarm_receipts_use_source_snapshot_and_do_not_confuse_active_with_running(
+def test_dag_receipts_use_source_snapshot_and_do_not_confuse_active_with_running(
     tmp_path: Path,
 ) -> None:
     builder = ScheduledTestBuilder(root=tmp_path)
@@ -376,21 +376,18 @@ def test_swarm_receipts_use_source_snapshot_and_do_not_confuse_active_with_runni
     def handler(request: httpx.Request) -> httpx.Response:
         if (
             request.method == "GET"
-            and request.url.path == f"/v1/workspaces/{workspace_id}/swarms/{run_id}"
+            and request.url.path == f"/v1/workspaces/{workspace_id}/dag-runs/{run_id}"
         ):
             return httpx.Response(
                 status.HTTP_200_OK,
                 json={
                     "run": run_payload(
                         workspace_id=workspace_id,
-                        swarm_run_id=run_id,
+                        dag_run_id=run_id,
                         state=source_state[0],
                         created_at_ms=now_epoch_ms(),
                     ),
-                    "channels": [],
                     "members": [],
-                    "subscriptions": [],
-                    "pendingDoorbells": [],
                     "verdicts": [],
                 },
             )
@@ -401,7 +398,7 @@ def test_swarm_receipts_use_source_snapshot_and_do_not_confuse_active_with_runni
     payload = builder.request(due_ms=now_epoch_ms() + 86_400_000)
     payload["workspace_id"] = workspace_id
     payload["action"] = {
-        "kind": "swarm",
+        "kind": "dag",
         "request": {
             "scope": {
                 "workspace_id": workspace_id,
@@ -412,7 +409,6 @@ def test_swarm_receipts_use_source_snapshot_and_do_not_confuse_active_with_runni
                     "relative_root": "repo",
                 },
             },
-            "mode": {"kind": "STANDALONE", "hybridTarget": None},
             "count": 1,
             "provider": "codex",
             "model_id": "gpt-6-astra",
@@ -643,13 +639,12 @@ def test_daemon_executes_scheduled_discussion_without_desktop_client(tmp_path: P
         assert final.execution_id == session_id
 
 
-def test_daemon_executes_lease_free_readonly_swarm_and_blocks_conflicting_write_lease(
+def test_daemon_executes_lease_free_readonly_dag_and_blocks_conflicting_write_lease(
     tmp_path: Path,
 ) -> None:
     workspace_id = str(uuid4())
     location_id = str(uuid4())
     run_id = str(uuid4())
-    channel_id = str(uuid4())
     scope_dict = {
         "workspace_id": workspace_id,
         "workspace_revision": 1,
@@ -691,7 +686,7 @@ def test_daemon_executes_lease_free_readonly_swarm_and_blocks_conflicting_write_
                         },
                     },
                 )
-            if op == "workspace.list":
+            if op == "workspace.inventory":
                 return httpx.Response(
                     status.HTTP_200_OK,
                     json={
@@ -699,12 +694,22 @@ def test_daemon_executes_lease_free_readonly_swarm_and_blocks_conflicting_write_
                         "request_id": req_id,
                         "ok": True,
                         "result": {
+                            "location_id": location_id,
+                            "location_revision": 1,
                             "entries": [
                                 {
-                                    "workspace_id": workspace_id,
-                                    "display_name": "repo",
-                                    "workspace_revision": 1,
+                                    "status": "registered",
                                     "locator": locator,
+                                    "display_name": "repo",
+                                    "workspace": {
+                                        "workspace_id": workspace_id,
+                                        "workspace_revision": 1,
+                                        "location_id": location_id,
+                                        "root_path_base64": "L3RtcC9yZXBv",
+                                        "root_fingerprint": "b" * 32,
+                                        "created_at_ms": now_ms - 10_000,
+                                        "updated_at_ms": now_ms,
+                                    },
                                 }
                             ],
                         },
@@ -764,7 +769,7 @@ def test_daemon_executes_lease_free_readonly_swarm_and_blocks_conflicting_write_
                     },
                 },
             )
-        if request.method == "POST" and path == f"/v1/workspaces/{workspace_id}/swarms/launch":
+        if request.method == "POST" and path == f"/v1/workspaces/{workspace_id}/dag-runs/launch":
             body: JsonObject = json.loads(request.content.decode("utf-8"))
             launch_bodies.append(body)
             return httpx.Response(
@@ -772,20 +777,14 @@ def test_daemon_executes_lease_free_readonly_swarm_and_blocks_conflicting_write_
                 json={
                     "run": run_payload(
                         workspace_id=workspace_id,
-                        swarm_run_id=run_id,
-                        title=str(body.get("title", "Scheduled Swarm")),
+                        dag_run_id=run_id,
+                        title=str(body.get("title", "Scheduled DAG")),
                         state="ACTIVE",
                         created_at_ms=now_ms,
                     ),
-                    "mainChannel": channel_payload(
-                        channel_id=channel_id,
-                        swarm_run_id=run_id,
-                        workspace_id=workspace_id,
-                        name="main",
-                    ),
                     "members": [
                         member_payload(
-                            swarm_run_id=run_id,
+                            dag_run_id=run_id,
                             workspace_id=workspace_id,
                             roster_name="coordinator",
                         )
@@ -794,12 +793,12 @@ def test_daemon_executes_lease_free_readonly_swarm_and_blocks_conflicting_write_
                     "replayed": False,
                 },
             )
-        if request.method == "GET" and path == f"/v1/workspaces/{workspace_id}/swarms/{run_id}":
+        if request.method == "GET" and path == f"/v1/workspaces/{workspace_id}/dag-runs/{run_id}":
             inspect_polls[0] += 1
             settled = inspect_polls[0] >= 3
             inspected_run = run_payload(
                 workspace_id=workspace_id,
-                swarm_run_id=run_id,
+                dag_run_id=run_id,
                 state="SETTLED" if settled else "ACTIVE",
                 created_at_ms=now_ms,
             )
@@ -809,42 +808,38 @@ def test_daemon_executes_lease_free_readonly_swarm_and_blocks_conflicting_write_
                 status.HTTP_200_OK,
                 json={
                     "run": inspected_run,
-                    "channels": [],
                     "members": [
                         member_payload(
-                            swarm_run_id=run_id,
+                            dag_run_id=run_id,
                             workspace_id=workspace_id,
                             member_state="WAITING" if settled else "WORKING",
                             roster_name="coordinator",
                         )
                     ],
-                    "subscriptions": [],
-                    "pendingDoorbells": [],
                     "verdicts": [],
                     "driverStatus": "IDLE" if settled else "RUNNING",
                     "terminalDisposition": "DELIVERED" if settled else None,
                 },
             )
-        if path.startswith("/internal/v1/agent-profiles") or "/swarms/" in path:
+        if path.startswith("/internal/v1/agent-profiles") or "/dag-runs/" in path:
             disallowed_paths.append(f"{request.method} {path}")
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": f"unhandled {path}"})
 
     ro_dir = tmp_path / "ro"
     ro_dir.mkdir()
     ro_builder = ScheduledTestBuilder(root=ro_dir)
-    swarm_payload = ro_builder.request(due_ms=now_epoch_ms() + 86_400_000)
-    swarm_payload["workspace_id"] = workspace_id
-    swarm_payload["action"] = {
-        "kind": "swarm",
+    dag_payload = ro_builder.request(due_ms=now_epoch_ms() + 86_400_000)
+    dag_payload["workspace_id"] = workspace_id
+    dag_payload["action"] = {
+        "kind": "dag",
         "request": {
             "scope": scope_dict,
-            "mode": {"kind": "STANDALONE", "hybridTarget": None},
             "authority": None,
             "count": 1,
             "provider": "codex",
             "model_id": "gpt-6-astra",
             "effect": "high",
-            "prompt": "Run unattended read-only Swarm inspection",
+            "prompt": "Run unattended read-only DAG inspection",
             "approval_mode": "ask_for_approval",
             "agent_slots": [],
             "excluded_model_ids": [],
@@ -854,7 +849,7 @@ def test_daemon_executes_lease_free_readonly_swarm_and_blocks_conflicting_write_
         },
     }
     with ro_builder.daemon_client(handler=handler) as client:
-        created = client.post(_SCHEDULES, json=swarm_payload)
+        created = client.post(_SCHEDULES, json=dag_payload)
         assert created.status_code == status.HTTP_200_OK, created.text
         sched_id = SchedulesResponse.model_validate_json(created.content).schedules[0].schedule_id
         client.post(f"{_SCHEDULES}/{sched_id}/run-now", json={"request_id": str(uuid4())})
@@ -873,9 +868,13 @@ def test_daemon_executes_lease_free_readonly_swarm_and_blocks_conflicting_write_
     rw_dir = tmp_path / "rw"
     rw_dir.mkdir()
     rw_builder = ScheduledTestBuilder(root=rw_dir)
-    write_payload = dict(swarm_payload)
-    write_action = dict(swarm_payload["action"])  # type: ignore[arg-type]
-    write_req = dict(write_action["request"])  # type: ignore[arg-type]
+    write_payload = dict(dag_payload)
+    raw_action = dag_payload["action"]
+    assert isinstance(raw_action, dict)
+    write_action = dict(raw_action)
+    raw_req = write_action["request"]
+    assert isinstance(raw_req, dict)
+    write_req = dict(raw_req)
     write_req["approval_mode"] = "approve_for_me"
     write_action["request"] = write_req
     write_payload["action"] = write_action
@@ -896,7 +895,6 @@ def test_daemon_executes_lease_free_readonly_swarm_and_blocks_conflicting_write_
 @pytest.mark.parametrize(
     (
         "case_id",
-        "use_hybrid_mode",
         "staged_dag_waves",
         "autonomous_coordinator",
         "terminal_run_state",
@@ -908,7 +906,6 @@ def test_daemon_executes_lease_free_readonly_swarm_and_blocks_conflicting_write_
     [
         (
             "claude_staged_candidate_ready",
-            False,
             True,
             True,
             "CANDIDATE_READY",
@@ -921,7 +918,6 @@ def test_daemon_executes_lease_free_readonly_swarm_and_blocks_conflicting_write_
             "manual_roster_aborted",
             False,
             False,
-            False,
             "ABORTED",
             "IDLE",
             None,
@@ -931,7 +927,6 @@ def test_daemon_executes_lease_free_readonly_swarm_and_blocks_conflicting_write_
         (
             "paused_unsettled_unknown",
             False,
-            False,
             True,
             "ACTIVE",
             "PAUSED",
@@ -940,19 +935,17 @@ def test_daemon_executes_lease_free_readonly_swarm_and_blocks_conflicting_write_
             "dispatch_unknown",
         ),
         (
-            "hybrid_active_idle_completed",
-            True,
+            "active_idle_delivered_completed",
             False,
             True,
             "ACTIVE",
             "IDLE",
-            None,
+            "DELIVERED",
             "AUTONOMOUS",
             "completed",
         ),
         (
-            "hybrid_active_idle_hold_unresolved_not_completed",
-            True,
+            "active_idle_hold_unresolved_not_completed",
             False,
             True,
             "ACTIVE",
@@ -962,8 +955,7 @@ def test_daemon_executes_lease_free_readonly_swarm_and_blocks_conflicting_write_
             "dispatch_unknown",
         ),
         (
-            "hybrid_active_idle_needs_decision_not_completed",
-            True,
+            "active_idle_needs_decision_not_completed",
             False,
             True,
             "ACTIVE",
@@ -974,10 +966,9 @@ def test_daemon_executes_lease_free_readonly_swarm_and_blocks_conflicting_write_
         ),
     ],
 )
-def test_thin_scheduled_swarm_executor_maps_styles_slots_and_terminal_states(
+def test_thin_scheduled_dag_executor_maps_styles_slots_and_terminal_states(
     tmp_path: Path,
     case_id: str,
-    use_hybrid_mode: bool,
     staged_dag_waves: bool,
     autonomous_coordinator: bool,
     terminal_run_state: str,
@@ -991,21 +982,6 @@ def test_thin_scheduled_swarm_executor_maps_styles_slots_and_terminal_states(
         == "$alpha $beta\n\nAudit repository"
     )
     workspace_id, location_id, run_id = str(uuid4()), str(uuid4()), str(uuid4())
-    channel_id = str(uuid4())
-    goal_id, node_id = str(uuid4()), str(uuid4())
-    mode_payload: JsonObject = (
-        {
-            "kind": "DAG_NODE_HYBRID",
-            "hybridTarget": {
-                "goalId": goal_id,
-                "dagRevision": 1,
-                "nodeId": node_id,
-                "declaredWriteManifestBlake3Hex": "a" * 64,
-            },
-        }
-        if use_hybrid_mode
-        else {"kind": "STANDALONE", "hybridTarget": None}
-    )
     scope_dict = {
         "workspace_id": workspace_id,
         "workspace_revision": 1,
@@ -1045,7 +1021,7 @@ def test_thin_scheduled_swarm_executor_maps_styles_slots_and_terminal_states(
                         },
                     },
                 )
-            if op == "workspace.list":
+            if op == "workspace.inventory":
                 return httpx.Response(
                     status.HTTP_200_OK,
                     json={
@@ -1053,14 +1029,24 @@ def test_thin_scheduled_swarm_executor_maps_styles_slots_and_terminal_states(
                         "request_id": req_id,
                         "ok": True,
                         "result": {
+                            "location_id": location_id,
+                            "location_revision": 1,
                             "entries": [
                                 {
-                                    "workspace_id": workspace_id,
-                                    "display_name": "repo",
-                                    "workspace_revision": 1,
+                                    "status": "registered",
                                     "locator": locator,
+                                    "display_name": "repo",
+                                    "workspace": {
+                                        "workspace_id": workspace_id,
+                                        "workspace_revision": 1,
+                                        "location_id": location_id,
+                                        "root_path_base64": "L3RtcC9yZXBv",
+                                        "root_fingerprint": "b" * 32,
+                                        "created_at_ms": now_ms - 10_000,
+                                        "updated_at_ms": now_ms,
+                                    },
                                 }
-                            ]
+                            ],
                         },
                     },
                 )
@@ -1083,7 +1069,7 @@ def test_thin_scheduled_swarm_executor_maps_styles_slots_and_terminal_states(
                     },
                 },
             )
-        if request.method == "POST" and path == f"/v1/workspaces/{workspace_id}/swarms/launch":
+        if request.method == "POST" and path == f"/v1/workspaces/{workspace_id}/dag-runs/launch":
             body: JsonObject = json.loads(request.content.decode("utf-8"))
             captured_launches.append(body)
             return httpx.Response(
@@ -1091,22 +1077,16 @@ def test_thin_scheduled_swarm_executor_maps_styles_slots_and_terminal_states(
                 json={
                     "run": run_payload(
                         workspace_id=workspace_id,
-                        swarm_run_id=run_id,
+                        dag_run_id=run_id,
                         state="ACTIVE",
                         created_at_ms=now_ms,
-                    ),
-                    "mainChannel": channel_payload(
-                        channel_id=channel_id,
-                        swarm_run_id=run_id,
-                        workspace_id=workspace_id,
-                        name="main",
                     ),
                     "members": [],
                     "driverStatus": "RUNNING",
                     "replayed": False,
                 },
             )
-        if request.method == "GET" and path == f"/v1/workspaces/{workspace_id}/swarms/{run_id}":
+        if request.method == "GET" and path == f"/v1/workspaces/{workspace_id}/dag-runs/{run_id}":
             inspect_calls[0] += 1
             settled_phase = inspect_calls[0] >= 3
             return httpx.Response(
@@ -1114,14 +1094,11 @@ def test_thin_scheduled_swarm_executor_maps_styles_slots_and_terminal_states(
                 json={
                     "run": run_payload(
                         workspace_id=workspace_id,
-                        swarm_run_id=run_id,
+                        dag_run_id=run_id,
                         state=terminal_run_state if settled_phase else "ACTIVE",
                         created_at_ms=now_ms,
                     ),
-                    "channels": [],
                     "members": [],
-                    "subscriptions": [],
-                    "pendingDoorbells": [],
                     "verdicts": [],
                     "driverStatus": terminal_driver_status if settled_phase else "RUNNING",
                     "terminalDisposition": terminal_disposition if settled_phase else None,
@@ -1140,10 +1117,9 @@ def test_thin_scheduled_swarm_executor_maps_styles_slots_and_terminal_states(
     payload = builder.request(due_ms=now_epoch_ms() + 86_400_000)
     payload["workspace_id"] = workspace_id
     payload["action"] = {
-        "kind": "swarm",
+        "kind": "dag",
         "request": {
             "scope": scope_dict,
-            "mode": mode_payload,
             "authority": None,
             "count": 3,
             "provider": "claude",
@@ -1223,46 +1199,41 @@ def test_thin_scheduled_swarm_executor_maps_styles_slots_and_terminal_states(
 
 def test_resolve_terminal_report_rejects_derived_unresolved_dispositions_after_idle() -> None:
     """Verify derived HOLD_UNRESOLVED / NEEDS_USER_DECISION never falsely report COMPLETED."""
-    cases: dict[str, tuple[str, str, str | None, str | None, str]] = {
-        "hybrid_idle_hold_unresolved": (
-            "DAG_NODE_HYBRID",
+    cases: dict[str, tuple[str, str | None, str | None, str]] = {
+        "idle_hold_unresolved": (
             "ACTIVE",
             "IDLE",
             "HOLD_UNRESOLVED",
             "dispatch_unknown",
         ),
-        "hybrid_idle_needs_decision": (
-            "DAG_NODE_HYBRID",
+        "idle_needs_decision": (
             "ACTIVE",
             "IDLE",
             "NEEDS_USER_DECISION",
             "dispatch_unknown",
         ),
-        "standalone_idle_hold_unresolved": (
-            "STANDALONE",
+        "idle_none_disposition": (
             "ACTIVE",
             "IDLE",
-            "HOLD_UNRESOLVED",
+            None,
             "dispatch_unknown",
         ),
-        "hybrid_idle_delivered": (
-            "DAG_NODE_HYBRID",
+        "idle_delivered": (
             "ACTIVE",
             "IDLE",
             "DELIVERED",
             "completed",
         ),
     }
-    for case_id, (mode_kind, run_state, driver_status, disposition, expected) in cases.items():
+    for case_id, (run_state, driver_status, disposition, expected) in cases.items():
         report_status, detail = _resolve_terminal_report(
-            mode_kind=mode_kind,
             run_state=run_state,
             driver_status=driver_status,
             terminal_disposition=disposition,
         )
         assert report_status.value == expected, case_id
         if expected == "dispatch_unknown":
-            assert detail is not None and disposition is not None and disposition in detail, case_id
+            assert detail is not None and f"terminalDisposition={disposition}" in detail, case_id
         else:
             assert detail is None, case_id
 

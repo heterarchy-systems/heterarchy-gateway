@@ -152,16 +152,17 @@ class DiscussionExtensionDecisionRequest(ConsoleInputModel):
 
 
 class DiscussionPlanLaunchSchema(StrictSchemaModel):
-    """Recorded DAG or Swarm execution launch linked to a saved implementation plan."""
+    """Recorded DAG execution launch linked to a saved implementation plan."""
 
     run_id: Annotated[
         str,
         Field(alias="runId", description="Launched Orchestration run identifier.", min_length=1),
     ]
     execution_mode: Annotated[
-        str,
+        WireDiscussionRecommendedMode,
         Field(
-            alias="executionMode", description="Execution engine mode (dag/swarm).", min_length=1
+            alias="executionMode",
+            description="Execution engine mode (dag).",
         ),
     ]
     title: Annotated[str, Field(description="Human-readable launch run title.", min_length=1)]
@@ -185,7 +186,7 @@ class DiscussionPlanHistoryItemSchema(StrictSchemaModel):
     ]
     recommended_mode: Annotated[
         WireDiscussionRecommendedMode,
-        Field(alias="recommendedMode", description="Recommended execution mode (dag or swarm)."),
+        Field(alias="recommendedMode", description="Recommended execution mode (dag)."),
     ]
     moderator_model: Annotated[
         str,
@@ -204,7 +205,7 @@ class DiscussionPlanHistoryItemSchema(StrictSchemaModel):
     ]
     launches: Annotated[
         list[DiscussionPlanLaunchSchema],
-        Field(description="Recorded DAG or Swarm launches triggered from this plan."),
+        Field(description="Recorded DAG launches triggered from this plan."),
     ]
 
 
@@ -230,12 +231,10 @@ class RecordDiscussionPlanLaunchSchema(ConsoleInputModel):
         ),
     ]
     execution_mode: Annotated[
-        str,
+        WireDiscussionRecommendedMode,
         Field(
             alias="executionMode",
-            description="Execution mode used when launching the plan.",
-            min_length=1,
-            max_length=64,
+            description="Execution mode used when launching the plan (dag).",
         ),
     ]
     title: Annotated[str, Field(description="Launch run title.", min_length=1, max_length=240)]

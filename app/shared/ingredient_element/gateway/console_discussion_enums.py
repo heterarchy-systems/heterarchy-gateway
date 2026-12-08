@@ -202,7 +202,6 @@ class DiscussionRecommendedModeEnum(StrEnum):
     """Closed execution mode recommendations emitted by Moderator plan handoff."""
 
     DAG = "dag"
-    SWARM = "swarm"
 
 
 class DiscussionCitationKindEnum(StrEnum):

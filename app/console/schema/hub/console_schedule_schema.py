@@ -11,10 +11,7 @@ from app.console.schema.chat.console_chat_schema import ConsoleChatRequest
 from app.console.schema.common.console_input_schema import ConsoleInputModel
 from app.console.schema.discussion.console_discussion_schema import CreateDiscussionRequest
 from app.forge.schema.envelope.forge_envelope_schema import ForgeWorkspaceScope
-from app.orchestration.schema.swarm.orchestration_swarm_run_schema import (
-    SwarmRunModeRequestSchema,
-)
-from app.orchestration.schema.types.swarm_types import NonNilCanonicalSwarmUUID
+from app.orchestration.schema.types.dag_run_types import NonNilCanonicalDagRunUUID
 from app.shared.base_schema import StrictSchemaModel
 from app.shared.filter_module.base_filter import BaseFilter
 from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleCliProviderEnum
@@ -126,7 +123,7 @@ type ScheduleTrigger = Annotated[
 
 
 class ScheduledAgentSlot(StrictSchemaModel):
-    """One configured role/model entry consumed by the existing desktop Swarm driver."""
+    """One configured role/model entry consumed by the existing desktop DAG-run driver."""
 
     slot_index: Annotated[int, Field(alias="slotIndex", description="Stable roster order.", ge=0)]
     roster_name: Annotated[
@@ -159,22 +156,22 @@ class ScheduledAgentSlot(StrictSchemaModel):
     ]
 
 
-class ScheduledSwarmAuthority(StrictSchemaModel):
+class ScheduledDagAuthority(StrictSchemaModel):
     """Reference to an existing Forge participant and writer lease, never an authority grant."""
 
     writer_lease_id: Annotated[
-        NonNilCanonicalSwarmUUID, Field(description="Existing Forge Writer Lease UUID.")
+        NonNilCanonicalDagRunUUID, Field(description="Existing Forge Writer Lease UUID.")
     ]
     expected_lease_revision: Annotated[
         int, Field(description="Observed Writer Lease revision.", ge=1)
     ]
     participant_id: Annotated[
-        NonNilCanonicalSwarmUUID, Field(description="Existing Forge participant UUID.")
+        NonNilCanonicalDagRunUUID, Field(description="Existing Forge participant UUID.")
     ]
 
 
-def _normalize_optional_swarm_authority(value: JsonValue) -> JsonValue:
-    """Populate explicit None when optional Swarm authority is omitted.
+def _normalize_optional_dag_authority(value: JsonValue) -> JsonValue:
+    """Populate explicit None when optional DAG authority is omitted.
 
     Args:
         value: Unvalidated JSON payload.
@@ -191,13 +188,12 @@ def _normalize_optional_swarm_authority(value: JsonValue) -> JsonValue:
     return result
 
 
-class ScheduledSwarmRequest(StrictSchemaModel):
-    """Immutable declared Swarm configuration; live leases and snapshots are never stored."""
+class ScheduledDagRequest(StrictSchemaModel):
+    """Immutable declared DAG-run configuration; live leases and snapshots are never stored."""
 
     scope: Annotated[ForgeWorkspaceScope, Field(description="Declared Forge scope snapshot.")]
-    mode: Annotated[SwarmRunModeRequestSchema, Field(description="Requested Swarm mode.")]
     authority: Annotated[
-        ScheduledSwarmAuthority | None,
+        ScheduledDagAuthority | None,
         Field(
             description=(
                 "Optional pinned lease reference; null selects lease-free read-only or "
@@ -209,7 +205,7 @@ class ScheduledSwarmRequest(StrictSchemaModel):
     provider: Annotated[WireScheduleCliProvider, Field(description="Coordinator CLI provider.")]
     model_id: Annotated[str, Field(description="Coordinator model.", min_length=1)]
     effect: Annotated[str, Field(description="Coordinator reasoning effect.", min_length=1)]
-    prompt: Annotated[str, Field(description="Swarm objective.", min_length=1, max_length=4000)]
+    prompt: Annotated[str, Field(description="DAG-run objective.", min_length=1, max_length=4000)]
     approval_mode: Annotated[
         WireScheduleApprovalMode | None,
         Field(description="Local execution approval mode."),
@@ -233,14 +229,14 @@ class ScheduledSwarmRequest(StrictSchemaModel):
     @model_validator(mode="before")
     @classmethod
     def normalize_optional_authority(cls, value: JsonValue) -> JsonValue:
-        """Supply explicit None when authority is omitted from Swarm schedule input.
+        """Supply explicit None when authority is omitted from DAG schedule input.
 
         Args:
-            value: Unvalidated Swarm schedule payload.
+            value: Unvalidated DAG schedule payload.
         Return:
             Normalized payload ready for strict validation.
         """
-        result = _normalize_optional_swarm_authority(value=value)
+        result = _normalize_optional_dag_authority(value=value)
         return result
 
 
@@ -260,15 +256,15 @@ class ScheduledDiscussionAction(StrictSchemaModel):
     ]
 
 
-class ScheduledSwarmAction(StrictSchemaModel):
-    """A Swarm to execute through the existing desktop composer lifecycle."""
+class ScheduledDagAction(StrictSchemaModel):
+    """A DAG run to execute through the existing desktop composer lifecycle."""
 
-    kind: Annotated[Literal["swarm"], Field(description="Swarm action discriminator.")]
-    request: Annotated[ScheduledSwarmRequest, Field(description="Explicit Swarm configuration.")]
+    kind: Annotated[Literal["dag"], Field(description="DAG action discriminator.")]
+    request: Annotated[ScheduledDagRequest, Field(description="Explicit DAG-run configuration.")]
 
 
 type ScheduledAction = Annotated[
-    ScheduledChatAction | ScheduledDiscussionAction | ScheduledSwarmAction,
+    ScheduledChatAction | ScheduledDiscussionAction | ScheduledDagAction,
     Field(discriminator="kind"),
 ]
 

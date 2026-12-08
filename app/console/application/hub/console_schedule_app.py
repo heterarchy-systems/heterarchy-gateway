@@ -347,12 +347,12 @@ def _validate_item_metadata_payload(*, payload: UpsertConsoleItemMetaRequest) ->
     """
     valid_kinds = {kind.value for kind in ConsoleItemKindEnum}
     if payload.item_kind not in valid_kinds:
-        raise console_invalid_error(message="item_kind must be thread, dag, swarm, or workspace")
+        raise console_invalid_error(message="item_kind must be thread, dag, or workspace")
     if payload.execution_mode is not None:
         cleaned_mode = payload.execution_mode.strip()
         valid_modes = {mode.value for mode in ConsoleExecutionModeEnum}
         if cleaned_mode and cleaned_mode not in valid_modes:
-            raise console_invalid_error(message="execution_mode must be dag, swarm, or chat")
+            raise console_invalid_error(message="execution_mode must be dag or chat")
 
 
 async def upsert_item_metadata_locked(

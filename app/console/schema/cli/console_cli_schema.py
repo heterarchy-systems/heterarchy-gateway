@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from pydantic import Field
+from pydantic import Field, JsonValue, Strict, model_validator
 
 from app.console.schema.common.console_input_schema import ConsoleInputModel
 from app.console.schema.types.console_cli_types import (
@@ -44,6 +44,26 @@ class CliToolStatus(StrictSchemaModel):
         str, Field(description="Structured JSON event mode this CLI offers.")
     ]
     notes: Annotated[list[str], Field(description="Operator-facing caveats.")]
+    enabled: Annotated[
+        bool,
+        Field(description="Whether this CLI agent is enabled for model selection and execution."),
+    ]
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_optional_fields(cls, value: JsonValue) -> JsonValue:
+        """Supply explicit enabled=True when upstream Runner snapshots omit the flag.
+
+        Args:
+            value: Unvalidated CLI tool status JSON payload.
+        Return:
+            Normalized payload with an explicit enabled boolean.
+        """
+        if isinstance(value, dict) and "enabled" not in value:
+            normalized: JsonValue = {**value, "enabled": True}
+            return normalized
+        result = value
+        return result
 
 
 class CliSettingsResponse(StrictSchemaModel):
@@ -132,3 +152,16 @@ class UpdateCliPathRequest(ConsoleInputModel):
         str | None,
         Field(description="Absolute executable path, or null to clear.", max_length=4096),
     ] = None
+
+
+class UpdateCliEnabledRequest(ConsoleInputModel):
+    """Enable or disable one CLI tool for model selection and execution."""
+
+    tool: Annotated[
+        str, Field(description="CLI tool key: codex, agy, or claude.", min_length=1, max_length=16)
+    ]
+    enabled: Annotated[
+        bool,
+        Strict(),
+        Field(description="Whether this CLI tool is enabled."),
+    ]

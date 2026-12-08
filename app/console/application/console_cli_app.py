@@ -13,17 +13,22 @@ from app.console.application.runtime.console_runtime_settings_app import (
     build_runner_cli_config_body,
     bump_cli_cache_generation,
     fetch_cached_cli_model,
+    load_cli_enabled_map,
     load_cli_paths,
     load_stored_excluded_build_root,
 )
 from app.console.database.console_hub_orm import HubMetaORM
-from app.console.exceptions.console_exceptions import console_invalid_error
+from app.console.exceptions.console_exceptions import (
+    console_bad_request_error,
+    console_invalid_error,
+)
 from app.console.schema.cli.console_cli_schema import (
     AntigravityQuotas,
     ClaudeQuotas,
     CliQuotasResponse,
     CliSettingsResponse,
     CliToolStatus,
+    UpdateCliEnabledRequest,
     UpdateCliPathRequest,
 )
 from app.console.utils import cli_utils
@@ -130,18 +135,86 @@ def _runner_path_params(*, configured: dict[str, str]) -> dict[str, str] | None:
     return result
 
 
+def _runner_settings_params(
+    *,
+    configured: dict[str, str],
+    excluded_build_root: str | None,
+) -> dict[str, str]:
+    """Build explicit Runner GET /v1/cli/settings query params without mutating Runner config.
+
+    Args:
+        configured: Persisted HubMetaORM CLI overrides keyed by tool.
+        excluded_build_root: Persisted excluded build root path from HubMetaORM, if any.
+    Return:
+        Query parameter mapping passing empty strings for unconfigured tools so Runner
+        auto-discovers from PATH instead of inheriting Orchestration-synced paths.
+    """
+    params = {f"{tool}_path": configured.get(tool, "") for tool in cli_utils.CLI_BINARY_NAMES}
+    if excluded_build_root is not None:
+        params["excluded_build_root"] = excluded_build_root
+    return params
+
+
+async def save_cli_enabled(*, session: AsyncSession, tool: str, enabled: bool) -> None:
+    """Persist one CLI tool's enabled boolean in HubMetaORM.
+
+    Args:
+        session: Open async console database session.
+        tool: Validated CLI tool key (codex, agy, or claude).
+        enabled: Whether this CLI tool is enabled.
+    Return:
+        None.
+    """
+    key = f"{cli_utils.CLI_ENABLED_META_KEY_PREFIX}{tool}"
+    serialized = "true" if enabled else "false"
+    existing = await session.get(HubMetaORM, key)
+    if existing is None:
+        session.add(HubMetaORM(key=key, value=serialized))
+    else:
+        existing.value = serialized
+    await session.commit()
+
+
+def _validate_cli_enabled_update(
+    *,
+    request: UpdateCliEnabledRequest,
+    current_enabled: dict[str, bool],
+) -> str:
+    """Validate CLI tool key and ensure at least one CLI tool remains enabled.
+
+    Args:
+        request: Incoming CLI enable/disable update request.
+        current_enabled: Currently persisted per-CLI enabled flags.
+    Return:
+        Normalized CLI tool key.
+    Raises:
+        HTTPException: 400 when tool is unknown or disabling it leaves zero enabled tools.
+    """
+    normalized_tool = request.tool.strip().lower()
+    if normalized_tool not in cli_utils.CLI_BINARY_NAMES:
+        raise console_bad_request_error(message=f"unknown CLI tool: {request.tool}")
+    next_enabled = {**current_enabled, normalized_tool: request.enabled}
+    if not any(next_enabled.values()):
+        raise console_bad_request_error(
+            message="At least one CLI tool (codex, agy, or claude) must remain enabled."
+        )
+    return normalized_tool
+
+
 def _unavailable_cli_settings(
     *,
     configured: dict[str, str],
+    enabled_map: dict[str, bool],
     runner_note: str,
 ) -> CliSettingsResponse:
     """Build a degraded CliSettingsResponse when heterarchy-runner cannot be reached.
 
     Args:
         configured: User-registered paths stored in Gateway DB.
+        enabled_map: Persisted per-CLI enabled flags stored in Gateway DB.
         runner_note: Human-readable Runner diagnostic note.
     Return:
-        Graceful CliSettingsResponse preserving DB-registered paths.
+        Graceful CliSettingsResponse preserving DB-registered paths and enabled flags.
     """
     tools: list[CliToolStatus] = []
     for tool in cli_utils.CLI_BINARY_NAMES:
@@ -160,6 +233,7 @@ def _unavailable_cli_settings(
                 login_detail="heterarchy-runner 데몬에 연결하지 못해 CLI 상태를 확인하지 못했습니다.",
                 json_stream_mode=cli_utils.CLI_JSON_MODES[tool],
                 notes=[runner_note],
+                enabled=enabled_map.get(tool, True),
             )
         )
     result = CliSettingsResponse(tools=tools, detected_at_ms=now_epoch_ms())
@@ -217,65 +291,138 @@ async def _push_runner_cli_config(
 async def _fetch_runner_cli_settings(
     *,
     configured: dict[str, str],
+    enabled_map: dict[str, bool],
     excluded_build_root: str | None,
     runner_calling: RunnerCalling,
+    push_config: bool = False,
 ) -> tuple[CliSettingsResponse, bool]:
-    """Sync CLI overrides with Runner and fetch live CLI detection snapshot.
+    """Probe Runner live CLI detection snapshot, pushing config overrides only when requested.
 
     Args:
         configured: Persisted HubMetaORM CLI path overrides.
+        enabled_map: Persisted HubMetaORM per-CLI enabled flags.
         excluded_build_root: Persisted excluded build root path from HubMetaORM, if any.
         runner_calling: Shared heterarchy-runner caller.
+        push_config: When True, push overrides to Runner PUT /v1/cli/config before probing.
     Return:
         Tuple ``(snapshot, runner_clean)`` where ``runner_clean`` is True only on clean 2xx sync.
     """
-    sync_note = await _push_runner_cli_config(
-        configured=configured,
-        excluded_build_root=excluded_build_root,
-        runner_calling=runner_calling,
+    sync_note = (
+        await _push_runner_cli_config(
+            configured=configured,
+            excluded_build_root=excluded_build_root,
+            runner_calling=runner_calling,
+        )
+        if push_config
+        else None
     )
     try:
         exchange = await runner_calling.read_cli_settings(
-            params=_runner_path_params(configured=configured),
+            params=_runner_settings_params(
+                configured=configured,
+                excluded_build_root=excluded_build_root,
+            ),
         )
     except BaseExcept as error:
         fallback = _unavailable_cli_settings(
             configured=configured,
+            enabled_map=enabled_map,
             runner_note=sync_note or f"Runner 동기화: unreachable ({error.code})",
         )
         return fallback, False
     if not is_http_2xx_success(status_code=exchange.status_code):
         http_fallback = _unavailable_cli_settings(
             configured=configured,
+            enabled_map=enabled_map,
             runner_note=sync_note or f"Runner 조회: HTTP {exchange.status_code}",
         )
         return http_fallback, False
     try:
-        snapshot = CliSettingsResponse.model_validate(exchange.payload)
+        parsed_snapshot = CliSettingsResponse.model_validate(exchange.payload)
     except ValidationError:
         invalid_fallback = _unavailable_cli_settings(
             configured=configured,
+            enabled_map=enabled_map,
             runner_note=sync_note or "Runner 조회: invalid response payload",
         )
         return invalid_fallback, False
+    snapshot = cli_utils.apply_cli_enabled_flags(
+        snapshot=parsed_snapshot,
+        enabled_map=enabled_map,
+    )
     if sync_note is not None:
         noted = cli_utils.append_cli_sync_note(snapshot=snapshot, sync_note=sync_note)
         return noted, False
     return snapshot, True
 
 
+def _optional_bool_default_true(*, value: JsonValue) -> bool:
+    """Decode an optional boolean JSON field, defaulting omitted/non-bool values to True.
+
+    Args:
+        value: Raw JSON value from Orchestration GET /internal/v1/cli-config.
+    Return:
+        Boolean value when explicitly boolean, else True for legacy/mock compatibility.
+    """
+    result = value if isinstance(value, bool) else True
+    return result
+
+
+def _orchestration_cli_config_matches(
+    *,
+    payload: OrchestrationCliConfigWireDict,
+    current: JsonValue,
+) -> bool:
+    """Check whether Orchestration's current /internal/v1/cli-config already matches payload.
+
+    Args:
+        payload: Desired Orchestration CLI configuration payload.
+        current: Decoded JSON payload returned by GET /internal/v1/cli-config.
+    Return:
+        True when binaries, jsonStream, excludedBuildRoot, and enabled flags match.
+    """
+    obj = as_json_object(value=current)
+    if obj is None or not isinstance(obj.get("jsonStream"), bool):
+        return False
+    observed = (
+        optional_non_empty_str(value=obj.get("codexBinary")),
+        optional_non_empty_str(value=obj.get("agyBinary")),
+        optional_non_empty_str(value=obj.get("claudeBinary")),
+        obj.get("jsonStream"),
+        optional_non_empty_str(value=obj.get("excludedBuildRoot")),
+        _optional_bool_default_true(value=obj.get("codexEnabled")),
+        _optional_bool_default_true(value=obj.get("agyEnabled")),
+        _optional_bool_default_true(value=obj.get("claudeEnabled")),
+    )
+    desired = (
+        optional_non_empty_str(value=payload["codexBinary"]),
+        optional_non_empty_str(value=payload["agyBinary"]),
+        optional_non_empty_str(value=payload["claudeBinary"]),
+        payload["jsonStream"],
+        optional_non_empty_str(value=payload["excludedBuildRoot"]),
+        payload["codexEnabled"],
+        payload["agyEnabled"],
+        payload["claudeEnabled"],
+    )
+    return observed == desired
+
+
 async def _sync_orchestration_cli_config_checked(
     *,
     snapshot: CliSettingsResponse,
+    enabled_map: dict[str, bool],
     orchestration_calling: OrchestrationCalling,
     excluded_build_root: str | None = None,
+    force_put: bool = False,
 ) -> tuple[CliSettingsResponse, bool]:
-    """Forward effective CLI paths to Orchestration and report whether sync succeeded cleanly.
+    """Forward effective CLI paths and enabled flags to Orchestration and report sync health.
 
     Args:
         snapshot: Detected CLI tools snapshot.
+        enabled_map: Persisted per-CLI enabled flags keyed by tool name.
         orchestration_calling: Shared Orchestration caller carrying pool and authorization.
         excluded_build_root: Optional persisted excluded build root path from HubMetaORM.
+        force_put: When True, always push PUT /internal/v1/cli-config even if current matches.
     Return:
         Tuple ``(updated_snapshot, orchestration_clean)``.
     """
@@ -297,6 +444,9 @@ async def _sync_orchestration_cli_config_checked(
         or ConsoleCliProviderEnum.CLAUDE.value,
         jsonStream=True,
         excludedBuildRoot=excluded_build_root,
+        codexEnabled=enabled_map.get(ConsoleCliProviderEnum.CODEX.value, True),
+        agyEnabled=enabled_map.get(ConsoleCliProviderEnum.AGY.value, True),
+        claudeEnabled=enabled_map.get(ConsoleCliProviderEnum.CLAUDE.value, True),
     )
     policy = UpstreamExchangePolicy(
         max_response_bytes=DEFAULT_UPSTREAM_EXCHANGE_POLICY.max_response_bytes,
@@ -308,6 +458,7 @@ async def _sync_orchestration_cli_config_checked(
         payload=payload,
         policy=policy,
         orchestration_calling=orchestration_calling,
+        force_put=force_put,
     )
     result = cli_utils.append_cli_sync_note(snapshot=snapshot, sync_note=sync_note)
     return result, clean
@@ -318,17 +469,33 @@ async def _exchange_orchestration_cli_config(
     payload: OrchestrationCliConfigWireDict,
     policy: UpstreamExchangePolicy,
     orchestration_calling: OrchestrationCalling,
+    force_put: bool = False,
 ) -> tuple[str, bool]:
-    """Execute PUT and readback GET against Orchestration /internal/v1/cli-config.
+    """Synchronize Orchestration /internal/v1/cli-config, skipping redundant PUTs on read probes.
 
     Args:
         payload: CLI config body to synchronize.
         policy: Bounded HTTP exchange policy.
         orchestration_calling: Shared Orchestration upstream caller.
+        force_put: When True, always issue PUT before readback GET (explicit config mutation).
     Return:
         Tuple ``(status_note, sync_clean)`` indicating whether readback verified ``jsonStream=true``.
     """
     try:
+        if not force_put:
+            current_res = await orchestration_calling.execute_json_exchange(
+                method="GET",
+                path="/internal/v1/cli-config",
+                policy=policy,
+            )
+            if not is_http_2xx_success(status_code=current_res.status_code):
+                return f"Orchestration 동기화: HTTP {current_res.status_code}", False
+            if _orchestration_cli_config_matches(payload=payload, current=current_res.payload):
+                matched = _format_orchestration_readback_note(
+                    status_code=current_res.status_code,
+                    payload=current_res.payload,
+                )
+                return matched
         put_res = await orchestration_calling.execute_json_exchange(
             method="PUT",
             path="/internal/v1/cli-config",
@@ -385,6 +552,7 @@ async def read_and_sync_cli_settings(
     orchestration_calling: OrchestrationCalling,
     runner_calling: RunnerCalling,
     cache_store: RedisCacheStore | None = None,
+    force_sync: bool = False,
 ) -> CliSettingsResponse:
     """Load DB overrides, probe Runner CLI status, and sync Orchestration with single-flight cache.
 
@@ -393,23 +561,29 @@ async def read_and_sync_cli_settings(
         orchestration_calling: Shared Orchestration caller carrying pool and authorization.
         runner_calling: Shared heterarchy-runner caller.
         cache_store: Optional shared Redis cache store for single-flight coalescing.
+        force_sync: When True, push config mutations to Runner and Orchestration unconditionally.
     Return:
         CliSettingsResponse with Runner and Orchestration sync notes.
     """
     configured = await load_cli_paths(session=session)
+    enabled_map = await load_cli_enabled_map(session=session)
     excluded_build_root = await load_stored_excluded_build_root(session=session)
     await session.rollback()
 
     async def _compute_settings() -> tuple[CliSettingsResponse, bool]:
         detected, runner_clean = await _fetch_runner_cli_settings(
             configured=configured,
+            enabled_map=enabled_map,
             excluded_build_root=excluded_build_root,
             runner_calling=runner_calling,
+            push_config=force_sync,
         )
         synced, orch_clean = await _sync_orchestration_cli_config_checked(
             snapshot=detected,
+            enabled_map=enabled_map,
             orchestration_calling=orchestration_calling,
             excluded_build_root=excluded_build_root,
+            force_put=force_sync,
         )
         return synced, (runner_clean and orch_clean)
 
@@ -423,6 +597,7 @@ async def read_and_sync_cli_settings(
         lock_ttl_ms=int(CliCacheBudgetEnum.SETTINGS_LOCK_TTL_MS),
         wait_budget_ms=int(CliCacheBudgetEnum.SETTINGS_WAIT_BUDGET_MS),
         compute=_compute_settings,
+        enabled_map=enabled_map,
     )
 
 
@@ -560,11 +735,11 @@ class ConsoleCliApplication:
         self._orchestration_calling = orchestration_calling
         self._cache_store = cache_store
 
-    async def read_settings(self) -> CliSettingsResponse:
-        """Detect CLI tools via Runner and synchronize Orchestration CLI config.
+    async def read_settings(self, *, force_sync: bool = False) -> CliSettingsResponse:
+        """Detect CLI tools via Runner and reconcile Orchestration CLI config.
 
         Args:
-            None.
+            force_sync: When True, push config overrides unconditionally (mutation path).
         Return:
             CliSettingsResponse with effective paths and sync status notes.
         """
@@ -575,6 +750,7 @@ class ConsoleCliApplication:
             orchestration_calling=self._orchestration_calling,
             runner_calling=self._runner_calling,
             cache_store=self._cache_store,
+            force_sync=force_sync,
         )
         return result
 
@@ -598,7 +774,31 @@ class ConsoleCliApplication:
             raise console_invalid_error(message=str(error)) from error
         await save_cli_path(session=self._session, tool=payload.tool, path=normalized)
         await bump_cli_cache_generation(cache_store=self._cache_store)
-        result = await self.read_settings()
+        result = await self.read_settings(force_sync=True)
+        return result
+
+    async def update_enabled(self, *, payload: UpdateCliEnabledRequest) -> CliSettingsResponse:
+        """Validate, persist, invalidate CLI caches, and sync Orchestration CLI enabled flags.
+
+        Args:
+            payload: Requested CLI tool key and desired enabled boolean.
+        Return:
+            Updated CliSettingsResponse snapshot with current enabled flags.
+        Raises:
+            HTTPException: 400 when tool is unknown or disabling it leaves zero enabled tools.
+        """
+        current_enabled = await load_cli_enabled_map(session=self._session)
+        normalized_tool = _validate_cli_enabled_update(
+            request=payload,
+            current_enabled=current_enabled,
+        )
+        await save_cli_enabled(
+            session=self._session,
+            tool=normalized_tool,
+            enabled=payload.enabled,
+        )
+        await bump_cli_cache_generation(cache_store=self._cache_store)
+        result = await self.read_settings(force_sync=True)
         return result
 
     async def read_quotas(self) -> CliQuotasResponse:

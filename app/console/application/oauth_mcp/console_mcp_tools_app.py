@@ -2,12 +2,12 @@
 
 import json
 import logging
+from uuid import UUID
 
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.console_broker_app import load_broker_settings, probe_broker_settings
-from app.console.application.governance.console_governance_app import load_governance
 from app.console.application.hub.console_hub_app import (
     build_console_live_status,
     read_skill_package_items,
@@ -25,8 +25,20 @@ from app.console.schema.oauth_mcp.console_oauth_mcp_schema import (
 )
 from app.console.schema.types.console_oauth_mcp_types import ToolArguments, ToolRunner
 from app.console.utils.json_field_utils import optional_non_empty_str
+from app.orchestration.application.organization.organization_leadership_app import (
+    OrganizationLeadershipApplication,
+)
+from app.orchestration.application.organization.organization_team_app import (
+    OrganizationTeamApplication,
+)
+from app.orchestration.schema.organization.orchestration_leadership_schema import (
+    LeadershipViewResponse,
+)
+from app.orchestration.schema.organization.orchestration_team_schema import TeamPageResponse
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
+from app.shared.filter_module.organization_filter import LeadershipViewFilter, TeamListFilter
 from app.shared.ingredient_element.gateway.oauth_mcp_enums import HeterarchyMcpToolNameEnum
+from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
 from app.shared.types.base_types import JsonValue
 from app.shared.types.json_contract import validate_json_object
 
@@ -82,6 +94,24 @@ def _workspace_arg(*, arguments: ToolArguments) -> str:
     return result
 
 
+def _parse_canonical_workspace_uuid(*, workspace_id: str) -> UUID | None:
+    """Parse a non-nil canonical lowercase UUID workspace identifier, or return None.
+
+    Args:
+        workspace_id: Raw workspace identifier from MCP tool arguments.
+    Return:
+        Parsed canonical non-nil UUID, or None for non-UUID default identifiers.
+    """
+    try:
+        parsed = UUID(workspace_id)
+    except ValueError:
+        return None
+    if parsed.int == 0 or str(parsed) != workspace_id:
+        return None
+    result = parsed
+    return result
+
+
 def _dump(
     value: BaseModel | list[BaseModel] | McpStatusSummaryWireDict | dict[str, JsonValue],
 ) -> str:
@@ -93,9 +123,9 @@ def _dump(
         Indented JSON text.
     """
     if isinstance(value, BaseModel):
-        payload: JsonValue = value.model_dump(mode="json")
+        payload: JsonValue = value.model_dump(mode="json", by_alias=True)
     elif isinstance(value, list):
-        payload = [item.model_dump(mode="json") for item in value]
+        payload = [item.model_dump(mode="json", by_alias=True) for item in value]
     else:
         payload = validate_json_object(value=value)
     result = json.dumps(payload, ensure_ascii=False, indent=2)
@@ -138,40 +168,67 @@ async def _status_tool(
 async def _teams_tool(
     arguments: ToolArguments,
     _session: AsyncSession,
-    _orchestration_calling: OrchestrationCalling,
+    orchestration_calling: OrchestrationCalling,
 ) -> str:
-    """List teams of a workspace.
+    """List durable Orchestration teams of a workspace.
 
     Args:
         arguments: Tool arguments.
         _session: Unused console database session.
-        _orchestration_calling: Unused Orchestration caller.
+        orchestration_calling: Request-scoped Orchestration caller.
     Return:
-        JSON text.
+        JSON text containing a list of live Team projections, or [] for non-UUID defaults.
     """
     workspace_id = _workspace_arg(arguments=arguments)
-    snapshot = load_governance(workspace_id=workspace_id)
-    result = _dump(value=list(snapshot.teams))
+    parsed_workspace_id = _parse_canonical_workspace_uuid(workspace_id=workspace_id)
+    if parsed_workspace_id is None:
+        empty = _dump(value=[])
+        return empty
+    outcome = await OrganizationTeamApplication(calling=orchestration_calling).list_teams(
+        workspace_id=parsed_workspace_id,
+        filters=TeamListFilter(),
+    )
+    if outcome.body_kind is not UpstreamReplyKind.RESULT:
+        raise RuntimeError(f"Orchestration rejected team list ({outcome.status_code})")
+    page = TeamPageResponse.model_validate(outcome.response)
+    result = _dump(value=list(page.items))
     return result
 
 
 async def _elections_tool(
     arguments: ToolArguments,
     _session: AsyncSession,
-    _orchestration_calling: OrchestrationCalling,
+    orchestration_calling: OrchestrationCalling,
 ) -> str:
-    """List leader elections of a workspace.
+    """List active or recent Orchestration leader elections of a workspace.
 
     Args:
         arguments: Tool arguments.
         _session: Unused console database session.
-        _orchestration_calling: Unused Orchestration caller.
+        orchestration_calling: Request-scoped Orchestration caller.
     Return:
-        JSON text.
+        JSON text containing active/recent elections, or [] for non-UUID defaults.
     """
     workspace_id = _workspace_arg(arguments=arguments)
-    snapshot = load_governance(workspace_id=workspace_id)
-    result = _dump(value=list(snapshot.elections))
+    parsed_workspace_id = _parse_canonical_workspace_uuid(workspace_id=workspace_id)
+    if parsed_workspace_id is None:
+        empty = _dump(value=[])
+        return empty
+    outcome = await OrganizationLeadershipApplication(
+        calling=orchestration_calling
+    ).fetch_leadership(
+        workspace_id=parsed_workspace_id,
+        filters=LeadershipViewFilter(),
+    )
+    if outcome.body_kind is not UpstreamReplyKind.RESULT:
+        raise RuntimeError(f"Orchestration rejected leadership lookup ({outcome.status_code})")
+    view = LeadershipViewResponse.model_validate(outcome.response)
+    elections: list[BaseModel] = (
+        [view.leadership.current_election]
+        if view.leadership is not None and view.leadership.current_election is not None
+        else []
+    )
+    result = _dump(value=elections)
     return result
 
 

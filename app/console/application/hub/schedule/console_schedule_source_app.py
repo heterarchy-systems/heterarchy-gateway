@@ -18,18 +18,18 @@ from app.console.exceptions.console_exceptions import (
 from app.console.schema.hub.console_schedule_schema import (
     ScheduledAction,
     ScheduledChatAction,
+    ScheduledDagAction,
     ScheduledDiscussionAction,
-    ScheduledSwarmAction,
 )
+from app.orchestration.application.dag_run.dag_run_run_app import DagRunApplication
 from app.orchestration.application.inner_dto.orchestration_outcome_dto import (
     OrchestrationOutcomeDto,
 )
-from app.orchestration.application.inner_dto.types.swarm.swarm_run_types import (
-    SwarmRunInspectionResponseDict,
+from app.orchestration.application.inner_dto.types.dag_run.dag_run_run_types import (
+    DagRunInspectionResponseDict,
 )
-from app.orchestration.application.swarm.swarm_run_app import SwarmRunApplication
-from app.orchestration.schema.swarm.orchestration_swarm_run_schema import (
-    SwarmRunInspectionResponse,
+from app.orchestration.schema.dag_run.orchestration_dag_run_run_schema import (
+    DagRunInspectionResponse,
 )
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.exception import BaseExcept
@@ -37,16 +37,15 @@ from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleChat
 from app.shared.ingredient_element.gateway.console_discussion_enums import DiscussionStatusEnum
 from app.shared.ingredient_element.gateway.console_hub_enums import ScheduleReportStatusEnum
 from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
-from app.shared.ingredient_element.orchestration.swarm_enums import (
-    SwarmDriverStatusEnum,
-    SwarmMemberStateEnum,
-    SwarmRunModeEnum,
-    SwarmRunStateEnum,
-    SwarmTerminalDispositionEnum,
+from app.shared.ingredient_element.orchestration.dag_run_enums import (
+    DagRunDriverStatusEnum,
+    DagRunMemberStateEnum,
+    DagRunStateEnum,
+    DagRunTerminalDispositionEnum,
 )
 
-_SWARM_INSPECTION_ADAPTER: TypeAdapter[SwarmRunInspectionResponseDict] = TypeAdapter(
-    SwarmRunInspectionResponseDict
+_DAG_RUN_INSPECTION_ADAPTER: TypeAdapter[DagRunInspectionResponseDict] = TypeAdapter(
+    DagRunInspectionResponseDict
 )
 _UNCERTAIN_CHAT_ERRORS = {
     ConsoleChatErrorCodeEnum.CLI_TIMEOUT.value,
@@ -140,37 +139,37 @@ async def _resolve_failure_report(
                 ScheduleReportStatusEnum.DISPATCH_UNKNOWN.value,
                 "Discussion source has no terminal failure state",
             )
-        if isinstance(action, ScheduledSwarmAction):
+        if isinstance(action, ScheduledDagAction):
             if workspace_id is None:
                 return (
                     ScheduleReportStatusEnum.DISPATCH_UNKNOWN.value,
-                    "Swarm failure readback has no bound workspace",
+                    "DAG failure readback has no bound workspace",
                 )
-            inspection = await _read_swarm_inspection(
+            inspection = await _read_dag_run_inspection(
                 calling=orchestration_calling,
                 workspace_id=workspace_id,
                 execution_id=execution_id,
             )
             run = inspection.run
             if (
-                str(run.swarm_run_id) != execution_id
+                str(run.dag_run_id) != execution_id
                 or str(run.workspace_id) != workspace_id
                 or run.created_at_ms < earliest_ms
             ):
                 return (
                     ScheduleReportStatusEnum.DISPATCH_UNKNOWN.value,
-                    "Swarm failure readback does not match this occurrence",
+                    "DAG failure readback does not match this occurrence",
                 )
-            if str(run.state) == SwarmRunStateEnum.ABORTED.value:
-                return (ScheduleReportStatusEnum.FAILED.value, error or "Swarm aborted")
+            if str(run.state) == DagRunStateEnum.ABORTED.value:
+                return (ScheduleReportStatusEnum.FAILED.value, error or "DAG run aborted")
             if str(run.state) in {
-                SwarmRunStateEnum.SETTLED.value,
-                SwarmRunStateEnum.CANDIDATE_READY.value,
+                DagRunStateEnum.SETTLED.value,
+                DagRunStateEnum.CANDIDATE_READY.value,
             }:
-                raise console_conflict_error("Swarm settled despite a reported failure")
+                raise console_conflict_error("DAG run settled despite a reported failure")
             return (
                 ScheduleReportStatusEnum.DISPATCH_UNKNOWN.value,
-                "Swarm source has no terminal failure state",
+                "DAG source has no terminal failure state",
             )
     except BaseExcept, httpx.HTTPError, OSError:
         return (
@@ -238,52 +237,50 @@ async def _verify_source_execution(
             ):
                 raise console_conflict_error("Discussion source is not available")
             return
-        if isinstance(action, ScheduledSwarmAction):
+        if isinstance(action, ScheduledDagAction):
             if workspace_id is None:
-                raise console_conflict_error("Swarm schedule has no bound workspace")
-            inspection = await _read_swarm_inspection(
+                raise console_conflict_error("DAG schedule has no bound workspace")
+            inspection = await _read_dag_run_inspection(
                 calling=orchestration_calling,
                 workspace_id=workspace_id,
                 execution_id=execution_id,
             )
             run = inspection.run
             if (
-                str(run.swarm_run_id) != execution_id
+                str(run.dag_run_id) != execution_id
                 or str(run.workspace_id) != workspace_id
                 or run.created_at_ms < earliest_ms
             ):
-                raise console_conflict_error("Swarm source identity does not match this occurrence")
+                raise console_conflict_error(
+                    "DAG-run source identity does not match this occurrence"
+                )
             if requested_status == ScheduleReportStatusEnum.COMPLETED.value:
-                hybrid_completed = (
-                    str(action.request.mode.kind) != SwarmRunModeEnum.STANDALONE.value
-                    and str(run.state) == SwarmRunStateEnum.ACTIVE.value
-                    and inspection.driver_status == SwarmDriverStatusEnum.IDLE.value
+                delivered_completed = (
+                    str(run.state) == DagRunStateEnum.ACTIVE.value
+                    and inspection.driver_status == DagRunDriverStatusEnum.IDLE.value
                     and inspection.terminal_disposition
-                    not in {
-                        SwarmTerminalDispositionEnum.HOLD_UNRESOLVED.value,
-                        SwarmTerminalDispositionEnum.NEEDS_USER_DECISION.value,
-                    }
+                    == DagRunTerminalDispositionEnum.DELIVERED.value
                 )
                 if (
                     str(run.state)
                     not in {
-                        SwarmRunStateEnum.SETTLED.value,
-                        SwarmRunStateEnum.CANDIDATE_READY.value,
+                        DagRunStateEnum.SETTLED.value,
+                        DagRunStateEnum.CANDIDATE_READY.value,
                     }
-                    and not hybrid_completed
+                    and not delivered_completed
                 ):
-                    raise console_conflict_error("Swarm source has not reached settled status")
+                    raise console_conflict_error("DAG-run source has not reached settled status")
             if requested_status == ScheduleReportStatusEnum.RUNNING.value:
                 has_running_member = (
-                    inspection.driver_status == SwarmDriverStatusEnum.RUNNING.value
+                    inspection.driver_status == DagRunDriverStatusEnum.RUNNING.value
                     or str(run.state)
                     in {
-                        SwarmRunStateEnum.SETTLED.value,
-                        SwarmRunStateEnum.CANDIDATE_READY.value,
+                        DagRunStateEnum.SETTLED.value,
+                        DagRunStateEnum.CANDIDATE_READY.value,
                     }
                     or run.total_turns_used > 0
                     or any(
-                        str(member.member_state) == SwarmMemberStateEnum.WORKING.value
+                        str(member.member_state) == DagRunMemberStateEnum.WORKING.value
                         or member.turns_used > 0
                         or (member.active_snapshot_id is not None and member.attempt_epoch > 0)
                         for member in inspection.members
@@ -291,7 +288,7 @@ async def _verify_source_execution(
                 )
                 if not has_running_member:
                     raise console_conflict_error(
-                        "Swarm has no source member with an active execution snapshot"
+                        "DAG run has no source member with an active execution snapshot"
                     )
             return
     except (BaseExcept, httpx.HTTPError, OSError) as error:
@@ -299,29 +296,29 @@ async def _verify_source_execution(
     raise console_invalid_error(message="Unsupported schedule action")
 
 
-async def _read_swarm_inspection(
+async def _read_dag_run_inspection(
     *,
     calling: OrchestrationCalling,
     workspace_id: str,
     execution_id: str,
-) -> SwarmRunInspectionResponse:
-    """Read one Swarm through Orchestration's canonical Rust parser."""
-    outcome: OrchestrationOutcomeDto[SwarmRunInspectionResponseDict] = await SwarmRunApplication(
+) -> DagRunInspectionResponse:
+    """Read one DAG run through Orchestration's canonical Rust parser."""
+    outcome: OrchestrationOutcomeDto[DagRunInspectionResponseDict] = await DagRunApplication(
         calling=calling
-    ).inspect_swarm_run(
+    ).inspect_dag_run(
         workspace_id=UUID(workspace_id),
-        swarm_run_id=UUID(execution_id),
+        dag_run_id=UUID(execution_id),
     )
     if (
         outcome.status_code != status.HTTP_200_OK
         or outcome.body_kind is not UpstreamReplyKind.RESULT
     ):
-        raise console_conflict_error("Swarm source readback was rejected")
+        raise console_conflict_error("DAG-run source readback was rejected")
     try:
-        result = _SWARM_INSPECTION_ADAPTER.validate_python(outcome.response, strict=True)
-        response = SwarmRunInspectionResponse.model_validate(result)
+        result = _DAG_RUN_INSPECTION_ADAPTER.validate_python(outcome.response, strict=True)
+        response = DagRunInspectionResponse.model_validate(result)
     except (ValidationError, ValueError) as error:
-        raise console_conflict_error("Swarm inspection could not be validated") from error
+        raise console_conflict_error("DAG-run inspection could not be validated") from error
     return response
 
 

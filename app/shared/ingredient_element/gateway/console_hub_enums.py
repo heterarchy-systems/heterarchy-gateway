@@ -84,7 +84,6 @@ class ConsoleItemKindEnum(StrEnum):
 
     THREAD = "thread"
     DAG = "dag"
-    SWARM = "swarm"
     WORKSPACE = "workspace"
 
 
@@ -92,7 +91,6 @@ class ConsoleExecutionModeEnum(StrEnum):
     """Supported child execution modes persisted on Console item metadata."""
 
     DAG = "dag"
-    SWARM = "swarm"
     CHAT = "chat"
 
 
@@ -131,14 +129,14 @@ class ScheduleComposerRoleEnum(StrEnum):
 
 
 class ScheduleSlotSelectionModeEnum(StrEnum):
-    """Selection policy accepted by scheduled Swarm roster slots."""
+    """Selection policy accepted by scheduled DAG-run roster slots."""
 
     AUTO = "auto"
     MANUAL = "manual"
 
 
 class ScheduleComposerApprovalModeEnum(StrEnum):
-    """Approval modes accepted by a scheduled Swarm composer action."""
+    """Approval modes accepted by a scheduled DAG-run composer action."""
 
     ASK_FOR_APPROVAL = "ask_for_approval"
     APPROVE_FOR_ME = "approve_for_me"
@@ -150,7 +148,7 @@ class ScheduleExecutionKindEnum(StrEnum):
 
     CHAT = "chat"
     DISCUSSION = "discussion"
-    SWARM = "swarm"
+    DAG = "dag"
 
 
 class ScheduleBudgetEnum(IntEnum):
@@ -159,9 +157,9 @@ class ScheduleBudgetEnum(IntEnum):
     RUNNER_INTERVAL_MS = 2_000
     DISCUSSION_MONITOR_INTERVAL_MS = 1_000
     EPHEMERAL_WRITE_LEASE_TTL_MS = 3_600_000
-    SWARM_TURN_STARTUP_TIMEOUT_MS = 15_000
-    SWARM_TURN_EXECUTION_TIMEOUT_MS = 86_400_000
-    SWARM_TURN_TERMINATION_GRACE_MS = 5_000
+    DAG_RUN_TURN_STARTUP_TIMEOUT_MS = 15_000
+    DAG_RUN_TURN_EXECUTION_TIMEOUT_MS = 86_400_000
+    DAG_RUN_TURN_TERMINATION_GRACE_MS = 5_000
     DISPATCH_UNKNOWN_AFTER_MS = 300_000
     PENDING_RUN_LIMIT = 64
     DUE_SCHEDULE_LIMIT = 64

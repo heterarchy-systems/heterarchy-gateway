@@ -1,4 +1,4 @@
-"""Backend daemon executor and startup reconciler for scheduled Chat, Discussion, and Swarm runs."""
+"""Backend daemon executor and startup reconciler for scheduled Chat, Discussion, and DAG runs."""
 
 from __future__ import annotations
 
@@ -19,16 +19,16 @@ from app.console.application.hub.console_schedule_receipt_app import (
     report_schedule_occurrence,
 )
 from app.console.application.hub.console_scheduled_run_app import load_pending_occurrences
+from app.console.application.hub.schedule.console_schedule_dag_executor import (
+    execute_scheduled_dag_on_backend,
+)
+from app.console.application.hub.schedule.console_schedule_dag_scope_app import (
+    ScheduleBlockedPreflightError,
+)
 from app.console.application.hub.schedule.console_schedule_intent_app import (
     _resolve_explicit_workspace_root,
 )
 from app.console.application.hub.schedule.console_schedule_source_app import _action_from_json
-from app.console.application.hub.schedule.console_schedule_swarm_executor import (
-    execute_scheduled_swarm_on_backend,
-)
-from app.console.application.hub.schedule.console_schedule_swarm_scope_app import (
-    ScheduleBlockedPreflightError,
-)
 from app.console.database.console_chat_orm import ChatTurnReceiptORM
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.database.console_hub_orm import ScheduledOccurrenceORM, ScheduleORM
@@ -37,11 +37,11 @@ from app.console.schema.hub.console_schedule_schema import (
     PendingScheduleRun,
     ReportScheduleOccurrenceRequest,
     ScheduledChatAction,
+    ScheduledDagAction,
     ScheduledDiscussionAction,
-    ScheduledSwarmAction,
 )
 from app.console.utils.time_utils import now_epoch_ms
-from app.orchestration.application.swarm.swarm_run_app import SwarmRunApplication
+from app.orchestration.application.dag_run.dag_run_run_app import DagRunApplication
 from app.shared.api_calling_box.forge_calling import ForgeCalling
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.api_calling_box.runner_calling import RunnerCalling
@@ -57,7 +57,7 @@ from app.shared.ingredient_element.gateway.console_hub_enums import (
     ScheduleReportStatusEnum,
 )
 from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
-from app.shared.ingredient_element.orchestration.swarm_enums import SwarmRunStateEnum
+from app.shared.ingredient_element.orchestration.dag_run_enums import DagRunStateEnum
 from app.shared.settings_modules.gateway_settings import GatewayRuntimeSettings
 
 _LOGGER = logging.getLogger(__name__)
@@ -465,15 +465,13 @@ async def reconcile_interrupted_schedule_occurrences(
                     )
                     continue
             elif (
-                isinstance(action, ScheduledSwarmAction)
+                isinstance(action, ScheduledDagAction)
                 and orchestration_calling is not None
                 and row.workspace_id is not None
             ):
-                inspected = await SwarmRunApplication(
-                    calling=orchestration_calling
-                ).inspect_swarm_run(
+                inspected = await DagRunApplication(calling=orchestration_calling).inspect_dag_run(
                     workspace_id=UUID(row.workspace_id),
-                    swarm_run_id=UUID(row.execution_id),
+                    dag_run_id=UUID(row.execution_id),
                 )
                 inspected_response = inspected.response
                 if (
@@ -483,8 +481,8 @@ async def reconcile_interrupted_schedule_occurrences(
                 ):
                     run_state = inspected_response["run"]["state"]
                     if run_state in {
-                        SwarmRunStateEnum.SETTLED.value,
-                        SwarmRunStateEnum.CANDIDATE_READY.value,
+                        DagRunStateEnum.SETTLED.value,
+                        DagRunStateEnum.CANDIDATE_READY.value,
                     }:
                         await _report_occurrence(
                             database=database,
@@ -496,7 +494,7 @@ async def reconcile_interrupted_schedule_occurrences(
                             error=None,
                         )
                         continue
-                    if run_state == SwarmRunStateEnum.ABORTED.value:
+                    if run_state == DagRunStateEnum.ABORTED.value:
                         await _report_occurrence(
                             database=database,
                             orchestration_calling=orchestration_calling,
@@ -504,7 +502,7 @@ async def reconcile_interrupted_schedule_occurrences(
                             claim_token=row.claim_token,
                             report_status=ScheduleReportStatusEnum.FAILED,
                             execution_id=row.execution_id,
-                            error="Swarm aborted",
+                            error="DAG run aborted",
                         )
                         continue
         except BaseExcept, RuntimeError, ValueError, OSError:
@@ -574,17 +572,17 @@ async def drain_pending_schedule_occurrences(
                     claim_token=claim_token,
                     action=action,
                 )
-            elif isinstance(action, ScheduledSwarmAction):
+            elif isinstance(action, ScheduledDagAction):
                 if (
                     orchestration_calling is None
                     or forge_caller_factory is None
                     or lock_registry is None
                 ):
-                    raise ScheduleBlockedPreflightError("Swarm schedule callers are not configured")
+                    raise ScheduleBlockedPreflightError("DAG schedule callers are not configured")
                 async with database.create_session() as title_session:
                     sched_row = await title_session.get(ScheduleORM, pending.occurrence.schedule_id)
-                    title = sched_row.title if sched_row is not None else "Scheduled Swarm"
-                await execute_scheduled_swarm_on_backend(
+                    title = sched_row.title if sched_row is not None else "Scheduled DAG"
+                await execute_scheduled_dag_on_backend(
                     database=database,
                     lock_registry=lock_registry,
                     forge_calling=forge_caller_factory(),

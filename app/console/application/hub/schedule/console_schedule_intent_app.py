@@ -14,8 +14,8 @@ from app.console.exceptions.console_exceptions import console_invalid_error
 from app.console.schema.hub.console_schedule_schema import (
     ScheduledAction,
     ScheduledChatAction,
+    ScheduledDagAction,
     ScheduledDiscussionAction,
-    ScheduledSwarmAction,
     ScheduleTrigger,
 )
 from app.console.utils.chat_context_utils import resolve_attached_skill_instructions
@@ -46,7 +46,7 @@ def _prompt_text(*, action: ScheduledAction) -> str:
         result = action.request.message
     elif isinstance(action, ScheduledDiscussionAction):
         result = action.request.goal
-    elif isinstance(action, ScheduledSwarmAction):
+    elif isinstance(action, ScheduledDagAction):
         result = action.request.prompt
     else:
         raise console_invalid_error(message="Unsupported schedule action")
@@ -173,7 +173,7 @@ def _validate_action_workspace(*, action: ScheduledAction, workspace_id: str | N
         action_workspace = action.request.workspace_id
     elif isinstance(action, ScheduledDiscussionAction):
         action_workspace = action.request.workspace_id
-    elif isinstance(action, ScheduledSwarmAction):
+    elif isinstance(action, ScheduledDagAction):
         action_workspace = str(action.request.scope.workspace_id)
     else:
         raise console_invalid_error(message="Unsupported schedule action")

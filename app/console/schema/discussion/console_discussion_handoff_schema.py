@@ -227,7 +227,7 @@ class DiscussionPlanHandoffResponse(StrictSchemaModel):
     ]
     recommended_mode: Annotated[
         WireDiscussionRecommendedMode,
-        Field(alias="recommendedMode", description="Recommended execution mode (dag or swarm)."),
+        Field(alias="recommendedMode", description="Recommended execution mode (dag)."),
     ]
     cited_paths: Annotated[
         list[str],

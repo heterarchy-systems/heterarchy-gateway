@@ -1,4 +1,4 @@
-"""Console chat, Broker settings and organization governance route tests."""
+"""Console chat and Broker settings route tests."""
 
 import asyncio
 import json
@@ -22,15 +22,10 @@ from app.console.utils import (
 )
 from app.shared.api_calling_box.runner_calling import RunnerCalling
 from app.shared.api_calling_box.runner_stream_calling import RunnerStreamCalling
-from app.shared.ingredient_element.gateway.console_governance_enums import (
-    ConsoleGovernanceBudgetEnum,
-)
 from app.shared.settings_modules.database_settings import DatabaseSettings
 from app.shared.types.base_types import JsonValue
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
 from tests.shared.postgres_test_schema import IsolatedPostgresSchema
-
-_WS = "ws-governance"
 
 
 def _runner_client(
@@ -805,27 +800,12 @@ def test_broker_settings_default_update_and_probe(client: TestClient, listeners:
     assert too_big_quorum.status_code == 422
 
 
-def test_governance_read_returns_honest_empty_snapshot_without_mock_writes(
+def test_removed_console_governance_surface_returns_404(
     client: TestClient,
 ) -> None:
-    """GET /diagnostics/console/governance returns an honest empty snapshot; mock write routes are gone."""
-    state = client.get("/diagnostics/console/governance", params={"workspace_id": _WS}).json()
-    assert state["workspace_id"] == _WS
-    assert state["auto_form_threshold_n"] == int(
-        ConsoleGovernanceBudgetEnum.DEFAULT_AUTO_FORM_THRESHOLD_N
-    )
-    assert state["election_sla_ms"] == int(ConsoleGovernanceBudgetEnum.ELECTION_SLA_MS)
-    assert state["voter_tenure_threshold_ms"] == int(
-        ConsoleGovernanceBudgetEnum.VOTER_TENURE_THRESHOLD_MS
-    )
-    assert state["voter_performance_threshold_pct"] == int(
-        ConsoleGovernanceBudgetEnum.VOTER_PERFORMANCE_THRESHOLD_PCT
-    )
-    assert state["teams"] == []
-    assert state["elections"] == []
-    assert state["proposals"] == []
-
+    """Dead mock /diagnostics/console/governance read and write routes are completely unmounted."""
     for method, route in (
+        ("GET", "/diagnostics/console/governance"),
         ("POST", "/diagnostics/console/governance/teams"),
         ("DELETE", "/diagnostics/console/governance/teams/team-1"),
         ("POST", "/diagnostics/console/governance/elections"),
@@ -1559,8 +1539,8 @@ def test_console_item_metadata_parent_mode_partial_update_and_startup_migration(
             created = migrated_client.post(
                 "/diagnostics/console/item-metadata",
                 json={
-                    "item_kind": "swarm",
-                    "item_id": "swarm-child-1",
+                    "item_kind": "dag",
+                    "item_id": "dag-child-1",
                     "workspace_id": "ws-1",
                     "custom_title": "캐시 경계 리팩토링 계획",
                     "parent_item_id": "disc-parent-1",
@@ -1569,7 +1549,7 @@ def test_console_item_metadata_parent_mode_partial_update_and_startup_migration(
             )
             assert created.status_code == 200
             child_row = next(
-                item for item in created.json()["items"] if item["item_id"] == "swarm-child-1"
+                item for item in created.json()["items"] if item["item_id"] == "dag-child-1"
             )
             assert child_row["parent_item_id"] == "disc-parent-1"
             assert child_row["execution_mode"] == "dag"
@@ -1579,15 +1559,15 @@ def test_console_item_metadata_parent_mode_partial_update_and_startup_migration(
             favorited = migrated_client.post(
                 "/diagnostics/console/item-metadata",
                 json={
-                    "item_kind": "swarm",
-                    "item_id": "swarm-child-1",
+                    "item_kind": "dag",
+                    "item_id": "dag-child-1",
                     "is_favorite": True,
                     "parent_item_id": None,
                 },
             )
             assert favorited.status_code == 200
             fav_row = next(
-                item for item in favorited.json()["items"] if item["item_id"] == "swarm-child-1"
+                item for item in favorited.json()["items"] if item["item_id"] == "dag-child-1"
             )
             assert fav_row["is_favorite"] is True
             assert fav_row["parent_item_id"] == "disc-parent-1"
@@ -1597,8 +1577,8 @@ def test_console_item_metadata_parent_mode_partial_update_and_startup_migration(
             invalid_mode = migrated_client.post(
                 "/diagnostics/console/item-metadata",
                 json={
-                    "item_kind": "swarm",
-                    "item_id": "swarm-child-1",
+                    "item_kind": "dag",
+                    "item_id": "dag-child-1",
                     "execution_mode": "unsupported_mode",
                 },
             )
@@ -1611,7 +1591,7 @@ def test_console_item_metadata_parent_mode_partial_update_and_startup_migration(
             reloaded = restarted_client.get("/diagnostics/console/item-metadata")
             assert reloaded.status_code == 200
             reloaded_child = next(
-                item for item in reloaded.json()["items"] if item["item_id"] == "swarm-child-1"
+                item for item in reloaded.json()["items"] if item["item_id"] == "dag-child-1"
             )
             assert reloaded_child["parent_item_id"] == "disc-parent-1"
             assert reloaded_child["execution_mode"] == "dag"

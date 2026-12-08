@@ -164,11 +164,9 @@ class ConsoleItemMeta(StrictSchemaModel):
 
     item_kind: Annotated[
         str,
-        Field(description="Item category: thread, dag, swarm, or workspace."),
+        Field(description="Item category: thread, dag, or workspace."),
     ]
-    item_id: Annotated[
-        str, Field(description="Target threadId, dagRunId/goalId, swarmRunId, or workspaceId.")
-    ]
+    item_id: Annotated[str, Field(description="Target threadId, dagRunId/goalId, or workspaceId.")]
     workspace_id: Annotated[str | None, Field(description="Optional workspace ID.")]
     custom_title: Annotated[str | None, Field(description="User-edited title override.")]
     is_favorite: Annotated[bool, Field(description="Whether pinned as a favorite.")]
@@ -179,7 +177,7 @@ class ConsoleItemMeta(StrictSchemaModel):
     ]
     execution_mode: Annotated[
         str | None,
-        Field(description="Optional execution mode: dag, swarm, or chat."),
+        Field(description="Optional execution mode: dag or chat."),
     ]
     updated_at_ms: Annotated[int, Field(description="Last update epoch ms.", ge=0)]
 
@@ -196,7 +194,7 @@ class UpsertConsoleItemMetaRequest(ConsoleInputModel):
     item_kind: Annotated[
         str,
         Field(
-            description="Item category: thread, dag, swarm, or workspace.",
+            description="Item category: thread, dag, or workspace.",
             min_length=1,
             max_length=32,
         ),
@@ -215,7 +213,7 @@ class UpsertConsoleItemMetaRequest(ConsoleInputModel):
     ] = None
     execution_mode: Annotated[
         str | None,
-        Field(description="Optional execution mode (dag, swarm, chat).", max_length=32),
+        Field(description="Optional execution mode (dag, chat).", max_length=32),
     ] = None
 
 

@@ -71,7 +71,7 @@ class ConsoleScheduleRunner:
             database: Application-scoped owner for short schedule transactions.
             runtime_settings: Optional runtime policy enabling daemon execution.
             runner_calling: Optional pooled heterarchy-runner caller for Chat schedules.
-            lock_registry: Optional canonical lock registry for write-enabled Swarms.
+            lock_registry: Optional canonical lock registry for write-enabled DAG runs.
             forge_caller_factory: Optional factory producing local-auth Forge callers.
             orchestration_caller_factory: Optional factory producing local-auth Orchestration callers.
         Return:

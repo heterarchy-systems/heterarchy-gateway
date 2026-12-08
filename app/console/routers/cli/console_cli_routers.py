@@ -12,6 +12,7 @@ from app.console.exceptions.console_exceptions import CONSOLE_ERROR_RESPONSES
 from app.console.schema.cli.console_cli_schema import (
     CliQuotasResponse,
     CliSettingsResponse,
+    UpdateCliEnabledRequest,
     UpdateCliPathRequest,
 )
 from app.console.schema.runtime.console_runtime_schema import (
@@ -99,6 +100,31 @@ async def update_cli_path_route(
         orchestration_calling=orchestration_calling,
         cache_store=cache_store,
     ).update_path(payload=payload)
+    return result
+
+
+@router.post(
+    "/cli/enabled",
+    response_model=CliSettingsResponse,
+    status_code=status.HTTP_200_OK,
+    responses=CONSOLE_ERROR_RESPONSES,
+)
+async def update_cli_enabled_route(
+    payload: UpdateCliEnabledRequest,
+    request: Request,
+    session: FromDishka[AsyncSession],
+    orchestration_calling: FromDishka[OrchestrationCalling],
+    runner_calling: FromDishka[RunnerCalling],
+    cache_store: FromDishka[RedisCacheStore],
+) -> CliSettingsResponse:
+    """Persist a CLI tool enabled flag, invalidate CLI cache, and sync Orchestration."""
+    ensure_local_cli_chat_request(request=request)
+    result = await ConsoleCliApplication(
+        session=session,
+        runner_calling=runner_calling,
+        orchestration_calling=orchestration_calling,
+        cache_store=cache_store,
+    ).update_enabled(payload=payload)
     return result
 
 
