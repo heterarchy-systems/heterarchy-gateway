@@ -43,6 +43,8 @@ _EXPECTED_TOOLS = [
     "heterarchy_get_organization_ledger",
     "heterarchy_list_team_missions",
     "heterarchy_get_team_mission",
+    "heterarchy_get_team_governance",
+    "heterarchy_get_team_motion",
 ]
 _ZERO_ARG_READ_TOOLS = [
     "heterarchy_status",

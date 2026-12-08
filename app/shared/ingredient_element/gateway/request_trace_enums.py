@@ -115,6 +115,22 @@ class ContractName(StrEnum):
     ORCHESTRATION_ORGANIZATION_MISSION_DISPOSITION_REPLAN = (
         "orchestration.organization_mission_disposition_replan"
     )
+    ORCHESTRATION_ORGANIZATION_GOVERNANCE_READ = "orchestration.organization_governance_read"
+    ORCHESTRATION_ORGANIZATION_GOVERNANCE_RECALL_OPEN = (
+        "orchestration.organization_governance_recall_open"
+    )
+    ORCHESTRATION_ORGANIZATION_GOVERNANCE_SUCCESSOR_ELECTION_OPEN = (
+        "orchestration.organization_governance_successor_election_open"
+    )
+    ORCHESTRATION_ORGANIZATION_GOVERNANCE_MOTION_READ = (
+        "orchestration.organization_governance_motion_read"
+    )
+    ORCHESTRATION_ORGANIZATION_GOVERNANCE_MOTION_BALLOT_RECORD = (
+        "orchestration.organization_governance_motion_ballot_record"
+    )
+    ORCHESTRATION_ORGANIZATION_GOVERNANCE_MOTION_CLOSE = (
+        "orchestration.organization_governance_motion_close"
+    )
     ORCHESTRATION_DAG_RUN_CREATE = "orchestration.dag_run_create"
     ORCHESTRATION_DAG_RUN_FORGE_CREATE = "orchestration.dag_run_forge_create"
     ORCHESTRATION_DAG_RUN_LAUNCH = "orchestration.dag_run_launch"

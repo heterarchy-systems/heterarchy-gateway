@@ -93,9 +93,16 @@ def _missions_path(*, organization_id: UUID, team_id: UUID) -> str:
     return result
 
 
-def _to_leadership_dto(
+def to_leadership_dto(
     leadership: OrganizationTeamLeadershipSchema,
 ) -> OrganizationTeamLeadershipDto:
+    """Convert a validated native Team leadership projection into its immutable DTO.
+
+    Args:
+        leadership: Strictly validated Team leadership projection.
+    Return:
+        Immutable Team leadership DTO.
+    """
     result = OrganizationTeamLeadershipDto(
         state=OrganizationTeamLeadershipStateEnum(leadership.state),
         leader_participation_id=leadership.leader_participation_id,
@@ -332,7 +339,7 @@ def _parse_mission_mutation(
             team_id=team_id,
             mission_id=mission_id,
         ),
-        leadership=_to_leadership_dto(leadership=schema.leadership),
+        leadership=to_leadership_dto(leadership=schema.leadership),
         replayed=schema.replayed,
     ).to_dict()
     return result
@@ -346,7 +353,7 @@ def _parse_mission_list(
         raise ValueError("Mission list answered a different Team")
     result = OrganizationMissionListResponseDto(
         team_id=schema.team_id,
-        leadership=_to_leadership_dto(leadership=schema.leadership),
+        leadership=to_leadership_dto(leadership=schema.leadership),
         missions=tuple(_to_summary_dto(summary=item) for item in schema.missions),
     ).to_dict()
     return result

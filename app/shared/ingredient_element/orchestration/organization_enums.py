@@ -220,3 +220,75 @@ class OrganizationMissionLimitEnum(IntEnum):
     MIN_OBLIGATIONS = 1
     MAX_OBLIGATIONS = 32
     MAX_CANDIDATES = 8
+
+
+class OrganizationMotionKindEnum(StrEnum):
+    """Kind of native Organization Team governance motion."""
+
+    RECALL = "RECALL"
+    SUCCESSOR_ELECTION = "SUCCESSOR_ELECTION"
+
+
+class OrganizationMotionStateEnum(StrEnum):
+    """Lifecycle state of one governance motion."""
+
+    OPEN = "OPEN"
+    CLOSED = "CLOSED"
+
+
+class OrganizationMotionOutcomeEnum(StrEnum):
+    """Closed outcome of one recall or successor election motion."""
+
+    RECALLED = "RECALLED"
+    RETAINED = "RETAINED"
+    INVALIDATED = "INVALIDATED"
+    ELECTED = "ELECTED"
+    NOT_ELECTED = "NOT_ELECTED"
+    NO_QUORUM = "NO_QUORUM"
+    VOIDED = "VOIDED"
+
+
+class OrganizationMotionVoidReasonEnum(StrEnum):
+    """Reason a governance motion became moot and was voided at close."""
+
+    LEADERSHIP_CHANGED = "LEADERSHIP_CHANGED"
+    NOMINEE_LEFT = "NOMINEE_LEFT"
+    TEAM_RETIRED = "TEAM_RETIRED"
+
+
+class OrganizationMotionPositionEnum(StrEnum):
+    """Position of one frozen roster member within a governance motion."""
+
+    INCUMBENT = "INCUMBENT"
+    NOMINEE = "NOMINEE"
+    MEMBER = "MEMBER"
+
+
+class OrganizationMotionEligibilityEnum(StrEnum):
+    """Voter eligibility of one frozen roster member, decided at open."""
+
+    TENURE = "TENURE"
+    FINALIZED_PERFORMANCE = "FINALIZED_PERFORMANCE"
+    INELIGIBLE = "INELIGIBLE"
+    EXCLUDED_INCUMBENT = "EXCLUDED_INCUMBENT"
+
+
+class OrganizationBallotChoiceEnum(StrEnum):
+    """Choice recorded by one immutable governance ballot."""
+
+    YES = "YES"
+    NO = "NO"
+    ABSTAIN = "ABSTAIN"
+
+
+class OrganizationGovernanceLimitEnum(IntEnum):
+    """Native Organization governance wire bounds mirrored from the frozen slice-3 contract."""
+
+    MIN_REGISTERED_MEMBERS = 1
+    MIN_ELECTORATE = 2
+    MAX_ELECTORATE = 8
+    MIN_REQUIRED_QUORUM = 1
+    MIN_YES_VOTES = 2
+    OPEN_MOTION_REVISION = 1
+    CLOSED_MOTION_REVISION = 2
+    MAX_MOTION_SUMMARIES = 32

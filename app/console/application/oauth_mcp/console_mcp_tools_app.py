@@ -17,6 +17,14 @@ from app.console.application.hub.console_schedule_runner import ConsoleScheduleR
 from app.console.application.inner_dto.types.console_wire_types import (
     McpStatusSummaryWireDict,
 )
+from app.console.application.oauth_mcp.console_mcp_organization_governance_tools_app import (
+    GET_TEAM_GOVERNANCE_DESCRIPTION,
+    GET_TEAM_MOTION_DESCRIPTION,
+    team_governance_input_schema,
+    team_governance_mcp_tool,
+    team_motion_input_schema,
+    team_motion_mcp_tool,
+)
 from app.console.application.oauth_mcp.console_mcp_organization_mission_tools_app import (
     GET_TEAM_MISSION_DESCRIPTION,
     LIST_TEAM_MISSIONS_DESCRIPTION,
@@ -343,6 +351,8 @@ _TOOL_SCHEMAS: dict[HeterarchyMcpToolNameEnum, McpToolInputSchema] = {
     HeterarchyMcpToolNameEnum.GET_ORGANIZATION_LEDGER: organization_ledger_input_schema(),
     HeterarchyMcpToolNameEnum.LIST_TEAM_MISSIONS: list_team_missions_input_schema(),
     HeterarchyMcpToolNameEnum.GET_TEAM_MISSION: team_mission_input_schema(),
+    HeterarchyMcpToolNameEnum.GET_TEAM_GOVERNANCE: team_governance_input_schema(),
+    HeterarchyMcpToolNameEnum.GET_TEAM_MOTION: team_motion_input_schema(),
 }
 
 _TOOLS: tuple[tuple[HeterarchyMcpToolNameEnum, str, ToolRunner | None], ...] = (
@@ -424,6 +434,16 @@ _TOOLS: tuple[tuple[HeterarchyMcpToolNameEnum, str, ToolRunner | None], ...] = (
         HeterarchyMcpToolNameEnum.GET_TEAM_MISSION,
         GET_TEAM_MISSION_DESCRIPTION,
         team_mission_mcp_tool,
+    ),
+    (
+        HeterarchyMcpToolNameEnum.GET_TEAM_GOVERNANCE,
+        GET_TEAM_GOVERNANCE_DESCRIPTION,
+        team_governance_mcp_tool,
+    ),
+    (
+        HeterarchyMcpToolNameEnum.GET_TEAM_MOTION,
+        GET_TEAM_MOTION_DESCRIPTION,
+        team_motion_mcp_tool,
     ),
 )
 

@@ -27,6 +27,9 @@ from app.orchestration.routers.forge_dashboard.orchestration_forge_dashboard_rou
 from app.orchestration.routers.organization.orchestration_native_organization_routers import (
     router as native_organization_router,
 )
+from app.orchestration.routers.organization.orchestration_organization_governance_routers import (
+    router as organization_governance_router,
+)
 from app.orchestration.routers.organization.orchestration_organization_mission_routers import (
     router as organization_mission_router,
 )
@@ -48,6 +51,7 @@ router.include_router(autonomy_router)
 router.include_router(organization_router)
 router.include_router(native_organization_router)
 router.include_router(organization_mission_router)
+router.include_router(organization_governance_router)
 router.include_router(dag_run_router)
 router.include_router(dag_run_driver_router)
 router.include_router(dag_run_turn_router)

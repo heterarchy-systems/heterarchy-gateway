@@ -138,3 +138,5 @@ class HeterarchyMcpToolNameEnum(StrEnum):
     GET_ORGANIZATION_LEDGER = "heterarchy_get_organization_ledger"
     LIST_TEAM_MISSIONS = "heterarchy_list_team_missions"
     GET_TEAM_MISSION = "heterarchy_get_team_mission"
+    GET_TEAM_GOVERNANCE = "heterarchy_get_team_governance"
+    GET_TEAM_MOTION = "heterarchy_get_team_motion"
