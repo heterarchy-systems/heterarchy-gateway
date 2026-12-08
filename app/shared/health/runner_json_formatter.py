@@ -21,6 +21,7 @@ _TRACING_LEVEL_MAP: Final[dict[str, str]] = {
 _STANDARD_LOG_RECORD_ATTRS: Final[tuple[str, ...]] = (
     "args",
     "asctime",
+    "color_message",
     "created",
     "exc_info",
     "exc_text",
