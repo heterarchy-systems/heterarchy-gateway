@@ -2,12 +2,17 @@
 
 from uuid import UUID, uuid4
 
+from pydantic import TypeAdapter
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.hub.console_project_app import resolve_project_lock_keys
 from app.console.application.hub.console_project_lock_registry import KeyedProjectLockRegistry
 from app.console.application.hub.console_scheduled_run_app import create_manual_occurrence
+from app.console.application.hub.schedule.console_schedule_approval_app import (
+    ScheduleApprovalPolicy,
+    update_schedule_entry,
+)
 from app.console.application.hub.schedule.console_schedule_intent_app import (
     _prompt_text,
     _trigger_values,
@@ -34,13 +39,18 @@ from app.console.schema.hub.console_schedule_schema import (
     RunScheduleNowRequest,
     ScheduledJobItem,
     SchedulesResponse,
+    ScheduleTrigger,
     ToggleScheduleRequest,
+    UpdateScheduleRequest,
 )
+from app.console.utils.schedule_time_utils import next_cron_run_at_ms
 from app.console.utils.time_utils import next_monotonic_epoch_ms, now_epoch_ms
 from app.shared.ingredient_element.gateway.console_hub_enums import (
     ConsoleExecutionModeEnum,
     ConsoleHubBudgetEnum,
     ConsoleItemKindEnum,
+    ScheduleApprovalStateEnum,
+    ScheduleCreatorKindEnum,
 )
 
 
@@ -76,7 +86,12 @@ async def create_schedule_entry(
         existing_timestamps=[item.created_at_ms for item in existing],
     )
     _validate_action_workspace(action=payload.action, workspace_id=payload.workspace_id)
-    _, cron_expression, _, _, frequency_label = _trigger_values(trigger=payload.trigger)
+    _, cron_expression, _, _, default_frequency_label = _trigger_values(trigger=payload.trigger)
+    frequency_label = (
+        payload.frequency_label.strip()
+        if payload.frequency_label is not None and payload.frequency_label.strip()
+        else default_frequency_label
+    )
     prepared = await prepare_schedule_intent(
         session=session,
         trigger=payload.trigger,
@@ -84,6 +99,16 @@ async def create_schedule_entry(
         skill_package_id=payload.skill_package_id,
         now_ms=now_ms,
     )
+    creator_kind = ScheduleCreatorKindEnum(str(payload.created_by_kind))
+    approval = ScheduleApprovalPolicy.evaluate(
+        created_by_kind=creator_kind,
+        trigger=payload.trigger,
+        action=payload.action,
+        requires_ceo_approval=payload.requires_ceo_approval,
+        escalation_reason=payload.escalation_reason,
+        now_ms=now_ms,
+    )
+    next_run_at_ms = prepared.next_run_at_ms if approval.enabled else None
     schedule_id = f"sched-{uuid4().hex[: int(ConsoleHubBudgetEnum.SCHEDULE_ID_HEX_LENGTH)]}"
     session.add(
         ScheduleORM(
@@ -95,15 +120,35 @@ async def create_schedule_entry(
             cron_expression=cron_expression,
             frequency_label=frequency_label,
             skill_package_id=payload.skill_package_id,
-            enabled=True,
+            enabled=approval.enabled,
             last_run_at_ms=None,
             last_run_status=None,
             created_at_ms=created_at_ms,
+            updated_at_ms=created_at_ms,
+            team_id=(
+                payload.team_id.strip()
+                if payload.team_id is not None and payload.team_id.strip()
+                else None
+            ),
+            team_name=(
+                payload.team_name.strip()
+                if payload.team_name is not None and payload.team_name.strip()
+                else None
+            ),
+            created_by_kind=creator_kind.value,
+            source_session_id=(
+                payload.source_session_id.strip()
+                if payload.source_session_id is not None and payload.source_session_id.strip()
+                else None
+            ),
+            approval_state=approval.approval_state.value,
+            escalation_reason=approval.escalation_reason,
+            inject_prior_summary=payload.inject_prior_summary,
             trigger_json=prepared.trigger_json,
             action_json=prepared.action_json,
             skill_ids_json=list(prepared.skill_ids_json),
             package_skill_ids_json=list(prepared.package_skill_ids_json),
-            next_run_at_ms=prepared.next_run_at_ms,
+            next_run_at_ms=next_run_at_ms,
             admission_revision=1,
         )
     )
@@ -133,12 +178,32 @@ async def toggle_schedule_entry(
         raise console_conflict_error(
             message="Legacy schedule intent is inactive and must be recreated"
         )
+    if (
+        payload.enabled
+        and row is not None
+        and row.approval_state != ScheduleApprovalStateEnum.APPROVED.value
+    ):
+        raise console_conflict_error(
+            message="CEO 결재가 필요한 스케줄입니다. 승인 API를 통해 활성화하세요"
+        )
     if row is not None:
+        now_ms = now_epoch_ms()
+        next_run_at_ms = row.next_run_at_ms
+        if payload.enabled and row.trigger_json is not None:
+            trigger = TypeAdapter(ScheduleTrigger).validate_json(row.trigger_json)
+            if trigger.kind == "cron" and (next_run_at_ms is None or next_run_at_ms <= now_ms):
+                next_run_at_ms = next_cron_run_at_ms(
+                    expression=trigger.cron_expression,
+                    timezone=trigger.timezone,
+                    after_ms=now_ms,
+                )
         await session.execute(
             update(ScheduleORM)
             .where(ScheduleORM.schedule_id == schedule_id)
             .values(
                 enabled=payload.enabled,
+                next_run_at_ms=next_run_at_ms,
+                updated_at_ms=now_ms,
                 admission_revision=ScheduleORM.admission_revision + 1,
             )
             .execution_options(synchronize_session=False)
@@ -385,6 +450,13 @@ async def upsert_item_metadata_locked(
         target_ids.append(payload.workspace_id.strip())
 
     async def _resolve() -> tuple[str, ...]:
+        """Resolve ordered project lock keys for stable workspace metadata mutation.
+
+        Args:
+            None.
+        Return:
+            Ordered lock key tuple for target workspace identifiers.
+        """
         keys = await resolve_project_lock_keys(database=database, target_ids=target_ids)
         return keys
 
@@ -432,6 +504,27 @@ class ConsoleScheduleApplication:
             Updated SchedulesResponse.
         """
         result = await create_schedule_entry(session=self._session, payload=payload)
+        return result
+
+    async def update_schedule(
+        self,
+        *,
+        schedule_id: str,
+        payload: UpdateScheduleRequest,
+    ) -> SchedulesResponse:
+        """Replace mutable schedule settings on an existing schedule entry.
+
+        Args:
+            schedule_id: Target schedule identifier.
+            payload: Validated schedule update request.
+        Return:
+            Updated SchedulesResponse.
+        """
+        result = await update_schedule_entry(
+            session=self._session,
+            schedule_id=schedule_id,
+            payload=payload,
+        )
         return result
 
     async def toggle_schedule(

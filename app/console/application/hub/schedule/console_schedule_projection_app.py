@@ -14,13 +14,19 @@ from app.console.database.console_hub_orm import (
 )
 from app.console.schema.hub.console_schedule_schema import (
     ScheduledJobItem,
+    ScheduledOccurrenceItem,
     ScheduleTrigger,
 )
-from app.shared.ingredient_element.gateway.console_hub_enums import ScheduleOccurrenceStatusEnum
+from app.shared.ingredient_element.gateway.console_hub_enums import (
+    ScheduleApprovalStateEnum,
+    ScheduleBudgetEnum,
+    ScheduleCreatorKindEnum,
+    ScheduleOccurrenceStatusEnum,
+)
 
 
 async def load_schedules_for_response(*, session: AsyncSession) -> list[ScheduledJobItem]:
-    """Load schedule list with typed trigger/action and its latest durable occurrence.
+    """Load schedule list with typed trigger/action and its latest and recent occurrences.
 
     Args:
         session: Open async console database session.
@@ -29,12 +35,15 @@ async def load_schedules_for_response(*, session: AsyncSession) -> list[Schedule
     """
     schedules = list(
         await session.scalars(
-            select(ScheduleORM).order_by(
+            select(ScheduleORM)
+            .order_by(
                 ScheduleORM.created_at_ms.desc(),
                 ScheduleORM.schedule_id.asc(),
             )
+            .execution_options(populate_existing=True)
         )
     )
+    recent_limit = int(ScheduleBudgetEnum.RECENT_OCCURRENCES_LIMIT)
     ranked_occurrences = select(
         ScheduledOccurrenceORM.occurrence_id.label("occurrence_id"),
         func.row_number()
@@ -49,7 +58,6 @@ async def load_schedules_for_response(*, session: AsyncSession) -> list[Schedule
                                 ScheduleOccurrenceStatusEnum.DISPATCHING.value,
                                 ScheduleOccurrenceStatusEnum.RUN_CREATED.value,
                                 ScheduleOccurrenceStatusEnum.RUNNING.value,
-                                ScheduleOccurrenceStatusEnum.DISPATCH_UNKNOWN.value,
                             )
                         ),
                         0,
@@ -60,21 +68,48 @@ async def load_schedules_for_response(*, session: AsyncSession) -> list[Schedule
                 ScheduledOccurrenceORM.occurrence_id.asc(),
             ),
         )
-        .label("rank"),
-    ).subquery()
-    latest_occurrence_ids = select(ranked_occurrences.c.occurrence_id).where(
-        ranked_occurrences.c.rank == 1
-    )
-    latest_rows = list(
-        await session.scalars(
-            select(ScheduledOccurrenceORM).where(
-                ScheduledOccurrenceORM.occurrence_id.in_(latest_occurrence_ids)
-            )
+        .label("priority_rank"),
+        func.row_number()
+        .over(
+            partition_by=ScheduledOccurrenceORM.schedule_id,
+            order_by=(
+                ScheduledOccurrenceORM.created_at_ms.desc(),
+                ScheduledOccurrenceORM.occurrence_id.asc(),
+            ),
         )
-    )
+        .label("recency_rank"),
+    ).subquery()
+    occurrence_rows = (
+        await session.execute(
+            select(
+                ScheduledOccurrenceORM,
+                ranked_occurrences.c.priority_rank,
+                ranked_occurrences.c.recency_rank,
+            )
+            .join(
+                ranked_occurrences,
+                ScheduledOccurrenceORM.occurrence_id == ranked_occurrences.c.occurrence_id,
+            )
+            .where(
+                (ranked_occurrences.c.priority_rank == 1)
+                | (ranked_occurrences.c.recency_rank <= recent_limit)
+            )
+            .order_by(
+                ScheduledOccurrenceORM.schedule_id.asc(),
+                ranked_occurrences.c.recency_rank.asc(),
+            )
+            .execution_options(populate_existing=True)
+        )
+    ).all()
     latest_by_schedule: dict[str, ScheduledOccurrenceORM] = {}
-    for occurrence in latest_rows:
-        latest_by_schedule.setdefault(occurrence.schedule_id, occurrence)
+    recent_by_schedule: dict[str, list[ScheduledOccurrenceItem]] = {}
+    for occurrence, priority_rank, recency_rank in occurrence_rows:
+        if int(priority_rank) == 1:
+            latest_by_schedule.setdefault(occurrence.schedule_id, occurrence)
+        if int(recency_rank) <= recent_limit:
+            recent_by_schedule.setdefault(occurrence.schedule_id, []).append(
+                _occurrence_item(row=occurrence)
+            )
     result: list[ScheduledJobItem] = []
     for schedule in schedules:
         has_intent = schedule.trigger_json is not None and schedule.action_json is not None
@@ -105,10 +140,19 @@ async def load_schedules_for_response(*, session: AsyncSession) -> list[Schedule
                     else ("legacy_unverified" if schedule.last_run_status is not None else None)
                 ),
                 created_at_ms=schedule.created_at_ms,
+                updated_at_ms=schedule.updated_at_ms,
+                team_id=schedule.team_id,
+                team_name=schedule.team_name,
+                created_by_kind=ScheduleCreatorKindEnum(schedule.created_by_kind),
+                source_session_id=schedule.source_session_id,
+                approval_state=ScheduleApprovalStateEnum(schedule.approval_state),
+                escalation_reason=schedule.escalation_reason,
+                inject_prior_summary=schedule.inject_prior_summary,
                 trigger=trigger,
                 action=action,
                 next_run_at_ms=next_run_at_ms,
                 last_occurrence=_occurrence_item(row=latest) if latest is not None else None,
+                recent_occurrences=recent_by_schedule.get(schedule.schedule_id, []),
             )
         )
     return result

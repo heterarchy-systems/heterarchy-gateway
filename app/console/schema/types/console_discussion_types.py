@@ -32,6 +32,8 @@ from app.shared.ingredient_element.gateway.console_discussion_enums import (
     DiscussionQuestionStatusEnum,
     DiscussionRecommendedModeEnum,
     DiscussionRound1ModeEnum,
+    DiscussionScheduleActionKindEnum,
+    DiscussionScheduleTriggerKindEnum,
     DiscussionSeatProviderEnum,
     DiscussionSeatRoleEnum,
     DiscussionStanceKindEnum,
@@ -195,4 +197,14 @@ type WireDiscussionContextPreset = Annotated[
 type WireDiscussionRound1Mode = Annotated[
     DiscussionRound1ModeEnum,
     BeforeValidator(partial(parse_wire_enum, DiscussionRound1ModeEnum)),
+]
+
+type WireDiscussionScheduleActionKind = Annotated[
+    DiscussionScheduleActionKindEnum,
+    BeforeValidator(partial(parse_wire_enum, DiscussionScheduleActionKindEnum)),
+]
+
+type WireDiscussionScheduleTriggerKind = Annotated[
+    DiscussionScheduleTriggerKindEnum,
+    BeforeValidator(partial(parse_wire_enum, DiscussionScheduleTriggerKindEnum)),
 ]

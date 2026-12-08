@@ -151,6 +151,36 @@ class ScheduleExecutionKindEnum(StrEnum):
     DAG = "dag"
 
 
+class ScheduleCreatorKindEnum(StrEnum):
+    """Origin categories identifying who created a schedule intent."""
+
+    USER = "user"
+    AGENT_MCP = "agent_mcp"
+    DISCUSSION_HANDOFF = "discussion_handoff"
+
+
+class ScheduleApprovalStateEnum(StrEnum):
+    """Autonomous or CEO governance approval states for a schedule."""
+
+    APPROVED = "approved"
+    PENDING_CEO_APPROVAL = "pending_ceo_approval"
+    REJECTED = "rejected"
+
+
+class ScheduleApprovalDecisionEnum(StrEnum):
+    """Operator CEO decisions for schedules awaiting approval."""
+
+    APPROVE = "approve"
+    REJECT = "reject"
+
+
+class ScheduleOccurrenceResolutionEnum(StrEnum):
+    """Manual operator resolutions for an interrupted dispatch_unknown occurrence."""
+
+    MARK_FAILED = "mark_failed"
+    MARK_COMPLETED = "mark_completed"
+
+
 class ScheduleBudgetEnum(IntEnum):
     """Polling, cron-search, and durable schedule occurrence limits."""
 
@@ -165,6 +195,12 @@ class ScheduleBudgetEnum(IntEnum):
     DUE_SCHEDULE_LIMIT = 64
     CRON_SEARCH_DAYS = 3_294
     REPORT_ERROR_MAX_CHARS = 1_000
+    MAX_CONCURRENT_EXECUTIONS = 8
+    MIN_AUTONOMOUS_WRITE_CRON_INTERVAL_MS = 3_600_000
+    RECENT_OCCURRENCES_LIMIT = 10
+    RESULT_SUMMARY_MAX_CHARS = 2_500
+    CHAT_RESULT_SUMMARY_MAX_CHARS = 2_000
+    APPROVED_OVERDUE_ONCE_DELAY_MS = 5_000
 
 
 class ConsoleMcpClientEnum(StrEnum):

@@ -79,6 +79,63 @@ _SCHEDULE_MERGED_COLUMN_MIGRATIONS: tuple[tuple[str, tuple[TextClause, ...]], ..
             text("ALTER TABLE schedules ALTER COLUMN admission_revision DROP DEFAULT"),
         ),
     ),
+    (
+        "team_id",
+        (text("ALTER TABLE schedules ADD COLUMN IF NOT EXISTS team_id VARCHAR(128)"),),
+    ),
+    (
+        "team_name",
+        (text("ALTER TABLE schedules ADD COLUMN IF NOT EXISTS team_name VARCHAR(255)"),),
+    ),
+    (
+        "created_by_kind",
+        (
+            text(
+                "ALTER TABLE schedules "
+                "ADD COLUMN IF NOT EXISTS created_by_kind VARCHAR(32) NOT NULL DEFAULT 'user'"
+            ),
+            text("ALTER TABLE schedules ALTER COLUMN created_by_kind DROP DEFAULT"),
+        ),
+    ),
+    (
+        "source_session_id",
+        (text("ALTER TABLE schedules ADD COLUMN IF NOT EXISTS source_session_id VARCHAR(160)"),),
+    ),
+    (
+        "approval_state",
+        (
+            text(
+                "ALTER TABLE schedules "
+                "ADD COLUMN IF NOT EXISTS approval_state VARCHAR(32) NOT NULL DEFAULT 'approved'"
+            ),
+            text("ALTER TABLE schedules ALTER COLUMN approval_state DROP DEFAULT"),
+        ),
+    ),
+    (
+        "escalation_reason",
+        (text("ALTER TABLE schedules ADD COLUMN IF NOT EXISTS escalation_reason TEXT"),),
+    ),
+    (
+        "inject_prior_summary",
+        (
+            text(
+                "ALTER TABLE schedules "
+                "ADD COLUMN IF NOT EXISTS inject_prior_summary BOOLEAN NOT NULL DEFAULT true"
+            ),
+            text("ALTER TABLE schedules ALTER COLUMN inject_prior_summary DROP DEFAULT"),
+        ),
+    ),
+    (
+        "updated_at_ms",
+        (
+            text(
+                "ALTER TABLE schedules "
+                "ADD COLUMN IF NOT EXISTS updated_at_ms BIGINT NOT NULL DEFAULT 0"
+            ),
+            text("UPDATE schedules SET updated_at_ms = created_at_ms WHERE updated_at_ms = 0"),
+            text("ALTER TABLE schedules ALTER COLUMN updated_at_ms DROP DEFAULT"),
+        ),
+    ),
 )
 
 _OBSOLETE_DROP_TABLE_STATEMENTS: tuple[tuple[str, TextClause], ...] = (
@@ -144,6 +201,18 @@ def _migrate_console_projects_and_schedules_sync(
                 "CREATE INDEX IF NOT EXISTS ix_schedules_next_run_at_ms "
                 "ON schedules (next_run_at_ms)"
             )
+        )
+    if "ix_schedules_team_id" not in schedule_indexes:
+        connection.execute(
+            text("CREATE INDEX IF NOT EXISTS ix_schedules_team_id ON schedules (team_id)")
+        )
+
+    existing_occurrence_cols = {
+        col["name"] for col in inspector.get_columns("scheduled_occurrences")
+    }
+    if "result_summary" not in existing_occurrence_cols:
+        connection.execute(
+            text("ALTER TABLE scheduled_occurrences ADD COLUMN IF NOT EXISTS result_summary TEXT")
         )
 
     if "schedule_configs" in existing_tables:

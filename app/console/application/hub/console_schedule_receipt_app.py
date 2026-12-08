@@ -38,6 +38,8 @@ from app.console.schema.hub.console_schedule_schema import (
 )
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.ingredient_element.gateway.console_hub_enums import (
+    ScheduleApprovalStateEnum,
+    ScheduleBudgetEnum,
     ScheduleOccurrenceStatusEnum,
     ScheduleReportStatusEnum,
 )
@@ -107,6 +109,7 @@ async def _block_waiting_occurrence(
         if schedule is not None:
             schedule.last_run_at_ms = now_ms
             schedule.last_run_status = ScheduleOccurrenceStatusEnum.BLOCKED.value
+            schedule.updated_at_ms = now_ms
     await session.commit()
     current = await session.get(
         ScheduledOccurrenceORM,
@@ -148,6 +151,7 @@ async def claim_schedule_occurrence(
     if (
         schedule is None
         or not schedule.enabled
+        or schedule.approval_state != ScheduleApprovalStateEnum.APPROVED.value
         or schedule.trigger_json is None
         or schedule.action_json is None
     ):
@@ -188,7 +192,11 @@ async def claim_schedule_occurrence(
             )
         return _claim_result(row=current, claimed=False, claim_token=None, action=None)
     current_schedule = await session.get(ScheduleORM, row.schedule_id, populate_existing=True)
-    if current_schedule is None or not current_schedule.enabled:
+    if (
+        current_schedule is None
+        or not current_schedule.enabled
+        or current_schedule.approval_state != ScheduleApprovalStateEnum.APPROVED.value
+    ):
         await session.commit()
         current = await session.get(
             ScheduledOccurrenceORM,
@@ -424,6 +432,17 @@ async def report_schedule_occurrence(
             raise console_conflict_error(
                 message="Schedule occurrence changed during source readback"
             )
+    raw_summary = payload.result_summary
+    cleaned_summary = (
+        raw_summary.strip()[: int(ScheduleBudgetEnum.RESULT_SUMMARY_MAX_CHARS)]
+        if raw_summary is not None and raw_summary.strip()
+        else None
+    )
+    persisted_summary = (
+        cleaned_summary
+        if target_status == ScheduleOccurrenceStatusEnum.COMPLETED.value
+        else row.result_summary
+    )
     changed_id = await session.scalar(
         update(ScheduledOccurrenceORM)
         .where(
@@ -435,6 +454,7 @@ async def report_schedule_occurrence(
             status=target_status,
             execution_id=execution_id,
             error=error,
+            result_summary=persisted_summary,
             updated_at_ms=now_ms,
             revision=ScheduledOccurrenceORM.revision + 1,
         )
@@ -448,6 +468,7 @@ async def report_schedule_occurrence(
     if schedule is not None:
         schedule.last_run_at_ms = now_ms
         schedule.last_run_status = target_status
+        schedule.updated_at_ms = now_ms
     await session.commit()
     updated = await session.get(ScheduledOccurrenceORM, occurrence_id, populate_existing=True)
     if updated is None:

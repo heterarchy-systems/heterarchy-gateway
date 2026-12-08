@@ -29,6 +29,10 @@ from app.console.application.hub.console_schedule_receipt_app import (
 )
 from app.console.application.hub.console_schedule_runner import ConsoleScheduleRunner
 from app.console.application.hub.console_scheduled_run_app import load_pending_occurrences
+from app.console.application.hub.schedule.console_schedule_approval_app import (
+    decide_schedule_approval_entry,
+    resolve_schedule_occurrence_entry,
+)
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.exceptions.console_exceptions import CONSOLE_ERROR_RESPONSES
 from app.console.schema.hub.console_hub_schema import (
@@ -52,18 +56,22 @@ from app.console.schema.hub.console_schedule_schema import (
     ClaimScheduleOccurrenceRequest,
     ClaimScheduleOccurrenceResponse,
     CreateScheduleRequest,
+    DecideScheduleApprovalRequest,
     PendingScheduleRunsFilter,
     PendingScheduleRunsResponse,
     ReportScheduleOccurrenceRequest,
+    ResolveScheduleOccurrenceRequest,
     RunScheduleNowRequest,
     ScheduledOccurrenceItem,
     SchedulesResponse,
     ToggleScheduleRequest,
+    UpdateScheduleRequest,
 )
 from app.console.utils.cli_utils import ensure_local_cli_chat_request
 from app.console.utils.time_utils import now_epoch_ms
 from app.shared.api_calling_box.forge_calling import ForgeCalling
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
+from app.shared.ingredient_element.gateway.console_hub_enums import ScheduleApprovalDecisionEnum
 from app.shared.redis.redis_store import RedisCacheStore
 from app.shared.settings_modules.gateway_settings import GatewayRuntimeSettings
 from app.shared.utils.query_validation import checked_query_filter
@@ -193,6 +201,29 @@ async def create_schedule_route(
     return result
 
 
+@router.put(
+    "/schedules/{schedule_id}",
+    response_model=SchedulesResponse,
+    status_code=status.HTTP_200_OK,
+    responses=CONSOLE_ERROR_RESPONSES,
+)
+async def update_schedule_route(
+    schedule_id: str,
+    request: Request,
+    payload: UpdateScheduleRequest,
+    session: FromDishka[AsyncSession],
+    schedule_runner: FromDishka[ConsoleScheduleRunner],
+) -> SchedulesResponse:
+    """Update a schedule entry via REST UI and notify the daemon runner."""
+    ensure_local_cli_chat_request(request=request)
+    result = await ConsoleScheduleApplication(session=session).update_schedule(
+        schedule_id=schedule_id,
+        payload=payload,
+    )
+    schedule_runner.wake()
+    return result
+
+
 @router.patch(
     "/schedules/{schedule_id}",
     response_model=SchedulesResponse,
@@ -204,6 +235,7 @@ async def toggle_schedule_route(
     request: Request,
     payload: ToggleScheduleRequest,
     session: FromDishka[AsyncSession],
+    schedule_runner: FromDishka[ConsoleScheduleRunner],
 ) -> SchedulesResponse:
     """Pause or resume admission of future local occurrences."""
     ensure_local_cli_chat_request(request=request)
@@ -211,6 +243,33 @@ async def toggle_schedule_route(
         schedule_id=schedule_id,
         payload=payload,
     )
+    if payload.enabled:
+        schedule_runner.wake()
+    return result
+
+
+@router.post(
+    "/schedules/{schedule_id}/approval",
+    response_model=SchedulesResponse,
+    status_code=status.HTTP_200_OK,
+    responses=CONSOLE_ERROR_RESPONSES,
+)
+async def decide_schedule_approval_route(
+    schedule_id: str,
+    request: Request,
+    payload: DecideScheduleApprovalRequest,
+    session: FromDishka[AsyncSession],
+    schedule_runner: FromDishka[ConsoleScheduleRunner],
+) -> SchedulesResponse:
+    """Approve or reject a schedule awaiting CEO authorization."""
+    ensure_local_cli_chat_request(request=request)
+    result = await decide_schedule_approval_entry(
+        session=session,
+        schedule_id=schedule_id,
+        payload=payload,
+    )
+    if payload.decision == ScheduleApprovalDecisionEnum.APPROVE:
+        schedule_runner.wake()
     return result
 
 
@@ -318,6 +377,28 @@ async def report_schedule_run_route(
         payload=payload,
         now_ms=now_epoch_ms(),
         orchestration_calling=orchestration_calling,
+    )
+    return result
+
+
+@router.post(
+    "/schedule-runs/{occurrence_id}/resolve",
+    response_model=SchedulesResponse,
+    status_code=status.HTTP_200_OK,
+    responses=CONSOLE_ERROR_RESPONSES,
+)
+async def resolve_schedule_run_route(
+    occurrence_id: str,
+    request: Request,
+    payload: ResolveScheduleOccurrenceRequest,
+    session: FromDishka[AsyncSession],
+) -> SchedulesResponse:
+    """Resolve an interrupted dispatch_unknown occurrence as failed or completed."""
+    ensure_local_cli_chat_request(request=request)
+    result = await resolve_schedule_occurrence_entry(
+        session=session,
+        occurrence_id=occurrence_id,
+        payload=payload,
     )
     return result
 

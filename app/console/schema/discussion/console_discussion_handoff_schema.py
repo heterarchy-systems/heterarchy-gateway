@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from pydantic import Field, Strict
+from pydantic import Field, JsonValue, Strict, model_validator
 
 from app.console.schema.common.console_input_schema import ConsoleInputModel
 from app.console.schema.discussion.console_discussion_multiparty_schema import (
@@ -19,6 +19,8 @@ from app.console.schema.types.console_discussion_types import (
     WireDiscussionContextPreset,
     WireDiscussionPauseResolutionAction,
     WireDiscussionRecommendedMode,
+    WireDiscussionScheduleActionKind,
+    WireDiscussionScheduleTriggerKind,
 )
 from app.shared.base_schema import StrictSchemaModel
 from app.shared.ingredient_element.gateway.console_discussion_enums import DiscussionBudgetEnum
@@ -177,6 +179,143 @@ class PlanDiscussionHandoffRequest(ConsoleInputModel):
             max_length=32_000,
         ),
     ] = None
+
+
+class ScheduleDiscussionHandoffRequest(ConsoleInputModel):
+    """Request Moderator synthesis of an autonomous schedule draft from a discussion."""
+
+    additional_instructions: Annotated[
+        str | None,
+        Field(
+            alias="additionalInstructions",
+            description="Optional extra constraints for Moderator schedule synthesis.",
+            max_length=32_000,
+        ),
+    ] = None
+
+
+def _normalize_schedule_handoff_response(value: JsonValue) -> JsonValue:
+    """Populate explicit None for omitted nullable fields on schedule-handoff responses."""
+    if not isinstance(value, dict):
+        return value
+    normalized = dict(value)
+    normalized.setdefault("cronExpression", None)
+    normalized.setdefault("offsetMinutes", None)
+    normalized.setdefault("escalationReason", None)
+    result: JsonValue = normalized
+    return result
+
+
+class DiscussionScheduleHandoffResponse(StrictSchemaModel):
+    """Synthesized autonomous recurring or follow-up schedule draft produced by Moderator."""
+
+    session_id: Annotated[
+        str, Field(alias="sessionId", description="Source Discussion session id.", min_length=1)
+    ]
+    moderator_model: Annotated[
+        str,
+        Field(
+            alias="moderatorModel",
+            description="Moderator model identifier that synthesized the schedule draft.",
+            min_length=1,
+        ),
+    ]
+    schedule_title: Annotated[
+        str,
+        Field(
+            alias="scheduleTitle",
+            description="Synthesized schedule title.",
+            min_length=1,
+            max_length=160,
+        ),
+    ]
+    recommended_action_kind: Annotated[
+        WireDiscussionScheduleActionKind,
+        Field(
+            alias="recommendedActionKind",
+            description="Recommended scheduled action kind: discussion, chat, or dag.",
+        ),
+    ]
+    trigger_kind: Annotated[
+        WireDiscussionScheduleTriggerKind,
+        Field(alias="triggerKind", description="Recommended trigger kind: once or cron."),
+    ]
+    cron_expression: Annotated[
+        str | None,
+        Field(
+            alias="cronExpression",
+            description="Validated five-field cron expression when triggerKind is cron.",
+        ),
+    ]
+    offset_minutes: Annotated[
+        int | None,
+        Field(
+            alias="offsetMinutes",
+            description="Minutes offset (5..43200) when triggerKind is once.",
+            ge=5,
+            le=43_200,
+        ),
+    ]
+    agenda_prompt: Annotated[
+        str,
+        Field(
+            alias="agendaPrompt",
+            description="Synthesized agenda or execution prompt.",
+            min_length=1,
+            max_length=4_000,
+        ),
+    ]
+    discussion_max_rounds: Annotated[
+        int,
+        Field(
+            alias="discussionMaxRounds",
+            description="Recommended max rounds for discussion schedules (2..6).",
+            ge=2,
+            le=6,
+        ),
+    ]
+    dag_write_access: Annotated[
+        bool,
+        Field(alias="dagWriteAccess", description="Whether DAG action requests workspace writes."),
+    ]
+    inject_prior_summary: Annotated[
+        bool,
+        Field(
+            alias="injectPriorSummary",
+            description="Whether to prepend prior occurrence result summary into next runs.",
+        ),
+    ]
+    requires_ceo_approval: Annotated[
+        bool,
+        Field(
+            alias="requiresCeoApproval",
+            description="True when Moderator flags critical strategic/risk/external mutation.",
+        ),
+    ]
+    escalation_reason: Annotated[
+        str | None,
+        Field(
+            alias="escalationReason",
+            description="Explanation when CEO approval is recommended.",
+            max_length=500,
+        ),
+    ]
+    generated_at_ms: Annotated[
+        int, Field(alias="generatedAtMs", description="Generation epoch milliseconds.", ge=0)
+    ]
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_nullable_fields(cls, value: JsonValue) -> JsonValue:
+        """Supply explicit None for omitted nullable fields before strict validation.
+
+        Args:
+            value: Unvalidated schedule-handoff JSON payload from Orchestration.
+        Return:
+            Normalized JSON payload.
+        """
+        result = _normalize_schedule_handoff_response(value=value)
+        return result
 
 
 class CreateDiscussionCompactionRequest(ConsoleInputModel):

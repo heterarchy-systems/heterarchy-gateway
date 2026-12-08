@@ -16,10 +16,14 @@ from app.shared.base_schema import StrictSchemaModel
 from app.shared.filter_module.base_filter import BaseFilter
 from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleCliProviderEnum
 from app.shared.ingredient_element.gateway.console_hub_enums import (
+    ScheduleApprovalDecisionEnum,
+    ScheduleApprovalStateEnum,
     ScheduleBudgetEnum,
     ScheduleComposerApprovalModeEnum,
     ScheduleComposerRoleEnum,
+    ScheduleCreatorKindEnum,
     ScheduleExecutionKindEnum,
+    ScheduleOccurrenceResolutionEnum,
     ScheduleOccurrenceStatusEnum,
     ScheduleReportStatusEnum,
     ScheduleSlotSelectionModeEnum,
@@ -28,7 +32,13 @@ from app.shared.types.wire_scalar_types import parse_wire_enum
 
 
 def _validate_timezone(value: str) -> str:
-    """Require a real IANA timezone identifier."""
+    """Require a real IANA timezone identifier.
+
+    Args:
+        value: Candidate IANA timezone string.
+    Return:
+        Validated IANA timezone string.
+    """
     try:
         ZoneInfo(value)
     except (ZoneInfoNotFoundError, ValueError) as error:
@@ -49,6 +59,17 @@ type WireScheduleApprovalMode = Annotated[
 ]
 type WireScheduleCliProvider = Annotated[
     ConsoleCliProviderEnum, BeforeValidator(partial(parse_wire_enum, ConsoleCliProviderEnum))
+]
+type WireScheduleCreatorKind = Annotated[
+    ScheduleCreatorKindEnum, BeforeValidator(partial(parse_wire_enum, ScheduleCreatorKindEnum))
+]
+type WireScheduleApprovalDecision = Annotated[
+    ScheduleApprovalDecisionEnum,
+    BeforeValidator(partial(parse_wire_enum, ScheduleApprovalDecisionEnum)),
+]
+type WireScheduleOccurrenceResolution = Annotated[
+    ScheduleOccurrenceResolutionEnum,
+    BeforeValidator(partial(parse_wire_enum, ScheduleOccurrenceResolutionEnum)),
 ]
 
 
@@ -282,6 +303,10 @@ class ScheduledOccurrenceItem(StrictSchemaModel):
     execution_kind: Annotated[ScheduleExecutionKindEnum, Field(description="Action kind.")]
     execution_id: Annotated[str | None, Field(description="Source execution identity if received.")]
     error: Annotated[str | None, Field(description="Bounded failure or uncertainty detail.")]
+    result_summary: Annotated[
+        str | None,
+        Field(description="Bounded conclusion summary captured upon completion."),
+    ]
 
 
 class ScheduledJobItem(StrictSchemaModel):
@@ -299,6 +324,29 @@ class ScheduledJobItem(StrictSchemaModel):
     last_run_at_ms: Annotated[int | None, Field(description="Latest admitted trigger time.")]
     last_run_status: Annotated[str | None, Field(description="Latest occurrence summary.")]
     created_at_ms: Annotated[int, Field(description="Creation epoch milliseconds.", ge=0)]
+    updated_at_ms: Annotated[int, Field(description="Last update epoch milliseconds.", ge=0)]
+    team_id: Annotated[str | None, Field(description="Optional assigned Organization Team UUID.")]
+    team_name: Annotated[
+        str | None, Field(description="Optional assigned Organization Team display name.")
+    ]
+    created_by_kind: Annotated[
+        ScheduleCreatorKindEnum, Field(description="Origin category that created this schedule.")
+    ]
+    source_session_id: Annotated[
+        str | None, Field(description="Optional originating Discussion or chat session identifier.")
+    ]
+    approval_state: Annotated[
+        ScheduleApprovalStateEnum, Field(description="Autonomous or CEO governance approval state.")
+    ]
+    escalation_reason: Annotated[
+        str | None, Field(description="Reason CEO approval was required, when escalated.")
+    ]
+    inject_prior_summary: Annotated[
+        bool,
+        Field(
+            description="Whether to prepend the latest completed result summary on next execution."
+        ),
+    ]
     trigger: Annotated[ScheduleTrigger | None, Field(description="Exact trigger configuration.")]
     action: Annotated[
         ScheduledAction | None, Field(description="Exact typed action configuration.")
@@ -306,6 +354,10 @@ class ScheduledJobItem(StrictSchemaModel):
     next_run_at_ms: Annotated[int | None, Field(description="Next due UTC epoch milliseconds.")]
     last_occurrence: Annotated[
         ScheduledOccurrenceItem | None, Field(description="Latest durable occurrence receipt.")
+    ]
+    recent_occurrences: Annotated[
+        list[ScheduledOccurrenceItem],
+        Field(description="Up to 10 most recent durable occurrences newest first."),
     ]
 
 
@@ -329,6 +381,38 @@ class CreateScheduleRequest(ConsoleInputModel):
     skill_package_id: Annotated[str | None, Field(description="Optional skill package identity.")]
     trigger: Annotated[ScheduleTrigger, Field(description="One-shot or recurring time trigger.")]
     action: Annotated[ScheduledAction, Field(description="Explicit action and execution settings.")]
+    frequency_label: Annotated[
+        str | None,
+        Field(description="Optional human-readable cadence label override.", max_length=128),
+    ] = None
+    team_id: Annotated[
+        str | None,
+        Field(description="Optional assigned Organization Team UUID.", max_length=128),
+    ] = None
+    team_name: Annotated[
+        str | None,
+        Field(description="Optional assigned Organization Team display name.", max_length=255),
+    ] = None
+    created_by_kind: Annotated[
+        WireScheduleCreatorKind,
+        Field(description="Schedule creator origin category."),
+    ] = ScheduleCreatorKindEnum.USER
+    source_session_id: Annotated[
+        str | None,
+        Field(description="Optional originating Discussion or chat session ID.", max_length=160),
+    ] = None
+    inject_prior_summary: Annotated[
+        bool,
+        Field(description="Whether to prepend the latest completed result summary into next runs."),
+    ] = True
+    requires_ceo_approval: Annotated[
+        bool,
+        Field(description="Explicitly escalate schedule activation to CEO approval."),
+    ] = False
+    escalation_reason: Annotated[
+        str | None,
+        Field(description="Optional explanation when CEO approval is requested.", max_length=500),
+    ] = None
 
     @field_validator("workspace_id")
     @classmethod
@@ -348,6 +432,86 @@ class CreateScheduleRequest(ConsoleInputModel):
             raise ValueError("workspace_id must be null or a nonblank identifier")
         result = cleaned
         return result
+
+
+class UpdateScheduleRequest(ConsoleInputModel):
+    """Replace mutable trigger, action, team assignment, and continuity settings on a schedule."""
+
+    title: Annotated[str, Field(description="Schedule name.", min_length=1, max_length=160)]
+    workspace_id: Annotated[
+        str | None,
+        Field(description="Optional local project/workspace identity.", max_length=160),
+    ] = None
+    workspace_name: Annotated[
+        str, Field(description="Target workspace display label.", min_length=1, max_length=200)
+    ]
+    frequency_label: Annotated[
+        str | None,
+        Field(description="Optional human-readable cadence label override.", max_length=128),
+    ] = None
+    skill_package_id: Annotated[
+        str | None, Field(description="Optional skill package identity.")
+    ] = None
+    trigger: Annotated[ScheduleTrigger, Field(description="One-shot or recurring time trigger.")]
+    action: Annotated[ScheduledAction, Field(description="Explicit action and execution settings.")]
+    team_id: Annotated[
+        str | None,
+        Field(description="Optional assigned Organization Team UUID.", max_length=128),
+    ] = None
+    team_name: Annotated[
+        str | None,
+        Field(description="Optional assigned Organization Team display name.", max_length=255),
+    ] = None
+    inject_prior_summary: Annotated[
+        bool,
+        Field(description="Whether to prepend the latest completed result summary into next runs."),
+    ] = True
+    enabled: Annotated[bool, Field(description="Whether future occurrences may be admitted.")] = (
+        True
+    )
+
+    @field_validator("workspace_id")
+    @classmethod
+    def validate_optional_workspace_id(cls, value: str | None) -> str | None:
+        """Normalize an optional workspace identity without inventing a local workspace.
+
+        Args:
+            value: Optional project/workspace identifier.
+        Return:
+            Null or the validated nonblank identifier.
+        """
+        if value is None:
+            result: str | None = None
+            return result
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("workspace_id must be null or a nonblank identifier")
+        result = cleaned
+        return result
+
+
+class DecideScheduleApprovalRequest(ConsoleInputModel):
+    """Approve or reject a schedule awaiting CEO governance authorization."""
+
+    decision: Annotated[
+        WireScheduleApprovalDecision,
+        Field(description="CEO approval decision: approve or reject."),
+    ]
+
+
+class ResolveScheduleOccurrenceRequest(ConsoleInputModel):
+    """Manually resolve an interrupted dispatch_unknown occurrence as failed or completed."""
+
+    resolution: Annotated[
+        WireScheduleOccurrenceResolution,
+        Field(description="Operator resolution target: mark_failed or mark_completed."),
+    ]
+    note: Annotated[
+        str | None,
+        Field(
+            description="Optional operator audit note explaining the resolution.", max_length=500
+        ),
+    ] = None
 
 
 class ToggleScheduleRequest(ConsoleInputModel):
@@ -418,3 +582,10 @@ class ReportScheduleOccurrenceRequest(ConsoleInputModel):
     status: Annotated[ScheduleReportStatusEnum, Field(description="Observed execution status.")]
     execution_id: Annotated[str | None, Field(description="Actual source run/thread/session ID.")]
     error: Annotated[str | None, Field(description="Bounded failure or uncertainty detail.")]
+    result_summary: Annotated[
+        str | None,
+        Field(
+            description="Optional bounded conclusion summary captured on completion.",
+            max_length=int(ScheduleBudgetEnum.RESULT_SUMMARY_MAX_CHARS),
+        ),
+    ] = None

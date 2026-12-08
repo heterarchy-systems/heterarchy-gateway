@@ -188,7 +188,7 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
         expected_tables = set(ConsoleOrmBase.metadata.tables.keys())
         assert tables - {"alembic_version"} == expected_tables
         assert _DROPPED_TABLES_0004.isdisjoint(tables)
-        assert current_rev == "0004_schema_cleanup"
+        assert current_rev == "0005_org_autonomous_schedules"
         assert "tls_enabled" not in col_types["broker_settings"]
         assert "probed_at_ms" not in col_types["broker_settings"]
 
@@ -292,6 +292,14 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
                     last_run_at_ms=None,
                     last_run_status=None,
                     created_at_ms=1_700_000_000_005,
+                    updated_at_ms=1_700_000_000_005,
+                    team_id="11111111-2222-4333-8444-555555555555",
+                    team_name="Ops Team",
+                    created_by_kind="user",
+                    source_session_id=None,
+                    approval_state="approved",
+                    escalation_reason=None,
+                    inject_prior_summary=True,
                     trigger_json='{"kind":"cron"}',
                     action_json='{"kind":"chat"}',
                     skill_ids_json=["skill-a"],
@@ -321,6 +329,7 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
                     dispatch_started_at_ms=None,
                     execution_id=None,
                     error=None,
+                    result_summary="All green",
                 )
             )
             public_client_auth_method = "none"
@@ -402,7 +411,7 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
                 )
             )
             assert restored_tables - {"alembic_version"} == expected_tables
-            assert restored_rev == "0004_schema_cleanup"
+            assert restored_rev == "0005_org_autonomous_schedules"
     finally:
         await isolated_engine.dispose()
         async with admin_engine.begin() as admin_conn:
@@ -565,6 +574,8 @@ async def test_postgres_0003_to_0004_alembic_and_ensure_schema_converge_identica
                         "ix_console_projects_adopted_workspace_id" in idx_names["console_projects"]
                     )
                     assert "ix_schedules_next_run_at_ms" in idx_names["schedules"]
+                    assert "ix_schedules_team_id" in idx_names["schedules"]
+                    assert "result_summary" in col_types["scheduled_occurrences"]
 
                     hub_keys = list(
                         await conn.scalars(text("SELECT key FROM hub_meta ORDER BY key"))

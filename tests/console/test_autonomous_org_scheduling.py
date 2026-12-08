@@ -1,0 +1,1646 @@
+"""Contract tests for autonomous Organization Team scheduling, approval gates, continuity, and MCP."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+import time
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
+
+import httpx
+from fastapi import status
+from fastapi.testclient import TestClient
+from sqlalchemy import update
+
+from app.console.application.hub.schedule.console_schedule_dag_scope_app import (
+    expected_forge_locator,
+)
+from app.console.database.console_hub_orm import ScheduledOccurrenceORM
+from app.console.schema.discussion.console_discussion_handoff_schema import (
+    DiscussionScheduleHandoffResponse,
+)
+from app.console.schema.hub.console_schedule_schema import (
+    ClaimScheduleOccurrenceResponse,
+    ScheduledJobItem,
+    ScheduledOccurrenceItem,
+    SchedulesResponse,
+)
+from app.console.utils.time_utils import now_epoch_ms
+from app.forge.schema.envelope.forge_envelope_schema import ForgeWorkspaceScope
+from app.shared.ingredient_element.gateway.console_chat_enums import (
+    ConsoleChatErrorCodeEnum,
+    ConsoleChatExecutionStatusEnum,
+)
+from app.shared.types.base_types import JsonObject, JsonValue
+from tests.console.test_discussion_v02_contracts import _minimal_session_response
+from tests.orchestration.test_dag_run_routes import member_payload, run_payload
+from tests.shared.scheduled_test_builder import ScheduledTestBuilder
+
+_SCHEDULES = "/diagnostics/console/schedules"
+_RUNS = "/diagnostics/console/schedule-runs"
+
+
+def _find_schedule(*, client: TestClient, schedule_id: str) -> ScheduledJobItem:
+    """Read schedules list and return the exact ScheduledJobItem matching schedule_id."""
+    parsed = SchedulesResponse.model_validate_json(client.get(_SCHEDULES).content)
+    return next(item for item in parsed.schedules if item.schedule_id == schedule_id)
+
+
+def _wait_for_schedule_occurrence(
+    *,
+    client: TestClient,
+    schedule_id: str,
+    expected_occurrence_id: str | None = None,
+    timeout_seconds: float = 5.0,
+) -> ScheduledOccurrenceItem:
+    """Poll GET /diagnostics/console/schedules until target schedule occurrence is terminal."""
+    deadline = time.monotonic() + timeout_seconds
+    terminal = {"completed", "failed", "blocked", "dispatch_unknown", "skipped"}
+    while time.monotonic() < deadline:
+        item = _find_schedule(client=client, schedule_id=schedule_id)
+        occ = item.last_occurrence
+        if (
+            occ is not None
+            and (expected_occurrence_id is None or occ.occurrence_id == expected_occurrence_id)
+            and str(occ.status) in terminal
+        ):
+            return occ
+        time.sleep(0.03)
+    raise AssertionError(f"Timed out waiting for schedule {schedule_id} occurrence to settle")
+
+
+def _issue_mcp_bearer_headers(*, client: TestClient) -> dict[str, str]:
+    """Issue a local client_credentials OAuth bearer token for POST /mcp tests."""
+    reg = client.post(
+        "/oauth/register",
+        json={
+            "client_name": "org-scheduler-agent",
+            "grant_types": ["client_credentials"],
+            "token_endpoint_auth_method": "client_secret_post",
+        },
+    ).json()
+    tok = client.post(
+        "/oauth/token",
+        json={
+            "grant_type": "client_credentials",
+            "client_id": reg["client_id"],
+            "client_secret": reg["client_secret"],
+            "scope": "mcp:tools mcp:read mcp:write",
+        },
+    ).json()
+    init = client.post(
+        "/mcp",
+        headers={"authorization": f"Bearer {tok['access_token']}"},
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-03-26"},
+        },
+    )
+    assert init.status_code == status.HTTP_200_OK, init.text
+    return {"authorization": f"Bearer {tok['access_token']}"}
+
+
+def _call_mcp_tool(
+    *,
+    client: TestClient,
+    headers: dict[str, str],
+    name: str,
+    arguments: JsonObject,
+) -> tuple[bool, str]:
+    """Execute one tools/call JSON-RPC request against POST /mcp and return (is_error, text)."""
+    resp = client.post(
+        "/mcp",
+        headers=headers,
+        json={
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": arguments},
+        },
+    )
+    assert resp.status_code == status.HTTP_200_OK, resp.text
+    result = resp.json()["result"]
+    return (bool(result["isError"]), str(result["content"][0]["text"]))
+
+
+def _profile_payload(
+    *,
+    profile_id: str,
+    display_name: str,
+    cli_engine: str,
+    preferred_model: str | None,
+    preferred_reasoning: str = "high",
+    now_ms: int,
+) -> JsonObject:
+    """Build a valid Orchestration ProfileResponse wire payload."""
+    exec_pref: JsonValue = (
+        {
+            "cliEngine": cli_engine,
+            "preferredModel": preferred_model,
+            "preferredReasoning": preferred_reasoning,
+            "capabilities": [],
+            "rolePromptDigestHex": None,
+        }
+        if preferred_model is not None
+        else None
+    )
+    return {
+        "profileId": profile_id,
+        "requestId": str(uuid4()),
+        "stableName": display_name.lower().replace(" ", "-"),
+        "displayName": display_name,
+        "providerFamily": "chatgpt",
+        "preferredModel": preferred_model,
+        "preferredReasoning": preferred_reasoning,
+        "baseCapabilities": [],
+        "lifecycleState": "active",
+        "creationOrigin": "user_manual",
+        "createdAtMs": now_ms - 10_000,
+        "updatedAtMs": now_ms,
+        "lastUsedAtMs": None,
+        "revision": 1,
+        "executionPreference": exec_pref,
+    }
+
+
+def _discussion_turn_payload(
+    *,
+    turn_seq: int,
+    role: str,
+    model: str,
+    text: str,
+    now_ms: int,
+) -> JsonObject:
+    """Build a valid DiscussionTurnSchema JSON payload."""
+    return {
+        "turnSeq": turn_seq,
+        "role": role,
+        "model": model,
+        "text": text,
+        "reasoningSummary": None,
+        "jobId": f"job-{turn_seq}",
+        "roundIndex": 1,
+        "stepLabel": None,
+        "isSteering": False,
+        "events": [],
+        "latencyMs": 10,
+        "createdAtMs": now_ms,
+    }
+
+
+def _discussion_action_payload(*, workspace_id: str | None, goal: str) -> JsonObject:
+    """Build a valid ScheduledDiscussionAction JSON payload."""
+    return {
+        "kind": "discussion",
+        "request": {
+            "requestId": str(uuid4()),
+            "goal": goal,
+            "workspaceId": workspace_id,
+            "workspaceName": "Core Workspace",
+            "models": {
+                "a": {
+                    "id": "gpt-6.2-sol",
+                    "provider": "codex",
+                    "modelId": "gpt-6.2-sol",
+                    "effect": "high",
+                },
+                "moderator": {
+                    "id": "gpt-6.2-astra",
+                    "provider": "codex",
+                    "modelId": "gpt-6.2-astra",
+                    "effect": "high",
+                },
+                "b": {
+                    "id": "gpt-6.1-terra",
+                    "provider": "codex",
+                    "modelId": "gpt-6.1-terra",
+                    "effect": "high",
+                },
+            },
+        },
+    }
+
+
+def _dag_action_payload(
+    *,
+    workspace_id: str,
+    location_id: str,
+    host_path: str,
+    approval_mode: str,
+    prompt: str = "Audit repository invariants",
+) -> JsonObject:
+    """Build a valid ScheduledDagAction JSON payload."""
+    return {
+        "kind": "dag",
+        "request": {
+            "scope": {
+                "workspace_id": workspace_id,
+                "workspace_revision": 1,
+                "locator": {
+                    "location_id": location_id,
+                    "expected_revision": 1,
+                    "relative_root": "repo",
+                },
+            },
+            "authority": None,
+            "count": 2,
+            "provider": "codex",
+            "model_id": "gpt-6.2-astra",
+            "effect": "high",
+            "prompt": prompt,
+            "approval_mode": approval_mode,
+            "agent_slots": [],
+            "excluded_model_ids": [],
+            "workspace_host_path": host_path,
+            "staged_dag_waves": False,
+            "autonomous_coordinator": True,
+        },
+    }
+
+
+def test_differential_autonomy_gate_approval_toggle_and_update_lifecycle(tmp_path: Path) -> None:
+    """Verify immediate autonomous activation vs CEO approval gate, 409 toggle block, and PUT update."""
+    builder = ScheduledTestBuilder(root=tmp_path)
+    ws_id, loc_id = str(uuid4()), str(uuid4())
+    team_id = str(uuid4())
+    now_ms = now_epoch_ms()
+    future_ms = now_ms + 3_600_000
+
+    cases: dict[str, tuple[dict[str, JsonValue], str, bool]] = {
+        "user_default_approved": (
+            {
+                **builder.request(due_ms=future_ms, thread_id="u-1"),
+                "created_by_kind": "user",
+            },
+            "approved",
+            True,
+        ),
+        "user_explicit_ceo_gate": (
+            {
+                **builder.request(due_ms=future_ms, thread_id="u-2"),
+                "created_by_kind": "user",
+                "requires_ceo_approval": True,
+            },
+            "pending_ceo_approval",
+            False,
+        ),
+        "agent_discussion_immediate": (
+            {
+                "title": "Weekly Architecture Council",
+                "workspace_id": ws_id,
+                "workspace_name": "Core Workspace",
+                "skill_package_id": None,
+                "team_id": team_id,
+                "team_name": "Architecture Team",
+                "created_by_kind": "discussion_handoff",
+                "source_session_id": "disc-origin-1",
+                "trigger": {
+                    "kind": "cron",
+                    "cron_expression": "*/15 * * * *",
+                    "timezone": "Asia/Seoul",
+                },
+                "action": _discussion_action_payload(
+                    workspace_id=ws_id,
+                    goal="Review weekly subsystem drift",
+                ),
+            },
+            "approved",
+            True,
+        ),
+        "agent_write_dag_hourly_immediate": (
+            {
+                "title": "Hourly Hygiene Sweep",
+                "workspace_id": ws_id,
+                "workspace_name": "Core Workspace",
+                "skill_package_id": None,
+                "created_by_kind": "agent_mcp",
+                "trigger": {
+                    "kind": "cron",
+                    "cron_expression": "0 * * * *",
+                    "timezone": "Asia/Seoul",
+                },
+                "action": _dag_action_payload(
+                    workspace_id=ws_id,
+                    location_id=loc_id,
+                    host_path=str(tmp_path),
+                    approval_mode="approve_for_me",
+                ),
+            },
+            "approved",
+            True,
+        ),
+        "agent_write_dag_subhourly_escalates": (
+            {
+                "title": "Rapid 30m Write DAG",
+                "workspace_id": ws_id,
+                "workspace_name": "Core Workspace",
+                "skill_package_id": None,
+                "created_by_kind": "agent_mcp",
+                "trigger": {
+                    "kind": "cron",
+                    "cron_expression": "*/30 * * * *",
+                    "timezone": "Asia/Seoul",
+                },
+                "action": _dag_action_payload(
+                    workspace_id=ws_id,
+                    location_id=loc_id,
+                    host_path=str(tmp_path),
+                    approval_mode="approve_for_me",
+                ),
+            },
+            "pending_ceo_approval",
+            False,
+        ),
+        "agent_full_access_chat_escalates": (
+            {
+                "title": "Full Host Audit",
+                "workspace_id": None,
+                "workspace_name": "General",
+                "skill_package_id": None,
+                "created_by_kind": "agent_mcp",
+                "trigger": {"kind": "once", "run_at_ms": now_ms + 1_500, "timezone": "Asia/Seoul"},
+                "action": {
+                    "kind": "chat",
+                    "request": {
+                        "thread_id": "full-access-thread",
+                        "workspace_id": None,
+                        "workspace_name": "General",
+                        "message": "Run full host inspection",
+                        "approval_mode": "full-access",
+                    },
+                },
+            },
+            "pending_ceo_approval",
+            False,
+        ),
+    }
+
+    created_by_case: dict[str, ScheduledJobItem] = {}
+    with builder.client() as client:
+        known: set[str] = set()
+        for case_id, (payload, expected_state, expected_enabled) in cases.items():
+            resp = client.post(_SCHEDULES, json=payload)
+            assert resp.status_code == status.HTTP_200_OK, (case_id, resp.text)
+            parsed = SchedulesResponse.model_validate_json(resp.content)
+            created = next(item for item in parsed.schedules if item.schedule_id not in known)
+            known.add(created.schedule_id)
+            created_by_case[case_id] = created
+            assert str(created.approval_state) == expected_state, case_id
+            assert created.enabled is expected_enabled, case_id
+            if expected_enabled:
+                assert created.next_run_at_ms is not None, case_id
+            else:
+                assert created.next_run_at_ms is None, case_id
+                assert created.escalation_reason is not None and created.escalation_reason.strip()
+
+        pending_once = created_by_case["agent_full_access_chat_escalates"]
+        blocked_toggle = client.patch(
+            f"{_SCHEDULES}/{pending_once.schedule_id}",
+            json={"enabled": True},
+        )
+        assert blocked_toggle.status_code == status.HTTP_409_CONFLICT
+
+        time.sleep(1.6)
+        approve_at_ms = now_epoch_ms()
+        approved_resp = client.post(
+            f"{_SCHEDULES}/{pending_once.schedule_id}/approval",
+            json={"decision": "approve"},
+        )
+        assert approved_resp.status_code == status.HTTP_200_OK, approved_resp.text
+        approved_item = _find_schedule(client=client, schedule_id=pending_once.schedule_id)
+        assert str(approved_item.approval_state) == "approved"
+        assert approved_item.enabled is True
+        assert (
+            approved_item.next_run_at_ms is not None
+            and approved_item.next_run_at_ms >= approve_at_ms + 4_000
+        )
+
+        pending_dag = created_by_case["agent_write_dag_subhourly_escalates"]
+        rejected_resp = client.post(
+            f"{_SCHEDULES}/{pending_dag.schedule_id}/approval",
+            json={"decision": "reject"},
+        )
+        assert rejected_resp.status_code == status.HTTP_200_OK, rejected_resp.text
+        rejected_item = _find_schedule(client=client, schedule_id=pending_dag.schedule_id)
+        assert str(rejected_item.approval_state) == "rejected"
+        assert rejected_item.enabled is False
+        assert rejected_item.next_run_at_ms is None
+        assert (
+            client.patch(
+                f"{_SCHEDULES}/{rejected_item.schedule_id}",
+                json={"enabled": True},
+            ).status_code
+            == status.HTTP_409_CONFLICT
+        )
+
+        editable = created_by_case["agent_discussion_immediate"]
+        put_resp = client.put(
+            f"{_SCHEDULES}/{editable.schedule_id}",
+            json={
+                "title": "Updated Biweekly Architecture Council",
+                "workspace_id": ws_id,
+                "workspace_name": "Core Workspace",
+                "team_id": team_id,
+                "team_name": "Core Architecture Team",
+                "inject_prior_summary": False,
+                "enabled": True,
+                "trigger": {
+                    "kind": "cron",
+                    "cron_expression": "0 10 * * 1",
+                    "timezone": "Asia/Seoul",
+                },
+                "action": _discussion_action_payload(
+                    workspace_id=ws_id,
+                    goal="Updated agenda for architecture review",
+                ),
+            },
+        )
+        assert put_resp.status_code == status.HTTP_200_OK, put_resp.text
+        updated_item = _find_schedule(client=client, schedule_id=editable.schedule_id)
+        assert updated_item.title == "Updated Biweekly Architecture Council"
+        assert updated_item.team_name == "Core Architecture Team"
+        assert updated_item.inject_prior_summary is False
+        assert updated_item.cron_expression == "0 10 * * 1"
+
+
+def test_team_roster_resolution_prior_summary_continuity_and_fail_closed_blocking(
+    tmp_path: Path,
+) -> None:
+    """Verify dynamic Team staffing, Moderator/Chat/DAG result_summary continuity, and retired blocking."""
+    builder = ScheduledTestBuilder(root=tmp_path)
+    ws_id, loc_id, team_id = str(uuid4()), str(uuid4()), str(uuid4())
+    leader_prof_id = str(uuid4())
+    member_a_prof_id = str(uuid4())
+    member_b_prof_id = str(uuid4())
+    member_c_prof_id = str(uuid4())
+    leader_part_id = str(uuid4())
+    dag_run_id = str(uuid4())
+
+    scope_dict = {
+        "workspace_id": ws_id,
+        "workspace_revision": 1,
+        "locator": {
+            "location_id": loc_id,
+            "expected_revision": 1,
+            "relative_root": "repo",
+        },
+    }
+    locator = expected_forge_locator(scope=ForgeWorkspaceScope.model_validate(scope_dict))
+
+    team_state = ["active"]
+    member_state = ["joined"]
+    disc_creates: list[JsonObject] = []
+    disc_created_ms: dict[str, int] = {}
+    dag_created_ms = [0]
+    chat_runs: list[JsonObject] = []
+    dag_launches: list[JsonObject] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        now_ms = now_epoch_ms()
+        path = request.url.path
+        if request.method == "GET" and path == f"/internal/v1/workspaces/{ws_id}/teams":
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={
+                    "items": [
+                        {
+                            "teamId": team_id,
+                            "workspaceId": ws_id,
+                            "name": "Platform Reliability Team",
+                            "purpose": "Weekly reliability & incident review",
+                            "state": team_state[0],
+                            "revision": 1,
+                            "createdAtMs": now_ms - 50_000,
+                            "updatedAtMs": now_ms,
+                            "formedAtMs": now_ms - 40_000,
+                        }
+                    ],
+                    "truncated": False,
+                },
+            )
+        if (
+            request.method == "GET"
+            and path == f"/internal/v1/workspaces/{ws_id}/teams/{team_id}/members"
+        ):
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={
+                    "items": [
+                        {
+                            "participationId": leader_part_id,
+                            "profileId": leader_prof_id,
+                            "role": "leader",
+                            "state": member_state[0],
+                            "revision": 1,
+                            "joinedAtMs": now_ms - 40_000,
+                            "leftAtMs": None if member_state[0] == "joined" else now_ms,
+                        },
+                        {
+                            "participationId": str(uuid4()),
+                            "profileId": member_a_prof_id,
+                            "role": "verifier",
+                            "state": member_state[0],
+                            "revision": 1,
+                            "joinedAtMs": now_ms - 35_000,
+                            "leftAtMs": None if member_state[0] == "joined" else now_ms,
+                        },
+                        {
+                            "participationId": str(uuid4()),
+                            "profileId": member_b_prof_id,
+                            "role": "worker",
+                            "state": member_state[0],
+                            "revision": 1,
+                            "joinedAtMs": now_ms - 30_000,
+                            "leftAtMs": None if member_state[0] == "joined" else now_ms,
+                        },
+                        {
+                            "participationId": str(uuid4()),
+                            "profileId": member_c_prof_id,
+                            "role": "worker",
+                            "state": member_state[0],
+                            "revision": 1,
+                            "joinedAtMs": now_ms - 25_000,
+                            "leftAtMs": None if member_state[0] == "joined" else now_ms,
+                        },
+                    ],
+                    "truncated": False,
+                },
+            )
+        if request.method == "GET" and path == f"/internal/v1/workspaces/{ws_id}/leadership":
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={
+                    "leadership": {
+                        "workspaceId": ws_id,
+                        "activityId": None,
+                        "teamId": team_id,
+                        "state": "active",
+                        "leadershipRevision": 2,
+                        "leaderParticipationId": leader_part_id,
+                        "leaderProfileId": leader_prof_id,
+                        "leaderParticipantId": None,
+                        "leaderDisplayName": "Chief Architect",
+                        "stabilizationUntilMs": None,
+                        "updatedAtMs": now_ms,
+                        "currentElection": None,
+                    },
+                    "reviewHistory": {"entries": [], "nextCursor": None},
+                },
+            )
+        if request.method == "GET" and path.startswith("/internal/v1/agent-profiles/"):
+            prof_id = path.rsplit("/", 1)[-1]
+            if prof_id == leader_prof_id:
+                return httpx.Response(
+                    status.HTTP_200_OK,
+                    json=_profile_payload(
+                        profile_id=prof_id,
+                        display_name="Chief Architect",
+                        cli_engine="claude",
+                        preferred_model="claude-opus-4-7",
+                        preferred_reasoning="high",
+                        now_ms=now_ms,
+                    ),
+                )
+            if prof_id == member_a_prof_id:
+                return httpx.Response(
+                    status.HTTP_200_OK,
+                    json=_profile_payload(
+                        profile_id=prof_id,
+                        display_name="Security Auditor",
+                        cli_engine="codex",
+                        preferred_model="gpt-6.2-sol",
+                        preferred_reasoning="xhigh",
+                        now_ms=now_ms,
+                    ),
+                )
+            if prof_id == member_b_prof_id:
+                return httpx.Response(
+                    status.HTTP_200_OK,
+                    json=_profile_payload(
+                        profile_id=prof_id,
+                        display_name="Systems Builder",
+                        cli_engine="agy",
+                        preferred_model="gemini-3.1-pro",
+                        preferred_reasoning="high",
+                        now_ms=now_ms,
+                    ),
+                )
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json=_profile_payload(
+                    profile_id=prof_id,
+                    display_name="Unconfigured Specialist",
+                    cli_engine="codex",
+                    preferred_model=None,
+                    now_ms=now_ms,
+                ),
+            )
+        if request.method == "POST" and path == "/v1/discussions":
+            body: JsonObject = json.loads(request.content.decode("utf-8"))
+            disc_creates.append(body)
+            sess_id = f"disc-team-run-{len(disc_creates)}"
+            disc_created_ms[sess_id] = now_ms
+            doc = _minimal_session_response(session_id=sess_id)
+            doc["workspaceId"] = ws_id
+            doc["workspaceName"] = "Core Workspace"
+            doc["status"] = "completed"
+            doc["createdAtMs"] = now_ms
+            doc["updatedAtMs"] = now_ms
+            doc["turns"] = [
+                _discussion_turn_payload(
+                    turn_seq=1,
+                    role="a",
+                    model="gpt-6.2-sol",
+                    text="Debater A evidence",
+                    now_ms=now_ms,
+                ),
+                _discussion_turn_payload(
+                    turn_seq=2,
+                    role="moderator",
+                    model="claude-opus-4-7",
+                    text=f"Moderator conclusion #{len(disc_creates)}: ship circuit breaker.",
+                    now_ms=now_ms,
+                ),
+            ]
+            return httpx.Response(status.HTTP_201_CREATED, json=doc)
+        if request.method == "GET" and path.startswith("/v1/discussions/disc-team-run-"):
+            sess_id = path.rsplit("/", 1)[-1]
+            doc = _minimal_session_response(session_id=sess_id)
+            doc["workspaceId"] = ws_id
+            doc["workspaceName"] = "Core Workspace"
+            doc["status"] = "completed"
+            doc["createdAtMs"] = disc_created_ms.get(sess_id, now_ms)
+            doc["updatedAtMs"] = now_ms
+            return httpx.Response(status.HTTP_200_OK, json=doc)
+        if request.method == "POST" and path == "/v1/runs":
+            body = json.loads(request.content.decode("utf-8"))
+            chat_runs.append(body)
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={
+                    "run_id": body["run_id"],
+                    "execution_status": "completed",
+                    "reply": f"Leader chat summary #{len(chat_runs)}: green across all nodes.",
+                    "latency_ms": 5,
+                },
+            )
+        if request.method == "POST" and path.startswith("/api/v1/commands/"):
+            cmd = json.loads(request.content.decode("utf-8"))
+            req_id = cmd["request_id"]
+            if cmd["op"] == "location.list":
+                return httpx.Response(
+                    status.HTTP_200_OK,
+                    json={
+                        "forge_api": 1,
+                        "request_id": req_id,
+                        "ok": True,
+                        "result": {
+                            "entries": [
+                                {
+                                    "location_id": loc_id,
+                                    "display_name": "local",
+                                    "state": "enabled",
+                                    "revision": 1,
+                                }
+                            ]
+                        },
+                    },
+                )
+            if cmd["op"] == "workspace.inventory":
+                return httpx.Response(
+                    status.HTTP_200_OK,
+                    json={
+                        "forge_api": 1,
+                        "request_id": req_id,
+                        "ok": True,
+                        "result": {
+                            "location_id": loc_id,
+                            "location_revision": 1,
+                            "entries": [
+                                {
+                                    "status": "registered",
+                                    "locator": locator,
+                                    "display_name": "repo",
+                                    "workspace": {
+                                        "workspace_id": ws_id,
+                                        "workspace_revision": 1,
+                                        "location_id": loc_id,
+                                        "root_path_base64": "L3RtcC9yZXBv",
+                                        "root_fingerprint": "a" * 32,
+                                        "created_at_ms": now_ms - 10_000,
+                                        "updated_at_ms": now_ms,
+                                    },
+                                }
+                            ],
+                        },
+                    },
+                )
+        if request.method == "GET" and path == f"/internal/v1/workspaces/{ws_id}/scopes":
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={
+                    "workspaceId": ws_id,
+                    "scope": {
+                        "workspaceId": ws_id,
+                        "locationId": loc_id,
+                        "locationRevision": 1,
+                        "workspaceRevision": 1,
+                        "locator": locator,
+                        "active": True,
+                        "revision": 1,
+                        "generation": 1,
+                        "updatedAtMs": now_ms,
+                        "replayed": False,
+                    },
+                },
+            )
+        if request.method == "POST" and path == f"/v1/workspaces/{ws_id}/dag-runs/launch":
+            body = json.loads(request.content.decode("utf-8"))
+            dag_launches.append(body)
+            dag_created_ms[0] = now_ms
+            return httpx.Response(
+                status.HTTP_201_CREATED,
+                json={
+                    "run": run_payload(
+                        workspace_id=ws_id,
+                        dag_run_id=dag_run_id,
+                        state="ACTIVE",
+                        created_at_ms=now_ms,
+                    ),
+                    "members": [],
+                    "driverStatus": "RUNNING",
+                    "replayed": False,
+                },
+            )
+        if request.method == "GET" and path == f"/v1/workspaces/{ws_id}/dag-runs/{dag_run_id}":
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={
+                    "run": run_payload(
+                        workspace_id=ws_id,
+                        dag_run_id=dag_run_id,
+                        state="SETTLED",
+                        created_at_ms=dag_created_ms[0] or now_ms,
+                    ),
+                    "members": [],
+                    "verdicts": [],
+                    "driverStatus": "IDLE",
+                    "terminalDisposition": "DELIVERED",
+                    "terminalSummary": "Settled 3 verification nodes cleanly.",
+                },
+            )
+        return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": f"unhandled {path}"})
+
+    with builder.daemon_client(handler=handler) as client:
+        disc_resp = client.post(
+            _SCHEDULES,
+            json={
+                "title": "Team Discussion Cadence",
+                "workspace_id": ws_id,
+                "workspace_name": "Core Workspace",
+                "skill_package_id": None,
+                "team_id": team_id,
+                "team_name": "Platform Reliability Team",
+                "created_by_kind": "agent_mcp",
+                "inject_prior_summary": True,
+                "trigger": {
+                    "kind": "cron",
+                    "cron_expression": "0 9 * * 1",
+                    "timezone": "Asia/Seoul",
+                },
+                "action": _discussion_action_payload(
+                    workspace_id=ws_id,
+                    goal="Assess error budget burn rate",
+                ),
+            },
+        )
+        assert disc_resp.status_code == status.HTTP_200_OK, disc_resp.text
+        disc_sched_id = (
+            SchedulesResponse.model_validate_json(disc_resp.content).schedules[0].schedule_id
+        )
+
+        run1 = client.post(
+            f"{_SCHEDULES}/{disc_sched_id}/run-now",
+            json={"request_id": str(uuid4())},
+        )
+        occ1_item = _find_schedule(client=client, schedule_id=disc_sched_id).last_occurrence
+        assert occ1_item is not None and run1.status_code == status.HTTP_200_OK
+        done1 = _wait_for_schedule_occurrence(
+            client=client,
+            schedule_id=disc_sched_id,
+            expected_occurrence_id=occ1_item.occurrence_id,
+        )
+        assert str(done1.status) == "completed"
+        assert done1.result_summary == "Moderator conclusion #1: ship circuit breaker."
+
+        launched_models = disc_creates[0]["models"]
+        assert isinstance(launched_models, dict)
+        assert launched_models["moderator"]["modelId"] == "claude-opus-4-7"
+        assert launched_models["a"]["modelId"] == "gpt-6.2-sol"
+        assert launched_models["b"]["modelId"] == "gemini-3.1-pro"
+        assert launched_models["c"]["modelId"] == "gpt-6.2-sol"
+
+        run2 = client.post(
+            f"{_SCHEDULES}/{disc_sched_id}/run-now",
+            json={"request_id": str(uuid4())},
+        )
+        assert run2.status_code == status.HTTP_200_OK
+        occ2_item = _find_schedule(client=client, schedule_id=disc_sched_id).last_occurrence
+        assert occ2_item is not None
+        done2 = _wait_for_schedule_occurrence(
+            client=client,
+            schedule_id=disc_sched_id,
+            expected_occurrence_id=occ2_item.occurrence_id,
+        )
+        assert str(done2.status) == "completed"
+        second_goal = str(disc_creates[1]["goal"])
+        assert "[직전 회차(" in second_goal
+        assert "Moderator conclusion #1: ship circuit breaker." in second_goal
+        assert "[이번 회차 목표]\nAssess error budget burn rate" in second_goal
+
+        refreshed_disc = _find_schedule(client=client, schedule_id=disc_sched_id)
+        assert len(refreshed_disc.recent_occurrences) == 2
+
+        team_state[0] = "retired"
+        client.post(f"{_SCHEDULES}/{disc_sched_id}/run-now", json={"request_id": str(uuid4())})
+        occ3_item = _find_schedule(client=client, schedule_id=disc_sched_id).last_occurrence
+        assert occ3_item is not None
+        blocked_retired = _wait_for_schedule_occurrence(
+            client=client,
+            schedule_id=disc_sched_id,
+            expected_occurrence_id=occ3_item.occurrence_id,
+        )
+        assert str(blocked_retired.status) == "blocked"
+        assert blocked_retired.error is not None and "blocked_team_retired" in blocked_retired.error
+        assert len(disc_creates) == 2
+
+        team_state[0] = "active"
+        member_state[0] = "left"
+        client.post(f"{_SCHEDULES}/{disc_sched_id}/run-now", json={"request_id": str(uuid4())})
+        occ4_item = _find_schedule(client=client, schedule_id=disc_sched_id).last_occurrence
+        assert occ4_item is not None
+        blocked_empty = _wait_for_schedule_occurrence(
+            client=client,
+            schedule_id=disc_sched_id,
+            expected_occurrence_id=occ4_item.occurrence_id,
+        )
+        assert str(blocked_empty.status) == "blocked"
+        assert blocked_empty.error is not None and "blocked_team_empty" in blocked_empty.error
+        member_state[0] = "joined"
+
+        chat_resp = client.post(
+            _SCHEDULES,
+            json={
+                "title": "Team Leader Standup",
+                "workspace_id": ws_id,
+                "workspace_name": "Core Workspace",
+                "skill_package_id": None,
+                "team_id": team_id,
+                "created_by_kind": "agent_mcp",
+                "inject_prior_summary": True,
+                "trigger": {
+                    "kind": "cron",
+                    "cron_expression": "0 8 * * *",
+                    "timezone": "Asia/Seoul",
+                },
+                "action": {
+                    "kind": "chat",
+                    "request": {
+                        "thread_id": "leader-standup",
+                        "workspace_id": ws_id,
+                        "workspace_name": "Core Workspace",
+                        "message": "Summarize overnight cluster health",
+                    },
+                },
+            },
+        )
+        assert chat_resp.status_code == status.HTTP_200_OK, chat_resp.text
+        known_before_dag = {
+            s.schedule_id
+            for s in SchedulesResponse.model_validate_json(chat_resp.content).schedules
+        }
+        chat_sched_id = next(sid for sid in known_before_dag if sid != disc_sched_id)
+
+        client.post(f"{_SCHEDULES}/{chat_sched_id}/run-now", json={"request_id": str(uuid4())})
+        chat_occ1 = _find_schedule(client=client, schedule_id=chat_sched_id).last_occurrence
+        assert chat_occ1 is not None
+        chat_done1 = _wait_for_schedule_occurrence(
+            client=client,
+            schedule_id=chat_sched_id,
+            expected_occurrence_id=chat_occ1.occurrence_id,
+        )
+        assert str(chat_done1.status) == "completed"
+        assert chat_done1.result_summary == "Leader chat summary #1: green across all nodes."
+        assert chat_runs[0]["model_id"] == "claude-opus-4-7"
+        assert chat_runs[0]["provider"] == "claude"
+
+        client.post(f"{_SCHEDULES}/{chat_sched_id}/run-now", json={"request_id": str(uuid4())})
+        chat_occ2 = _find_schedule(client=client, schedule_id=chat_sched_id).last_occurrence
+        assert chat_occ2 is not None
+        chat_done2 = _wait_for_schedule_occurrence(
+            client=client,
+            schedule_id=chat_sched_id,
+            expected_occurrence_id=chat_occ2.occurrence_id,
+        )
+        assert str(chat_done2.status) == "completed"
+        assert "Leader chat summary #1: green across all nodes." in str(chat_runs[1]["prompt"])
+        suffixed_h1 = client.get(
+            f"/diagnostics/console/chat/leader-standup-{chat_occ1.occurrence_id[-8:]}"
+        )
+        suffixed_h2 = client.get(
+            f"/diagnostics/console/chat/leader-standup-{chat_occ2.occurrence_id[-8:]}"
+        )
+        assert "Leader chat summary #1" in suffixed_h1.text
+        assert "Leader chat summary #2" in suffixed_h2.text
+
+        dag_resp = client.post(
+            _SCHEDULES,
+            json={
+                "title": "Team DAG Verification",
+                "workspace_id": ws_id,
+                "workspace_name": "Core Workspace",
+                "skill_package_id": None,
+                "team_id": team_id,
+                "created_by_kind": "agent_mcp",
+                "trigger": {
+                    "kind": "once",
+                    "run_at_ms": now_epoch_ms() + 86_400_000,
+                    "timezone": "Asia/Seoul",
+                },
+                "action": _dag_action_payload(
+                    workspace_id=ws_id,
+                    location_id=loc_id,
+                    host_path=str(tmp_path),
+                    approval_mode="ask_for_approval",
+                ),
+            },
+        )
+        assert dag_resp.status_code == status.HTTP_200_OK, dag_resp.text
+        dag_sched_id = next(
+            s.schedule_id
+            for s in SchedulesResponse.model_validate_json(dag_resp.content).schedules
+            if s.schedule_id not in known_before_dag
+        )
+        client.post(f"{_SCHEDULES}/{dag_sched_id}/run-now", json={"request_id": str(uuid4())})
+        dag_occ = _find_schedule(client=client, schedule_id=dag_sched_id).last_occurrence
+        assert dag_occ is not None
+        dag_done = _wait_for_schedule_occurrence(
+            client=client,
+            schedule_id=dag_sched_id,
+            expected_occurrence_id=dag_occ.occurrence_id,
+        )
+        assert str(dag_done.status) == "completed"
+        assert dag_launches[0]["teamId"] == team_id
+        assert dag_done.result_summary == "Settled 3 verification nodes cleanly."
+
+
+def test_concurrent_non_blocking_runner_startup_reattach_and_unknown_resolution(
+    tmp_path: Path,
+) -> None:
+    """Verify parallel non-blocking execution, startup monitor re-attach, and /resolve lifecycle."""
+    builder = ScheduledTestBuilder(root=tmp_path)
+    slow_polling = threading.Event()
+    allow_slow_finish = [False]
+    conc_created_ms: dict[str, int] = {}
+
+    def concurrent_handler(request: httpx.Request) -> httpx.Response:
+        now_ms = now_epoch_ms()
+        path = request.url.path
+        if request.method == "POST" and path == "/v1/discussions":
+            body = json.loads(request.content.decode("utf-8"))
+            is_slow = "SLOW_TASK" in str(body.get("goal", ""))
+            sess_id = "disc-slow" if is_slow else "disc-fast"
+            conc_created_ms[sess_id] = now_ms
+            doc = _minimal_session_response(session_id=sess_id)
+            doc["workspaceId"] = None
+            doc["workspaceName"] = "Core Workspace"
+            doc["status"] = "running" if is_slow else "completed"
+            doc["createdAtMs"] = now_ms
+            doc["updatedAtMs"] = now_ms
+            return httpx.Response(status.HTTP_201_CREATED, json=doc)
+        if request.method == "GET" and path in (
+            "/v1/discussions/disc-slow",
+            "/v1/discussions/disc-fast",
+        ):
+            is_slow = path.endswith("disc-slow")
+            sess_id = "disc-slow" if is_slow else "disc-fast"
+            if is_slow:
+                slow_polling.set()
+            doc = _minimal_session_response(session_id=sess_id)
+            doc["workspaceId"] = None
+            doc["workspaceName"] = "Core Workspace"
+            doc["status"] = (
+                ("completed" if allow_slow_finish[0] else "running") if is_slow else "completed"
+            )
+            doc["createdAtMs"] = conc_created_ms.get(sess_id, now_ms)
+            doc["updatedAtMs"] = now_ms
+            return httpx.Response(status.HTTP_200_OK, json=doc)
+        return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
+
+    due_later = now_epoch_ms() + 86_400_000
+    with builder.daemon_client(handler=concurrent_handler) as client:
+        slow_req: dict[str, JsonValue] = {
+            "title": "Slow Discussion",
+            "workspace_id": None,
+            "workspace_name": "Core Workspace",
+            "skill_package_id": None,
+            "trigger": {"kind": "once", "run_at_ms": due_later, "timezone": "Asia/Seoul"},
+            "action": _discussion_action_payload(
+                workspace_id=None,
+                goal="SLOW_TASK long discussion",
+            ),
+        }
+        slow_id = (
+            SchedulesResponse.model_validate_json(client.post(_SCHEDULES, json=slow_req).content)
+            .schedules[0]
+            .schedule_id
+        )
+
+        fast_req: dict[str, JsonValue] = {
+            "title": "Fast Discussion",
+            "workspace_id": None,
+            "workspace_name": "Core Workspace",
+            "skill_package_id": None,
+            "trigger": {"kind": "once", "run_at_ms": due_later, "timezone": "Asia/Seoul"},
+            "action": _discussion_action_payload(
+                workspace_id=None,
+                goal="FAST_TASK quick discussion",
+            ),
+        }
+        fast_id = next(
+            s.schedule_id
+            for s in SchedulesResponse.model_validate_json(
+                client.post(_SCHEDULES, json=fast_req).content
+            ).schedules
+            if s.schedule_id != slow_id
+        )
+
+        client.post(f"{_SCHEDULES}/{slow_id}/run-now", json={"request_id": str(uuid4())})
+        assert slow_polling.wait(timeout=3.0)
+
+        client.post(f"{_SCHEDULES}/{fast_id}/run-now", json={"request_id": str(uuid4())})
+        fast_done = _wait_for_schedule_occurrence(
+            client=client,
+            schedule_id=fast_id,
+            timeout_seconds=3.0,
+        )
+        assert str(fast_done.status) == "completed"
+        slow_mid = _find_schedule(client=client, schedule_id=slow_id).last_occurrence
+        assert slow_mid is not None and str(slow_mid.status) in {"run_created", "running"}
+
+        allow_slow_finish[0] = True
+        slow_done = _wait_for_schedule_occurrence(
+            client=client,
+            schedule_id=slow_id,
+            timeout_seconds=3.0,
+        )
+        assert str(slow_done.status) == "completed"
+
+    # Startup re-attach of interrupted RUNNING discussion & ACTIVE DAG + dispatch_unknown /resolve
+    reattach_dir = tmp_path / "reattach"
+    reattach_dir.mkdir()
+    r_builder = ScheduledTestBuilder(root=reattach_dir)
+    ws_id, loc_id = str(uuid4()), str(uuid4())
+    disc_sess_id = "disc-reattach-live"
+    dag_run_id = str(uuid4())
+    disc_polls = [0]
+    dag_polls = [0]
+
+    def reattach_handler(request: httpx.Request) -> httpx.Response:
+        now_ms = now_epoch_ms()
+        path = request.url.path
+        if request.method == "GET" and path == f"/v1/discussions/{disc_sess_id}":
+            disc_polls[0] += 1
+            settled = disc_polls[0] >= 2
+            doc = _minimal_session_response(session_id=disc_sess_id)
+            doc["workspaceId"] = ws_id
+            doc["workspaceName"] = "Core Workspace"
+            doc["status"] = "completed" if settled else "running"
+            doc["createdAtMs"] = now_ms - 5_000
+            doc["updatedAtMs"] = now_ms
+            if settled:
+                doc["turns"] = [
+                    _discussion_turn_payload(
+                        turn_seq=1,
+                        role="moderator",
+                        model="gpt-6.2-astra",
+                        text="Re-attached discussion completed cleanly.",
+                        now_ms=now_ms,
+                    )
+                ]
+            return httpx.Response(status.HTTP_200_OK, json=doc)
+        if request.method == "GET" and path == f"/v1/workspaces/{ws_id}/dag-runs/{dag_run_id}":
+            dag_polls[0] += 1
+            settled = dag_polls[0] >= 2
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={
+                    "run": run_payload(
+                        workspace_id=ws_id,
+                        dag_run_id=dag_run_id,
+                        state="SETTLED" if settled else "ACTIVE",
+                        created_at_ms=now_ms - 5_000,
+                    ),
+                    "members": [
+                        member_payload(
+                            dag_run_id=dag_run_id,
+                            workspace_id=ws_id,
+                            member_state="WAITING" if settled else "WORKING",
+                            roster_name="coordinator",
+                        )
+                    ],
+                    "verdicts": [],
+                    "driverStatus": "IDLE" if settled else "RUNNING",
+                    "terminalDisposition": "DELIVERED" if settled else None,
+                    "terminalSummary": "Re-attached DAG settled cleanly." if settled else None,
+                },
+            )
+        return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": f"unhandled {path}"})
+
+    with r_builder.client() as seed_client:
+        d_resp = seed_client.post(
+            _SCHEDULES,
+            json={
+                "title": "Interrupted Discussion",
+                "workspace_id": ws_id,
+                "workspace_name": "Core Workspace",
+                "skill_package_id": None,
+                "trigger": {"kind": "once", "run_at_ms": due_later, "timezone": "Asia/Seoul"},
+                "action": _discussion_action_payload(workspace_id=ws_id, goal="Survive restart"),
+            },
+        )
+        d_sched_id = SchedulesResponse.model_validate_json(d_resp.content).schedules[0].schedule_id
+        seed_client.post(f"{_SCHEDULES}/{d_sched_id}/run-now", json={"request_id": str(uuid4())})
+        d_occ = _find_schedule(client=seed_client, schedule_id=d_sched_id).last_occurrence
+        assert d_occ is not None
+
+        g_resp = seed_client.post(
+            _SCHEDULES,
+            json={
+                "title": "Interrupted DAG",
+                "workspace_id": ws_id,
+                "workspace_name": "Core Workspace",
+                "skill_package_id": None,
+                "trigger": {"kind": "once", "run_at_ms": due_later, "timezone": "Asia/Seoul"},
+                "action": _dag_action_payload(
+                    workspace_id=ws_id,
+                    location_id=loc_id,
+                    host_path=str(reattach_dir),
+                    approval_mode="ask_for_approval",
+                ),
+            },
+        )
+        g_sched_id = next(
+            s.schedule_id
+            for s in SchedulesResponse.model_validate_json(g_resp.content).schedules
+            if s.schedule_id != d_sched_id
+        )
+        seed_client.post(f"{_SCHEDULES}/{g_sched_id}/run-now", json={"request_id": str(uuid4())})
+        g_occ = _find_schedule(client=seed_client, schedule_id=g_sched_id).last_occurrence
+        assert g_occ is not None
+
+    async def _seed_inflight_rows() -> None:
+        db = r_builder.database()
+        try:
+            async with db.create_session() as session:
+                await session.execute(
+                    update(ScheduledOccurrenceORM)
+                    .where(ScheduledOccurrenceORM.occurrence_id == d_occ.occurrence_id)
+                    .values(
+                        status="running",
+                        claim_token=str(uuid4()),
+                        execution_id=disc_sess_id,
+                        dispatch_started_at_ms=now_epoch_ms() - 6_000,
+                    )
+                )
+                await session.execute(
+                    update(ScheduledOccurrenceORM)
+                    .where(ScheduledOccurrenceORM.occurrence_id == g_occ.occurrence_id)
+                    .values(
+                        status="run_created",
+                        claim_token=str(uuid4()),
+                        execution_id=dag_run_id,
+                        dispatch_started_at_ms=now_epoch_ms() - 6_000,
+                    )
+                )
+                await session.commit()
+        finally:
+            await db.dispose()
+
+    asyncio.run(_seed_inflight_rows())
+
+    with r_builder.daemon_client(handler=reattach_handler) as restarted_daemon:
+        settled_disc = _wait_for_schedule_occurrence(
+            client=restarted_daemon,
+            schedule_id=d_sched_id,
+            expected_occurrence_id=d_occ.occurrence_id,
+        )
+        settled_dag = _wait_for_schedule_occurrence(
+            client=restarted_daemon,
+            schedule_id=g_sched_id,
+            expected_occurrence_id=g_occ.occurrence_id,
+        )
+        assert str(settled_disc.status) == "completed"
+        assert settled_disc.result_summary == "Re-attached discussion completed cleanly."
+        assert str(settled_dag.status) == "completed"
+        assert settled_dag.result_summary == "Re-attached DAG settled cleanly."
+
+    # Verify dispatch_unknown does NOT skip next cron admission, and /resolve clears manual 409
+    unk_dir = tmp_path / "unknown"
+    unk_dir.mkdir()
+    u_builder = ScheduledTestBuilder(root=unk_dir)
+    with u_builder.client() as client:
+        cron_req = u_builder.request(due_ms=due_later, thread_id="cron-unk")
+        cron_req["trigger"] = {
+            "kind": "cron",
+            "cron_expression": "0 * * * *",
+            "timezone": "Asia/Seoul",
+        }
+        c_resp = client.post(_SCHEDULES, json=cron_req)
+        c_sched = SchedulesResponse.model_validate_json(c_resp.content).schedules[0]
+        assert c_sched.next_run_at_ms is not None
+        first_due = c_sched.next_run_at_ms
+
+        assert asyncio.run(u_builder.admit(now_ms=first_due)) == 1
+        occ_first = _find_schedule(client=client, schedule_id=c_sched.schedule_id).last_occurrence
+        assert occ_first is not None
+        claim = ClaimScheduleOccurrenceResponse.model_validate_json(
+            client.post(
+                f"{_RUNS}/{occ_first.occurrence_id}/claim",
+                json={"executor_id": str(uuid4())},
+            ).content
+        )
+        assert claim.claim_token is not None
+        uncertain_turn = asyncio.run(
+            u_builder.persist_receipt(
+                thread_id="cron-unk",
+                execution_status=ConsoleChatExecutionStatusEnum.FAILED,
+                error_code=ConsoleChatErrorCodeEnum.CLI_TIMEOUT,
+            )
+        )
+        rep = client.post(
+            f"{_RUNS}/{occ_first.occurrence_id}/report",
+            json={
+                "claim_token": claim.claim_token,
+                "status": "dispatch_unknown",
+                "execution_id": uncertain_turn,
+                "error": "Lost runner connection",
+            },
+        )
+        assert rep.status_code == status.HTTP_200_OK
+
+        # Manual run-now remains fail-closed (409) while dispatch_unknown is unacknowledged
+        assert (
+            client.post(
+                f"{_SCHEDULES}/{c_sched.schedule_id}/run-now",
+                json={"request_id": str(uuid4())},
+            ).status_code
+            == status.HTTP_409_CONFLICT
+        )
+
+        # Operator resolves dispatch_unknown -> failed; 404 on missing, 409 on replay
+        assert (
+            client.post(
+                f"{_RUNS}/occ-missing/resolve",
+                json={"resolution": "mark_failed", "note": "missing"},
+            ).status_code
+            == status.HTTP_404_NOT_FOUND
+        )
+        resolved = client.post(
+            f"{_RUNS}/{occ_first.occurrence_id}/resolve",
+            json={"resolution": "mark_failed", "note": "Verified runner never applied change"},
+        )
+        assert resolved.status_code == status.HTTP_200_OK, resolved.text
+        resolved_sched = next(
+            s
+            for s in SchedulesResponse.model_validate_json(resolved.content).schedules
+            if s.schedule_id == c_sched.schedule_id
+        )
+        assert (
+            resolved_sched.last_occurrence is not None
+            and str(resolved_sched.last_occurrence.status) == "failed"
+        )
+        assert (
+            client.post(
+                f"{_RUNS}/{occ_first.occurrence_id}/resolve",
+                json={"resolution": "mark_completed"},
+            ).status_code
+            == status.HTTP_409_CONFLICT
+        )
+
+        # Also verify that even if an earlier occurrence IS dispatch_unknown, next due cron tick
+        # admits waiting_executor instead of skipped!
+        second_due = first_due + 3_600_000
+        assert asyncio.run(u_builder.admit(now_ms=second_due)) == 1
+        occ_second = _find_schedule(client=client, schedule_id=c_sched.schedule_id).last_occurrence
+        assert occ_second is not None and str(occ_second.status) == "waiting_executor"
+        claim2 = ClaimScheduleOccurrenceResponse.model_validate_json(
+            client.post(
+                f"{_RUNS}/{occ_second.occurrence_id}/claim",
+                json={"executor_id": str(uuid4())},
+            ).content
+        )
+        assert claim2.claim_token is not None
+        client.post(
+            f"{_RUNS}/{occ_second.occurrence_id}/report",
+            json={
+                "claim_token": claim2.claim_token,
+                "status": "dispatch_unknown",
+                "execution_id": uncertain_turn,
+                "error": "Second ambiguous timeout",
+            },
+        )
+        third_due = second_due + 3_600_000
+        assert asyncio.run(u_builder.admit(now_ms=third_due)) == 1
+        occ_third = _find_schedule(client=client, schedule_id=c_sched.schedule_id).last_occurrence
+        assert occ_third is not None
+        assert occ_third.occurrence_id != occ_second.occurrence_id
+        assert str(occ_third.status) == "waiting_executor"
+
+
+def test_discussion_schedule_handoff_route_and_mcp_schedule_tools(tmp_path: Path) -> None:
+    """Verify POST /discussions/{id}/schedule-handoff proxy and all 5 MCP schedule tools."""
+    builder = ScheduledTestBuilder(root=tmp_path)
+    ws_id, loc_id, team_id = str(uuid4()), str(uuid4()), str(uuid4())
+    scope_dict = {
+        "workspace_id": ws_id,
+        "workspace_revision": 1,
+        "locator": {
+            "location_id": loc_id,
+            "expected_revision": 1,
+            "relative_root": "repo",
+        },
+    }
+    locator = expected_forge_locator(scope=ForgeWorkspaceScope.model_validate(scope_dict))
+    handoff_calls: list[JsonObject] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        now_ms = now_epoch_ms()
+        path = request.url.path
+        if request.method == "POST" and path == "/v1/discussions/disc-handoff-99/schedule-handoff":
+            body: JsonObject = (
+                json.loads(request.content.decode("utf-8")) if request.content else {}
+            )
+            handoff_calls.append(body)
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={
+                    "sessionId": "disc-handoff-99",
+                    "moderatorModel": "gpt-6.2-astra",
+                    "scheduleTitle": "Weekly Security Council Follow-up",
+                    "recommendedActionKind": "discussion",
+                    "triggerKind": "cron",
+                    "cronExpression": "0 9 * * 1",
+                    "offsetMinutes": None,
+                    "agendaPrompt": "Verify zero regressions on OAuth PKCE boundaries.",
+                    "discussionMaxRounds": 3,
+                    "dagWriteAccess": False,
+                    "injectPriorSummary": True,
+                    "requiresCeoApproval": False,
+                    "escalationReason": None,
+                    "generatedAtMs": now_ms,
+                },
+            )
+        if request.method == "GET" and path == f"/internal/v1/workspaces/{ws_id}/scopes":
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={
+                    "workspaceId": ws_id,
+                    "scope": {
+                        "workspaceId": ws_id,
+                        "locationId": loc_id,
+                        "locationRevision": 1,
+                        "workspaceRevision": 1,
+                        "locator": locator,
+                        "active": True,
+                        "revision": 1,
+                        "generation": 1,
+                        "updatedAtMs": now_ms,
+                        "replayed": False,
+                    },
+                },
+            )
+        if request.method == "GET" and path == f"/internal/v1/workspaces/{ws_id}/teams":
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={
+                    "items": [
+                        {
+                            "teamId": team_id,
+                            "workspaceId": ws_id,
+                            "name": "Core Team",
+                            "purpose": "Weekly OKR review",
+                            "state": "active",
+                            "revision": 1,
+                            "createdAtMs": now_ms - 10_000,
+                            "updatedAtMs": now_ms,
+                            "formedAtMs": now_ms - 10_000,
+                        }
+                    ],
+                    "truncated": False,
+                },
+            )
+        if (
+            request.method == "GET"
+            and path == f"/internal/v1/workspaces/{ws_id}/teams/{team_id}/members"
+        ):
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={
+                    "items": [
+                        {
+                            "participationId": str(uuid4()),
+                            "profileId": None,
+                            "role": "leader",
+                            "state": "joined",
+                            "revision": 1,
+                            "joinedAtMs": now_ms - 5_000,
+                            "leftAtMs": None,
+                        },
+                        {
+                            "participationId": str(uuid4()),
+                            "profileId": None,
+                            "role": "worker",
+                            "state": "joined",
+                            "revision": 1,
+                            "joinedAtMs": now_ms - 5_000,
+                            "leftAtMs": None,
+                        },
+                    ],
+                    "truncated": False,
+                },
+            )
+        if request.method == "GET" and path == f"/internal/v1/workspaces/{ws_id}/leadership":
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={
+                    "leadership": None,
+                    "reviewHistory": {"entries": [], "nextCursor": None},
+                },
+            )
+        if request.method == "POST" and path == "/v1/discussions":
+            doc = _minimal_session_response(session_id="disc-mcp-executed")
+            doc["workspaceId"] = ws_id
+            doc["workspaceName"] = "Core Workspace"
+            doc["status"] = "completed"
+            doc["createdAtMs"] = now_ms
+            doc["updatedAtMs"] = now_ms
+            return httpx.Response(status.HTTP_201_CREATED, json=doc)
+        if request.method == "GET" and path == "/v1/discussions/disc-mcp-executed":
+            doc = _minimal_session_response(session_id="disc-mcp-executed")
+            doc["workspaceId"] = ws_id
+            doc["workspaceName"] = "Core Workspace"
+            doc["status"] = "completed"
+            doc["createdAtMs"] = now_ms
+            doc["updatedAtMs"] = now_ms
+            return httpx.Response(status.HTTP_200_OK, json=doc)
+        return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": f"unhandled {path}"})
+
+    with builder.daemon_client(handler=handler) as client:
+        handoff_resp = client.post(
+            "/diagnostics/console/discussions/disc-handoff-99/schedule-handoff",
+            json={"additionalInstructions": "Schedule every Monday morning"},
+        )
+        assert handoff_resp.status_code == status.HTTP_200_OK, handoff_resp.text
+        parsed_handoff = DiscussionScheduleHandoffResponse.model_validate_json(handoff_resp.content)
+        assert parsed_handoff.session_id == "disc-handoff-99"
+        assert str(parsed_handoff.recommended_action_kind) == "discussion"
+        assert parsed_handoff.cron_expression == "0 9 * * 1"
+        assert handoff_calls == [{"additionalInstructions": "Schedule every Monday morning"}]
+
+        mcp_headers = _issue_mcp_bearer_headers(client=client)
+
+        is_err, disc_json = _call_mcp_tool(
+            client=client,
+            headers=mcp_headers,
+            name="heterarchy_create_schedule",
+            arguments={
+                "title": "MCP Weekly Team Discussion",
+                "action_kind": "discussion",
+                "prompt": "Audit weekly OKR progress",
+                "trigger_kind": "cron",
+                "cron_expression": "0 9 * * 1",
+                "workspace_id": ws_id,
+                "workspace_name": "Core Workspace",
+                "team_id": team_id,
+                "team_name": "Core Team",
+                "source_session_id": "disc-handoff-99",
+            },
+        )
+        assert not is_err, disc_json
+        mcp_disc = ScheduledJobItem.model_validate_json(disc_json)
+        assert str(mcp_disc.created_by_kind) == "agent_mcp"
+        assert str(mcp_disc.approval_state) == "approved"
+        assert mcp_disc.enabled is True
+        assert mcp_disc.team_id == team_id
+
+        is_err_dag, dag_json = _call_mcp_tool(
+            client=client,
+            headers=mcp_headers,
+            name="heterarchy_create_schedule",
+            arguments={
+                "title": "MCP Hourly Write DAG",
+                "action_kind": "dag",
+                "prompt": "Run automated formatting check",
+                "trigger_kind": "cron",
+                "cron_expression": "0 * * * *",
+                "workspace_id": ws_id,
+                "workspace_path": str(tmp_path),
+                "dag_write_access": True,
+            },
+        )
+        assert not is_err_dag, dag_json
+        mcp_dag = ScheduledJobItem.model_validate_json(dag_json)
+        assert str(mcp_dag.approval_state) == "approved"
+        assert mcp_dag.enabled is True
+
+        is_err_esc, esc_json = _call_mcp_tool(
+            client=client,
+            headers=mcp_headers,
+            name="heterarchy_create_schedule",
+            arguments={
+                "title": "MCP Full Access Chat",
+                "action_kind": "chat",
+                "prompt": "Inspect system sockets",
+                "offset_minutes": 30,
+                "full_access": True,
+            },
+        )
+        assert not is_err_esc, esc_json
+        mcp_esc = ScheduledJobItem.model_validate_json(esc_json)
+        assert str(mcp_esc.approval_state) == "pending_ceo_approval"
+        assert mcp_esc.enabled is False
+
+        # Agent cannot self-approve a pending_ceo_approval schedule via heterarchy_update_schedule
+        is_err_bypass, bypass_json = _call_mcp_tool(
+            client=client,
+            headers=mcp_headers,
+            name="heterarchy_update_schedule",
+            arguments={
+                "schedule_id": mcp_esc.schedule_id,
+                "full_access": False,
+                "enabled": True,
+            },
+        )
+        assert not is_err_bypass, bypass_json
+        bypass_item = ScheduledJobItem.model_validate_json(bypass_json)
+        assert str(bypass_item.approval_state) == "pending_ceo_approval"
+        assert bypass_item.enabled is False
+
+        # Updating an approved write DAG to < 60m cron escalates it to pending_ceo_approval
+        is_err_upd_dag, upd_dag_json = _call_mcp_tool(
+            client=client,
+            headers=mcp_headers,
+            name="heterarchy_update_schedule",
+            arguments={
+                "schedule_id": mcp_dag.schedule_id,
+                "cron_expression": "*/15 * * * *",
+            },
+        )
+        assert not is_err_upd_dag, upd_dag_json
+        upd_dag_item = ScheduledJobItem.model_validate_json(upd_dag_json)
+        assert str(upd_dag_item.approval_state) == "pending_ceo_approval"
+        assert upd_dag_item.enabled is False
+
+        # Filter listing via heterarchy_list_schedules
+        is_err_list, list_json = _call_mcp_tool(
+            client=client,
+            headers=mcp_headers,
+            name="heterarchy_list_schedules",
+            arguments={"team_id": team_id, "approval_state": "approved"},
+        )
+        assert not is_err_list, list_json
+        listed = json.loads(list_json)
+        assert len(listed) == 1 and listed[0]["schedule_id"] == mcp_disc.schedule_id
+
+        # Trigger approved schedule via heterarchy_run_schedule_now and wait for daemon completion
+        is_err_run, run_json = _call_mcp_tool(
+            client=client,
+            headers=mcp_headers,
+            name="heterarchy_run_schedule_now",
+            arguments={"schedule_id": mcp_disc.schedule_id},
+        )
+        assert not is_err_run, run_json
+        queued_occ = ScheduledOccurrenceItem.model_validate_json(run_json)
+        settled_mcp = _wait_for_schedule_occurrence(
+            client=client,
+            schedule_id=mcp_disc.schedule_id,
+            expected_occurrence_id=queued_occ.occurrence_id,
+        )
+        assert str(settled_mcp.status) == "completed"
+
+        # Delete schedule via heterarchy_delete_schedule
+        is_err_del, del_json = _call_mcp_tool(
+            client=client,
+            headers=mcp_headers,
+            name="heterarchy_delete_schedule",
+            arguments={"schedule_id": mcp_esc.schedule_id},
+        )
+        assert not is_err_del, del_json
+        assert json.loads(del_json) == {"deleted": True, "schedule_id": mcp_esc.schedule_id}
+        assert parse_qs(urlsplit("http://local?ok=1").query)["ok"] == ["1"]

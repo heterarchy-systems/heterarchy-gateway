@@ -30,6 +30,7 @@ from app.console.schema.hub.console_schedule_schema import (
 )
 from app.console.utils.schedule_time_utils import next_cron_run_at_ms
 from app.shared.ingredient_element.gateway.console_hub_enums import (
+    ScheduleApprovalStateEnum,
     ScheduleExecutionKindEnum,
     ScheduleOccurrenceStatusEnum,
 )
@@ -39,6 +40,9 @@ _UNRESOLVED_STATUSES = (
     ScheduleOccurrenceStatusEnum.DISPATCHING.value,
     ScheduleOccurrenceStatusEnum.RUN_CREATED.value,
     ScheduleOccurrenceStatusEnum.RUNNING.value,
+)
+_MANUAL_UNRESOLVED_STATUSES = (
+    *_UNRESOLVED_STATUSES,
     ScheduleOccurrenceStatusEnum.DISPATCH_UNKNOWN.value,
 )
 
@@ -62,6 +66,7 @@ def _occurrence_item(*, row: ScheduledOccurrenceORM) -> ScheduledOccurrenceItem:
         execution_kind=ScheduleExecutionKindEnum(row.execution_kind),
         execution_id=row.execution_id,
         error=row.error,
+        result_summary=row.result_summary,
     )
     return result
 
@@ -88,6 +93,7 @@ async def load_pending_occurrences(
         .where(ScheduledOccurrenceORM.status == ScheduleOccurrenceStatusEnum.WAITING_EXECUTOR.value)
         .where(
             ScheduleORM.enabled.is_(True),
+            ScheduleORM.approval_state == ScheduleApprovalStateEnum.APPROVED.value,
             ScheduleORM.trigger_json.is_not(None),
             ScheduleORM.action_json.is_not(None),
         )
@@ -132,6 +138,7 @@ async def admit_due_schedule_occurrences(
         select(ScheduleORM)
         .where(
             ScheduleORM.enabled.is_(True),
+            ScheduleORM.approval_state == ScheduleApprovalStateEnum.APPROVED.value,
             ScheduleORM.trigger_json.is_not(None),
             ScheduleORM.action_json.is_not(None),
             ScheduleORM.next_run_at_ms.is_not(None),
@@ -226,12 +233,17 @@ async def admit_due_schedule_occurrences(
             dispatch_started_at_ms=None,
             execution_id=None,
             error=error,
+            result_summary=None,
         )
         session.add(occurrence)
         await session.execute(
             update(ScheduleORM)
             .where(ScheduleORM.schedule_id == schedule.schedule_id)
-            .values(last_run_at_ms=now_ms, last_run_status=status_value)
+            .values(
+                last_run_at_ms=now_ms,
+                last_run_status=status_value,
+                updated_at_ms=now_ms,
+            )
             .execution_options(synchronize_session=False)
         )
         admitted += 1
@@ -317,6 +329,10 @@ async def create_manual_occurrence(
         raise console_conflict_error(
             message="Legacy schedule intent is inactive and must be recreated"
         )
+    if schedule.approval_state != ScheduleApprovalStateEnum.APPROVED.value:
+        raise console_conflict_error(
+            message="Schedules awaiting CEO approval or rejected cannot be run manually"
+        )
     if not schedule.enabled:
         raise console_conflict_error(message="Paused schedules cannot be run manually")
     trigger_key = f"manual:{request_id}"
@@ -333,7 +349,7 @@ async def create_manual_occurrence(
         select(ScheduledOccurrenceORM.occurrence_id)
         .where(
             ScheduledOccurrenceORM.schedule_id == schedule_id,
-            ScheduledOccurrenceORM.status.in_(_UNRESOLVED_STATUSES),
+            ScheduledOccurrenceORM.status.in_(_MANUAL_UNRESOLVED_STATUSES),
         )
         .limit(1)
     )
@@ -360,10 +376,12 @@ async def create_manual_occurrence(
         revision=1,
         execution_id=None,
         error=None,
+        result_summary=None,
     )
     session.add(occurrence)
     schedule.last_run_at_ms = now_ms
     schedule.last_run_status = ScheduleOccurrenceStatusEnum.WAITING_EXECUTOR.value
+    schedule.updated_at_ms = now_ms
     await session.commit()
     result = _occurrence_item(row=occurrence)
     return result

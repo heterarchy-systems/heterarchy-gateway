@@ -4,7 +4,8 @@ import json
 import logging
 from uuid import UUID
 
-from pydantic import BaseModel
+from fastapi import HTTPException
+from pydantic import BaseModel, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.console_broker_app import load_broker_settings, probe_broker_settings
@@ -12,9 +13,20 @@ from app.console.application.hub.console_hub_app import (
     build_console_live_status,
     read_skill_package_items,
 )
-from app.console.application.hub.console_schedule_app import read_schedule_items
+from app.console.application.hub.console_schedule_runner import ConsoleScheduleRunner
 from app.console.application.inner_dto.types.console_wire_types import (
     McpStatusSummaryWireDict,
+)
+from app.console.application.oauth_mcp.console_mcp_schedule_tools_app import (
+    create_schedule_input_schema,
+    create_schedule_mcp_tool,
+    delete_schedule_mcp_tool,
+    list_schedules_input_schema,
+    list_schedules_mcp_tool,
+    run_schedule_now_mcp_tool,
+    schedule_id_only_input_schema,
+    update_schedule_input_schema,
+    update_schedule_mcp_tool,
 )
 from app.console.schema.oauth_mcp.console_oauth_mcp_schema import (
     McpTextContent,
@@ -35,6 +47,7 @@ from app.orchestration.schema.organization.orchestration_leadership_schema impor
     LeadershipViewResponse,
 )
 from app.orchestration.schema.organization.orchestration_team_schema import TeamPageResponse
+from app.shared.api_calling_box.forge_calling import ForgeCalling
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.filter_module.organization_filter import LeadershipViewFilter, TeamListFilter
 from app.shared.ingredient_element.gateway.oauth_mcp_enums import HeterarchyMcpToolNameEnum
@@ -252,21 +265,20 @@ async def _skill_packages_tool(
 
 
 async def _schedules_tool(
-    _arguments: ToolArguments,
+    arguments: ToolArguments,
     session: AsyncSession,
     _orchestration_calling: OrchestrationCalling,
 ) -> str:
-    """List schedules.
+    """List schedules with optional workspace, team, and approval_state filters.
 
     Args:
-        _arguments: Unused tool arguments.
+        arguments: Tool arguments.
         session: Open async console database session.
         _orchestration_calling: Unused Orchestration caller.
     Return:
         JSON text.
     """
-    schedules = await read_schedule_items(session=session)
-    result = _dump(value=list(schedules))
+    result = await list_schedules_mcp_tool(arguments=arguments, session=session)
     return result
 
 
@@ -297,48 +309,83 @@ async def _broker_tool(
     return result
 
 
-_TOOLS: tuple[tuple[HeterarchyMcpToolNameEnum, str, bool, ToolRunner], ...] = (
+_TOOL_SCHEMAS: dict[HeterarchyMcpToolNameEnum, McpToolInputSchema] = {
+    HeterarchyMcpToolNameEnum.STATUS: _workspace_schema(),
+    HeterarchyMcpToolNameEnum.LIST_TEAMS: _workspace_schema(),
+    HeterarchyMcpToolNameEnum.LIST_ELECTIONS: _workspace_schema(),
+    HeterarchyMcpToolNameEnum.LIST_SKILL_PACKAGES: _empty_schema(),
+    HeterarchyMcpToolNameEnum.LIST_SCHEDULES: list_schedules_input_schema(),
+    HeterarchyMcpToolNameEnum.CREATE_SCHEDULE: create_schedule_input_schema(),
+    HeterarchyMcpToolNameEnum.UPDATE_SCHEDULE: update_schedule_input_schema(),
+    HeterarchyMcpToolNameEnum.DELETE_SCHEDULE: schedule_id_only_input_schema(
+        allow_request_id=False
+    ),
+    HeterarchyMcpToolNameEnum.RUN_SCHEDULE_NOW: schedule_id_only_input_schema(
+        allow_request_id=True
+    ),
+    HeterarchyMcpToolNameEnum.BROKER_STATUS: _empty_schema(),
+}
+
+_TOOLS: tuple[tuple[HeterarchyMcpToolNameEnum, str, ToolRunner | None], ...] = (
     (
         HeterarchyMcpToolNameEnum.STATUS,
         "Live Heterarchy overview: teams, leaders, open elections/proposals, schedules, "
         "Skill Packages and Broker topology.",
-        True,
         _status_tool,
     ),
     (
         HeterarchyMcpToolNameEnum.LIST_TEAMS,
         "List organization teams with members, roles, voter eligibility and elected leaders.",
-        True,
         _teams_tool,
     ),
     (
         HeterarchyMcpToolNameEnum.LIST_ELECTIONS,
         "List 5-minute SLA leader elections with candidates, ballots and frozen electorate "
         "digests.",
-        True,
         _elections_tool,
     ),
     (
         HeterarchyMcpToolNameEnum.LIST_SKILL_PACKAGES,
         "List PostgreSQL-persisted Skill Packages ($package triggers and member skills).",
-        False,
         _skill_packages_tool,
     ),
     (
         HeterarchyMcpToolNameEnum.LIST_SCHEDULES,
-        "List workspace schedules with cron cadence and last run status.",
-        False,
+        "List workspace and team schedules with cron/once cadence, approval_state, and recent "
+        "occurrence summaries (supports workspace_id, team_id, approval_state filters).",
         _schedules_tool,
+    ),
+    (
+        HeterarchyMcpToolNameEnum.CREATE_SCHEDULE,
+        "Create an autonomous recurring (cron) or one-shot (once) schedule for a Discussion "
+        "meeting, CLI Chat check-in, or autonomous DAG run. Auto-activates routine meetings and "
+        ">=60m DAGs; escalates full_access, <60m write DAGs, or requires_ceo_approval to CEO.",
+        None,
+    ),
+    (
+        HeterarchyMcpToolNameEnum.UPDATE_SCHEDULE,
+        "Update an existing schedule's title, prompt, cron/once cadence, team assignment, or "
+        "continuity settings while re-enforcing the differential CEO approval gate.",
+        None,
+    ),
+    (
+        HeterarchyMcpToolNameEnum.DELETE_SCHEDULE,
+        "Delete an existing schedule and its occurrence history by schedule_id.",
+        None,
+    ),
+    (
+        HeterarchyMcpToolNameEnum.RUN_SCHEDULE_NOW,
+        "Trigger immediate manual execution of an approved and enabled schedule by schedule_id.",
+        None,
     ),
     (
         HeterarchyMcpToolNameEnum.BROKER_STATUS,
         "Probe the configured Broker single-node or cluster topology for live reachability.",
-        False,
         _broker_tool,
     ),
 )
 
-MCP_TOOL_NAMES: tuple[str, ...] = tuple(name.value for name, _desc, _ws, _run in _TOOLS)
+MCP_TOOL_NAMES: tuple[str, ...] = tuple(name.value for name, _desc, _run in _TOOLS)
 
 
 def list_mcp_tools() -> list[McpToolDefinition]:
@@ -353,9 +400,9 @@ def list_mcp_tools() -> list[McpToolDefinition]:
         McpToolDefinition(
             name=name.value,
             description=description,
-            input_schema=_workspace_schema() if takes_workspace else _empty_schema(),
+            input_schema=_TOOL_SCHEMAS[name],
         )
-        for name, description, takes_workspace, _run in _TOOLS
+        for name, description, _run in _TOOLS
     ]
     return result
 
@@ -379,6 +426,8 @@ async def call_mcp_tool(
     session: AsyncSession,
     orchestration_calling: OrchestrationCalling,
     broker_probe_loopback_host: str | None = None,
+    forge_calling: ForgeCalling | None = None,
+    schedule_runner: ConsoleScheduleRunner | None = None,
 ) -> McpToolCallResult:
     """Execute one Heterarchy MCP tool.
 
@@ -388,21 +437,60 @@ async def call_mcp_tool(
         session: Open async console database session.
         orchestration_calling: Shared Orchestration caller carrying pool and authorization.
         broker_probe_loopback_host: Compose-only alias for loopback TCP probes.
+        forge_calling: Optional Forge caller for DAG schedule scope resolution.
+        schedule_runner: Optional ConsoleScheduleRunner to wake after schedule mutations.
     Return:
         McpToolCallResult; tool failures are reported with isError instead of raising.
     """
-    runner = next(run for tool, _desc, _ws, run in _TOOLS if tool.value == name)
+    tool_enum, _desc, runner = next(entry for entry in _TOOLS if entry[0].value == name)
     try:
-        if runner is _broker_tool:
+        if tool_enum is HeterarchyMcpToolNameEnum.CREATE_SCHEDULE:
+            text = await create_schedule_mcp_tool(
+                arguments=arguments,
+                session=session,
+                orchestration_calling=orchestration_calling,
+                forge_calling=forge_calling,
+                schedule_runner=schedule_runner,
+            )
+        elif tool_enum is HeterarchyMcpToolNameEnum.UPDATE_SCHEDULE:
+            text = await update_schedule_mcp_tool(
+                arguments=arguments,
+                session=session,
+                schedule_runner=schedule_runner,
+            )
+        elif tool_enum is HeterarchyMcpToolNameEnum.DELETE_SCHEDULE:
+            text = await delete_schedule_mcp_tool(arguments=arguments, session=session)
+        elif tool_enum is HeterarchyMcpToolNameEnum.RUN_SCHEDULE_NOW:
+            text = await run_schedule_now_mcp_tool(
+                arguments=arguments,
+                session=session,
+                schedule_runner=schedule_runner,
+            )
+        elif runner is _broker_tool:
             text = await _broker_tool(
                 arguments,
                 session,
                 orchestration_calling,
                 broker_probe_loopback_host=broker_probe_loopback_host,
             )
-        else:
+        elif runner is not None:
             text = await runner(arguments, session, orchestration_calling)
+        else:
+            raise RuntimeError(f"Tool '{name}' has no bound handler")
+    except (HTTPException, ValidationError, ValueError) as validation_error:
+        await session.rollback()
+        detail = (
+            validation_error.detail
+            if isinstance(validation_error, HTTPException)
+            and isinstance(validation_error.detail, str)
+            else str(validation_error)
+        )
+        return McpToolCallResult(
+            content=[McpTextContent(type="text", text=f"{name} rejected: {detail[:500]}")],
+            is_error=True,
+        )
     except Exception:
+        await session.rollback()
         _LOGGER.warning("MCP tool '%s' execution failed", name, exc_info=True)
         failed = McpToolCallResult(
             content=[McpTextContent(type="text", text=f"{name} failed due to an internal error")],

@@ -230,6 +230,7 @@ async def prepare_schedule_intent(
     action: ScheduledAction,
     skill_package_id: str | None,
     now_ms: int,
+    allow_past_once: bool = False,
 ) -> PreparedScheduleIntent:
     """Validate and prepare immutable trigger/action/skill columns for a ScheduleORM row.
 
@@ -239,6 +240,7 @@ async def prepare_schedule_intent(
         action: Validated ScheduledAction model.
         skill_package_id: Optional referenced SkillPackageORM identifier.
         now_ms: Current Unix epoch timestamp in milliseconds.
+        allow_past_once: Allow past run_at_ms when saving a disabled one-shot schedule.
     Return:
         PreparedScheduleIntent ready for ORM persistence.
     """
@@ -251,7 +253,9 @@ async def prepare_schedule_intent(
     skill_ids = list(dict.fromkeys([*package_skill_ids, *_action_attached_skills(action=action)]))
     trigger_json, _, first_due_ms, _, _ = _trigger_values(trigger=trigger)
     if trigger.kind == "once" and trigger.run_at_ms <= now_ms:
-        raise console_invalid_error(message="One-shot schedule time must be in the future")
+        if not allow_past_once:
+            raise console_invalid_error(message="One-shot schedule time must be in the future")
+        first_due_ms = None
     result = PreparedScheduleIntent(
         trigger_json=trigger_json,
         action_json=action.model_dump_json(by_alias=True),

@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.console.application.console_discussion_handoff_app import (
     ConsoleDiscussionHandoffApplication,
     submit_discussion_extension_decision,
+    submit_discussion_schedule_handoff,
 )
 from app.console.application.console_discussion_relay import (
     open_discussion_plan_handoff_stream_response,
@@ -28,11 +29,13 @@ from app.console.schema.discussion.console_discussion_handoff_schema import (
     CreateDiscussionCompactionRequest,
     DiscussionAdrDraftResponse,
     DiscussionPlanHandoffResponse,
+    DiscussionScheduleHandoffResponse,
     ForkDiscussionRequest,
     PlanDiscussionHandoffRequest,
     ReadDiscussionSourceSnippetRequest,
     ReadDiscussionSourceSnippetResponse,
     ResumeDiscussionRequest,
+    ScheduleDiscussionHandoffRequest,
     VerifyDiscussionCitationsRequest,
     VerifyDiscussionCitationsResponse,
 )
@@ -141,6 +144,27 @@ async def stream_discussion_plan_handoff_route(
     resolved = payload if payload is not None else PlanDiscussionHandoffRequest()
     result = await open_discussion_plan_handoff_stream_response(
         calling=event_calling,
+        session_id=session_id,
+        request=resolved,
+    )
+    return result
+
+
+@router.post(
+    "/discussions/{session_id}/schedule-handoff",
+    response_model=DiscussionScheduleHandoffResponse,
+    status_code=status.HTTP_200_OK,
+    responses=CONSOLE_ERROR_RESPONSES,
+)
+async def schedule_discussion_handoff_route(
+    session_id: str,
+    orchestration_calling: FromDishka[OrchestrationCalling],
+    payload: Annotated[ScheduleDiscussionHandoffRequest | None, Body()] = None,
+) -> DiscussionScheduleHandoffResponse:
+    """Synthesize an autonomous recurring or follow-up schedule draft via Moderator."""
+    resolved = payload if payload is not None else ScheduleDiscussionHandoffRequest()
+    result = await submit_discussion_schedule_handoff(
+        calling=orchestration_calling,
         session_id=session_id,
         request=resolved,
     )

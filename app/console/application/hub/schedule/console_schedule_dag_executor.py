@@ -12,7 +12,9 @@ from uuid import UUID, uuid4
 from fastapi import status
 
 from app.console.application.hub.console_project_lock_registry import KeyedProjectLockRegistry
-from app.console.application.hub.console_schedule_receipt_app import report_schedule_occurrence
+from app.console.application.hub.schedule.console_schedule_continuity_app import (
+    report_occurrence_transition,
+)
 from app.console.application.hub.schedule.console_schedule_dag_scope_app import (
     ResolvedScheduledDagContext,
     ScheduleBlockedPreflightError,
@@ -24,7 +26,6 @@ from app.console.application.hub.schedule.console_schedule_intent_app import (
 )
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.schema.hub.console_schedule_schema import (
-    ReportScheduleOccurrenceRequest,
     ScheduledAgentSlot,
     ScheduledDagRequest,
 )
@@ -66,10 +67,25 @@ _SLOT_ROLE_MAP: dict[str, DagRunLaunchSlotRoleEnum] = {
     "WORKER": DagRunLaunchSlotRoleEnum.WORKER,
     "LEADER_CANDIDATE": DagRunLaunchSlotRoleEnum.WORKER,
 }
+_ACTIVE_DAG_STATES = {
+    DagRunStateEnum.ACTIVE.value,
+    DagRunStateEnum.CONVERGING.value,
+    DagRunStateEnum.REPLAN_REQUESTED.value,
+}
+_HALTED_DRIVER_STATES = {
+    DagRunDriverStatusEnum.IDLE.value,
+    DagRunDriverStatusEnum.PAUSED.value,
+}
 
 
 async def _resolve_dag_worktree_path(*, request: ScheduledDagRequest) -> str:
-    """Resolve and verify the local host worktree directory before DAG-run launch."""
+    """Resolve and verify the local host worktree directory before DAG-run launch.
+
+    Args:
+        request: Validated ScheduledDagRequest snapshot.
+    Return:
+        Verified absolute local worktree path string.
+    """
     raw_host = request.workspace_host_path
     candidate_raw = (
         raw_host.strip()
@@ -81,8 +97,7 @@ async def _resolve_dag_worktree_path(*, request: ScheduledDagRequest) -> str:
             "Configured DAG schedule requires a valid local workspace directory"
         )
     resolved_root, path_error = await asyncio.to_thread(
-        _resolve_explicit_workspace_root,
-        path=Path(candidate_raw),
+        _resolve_explicit_workspace_root, path=Path(candidate_raw)
     )
     if path_error is not None or resolved_root is None:
         raise ScheduleBlockedPreflightError(
@@ -93,19 +108,23 @@ async def _resolve_dag_worktree_path(*, request: ScheduledDagRequest) -> str:
 
 @asynccontextmanager
 async def _maybe_hold_ephemeral_write_lock(
-    *,
-    lock_registry: KeyedProjectLockRegistry,
-    workspace_id: str,
-    write_enabled: bool,
+    *, lock_registry: KeyedProjectLockRegistry, workspace_id: str, write_enabled: bool
 ) -> AsyncGenerator[None]:
-    """Acquire an exclusive per-workspace write lock for the duration of a write DAG run."""
+    """Acquire an exclusive per-workspace write lock for the duration of a write DAG run.
+
+    Args:
+        lock_registry: Application-scoped project lock registry.
+        workspace_id: Target workspace UUID string.
+        write_enabled: Whether workspace write capability is enabled.
+    Return:
+        AsyncGenerator context manager holding the write lock when required.
+    """
     if not write_enabled:
         yield
         return
     try:
         async with lock_registry.acquire_ordered(
-            keys=(f"schedule-write:{workspace_id}",),
-            timeout_seconds=15.0,
+            keys=(f"schedule-write:{workspace_id}",), timeout_seconds=15.0
         ):
             yield
     except BaseExcept as error:
@@ -114,34 +133,41 @@ async def _maybe_hold_ephemeral_write_lock(
         ) from error
 
 
-async def _report_occurrence_state(
+def build_dag_result_summary(
     *,
-    database: ConsoleDatabase,
-    orchestration_calling: OrchestrationCalling,
-    occurrence_id: str,
-    claim_token: str,
-    report_status: ScheduleReportStatusEnum,
-    execution_id: str | None,
-    error: str | None,
-) -> None:
-    """Persist one verified occurrence state transition inside a short DB session."""
-    async with database.create_session() as session:
-        await report_schedule_occurrence(
-            session=session,
-            occurrence_id=occurrence_id,
-            payload=ReportScheduleOccurrenceRequest(
-                claim_token=UUID(claim_token),
-                status=report_status,
-                execution_id=execution_id,
-                error=error,
-            ),
-            now_ms=now_epoch_ms(),
-            orchestration_calling=orchestration_calling,
-        )
+    dag_run_id: str,
+    run_state: str,
+    terminal_disposition: str | None,
+    terminal_summary: str | None,
+) -> str:
+    """Build a bounded result_summary for a completed scheduled DAG run.
+
+    Args:
+        dag_run_id: Completed Orchestration DAG-run UUID string.
+        run_state: Terminal or delivered DAG-run state string.
+        terminal_disposition: Optional autonomous driver terminal disposition.
+        terminal_summary: Optional coordinator terminal synthesis summary from Orchestration.
+    Return:
+        Concise summary string bounded to RESULT_SUMMARY_MAX_CHARS.
+    """
+    max_chars = int(ScheduleBudgetEnum.RESULT_SUMMARY_MAX_CHARS)
+    if terminal_summary is not None and terminal_summary.strip():
+        return terminal_summary.strip()[:max_chars]
+    disposition = terminal_disposition or "settled"
+    return f"DAG run {dag_run_id} completed (state={run_state}, disposition={disposition})"[
+        :max_chars
+    ]
 
 
 def _format_launch_prompt(*, prompt: str, skill_ids: list[str]) -> str:
-    """Prepend attached $skill tokens before the scheduled DAG-run prompt."""
+    """Prepend attached $skill tokens before the scheduled DAG-run prompt.
+
+    Args:
+        prompt: Base or continuity-prefixed DAG objective text.
+        skill_ids: Ordered skill identifiers attached to the schedule.
+    Return:
+        Formatted prompt string ready for Orchestration launch.
+    """
     cleaned_skills = [skill.strip() for skill in skill_ids if skill.strip()]
     base_prompt = prompt.strip()
     if not cleaned_skills:
@@ -151,7 +177,13 @@ def _format_launch_prompt(*, prompt: str, skill_ids: list[str]) -> str:
 
 
 def _resolve_execution_style(*, request: ScheduledDagRequest) -> DagRunExecutionStyleEnum:
-    """Map scheduled DAG configuration to Orchestration's autonomous execution style."""
+    """Map scheduled DAG configuration to Orchestration's autonomous execution style.
+
+    Args:
+        request: Validated ScheduledDagRequest snapshot.
+    Return:
+        Resolved DagRunExecutionStyleEnum value.
+    """
     if request.staged_dag_waves:
         return DagRunExecutionStyleEnum.STAGED_DAG_WAVES
     if len(request.agent_slots) <= 1 or request.autonomous_coordinator:
@@ -160,26 +192,29 @@ def _resolve_execution_style(*, request: ScheduledDagRequest) -> DagRunExecution
 
 
 def _map_scheduled_agent_slots(
-    *,
-    slots: list[ScheduledAgentSlot],
+    *, slots: list[ScheduledAgentSlot]
 ) -> list[LaunchDagRunAgentSlotSchema] | None:
-    """Convert configured schedule slots into launch slot overrides when present."""
+    """Convert configured schedule slots into launch slot overrides when present.
+
+    Args:
+        slots: Configured ScheduledAgentSlot list from ScheduledDagRequest.
+    Return:
+        Mapped LaunchDagRunAgentSlotSchema list, or None when empty.
+    """
     if not slots:
         return None
-    mapped: list[LaunchDagRunAgentSlotSchema] = []
-    for slot in slots:
-        mapped.append(
-            LaunchDagRunAgentSlotSchema(
-                role=_SLOT_ROLE_MAP.get(str(slot.role), DagRunLaunchSlotRoleEnum.WORKER),
-                provider=DagRunLaunchSlotProviderEnum(str(slot.provider)),
-                modelId=slot.model_id,
-                effect=slot.effect,
-                objective=slot.objective,
-                allowSubagents=bool(slot.allow_subagents),
-                writeFiles=slot.write_files,
-            )
+    return [
+        LaunchDagRunAgentSlotSchema(
+            role=_SLOT_ROLE_MAP.get(str(slot.role), DagRunLaunchSlotRoleEnum.WORKER),
+            provider=DagRunLaunchSlotProviderEnum(str(slot.provider)),
+            modelId=slot.model_id,
+            effect=slot.effect,
+            objective=slot.objective,
+            allowSubagents=bool(slot.allow_subagents),
+            writeFiles=slot.write_files,
         )
-    return mapped
+        for slot in slots
+    ]
 
 
 def _build_launch_request(
@@ -188,19 +223,31 @@ def _build_launch_request(
     request: ScheduledDagRequest,
     ctx: ResolvedScheduledDagContext,
     skill_ids: list[str],
+    effective_prompt: str | None = None,
+    team_id: UUID | None = None,
 ) -> LaunchAutonomousDagRunRequest:
-    """Assemble the typed autonomous DAG-run launch command for Orchestration."""
+    """Assemble the typed autonomous DAG-run launch command for Orchestration.
+
+    Args:
+        title: Schedule title.
+        request: Validated ScheduledDagRequest snapshot.
+        ctx: Verified Forge/Orchestration DAG scope and permissions context.
+        skill_ids: Ordered skill identifiers attached to the schedule.
+        effective_prompt: Optional continuity-prefixed prompt override.
+        team_id: Optional canonical Organization Team UUID for roster staffing.
+    Return:
+        Validated LaunchAutonomousDagRunRequest payload.
+    """
     approval_mode = (
         _APPROVAL_MODE_MAP[ScheduleComposerApprovalModeEnum(str(request.approval_mode))]
         if request.approval_mode is not None
         else None
     )
-    cleaned_title = title.strip() or None
-    excluded_models = request.excluded_model_ids if request.excluded_model_ids else None
+    raw_prompt = effective_prompt if effective_prompt is not None else request.prompt
     return LaunchAutonomousDagRunRequest(
         requestId=uuid4(),
-        title=cleaned_title,
-        prompt=_format_launch_prompt(prompt=request.prompt, skill_ids=skill_ids),
+        title=title.strip() or None,
+        prompt=_format_launch_prompt(prompt=raw_prompt, skill_ids=skill_ids),
         executionStyle=_resolve_execution_style(request=request),
         executionPlan=None,
         staffingPolicy=None,
@@ -209,7 +256,7 @@ def _build_launch_request(
         coordinatorModelId=request.model_id,
         coordinatorEffect=request.effect,
         agentSlots=_map_scheduled_agent_slots(slots=request.agent_slots),
-        excludedModels=excluded_models,
+        excludedModels=request.excluded_model_ids if request.excluded_model_ids else None,
         approvalMode=approval_mode,
         permissions=ctx.permissions,
         defaultWorktreePath=ctx.worktree_path,
@@ -219,21 +266,23 @@ def _build_launch_request(
         startFromWaveIndex=None,
         priorWaveContext=None,
         reusedRosterNames=None,
-        teamId=None,
+        teamId=team_id,
     )
 
 
 def _resolve_terminal_report(
-    *,
-    run_state: str,
-    driver_status: str | None,
-    terminal_disposition: str | None,
+    *, run_state: str, driver_status: str | None, terminal_disposition: str | None
 ) -> tuple[ScheduleReportStatusEnum, str | None]:
-    """Map final observed Orchestration DAG-run and driver states to a schedule receipt."""
-    if run_state in {
-        DagRunStateEnum.SETTLED.value,
-        DagRunStateEnum.CANDIDATE_READY.value,
-    }:
+    """Map final observed Orchestration DAG-run and driver states to a schedule receipt.
+
+    Args:
+        run_state: Observed Orchestration DAG-run state string.
+        driver_status: Observed autonomous driver status string.
+        terminal_disposition: Observed terminal disposition string.
+    Return:
+        Tuple of resolved ScheduleReportStatusEnum and optional error detail.
+    """
+    if run_state in {DagRunStateEnum.SETTLED.value, DagRunStateEnum.CANDIDATE_READY.value}:
         return (ScheduleReportStatusEnum.COMPLETED, None)
     if (
         run_state == DagRunStateEnum.ACTIVE.value
@@ -244,11 +293,128 @@ def _resolve_terminal_report(
     if run_state == DagRunStateEnum.ABORTED.value:
         return (ScheduleReportStatusEnum.FAILED, "Scheduled DAG run was aborted")
     detail = (
-        f"Scheduled DAG halted unsettled "
-        f"(state={run_state}, driverStatus={driver_status}, "
+        f"Scheduled DAG halted unsettled (state={run_state}, driverStatus={driver_status}, "
         f"terminalDisposition={terminal_disposition})"
     )
     return (ScheduleReportStatusEnum.DISPATCH_UNKNOWN, detail)
+
+
+async def monitor_scheduled_dag_until_terminal(
+    *,
+    database: ConsoleDatabase,
+    orchestration_calling: OrchestrationCalling,
+    workspace_id: UUID,
+    dag_run_id: UUID,
+    occurrence_id: str,
+    claim_token: str,
+    initial_run_state: str,
+    initial_driver_status: str | None,
+    initial_terminal_disposition: str | None,
+    initial_terminal_summary: str | None,
+    initially_reported_running: bool,
+    timeout_floor_seconds: float,
+) -> None:
+    """Poll an active Orchestration DAG run until it settles or halts and report receipt.
+
+    Args:
+        database: Application-scoped ConsoleDatabase owner.
+        orchestration_calling: Authenticated Orchestration caller.
+        workspace_id: Workspace UUID owning the DAG run.
+        dag_run_id: Launched or re-attached DAG run UUID.
+        occurrence_id: Claimed schedule occurrence identifier.
+        claim_token: Active occurrence claim UUID string.
+        initial_run_state: Initially observed DAG-run state.
+        initial_driver_status: Initially observed driver status.
+        initial_terminal_disposition: Initially observed terminal disposition.
+        initial_terminal_summary: Initially observed terminal summary.
+        initially_reported_running: Whether RUNNING status was already persisted.
+        timeout_floor_seconds: Baseline timeout floor in seconds.
+    Return:
+        None.
+    """
+    recorded_run_id = str(dag_run_id)
+    run_state, driver_status = initial_run_state, initial_driver_status
+    terminal_disposition, terminal_summary = initial_terminal_disposition, initial_terminal_summary
+    reported_running = initially_reported_running
+    run_app = DagRunApplication(calling=orchestration_calling)
+    poll_interval = max(0.05, int(ScheduleBudgetEnum.DISCUSSION_MONITOR_INTERVAL_MS) / 1000.0)
+    max_runtime = max(
+        float(timeout_floor_seconds),
+        int(ScheduleBudgetEnum.DAG_RUN_TURN_EXECUTION_TIMEOUT_MS) / 1000.0,
+    )
+    deadline = time.monotonic() + max_runtime
+    first_poll = True
+
+    while run_state in _ACTIVE_DAG_STATES and driver_status not in _HALTED_DRIVER_STATES:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            await report_occurrence_transition(
+                database=database,
+                orchestration_calling=orchestration_calling,
+                occurrence_id=occurrence_id,
+                claim_token=claim_token,
+                report_status=ScheduleReportStatusEnum.DISPATCH_UNKNOWN,
+                execution_id=recorded_run_id,
+                error="Scheduled DAG exceeded observation runtime before settling",
+            )
+            return
+        await asyncio.sleep(
+            min(remaining, min(0.05, poll_interval) if first_poll else poll_interval)
+        )
+        first_poll = False
+        inspected = await run_app.inspect_dag_run(workspace_id=workspace_id, dag_run_id=dag_run_id)
+        resp = inspected.response
+        if (
+            inspected.status_code != status.HTTP_200_OK
+            or inspected.body_kind is not UpstreamReplyKind.RESULT
+            or "run" not in resp
+        ):
+            raise RuntimeError("Orchestration rejected scheduled DAG status inspection")
+        run_state = str(resp["run"]["state"])
+        raw_driver = resp["driverStatus"]
+        driver_status = str(raw_driver) if raw_driver is not None else None
+        raw_disp = resp["terminalDisposition"]
+        terminal_disposition = str(raw_disp) if raw_disp is not None else None
+        terminal_summary = resp["terminalSummary"]
+        if (
+            not reported_running
+            and run_state == DagRunStateEnum.ACTIVE.value
+            and driver_status == DagRunDriverStatusEnum.RUNNING.value
+        ):
+            await report_occurrence_transition(
+                database=database,
+                orchestration_calling=orchestration_calling,
+                occurrence_id=occurrence_id,
+                claim_token=claim_token,
+                report_status=ScheduleReportStatusEnum.RUNNING,
+                execution_id=recorded_run_id,
+                error=None,
+            )
+            reported_running = True
+
+    final_status, final_error = _resolve_terminal_report(
+        run_state=run_state, driver_status=driver_status, terminal_disposition=terminal_disposition
+    )
+    summary = (
+        build_dag_result_summary(
+            dag_run_id=recorded_run_id,
+            run_state=run_state,
+            terminal_disposition=terminal_disposition,
+            terminal_summary=terminal_summary,
+        )
+        if final_status == ScheduleReportStatusEnum.COMPLETED
+        else None
+    )
+    await report_occurrence_transition(
+        database=database,
+        orchestration_calling=orchestration_calling,
+        occurrence_id=occurrence_id,
+        claim_token=claim_token,
+        report_status=final_status,
+        execution_id=recorded_run_id,
+        error=final_error,
+        result_summary=summary,
+    )
 
 
 async def execute_scheduled_dag_on_backend(
@@ -263,17 +429,34 @@ async def execute_scheduled_dag_on_backend(
     request: ScheduledDagRequest,
     skill_ids: list[str],
     timeout_floor_seconds: float,
+    effective_prompt: str | None = None,
+    team_id: UUID | None = None,
 ) -> None:
-    """Launch a scheduled DAG run via Orchestration's native driver and observe until terminal."""
+    """Launch a scheduled DAG run via Orchestration's native driver and observe until terminal.
+
+    Args:
+        database: Application-scoped ConsoleDatabase owner.
+        lock_registry: Per-workspace exclusive write lock registry.
+        forge_calling: Authenticated Forge command caller.
+        orchestration_calling: Authenticated Orchestration caller.
+        occurrence_id: Claimed schedule occurrence identifier.
+        claim_token: Active occurrence claim UUID string.
+        title: Schedule title.
+        request: Validated ScheduledDagRequest snapshot.
+        skill_ids: Ordered skill identifiers attached to the schedule.
+        timeout_floor_seconds: Baseline timeout floor in seconds.
+        effective_prompt: Optional continuity-prefixed prompt override.
+        team_id: Optional canonical Organization Team UUID for roster staffing.
+    Return:
+        None.
+    """
     worktree_path = await _resolve_dag_worktree_path(request=request)
     write_enabled = is_write_approval_mode(approval_mode=request.approval_mode)
     workspace_id = request.scope.workspace_id
     recorded_run_id: str | None = None
 
     async with _maybe_hold_ephemeral_write_lock(
-        lock_registry=lock_registry,
-        workspace_id=str(workspace_id),
-        write_enabled=write_enabled,
+        lock_registry=lock_registry, workspace_id=str(workspace_id), write_enabled=write_enabled
     ):
         ctx = await resolve_scheduled_dag_context(
             forge_calling=forge_calling,
@@ -288,30 +471,25 @@ async def execute_scheduled_dag_on_backend(
                 request=request,
                 ctx=ctx,
                 skill_ids=skill_ids,
+                effective_prompt=effective_prompt,
+                team_id=team_id,
             )
             launch_outcome = await DagRunDriverApplication(
                 calling=orchestration_calling
-            ).launch_dag_run(
-                workspace_id=workspace_id,
-                request=launch_request,
-            )
-            launch_response = launch_outcome.response
+            ).launch_dag_run(workspace_id=workspace_id, request=launch_request)
+            resp = launch_outcome.response
+            ok_codes = {status.HTTP_200_OK, status.HTTP_201_CREATED, status.HTTP_202_ACCEPTED}
             if (
-                launch_outcome.status_code
-                not in {
-                    status.HTTP_200_OK,
-                    status.HTTP_201_CREATED,
-                    status.HTTP_202_ACCEPTED,
-                }
+                launch_outcome.status_code not in ok_codes
                 or launch_outcome.body_kind is not UpstreamReplyKind.RESULT
-                or "run" not in launch_response
-                or "driverStatus" not in launch_response
+                or "run" not in resp
+                or "driverStatus" not in resp
             ):
                 raise RuntimeError("Orchestration rejected scheduled DAG launch")
 
-            dag_run_id = UUID(str(launch_response["run"]["dagRunId"]))
+            dag_run_id = UUID(str(resp["run"]["dagRunId"]))
             recorded_run_id = str(dag_run_id)
-            await _report_occurrence_state(
+            await report_occurrence_transition(
                 database=database,
                 orchestration_calling=orchestration_calling,
                 occurrence_id=occurrence_id,
@@ -320,17 +498,15 @@ async def execute_scheduled_dag_on_backend(
                 execution_id=recorded_run_id,
                 error=None,
             )
-
-            run_state = str(launch_response["run"]["state"])
-            driver_status: str | None = str(launch_response["driverStatus"])
-            terminal_disposition: str | None = None
+            run_state = str(resp["run"]["state"])
+            driver_status: str | None = str(resp["driverStatus"])
             reported_running = False
             if (
                 run_state == DagRunStateEnum.ACTIVE.value
                 and driver_status == DagRunDriverStatusEnum.RUNNING.value
             ):
                 try:
-                    await _report_occurrence_state(
+                    await report_occurrence_transition(
                         database=database,
                         orchestration_calling=orchestration_calling,
                         occurrence_id=occurrence_id,
@@ -344,94 +520,26 @@ async def execute_scheduled_dag_on_backend(
                     if conflict_error.status_code != status.HTTP_409_CONFLICT:
                         raise
 
-            run_app = DagRunApplication(calling=orchestration_calling)
-            poll_interval = max(
-                0.05,
-                int(ScheduleBudgetEnum.DISCUSSION_MONITOR_INTERVAL_MS) / 1000.0,
-            )
-            max_runtime = max(
-                float(timeout_floor_seconds),
-                int(ScheduleBudgetEnum.DAG_RUN_TURN_EXECUTION_TIMEOUT_MS) / 1000.0,
-            )
-            deadline = time.monotonic() + max_runtime
-            first_poll = True
-
-            while run_state in {
-                DagRunStateEnum.ACTIVE.value,
-                DagRunStateEnum.CONVERGING.value,
-                DagRunStateEnum.REPLAN_REQUESTED.value,
-            } and driver_status not in {
-                DagRunDriverStatusEnum.IDLE.value,
-                DagRunDriverStatusEnum.PAUSED.value,
-            }:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    await _report_occurrence_state(
-                        database=database,
-                        orchestration_calling=orchestration_calling,
-                        occurrence_id=occurrence_id,
-                        claim_token=claim_token,
-                        report_status=ScheduleReportStatusEnum.DISPATCH_UNKNOWN,
-                        execution_id=recorded_run_id,
-                        error="Scheduled DAG exceeded observation runtime before settling",
-                    )
-                    return
-                sleep_for = min(
-                    remaining,
-                    min(0.05, poll_interval) if first_poll else poll_interval,
-                )
-                first_poll = False
-                await asyncio.sleep(sleep_for)
-                inspected = await run_app.inspect_dag_run(
-                    workspace_id=workspace_id,
-                    dag_run_id=dag_run_id,
-                )
-                inspected_response = inspected.response
-                if (
-                    inspected.status_code != status.HTTP_200_OK
-                    or inspected.body_kind is not UpstreamReplyKind.RESULT
-                    or "run" not in inspected_response
-                ):
-                    raise RuntimeError("Orchestration rejected scheduled DAG status inspection")
-                run_state = str(inspected_response["run"]["state"])
-                raw_driver = inspected_response["driverStatus"]
-                driver_status = str(raw_driver) if raw_driver is not None else None
-                raw_disp = inspected_response["terminalDisposition"]
-                terminal_disposition = str(raw_disp) if raw_disp is not None else None
-                if (
-                    not reported_running
-                    and run_state == DagRunStateEnum.ACTIVE.value
-                    and driver_status == DagRunDriverStatusEnum.RUNNING.value
-                ):
-                    await _report_occurrence_state(
-                        database=database,
-                        orchestration_calling=orchestration_calling,
-                        occurrence_id=occurrence_id,
-                        claim_token=claim_token,
-                        report_status=ScheduleReportStatusEnum.RUNNING,
-                        execution_id=recorded_run_id,
-                        error=None,
-                    )
-                    reported_running = True
-
-            final_status, final_error = _resolve_terminal_report(
-                run_state=run_state,
-                driver_status=driver_status,
-                terminal_disposition=terminal_disposition,
-            )
-            await _report_occurrence_state(
+            await monitor_scheduled_dag_until_terminal(
                 database=database,
                 orchestration_calling=orchestration_calling,
+                workspace_id=workspace_id,
+                dag_run_id=dag_run_id,
                 occurrence_id=occurrence_id,
                 claim_token=claim_token,
-                report_status=final_status,
-                execution_id=recorded_run_id,
-                error=final_error,
+                initial_run_state=run_state,
+                initial_driver_status=driver_status,
+                initial_terminal_disposition=None,
+                initial_terminal_summary=None,
+                initially_reported_running=reported_running,
+                timeout_floor_seconds=timeout_floor_seconds,
             )
+        except asyncio.CancelledError:
+            raise
         except Exception as error:
             if recorded_run_id is None:
                 raise
-            await _report_occurrence_state(
+            await report_occurrence_transition(
                 database=database,
                 orchestration_calling=orchestration_calling,
                 occurrence_id=occurrence_id,

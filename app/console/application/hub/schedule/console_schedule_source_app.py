@@ -10,7 +10,7 @@ from pydantic import TypeAdapter, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.console_discussion_app import ConsoleDiscussionApplication
-from app.console.database.console_hub_orm import ScheduledOccurrenceORM
+from app.console.database.console_hub_orm import ScheduledOccurrenceORM, ScheduleORM
 from app.console.exceptions.console_exceptions import (
     console_conflict_error,
     console_invalid_error,
@@ -60,9 +60,43 @@ _TERMINAL_CHAT_FAILURES = {
 
 
 def _action_from_json(*, action_json: str) -> ScheduledAction:
-    """Revalidate one immutable action snapshot from storage."""
+    """Revalidate one immutable action snapshot from storage.
+
+    Args:
+        action_json: Persisted JSON string representing a ScheduledAction.
+    Return:
+        Validated ScheduledAction union member.
+    """
     result = TypeAdapter(ScheduledAction).validate_json(action_json)
     return result
+
+
+def _allowed_chat_thread_ids(
+    *,
+    base_thread_id: str,
+    occurrence_id: str,
+    schedule: ScheduleORM | None,
+) -> set[str]:
+    """Return valid chat thread identifiers (unsuffixed or per-occurrence suffixed) for receipt check.
+
+    Args:
+        base_thread_id: Declared base thread_id in ScheduledChatAction.
+        occurrence_id: Occurrence identifier being verified.
+        schedule: Optional owning ScheduleORM row.
+    Return:
+        Set of valid thread identifiers tied to this schedule occurrence.
+    """
+    from app.console.application.hub.schedule.console_schedule_continuity_app import (
+        resolve_scheduled_chat_thread_id,
+    )
+
+    suffixed = resolve_scheduled_chat_thread_id(
+        base_thread_id=base_thread_id,
+        occurrence_id=occurrence_id,
+        team_id=schedule.team_id if schedule is not None else None,
+        cron_expression=schedule.cron_expression if schedule is not None else "",
+    )
+    return {base_thread_id, suffixed}
 
 
 async def _resolve_failure_report(
@@ -74,7 +108,18 @@ async def _resolve_failure_report(
     error: str | None,
     orchestration_calling: OrchestrationCalling | None,
 ) -> tuple[str, str | None]:
-    """Accept failure only with a matching terminal source receipt; keep ambiguity unknown."""
+    """Accept failure only with a matching terminal source receipt; keep ambiguity unknown.
+
+    Args:
+        session: Open async console database session.
+        row: Target ScheduledOccurrenceORM row.
+        action: Validated ScheduledAction snapshot for the occurrence.
+        execution_id: Optional upstream or chat receipt execution identifier.
+        error: Optional reported failure explanation.
+        orchestration_calling: Optional Orchestration caller for upstream verification.
+    Return:
+        Tuple of resolved occurrence status value and normalized error detail.
+    """
     if execution_id is None:
         return (
             ScheduleReportStatusEnum.DISPATCH_UNKNOWN.value,
@@ -83,10 +128,16 @@ async def _resolve_failure_report(
     if isinstance(action, ScheduledChatAction):
         from app.console.database.console_chat_orm import ChatTurnReceiptORM
 
+        schedule = await session.get(ScheduleORM, row.schedule_id)
+        allowed_threads = _allowed_chat_thread_ids(
+            base_thread_id=action.request.thread_id,
+            occurrence_id=row.occurrence_id,
+            schedule=schedule,
+        )
         receipt = await session.get(ChatTurnReceiptORM, execution_id)
         if (
             receipt is None
-            or receipt.thread_id != action.request.thread_id
+            or receipt.thread_id not in allowed_threads
             or receipt.workspace_id != row.workspace_id
             or receipt.created_at_ms < (row.dispatch_started_at_ms or row.due_at_ms)
             or receipt.execution_status != "failed"
@@ -191,7 +242,18 @@ async def _verify_source_execution(
     requested_status: str,
     orchestration_calling: OrchestrationCalling | None,
 ) -> None:
-    """Read the owning source before accepting a run ID, running state, or completion."""
+    """Read the owning source before accepting a run ID, running state, or completion.
+
+    Args:
+        session: Open async console database session.
+        row: Target ScheduledOccurrenceORM row.
+        action: Validated ScheduledAction snapshot for the occurrence.
+        execution_id: Upstream or chat receipt execution identifier.
+        requested_status: Target ScheduleReportStatusEnum value being verified.
+        orchestration_calling: Optional Orchestration caller for upstream verification.
+    Return:
+        None.
+    """
     if execution_id is None:
         raise console_invalid_error(message="Source execution ID is required")
     earliest_ms = row.dispatch_started_at_ms or row.due_at_ms
@@ -302,7 +364,15 @@ async def _read_dag_run_inspection(
     workspace_id: str,
     execution_id: str,
 ) -> DagRunInspectionResponse:
-    """Read one DAG run through Orchestration's canonical Rust parser."""
+    """Read one DAG run through Orchestration's canonical Rust parser.
+
+    Args:
+        calling: Authenticated Orchestration caller.
+        workspace_id: Workspace UUID string owning the DAG run.
+        execution_id: DAG run UUID string to inspect.
+    Return:
+        Validated DagRunInspectionResponse snapshot.
+    """
     outcome: OrchestrationOutcomeDto[DagRunInspectionResponseDict] = await DagRunApplication(
         calling=calling
     ).inspect_dag_run(
@@ -329,17 +399,32 @@ async def _verify_completed_receipt(
     execution_id: str,
     orchestration_calling: OrchestrationCalling | None,
 ) -> None:
-    """Require an exact persisted chat turn receipt before reporting completion."""
+    """Require an exact persisted chat turn receipt before reporting completion.
+
+    Args:
+        session: Open async console database session.
+        row: Target ScheduledOccurrenceORM row.
+        execution_id: Persisted chat turn identifier to verify.
+        orchestration_calling: Unused optional Orchestration caller for signature parity.
+    Return:
+        None.
+    """
     from app.console.database.console_chat_orm import ChatTurnReceiptORM
 
     action = _action_from_json(action_json=row.action_json)
     if not isinstance(action, ScheduledChatAction):
         raise console_conflict_error("Chat receipt cannot complete a non-chat schedule")
+    schedule = await session.get(ScheduleORM, row.schedule_id)
+    allowed_threads = _allowed_chat_thread_ids(
+        base_thread_id=action.request.thread_id,
+        occurrence_id=row.occurrence_id,
+        schedule=schedule,
+    )
     receipt = await session.get(ChatTurnReceiptORM, execution_id)
     if (
         receipt is None
         or receipt.turn_id != execution_id
-        or receipt.thread_id != action.request.thread_id
+        or receipt.thread_id not in allowed_threads
         or receipt.workspace_id != row.workspace_id
         or receipt.execution_status != "completed"
         or receipt.created_at_ms < (row.dispatch_started_at_ms or row.due_at_ms)

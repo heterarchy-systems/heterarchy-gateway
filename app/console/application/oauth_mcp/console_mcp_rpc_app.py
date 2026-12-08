@@ -4,6 +4,7 @@ import os
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.console.application.hub.console_schedule_runner import ConsoleScheduleRunner
 from app.console.application.inner_dto.console_oauth_mcp_dto import (
     McpHttpRequestContext,
     McpInfoOutcome,
@@ -38,6 +39,7 @@ from app.console.utils.oauth_http_utils import (
     rpc_error_response,
     rpc_result_response,
 )
+from app.shared.api_calling_box.forge_calling import ForgeCalling
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.ingredient_element.gateway.oauth_mcp_enums import (
     McpJsonRpcErrorCodeEnum,
@@ -115,6 +117,8 @@ async def _tools_call(
     session: AsyncSession,
     orchestration_calling: OrchestrationCalling,
     broker_probe_loopback_host: str | None = None,
+    forge_calling: ForgeCalling | None = None,
+    schedule_runner: ConsoleScheduleRunner | None = None,
 ) -> McpJsonRpcResponse:
     """Execute tools/call over async ORM state and OrchestrationCaller.
 
@@ -124,6 +128,8 @@ async def _tools_call(
         session: Open async console database session.
         orchestration_calling: Shared Orchestration caller carrying pool and authorization.
         broker_probe_loopback_host: Compose-only alias for loopback Broker probes.
+        forge_calling: Optional Forge caller for DAG schedule scope lookups.
+        schedule_runner: Optional ConsoleScheduleRunner woken on schedule mutations.
     Return:
         McpJsonRpcResponse.
     """
@@ -142,6 +148,8 @@ async def _tools_call(
         session=session,
         orchestration_calling=orchestration_calling,
         broker_probe_loopback_host=broker_probe_loopback_host,
+        forge_calling=forge_calling,
+        schedule_runner=schedule_runner,
     )
     result = rpc_result_response(request_id=request_id, result_payload=tool_output)
     return result
@@ -153,6 +161,8 @@ async def _dispatch_rpc(
     session: AsyncSession,
     orchestration_calling: OrchestrationCalling,
     broker_probe_loopback_host: str | None = None,
+    forge_calling: ForgeCalling | None = None,
+    schedule_runner: ConsoleScheduleRunner | None = None,
 ) -> McpJsonRpcResponse:
     """Dispatch one JSON-RPC request to its MCP method handler.
 
@@ -161,6 +171,8 @@ async def _dispatch_rpc(
         session: Open async console database session.
         orchestration_calling: Shared Orchestration caller carrying pool and authorization.
         broker_probe_loopback_host: Compose-only alias for loopback Broker probes.
+        forge_calling: Optional Forge caller for DAG schedule scope lookups.
+        schedule_runner: Optional ConsoleScheduleRunner woken on schedule mutations.
     Return:
         McpJsonRpcResponse.
     """
@@ -186,6 +198,8 @@ async def _dispatch_rpc(
             session=session,
             orchestration_calling=orchestration_calling,
             broker_probe_loopback_host=broker_probe_loopback_host,
+            forge_calling=forge_calling,
+            schedule_runner=schedule_runner,
         )
     result = rpc_error_response(
         request_id=request_id,
@@ -201,6 +215,8 @@ async def handle_mcp_rpc(
     context: McpHttpRequestContext,
     orchestration_calling: OrchestrationCalling,
     broker_probe_loopback_host: str | None = None,
+    forge_calling: ForgeCalling | None = None,
+    schedule_runner: ConsoleScheduleRunner | None = None,
 ) -> McpRpcOutcome:
     """Verify OAuth when required and execute one Streamable HTTP MCP JSON-RPC request.
 
@@ -209,6 +225,8 @@ async def handle_mcp_rpc(
         context: Transport-free MCP request context carrying raw JSON body.
         orchestration_calling: Shared Orchestration caller carrying pool and authorization.
         broker_probe_loopback_host: Compose-only alias for loopback Broker probes.
+        forge_calling: Optional Forge caller for DAG schedule scope lookups.
+        schedule_runner: Optional ConsoleScheduleRunner woken on schedule mutations.
     Return:
         McpRpcOutcome carrying JSON-RPC response or notification acceptance signal.
     """
@@ -242,6 +260,8 @@ async def handle_mcp_rpc(
         session=session,
         orchestration_calling=orchestration_calling,
         broker_probe_loopback_host=broker_probe_loopback_host,
+        forge_calling=forge_calling,
+        schedule_runner=schedule_runner,
     )
     result = McpRpcOutcome(response=response, accepted_notification=False)
     return result
@@ -256,19 +276,25 @@ class ConsoleMcpRpcApplication:
         session: AsyncSession | None = None,
         orchestration_calling: OrchestrationCalling | None = None,
         broker_probe_loopback_host: str | None = None,
+        forge_calling: ForgeCalling | None = None,
+        schedule_runner: ConsoleScheduleRunner | None = None,
     ) -> None:
-        """Bind optional request-scoped session and Orchestration caller.
+        """Bind optional request-scoped session and upstream callers.
 
         Args:
             session: Open async console database session for POST /mcp.
             orchestration_calling: Shared Orchestration caller for POST /mcp.
             broker_probe_loopback_host: Compose-only alias for loopback Broker probes.
+            forge_calling: Optional Forge caller for DAG schedule scope lookups.
+            schedule_runner: Optional ConsoleScheduleRunner woken on schedule mutations.
         Return:
             None.
         """
         self._session = session
         self._orchestration_calling = orchestration_calling
         self._broker_probe_loopback_host = broker_probe_loopback_host
+        self._forge_calling = forge_calling
+        self._schedule_runner = schedule_runner
 
     def inspect_info(self, *, context: McpHttpRequestContext) -> McpInfoOutcome:
         """Describe the Streamable HTTP MCP endpoint or signal 405 for SSE-only GET requests.
@@ -296,5 +322,7 @@ class ConsoleMcpRpcApplication:
             context=context,
             orchestration_calling=self._orchestration_calling,
             broker_probe_loopback_host=self._broker_probe_loopback_host,
+            forge_calling=self._forge_calling,
+            schedule_runner=self._schedule_runner,
         )
         return result

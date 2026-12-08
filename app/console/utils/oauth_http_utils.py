@@ -66,10 +66,14 @@ AUTH_SCHEME = "Bearer"
 JSONRPC_VERSION = "2.0"
 NO_STORE_HEADERS: dict[str, str] = {"Cache-Control": "no-store", "Pragma": "no-cache"}
 MCP_INSTRUCTIONS = (
-    "Heterarchy Gateway MCP: read live Heterarchy organization state. Use heterarchy_status "
-    "for an overview, heterarchy_list_teams / heterarchy_list_elections for governance, "
-    "heterarchy_list_skill_packages / heterarchy_list_schedules for automation and "
-    "heterarchy_broker_status for Broker connectivity."
+    "Heterarchy Gateway MCP: inspect and schedule autonomous organization workflows. Use "
+    "heterarchy_status for a live overview, heterarchy_list_teams / heterarchy_list_elections "
+    "for team governance, heterarchy_list_schedules / heterarchy_create_schedule / "
+    "heterarchy_update_schedule / heterarchy_delete_schedule / heterarchy_run_schedule_now to "
+    "schedule recurring team discussions, CLI check-ins, and autonomous DAG runs (differential "
+    "autonomy gate auto-approves routine meetings and >=60m DAGs while escalating full-access "
+    "or <60m write DAGs to CEO approval), heterarchy_list_skill_packages for Skill Packages, "
+    "and heterarchy_broker_status for Broker connectivity."
 )
 
 

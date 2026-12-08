@@ -33,6 +33,18 @@ _EXPECTED_TOOLS = [
     "heterarchy_list_elections",
     "heterarchy_list_skill_packages",
     "heterarchy_list_schedules",
+    "heterarchy_create_schedule",
+    "heterarchy_update_schedule",
+    "heterarchy_delete_schedule",
+    "heterarchy_run_schedule_now",
+    "heterarchy_broker_status",
+]
+_ZERO_ARG_READ_TOOLS = [
+    "heterarchy_status",
+    "heterarchy_list_teams",
+    "heterarchy_list_elections",
+    "heterarchy_list_skill_packages",
+    "heterarchy_list_schedules",
     "heterarchy_broker_status",
 ]
 
@@ -282,7 +294,7 @@ def test_mcp_initialize_tools_list_and_tools_call(client: TestClient) -> None:
     assert teams["result"]["isError"] is False
     assert teams["result"]["content"][0]["text"] == "[]"
 
-    for name in _EXPECTED_TOOLS:
+    for name in _ZERO_ARG_READ_TOOLS:
         called = client.post(
             "/mcp",
             json={"jsonrpc": "2.0", "id": name, "method": "tools/call", "params": {"name": name}},
@@ -319,7 +331,7 @@ def test_proxied_mcp_requires_oauth_bearer(client: TestClient) -> None:
         headers={**proxied, "authorization": f"Bearer {tokens['access_token']}"},
     )
     assert allowed.status_code == 200
-    assert len(allowed.json()["result"]["tools"]) == 6
+    assert len(allowed.json()["result"]["tools"]) == len(_EXPECTED_TOOLS)
 
     status_body = client.get("/diagnostics/console/oauth-mcp-status").json()
     assert status_body["oauth_enabled"] is True

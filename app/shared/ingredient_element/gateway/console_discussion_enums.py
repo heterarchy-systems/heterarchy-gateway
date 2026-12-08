@@ -204,6 +204,21 @@ class DiscussionRecommendedModeEnum(StrEnum):
     DAG = "dag"
 
 
+class DiscussionScheduleActionKindEnum(StrEnum):
+    """Closed action kinds recommended by Moderator schedule handoff."""
+
+    DISCUSSION = "discussion"
+    CHAT = "chat"
+    DAG = "dag"
+
+
+class DiscussionScheduleTriggerKindEnum(StrEnum):
+    """Closed trigger kinds recommended by Moderator schedule handoff."""
+
+    ONCE = "once"
+    CRON = "cron"
+
+
 class DiscussionCitationKindEnum(StrEnum):
     """Closed citation target classifications verified by Discussion BFF."""
 

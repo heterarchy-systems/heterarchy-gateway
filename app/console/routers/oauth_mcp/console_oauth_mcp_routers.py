@@ -7,6 +7,7 @@ from fastapi import APIRouter, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.console.application.hub.console_schedule_runner import ConsoleScheduleRunner
 from app.console.application.inner_dto.console_oauth_mcp_dto import OAuthAuthorizeInput
 from app.console.application.oauth_mcp.console_oauth_mcp_app import (
     ConsoleMcpRpcApplication,
@@ -37,6 +38,7 @@ from app.console.utils.oauth_http_utils import (
     read_mcp_request_context,
     resolve_effective_mcp_origin,
 )
+from app.shared.api_calling_box.forge_calling import ForgeCalling
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.filter_module.console_filter import OAuthAuthorizeQueryFilter
 from app.shared.ingredient_element.gateway.oauth_mcp_enums import (
@@ -258,6 +260,8 @@ async def mcp_rpc_route(
     request: Request,
     session: FromDishka[AsyncSession],
     orchestration_calling: FromDishka[OrchestrationCalling],
+    forge_calling: FromDishka[ForgeCalling],
+    schedule_runner: FromDishka[ConsoleScheduleRunner],
     runtime_settings: FromDishka[GatewayRuntimeSettings],
     coordination_store: FromDishka[RedisCoordinationStore],
 ) -> McpJsonRpcResponse | StreamingResponse:
@@ -284,6 +288,8 @@ async def mcp_rpc_route(
         session=session,
         orchestration_calling=orchestration_calling,
         broker_probe_loopback_host=runtime_settings.broker_probe_loopback_host,
+        forge_calling=forge_calling,
+        schedule_runner=schedule_runner,
     ).dispatch_rpc(context=context)
     result = build_mcp_rpc_http_response(outcome=outcome)
     return result

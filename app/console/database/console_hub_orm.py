@@ -53,6 +53,14 @@ class ScheduleORM(ConsoleOrmBase):
     last_run_at_ms: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     last_run_status: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at_ms: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    updated_at_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    team_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    team_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_by_kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    source_session_id: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    approval_state: Mapped[str] = mapped_column(String(32), nullable=False)
+    escalation_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    inject_prior_summary: Mapped[bool] = mapped_column(Boolean, nullable=False)
     trigger_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     action_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     skill_ids_json: Mapped[list[str]] = mapped_column(JSON_COLUMN_TYPE, nullable=False)
@@ -90,6 +98,7 @@ class ScheduledOccurrenceORM(ConsoleOrmBase):
     dispatch_started_at_ms: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     execution_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    result_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class ConsoleItemMetaORM(ConsoleOrmBase):
