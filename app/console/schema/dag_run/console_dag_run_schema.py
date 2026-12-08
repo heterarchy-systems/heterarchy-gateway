@@ -60,6 +60,7 @@ _CONSOLE_LAUNCH_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
     ("startFromWaveIndex", None),
     ("priorWaveContext", None),
     ("reusedRosterNames", None),
+    ("teamId", None),
 )
 
 
@@ -324,6 +325,13 @@ class ConsoleLaunchDagRunRequest(StrictSchemaModel):
         Field(
             alias="reusedRosterNames",
             description="Optional roster names reused from earlier wave outputs.",
+        ),
+    ]
+    team_id: Annotated[
+        NonNilCanonicalDagRunUUID | None,
+        Field(
+            alias="teamId",
+            description="Optional Organization Team UUID staffing Coordinator, Workers, and Verifier.",
         ),
     ]
 

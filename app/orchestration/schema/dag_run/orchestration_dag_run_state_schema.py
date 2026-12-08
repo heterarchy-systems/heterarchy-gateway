@@ -31,6 +31,7 @@ _RUN_OPTIONAL_NULLABLE_KEYS: tuple[str, ...] = (
     "convergedTreeBlake3Hex",
     "convergedDiffDigestHex",
     "settlementRequestId",
+    "teamId",
 )
 _MEMBER_OPTIONAL_NULLABLE_KEYS: tuple[str, ...] = (
     "parentMemberId",
@@ -121,6 +122,13 @@ class DagRunSchema(StrictSchemaModel):
         Field(
             alias="excludedModels",
             description="Excluded model or family identifiers persisted on the run.",
+        ),
+    ]
+    team_id: Annotated[
+        DagRunUUID | None,
+        Field(
+            alias="teamId",
+            description="Bound Organization Team UUID, when staffed by a Team.",
         ),
     ]
 

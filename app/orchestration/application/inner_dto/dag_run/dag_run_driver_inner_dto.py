@@ -115,6 +115,7 @@ class LaunchAutonomousDagRunCommandDto:
     start_from_wave_index: UInt32 | None
     prior_wave_context: str | None
     reused_roster_names: tuple[str, ...] | None
+    team_id: UUID | None
 
     def to_dict(self) -> LaunchAutonomousDagRunRequestDict:
         """Serialize the launch command while omitting None optional wire keys.
@@ -165,6 +166,7 @@ class LaunchAutonomousDagRunCommandDto:
             reused_roster_names=(
                 list(self.reused_roster_names) if self.reused_roster_names is not None else None
             ),
+            team_id=self.team_id,
         ).to_body()
         result = _LAUNCH_DAG_RUN_REQUEST_ADAPTER.validate_python(
             {**base, **optional_fields},

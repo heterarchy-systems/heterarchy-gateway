@@ -5,6 +5,9 @@ import asyncio
 from fastapi import status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.console.application.runtime.console_runtime_settings_app import (
+    assert_cli_providers_enabled,
+)
 from app.console.exceptions.console_exceptions import console_invalid_error
 from app.console.schema.discussion.console_discussion_harness_schema import (
     DiscussionHarnessResponse,
@@ -19,6 +22,7 @@ from app.console.schema.discussion.console_discussion_schema import (
 )
 from app.console.utils.discussion_payload_utils import (
     active_discussion_model_debater_count,
+    collect_discussion_providers,
     forward_orchestration_json,
     normalize_discussion_harness_payload,
     normalize_discussion_list_payload,
@@ -69,6 +73,14 @@ async def _build_create_discussion_body(
     if request.models is None and request.participants is None:
         raise console_invalid_error(
             message="CreateDiscussionRequest must supply either participants or models."
+        )
+    if session is not None:
+        await assert_cli_providers_enabled(
+            session=session,
+            providers=collect_discussion_providers(
+                models=request.models,
+                participants=request.participants,
+            ),
         )
     raw_body: dict[str, JsonValue] = dict(
         request.model_dump(mode="json", by_alias=True, exclude_none=True)

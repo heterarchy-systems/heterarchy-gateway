@@ -251,6 +251,10 @@ class LaunchDagRunOptionalFilter(BaseFilter):
         list[str] | None,
         Field(alias="reusedRosterNames", description="Optional reused prior wave roster names."),
     ] = None
+    team_id: Annotated[
+        WireUUID | None,
+        Field(alias="teamId", description="Optional Organization Team UUID."),
+    ] = None
 
 
 class PauseDagRunOptionalFilter(BaseFilter):

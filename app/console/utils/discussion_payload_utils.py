@@ -12,6 +12,7 @@ from app.console.exceptions.console_exceptions import (
 )
 from app.console.schema.discussion.console_discussion_multiparty_schema import (
     DiscussionParticipantSpecInputSchema,
+    ParticipantModelSwapInputSchema,
 )
 from app.console.schema.discussion.console_discussion_persona_schema import (
     UpsertModeratorSystemPromptRequest,
@@ -49,6 +50,40 @@ DISCUSSION_SYNTHESIS_EXCHANGE_POLICY = UpstreamExchangePolicy(
     timeout_seconds=float(DiscussionBudgetEnum.PLAN_OR_ADR_EXCHANGE_TIMEOUT_SECONDS),
     unbounded_read_timeout=False,
 )
+
+
+def collect_discussion_providers(
+    *,
+    models: DiscussionModelsInputSchema | None = None,
+    participants: Sequence[DiscussionParticipantSpecInputSchema] | None = None,
+    participant_model_swaps: Sequence[ParticipantModelSwapInputSchema] = (),
+) -> tuple[str, ...]:
+    """Collect deduplicated CLI provider keys referenced by Discussion seats, assistants, and swaps.
+
+    Args:
+        models: Optional 3-to-6-seat Discussion models input payload.
+        participants: Optional multi-party Discussion participant roster input.
+        participant_model_swaps: Optional replacement seat model swaps on resume.
+    Return:
+        Ordered tuple of distinct provider identifiers referenced by the request.
+    """
+    providers: list[str] = []
+    if models is not None:
+        for seat in (models.a, models.moderator, models.b, models.c, models.d, models.e):
+            if seat is None:
+                continue
+            providers.append(str(seat.provider))
+            if seat.assistant_count > 0 and seat.assistant is not None:
+                providers.append(str(seat.assistant.provider))
+    if participants is not None:
+        for participant in participants:
+            providers.append(str(participant.provider))
+            if participant.assistant_count > 0 and participant.assistant is not None:
+                providers.append(str(participant.assistant.provider))
+    for swap in participant_model_swaps:
+        providers.append(str(swap.provider))
+    result = tuple(dict.fromkeys(providers))
+    return result
 
 
 def validate_discussion_path_segment(*, raw_id: str, label: str) -> str:

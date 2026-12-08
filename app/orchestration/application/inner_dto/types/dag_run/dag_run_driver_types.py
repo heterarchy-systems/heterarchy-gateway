@@ -57,6 +57,7 @@ class LaunchAutonomousDagRunRequestDict(TypedDict, total=True, closed=True):
     startFromWaveIndex: NotRequired[UInt32]
     priorWaveContext: NotRequired[str]
     reusedRosterNames: NotRequired[list[str]]
+    teamId: NotRequired[str]
 
 
 class PauseAutonomousDagRunRequestDict(TypedDict, total=True, closed=True):

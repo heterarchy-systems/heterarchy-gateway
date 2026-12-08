@@ -219,6 +219,7 @@ def _build_launch_request(
         startFromWaveIndex=None,
         priorWaveContext=None,
         reusedRosterNames=None,
+        teamId=None,
     )
 
 

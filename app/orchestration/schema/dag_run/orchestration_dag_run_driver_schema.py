@@ -76,6 +76,7 @@ _LAUNCH_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
     ("startFromWaveIndex", None),
     ("priorWaveContext", None),
     ("reusedRosterNames", None),
+    ("teamId", None),
 )
 
 
@@ -327,6 +328,13 @@ class LaunchAutonomousDagRunRequest(StrictSchemaModel):
             description="Optional roster names reused from earlier wave outputs.",
         ),
     ]
+    team_id: Annotated[
+        NonNilCanonicalDagRunUUID | None,
+        Field(
+            alias="teamId",
+            description="Optional Organization Team UUID staffing Coordinator, Workers, and Verifier.",
+        ),
+    ]
 
     @model_validator(mode="before")
     @classmethod
@@ -438,6 +446,7 @@ class LaunchAutonomousDagRunRequest(StrictSchemaModel):
                 values=self.reused_roster_names,
                 label="Reused roster name",
             ),
+            team_id=self.team_id,
         )
         return result
 

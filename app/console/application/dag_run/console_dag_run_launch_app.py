@@ -7,6 +7,7 @@ from uuid import UUID
 from fastapi import status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.console.application.console_model_catalog_app import ConsoleModelCatalogApplication
 from app.console.application.dag_run.console_dag_run_context_app import (
     assert_no_conflicting_forge_lease,
     expected_forge_locator,
@@ -23,12 +24,16 @@ from app.console.application.dag_run.console_dag_run_target_app import (
     verify_cli_providers_ready,
     verify_console_dag_target,
 )
+from app.console.application.runtime.console_runtime_settings_app import (
+    assert_cli_providers_enabled,
+)
 from app.console.exceptions.console_exceptions import ConsoleDagRunPreflightError
 from app.console.schema.dag_run.console_dag_run_schema import (
     ConsoleLaunchDagRunRequest,
     ConsoleLaunchDagRunResponse,
     ConsoleRegisteredScopeInputSchema,
 )
+from app.console.utils import cli_utils
 from app.console.utils.time_utils import now_epoch_ms
 from app.forge.schema.envelope.forge_envelope_schema import ForgeWorkspaceScope
 from app.orchestration.application.dag_run.dag_run_driver_app import DagRunDriverApplication
@@ -46,10 +51,12 @@ from app.orchestration.schema.execution.orchestration_execution_schema import (
 from app.shared.api_calling_box.forge_calling import ForgeCalling
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.api_calling_box.runner_calling import RunnerCalling
-from app.shared.exception import BaseExcept
+from app.shared.exception import BaseExcept, OrchestrationExcept
 from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleChatApprovalModeEnum
 from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
+from app.shared.ingredient_element.orchestration.dag_run_enums import DagRunLaunchSlotProviderEnum
 from app.shared.redis.redis_store import RedisCacheStore
+from app.shared.utils.model_policy import normalize_model_identity
 
 
 def _is_console_write_approval_mode(
@@ -269,6 +276,109 @@ def _clean_optional_string_list(*, values: list[str] | None) -> list[str] | None
     return cleaned if cleaned else None
 
 
+def _collect_explicit_launch_providers(
+    *,
+    request: ConsoleLaunchDagRunRequest,
+    roster: ResolvedDagRunRosterPlan,
+) -> tuple[str, ...]:
+    """Collect every explicit CLI provider referenced by a DAG-run launch request or slot.
+
+    Args:
+        request: Validated Console DAG-run launch request.
+        roster: Resolved roster plan and mapped launch slots.
+    Return:
+        Deduplicated tuple of explicit CLI provider names (excluding ``auto``).
+    """
+    providers: list[str] = [str(request.provider), str(roster.coordinator_provider)]
+    if roster.launch_slots is not None:
+        for slot in roster.launch_slots:
+            slot_provider = str(slot.provider)
+            if slot_provider != DagRunLaunchSlotProviderEnum.AUTO.value:
+                providers.append(slot_provider)
+    result = tuple(dict.fromkeys(providers))
+    return result
+
+
+def _collect_explicit_launch_model_ids(
+    *,
+    request: ConsoleLaunchDagRunRequest,
+    roster: ResolvedDagRunRosterPlan,
+) -> tuple[str, ...]:
+    """Collect every explicit model identifier referenced by coordinator or slot overrides.
+
+    Args:
+        request: Validated Console DAG-run launch request.
+        roster: Resolved roster plan and mapped launch slots.
+    Return:
+        Deduplicated tuple of model identifiers requested by the caller.
+    """
+    models: list[str] = [request.model_id, roster.coordinator_model_id]
+    if roster.launch_slots is not None:
+        models.extend(slot.model_id for slot in roster.launch_slots)
+    result = tuple(dict.fromkeys(models))
+    return result
+
+
+async def _enforce_enabled_cli_and_merge_exclusions(
+    *,
+    session: AsyncSession,
+    orchestration_calling: OrchestrationCalling,
+    request: ConsoleLaunchDagRunRequest,
+    roster: ResolvedDagRunRosterPlan,
+) -> list[str] | None:
+    """Reject disabled CLI selections (422) and union disabled-provider catalog models into exclusions.
+
+    Args:
+        session: Request-scoped Console database session.
+        orchestration_calling: Request-scoped Orchestration caller for model catalog reads.
+        request: Validated Console DAG-run launch request.
+        roster: Resolved roster plan and mapped slots.
+    Return:
+        Deduplicated list of excluded model IDs to forward to Orchestration, or None when empty.
+    """
+    enabled_map = await assert_cli_providers_enabled(
+        session=session,
+        providers=_collect_explicit_launch_providers(request=request, roster=roster),
+    )
+    base_excluded = _clean_optional_string_list(values=request.excluded_model_ids) or []
+    disabled_providers = tuple(
+        tool for tool in cli_utils.CLI_BINARY_NAMES if not enabled_map.get(tool, True)
+    )
+    if not disabled_providers:
+        result = base_excluded if base_excluded else None
+        return result
+    try:
+        catalog = await ConsoleModelCatalogApplication(
+            orchestration_calling=orchestration_calling
+        ).read_catalog()
+    except OrchestrationExcept as error:
+        raise BaseExcept(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            code="MODEL_CATALOG_UNAVAILABLE",
+            message=(
+                "Model catalog is unavailable while enforcing disabled CLI provider exclusions."
+            ),
+            retryable=True,
+        ) from error
+    disabled_model_ids = [
+        model.id for model in catalog.models if str(model.provider) in disabled_providers
+    ]
+    disabled_identities = {
+        normalize_model_identity(model=model_id) for model_id in disabled_model_ids
+    }
+    for explicit_model in _collect_explicit_launch_model_ids(request=request, roster=roster):
+        if normalize_model_identity(model=explicit_model) in disabled_identities:
+            raise BaseExcept(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                code="CLI_PROVIDER_DISABLED",
+                message=f"Model '{explicit_model}' belongs to a disabled CLI provider.",
+                retryable=False,
+            )
+    merged = list(dict.fromkeys([*base_excluded, *disabled_model_ids]))
+    result = merged if merged else None
+    return result
+
+
 def _build_orchestration_launch_request(
     *,
     request: ConsoleLaunchDagRunRequest,
@@ -277,6 +387,7 @@ def _build_orchestration_launch_request(
     forge_session_id: UUID | None,
     participant_id: UUID,
     verified_root_path: str | None,
+    excluded_models: list[str] | None,
 ) -> LaunchAutonomousDagRunRequest:
     """Assemble the strict Orchestration launch command without mutating prompt or models.
 
@@ -287,6 +398,7 @@ def _build_orchestration_launch_request(
         forge_session_id: Verified pinned Forge session UUID, or None.
         participant_id: Explicit or deterministic Workspace participant UUID.
         verified_root_path: Authoritative filesystem root decoded from Forge workspace.inventory.
+        excluded_models: Effective excluded model IDs including disabled CLI catalog models.
     Return:
         Strict LaunchAutonomousDagRunRequest ready for DagRunDriverApplication.
     """
@@ -310,7 +422,7 @@ def _build_orchestration_launch_request(
         coordinatorModelId=roster.coordinator_model_id,
         coordinatorEffect=roster.coordinator_effect,
         agentSlots=roster.launch_slots,
-        excludedModels=_clean_optional_string_list(values=request.excluded_model_ids),
+        excludedModels=excluded_models,
         approvalMode=request.approval_mode,
         permissions=_resolve_console_permissions(approval_mode=request.approval_mode),
         defaultWorktreePath=_resolve_worktree_path(
@@ -323,6 +435,7 @@ def _build_orchestration_launch_request(
         startFromWaveIndex=request.start_from_wave_index,
         priorWaveContext=cleaned_prior,
         reusedRosterNames=_clean_optional_string_list(values=request.reused_roster_names),
+        teamId=request.team_id,
     )
 
 
@@ -388,6 +501,12 @@ class ConsoleDagRunLaunchApplication:
             dag_target=request.dag_target,
         )
         roster = resolve_roster_plan(request=request)
+        effective_excluded_models = await _enforce_enabled_cli_and_merge_exclusions(
+            session=self._session,
+            orchestration_calling=self._orchestration_calling,
+            request=request,
+            roster=roster,
+        )
         await verify_cli_providers_ready(
             session=self._session,
             runner_calling=self._runner_calling,
@@ -402,6 +521,7 @@ class ConsoleDagRunLaunchApplication:
             forge_session_id=forge_session_id,
             participant_id=participant_id,
             verified_root_path=verified_root_path,
+            excluded_models=effective_excluded_models,
         )
         outcome = await DagRunDriverApplication(calling=self._orchestration_calling).launch_dag_run(
             workspace_id=workspace_id,

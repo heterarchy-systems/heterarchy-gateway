@@ -21,6 +21,9 @@ from app.console.application.console_chat_app import (
 )
 from app.console.application.console_model_catalog_app import resolve_runner_effect
 from app.console.application.inner_dto.types.console_wire_types import RunnerRunRequestWireDict
+from app.console.application.runtime.console_runtime_settings_app import (
+    assert_cli_providers_enabled,
+)
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.schema.chat.console_chat_schema import (
     ConsoleChatLiveEvent,
@@ -806,6 +809,24 @@ async def stream_chat_turn_sse(
         )
 
 
+async def _assert_stream_provider_enabled(
+    *,
+    database: ConsoleDatabase,
+    provider: str,
+) -> None:
+    """Verify the target CLI provider is enabled before opening an SSE response stream.
+
+    Args:
+        database: Application-scoped ConsoleDatabase owner.
+        provider: Requested CLI provider key.
+    Return:
+        None when the provider is enabled.
+    """
+    await database.ensure_schema()
+    async with database.create_session() as session:
+        await assert_cli_providers_enabled(session=session, providers=(provider,))
+
+
 class ConsoleChatStreamApplication:
     """Coordinate real-time SSE streaming for Runner-backed Codex and agy CLI turns."""
 
@@ -844,6 +865,10 @@ class ConsoleChatStreamApplication:
             StreamingResponse emitting `started`, `cli_event`, keepalive, and `final` frames.
         """
         workspace_cwd = resolve_chat_working_directory(workspace_path=request.workspace_path)
+        await _assert_stream_provider_enabled(
+            database=self._database,
+            provider=request.provider.value,
+        )
         runner_effect = await resolve_runner_effect(
             effect=request.effect,
             orchestration_calling=self._orchestration_calling,

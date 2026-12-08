@@ -65,6 +65,7 @@ class DagRunDto:
     updated_at_ms: Int64
     replayed: bool
     excluded_models: tuple[str, ...]
+    team_id: UUID | None
 
     def to_dict(self) -> DagRunDict:
         """Serialize the run with typed nested UUID and enum values.
@@ -97,6 +98,7 @@ class DagRunDto:
             updatedAtMs=self.updated_at_ms,
             replayed=self.replayed,
             excludedModels=list(self.excluded_models),
+            teamId=self.team_id,
         )
         return result
 

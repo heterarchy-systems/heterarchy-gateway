@@ -12,6 +12,9 @@ from app.console.application.console_cli_app import load_cli_paths
 from app.console.application.console_model_catalog_app import resolve_runner_effect
 from app.console.application.inner_dto.console_chat_dto import RunnerChatResult
 from app.console.application.inner_dto.types.console_wire_types import RunnerRunRequestWireDict
+from app.console.application.runtime.console_runtime_settings_app import (
+    assert_cli_providers_enabled,
+)
 from app.console.database.console_chat_orm import ChatMessageORM, ChatTurnReceiptORM
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.schema.chat.console_chat_schema import (
@@ -338,6 +341,10 @@ async def build_runner_turn_context(
     Return:
         Closed RunnerRunRequestWireDict ready for POST /v1/runs or /v1/runs/stream.
     """
+    await assert_cli_providers_enabled(
+        session=session,
+        providers=(request.provider.value,),
+    )
     try:
         configured = await load_cli_paths(session=session)
     except OSError, SQLAlchemyError:

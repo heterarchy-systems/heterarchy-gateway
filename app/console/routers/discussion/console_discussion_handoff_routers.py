@@ -67,13 +67,14 @@ router = APIRouter(
 async def resume_discussion_route(
     session_id: str,
     orchestration_calling: FromDishka[OrchestrationCalling],
+    session: FromDishka[AsyncSession],
     payload: Annotated[ResumeDiscussionRequest | None, Body()] = None,
 ) -> DiscussionSessionResponse:
     """Resume a halted or partial Discussion session with optional seat model swap."""
     resolved = payload if payload is not None else ResumeDiscussionRequest()
     result = await ConsoleDiscussionHandoffApplication(
         orchestration_calling=orchestration_calling
-    ).resume_session(session_id=session_id, request=resolved)
+    ).resume_session(session_id=session_id, request=resolved, session=session)
     return result
 
 

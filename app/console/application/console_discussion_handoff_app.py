@@ -5,6 +5,9 @@ import asyncio
 from fastapi import status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.console.application.runtime.console_runtime_settings_app import (
+    assert_cli_providers_enabled,
+)
 from app.console.exceptions.console_exceptions import (
     console_bad_request_error,
     console_invalid_error,
@@ -30,6 +33,7 @@ from app.console.schema.discussion.console_discussion_schema import (
 from app.console.utils.discussion_payload_utils import (
     DISCUSSION_DEFAULT_EXCHANGE_POLICY,
     DISCUSSION_SYNTHESIS_EXCHANGE_POLICY,
+    collect_discussion_providers,
     forward_orchestration_json,
     normalize_adr_vault_path,
     normalize_discussion_session_payload,
@@ -146,7 +150,7 @@ def _build_alexandria_upsert_body(
     )
     clean_tags: list[JsonValue] = [tag.strip() for tag in request.tags if tag.strip()]
     clean_token = request.approval_token.strip()
-    result: dict[str, JsonValue] = {
+    return {
         "title": clean_title,
         "body": clean_body,
         "alexandria_type": "implementation_history",
@@ -158,7 +162,6 @@ def _build_alexandria_upsert_body(
         "source": "agent",
         "idempotency_key": f"discussion-adr:{session_id}:{clean_token}",
     }
-    return result
 
 
 def _build_resume_discussion_body(*, request: ResumeDiscussionRequest) -> dict[str, JsonValue]:
@@ -194,7 +197,14 @@ async def _read_parent_session_for_fork(
     calling: OrchestrationCalling,
     segment: str,
 ) -> DiscussionSessionResponse | None:
-    """Fetch parent DiscussionSessionResponse read-only to detect unchanged Fork skill scopes."""
+    """Fetch parent DiscussionSessionResponse read-only to detect unchanged Fork skill scopes.
+
+    Args:
+        calling: Request-scoped Orchestration HTTP caller.
+        segment: URL-escaped parent session identifier.
+    Return:
+        Parent DiscussionSessionResponse when found, else None.
+    """
     exchange = await calling.execute_json_exchange(
         method="GET",
         path=f"/v1/discussions/{segment}",
@@ -206,12 +216,10 @@ async def _read_parent_session_for_fork(
         return None
     if exchange.status_code != status.HTTP_200_OK:
         raise upstream_error_from_exchange(exchange=exchange)
-    normalized = normalize_discussion_session_payload(payload=exchange.payload)
-    result = validate_discussion_response_model(
+    return validate_discussion_response_model(
         model=DiscussionSessionResponse,
-        payload=normalized,
+        payload=normalize_discussion_session_payload(payload=exchange.payload),
     )
-    return result
 
 
 async def _build_fork_discussion_body(
@@ -240,6 +248,14 @@ async def _build_fork_discussion_body(
     ):
         raise console_invalid_error(
             message="Fork upToTurnSeq must be at least 1 unless upToPhaseId is specified."
+        )
+    if session is not None:
+        await assert_cli_providers_enabled(
+            session=session,
+            providers=collect_discussion_providers(
+                models=request.models,
+                participants=request.participants,
+            ),
         )
     validated_models = (
         validate_and_serialize_discussion_models(models=request.models)
@@ -298,16 +314,26 @@ class ConsoleDiscussionHandoffApplication:
         *,
         session_id: str,
         request: ResumeDiscussionRequest,
+        session: AsyncSession | None = None,
     ) -> DiscussionSessionResponse:
         """Resume a halted or partial Discussion session with optional seat model swap.
 
         Args:
             session_id: Target Discussion session identifier.
             request: Optional replacement three-seat models payload.
+            session: Optional request-scoped Console DB session for CLI enabled checks.
         Return:
             Resumed DiscussionSessionResponse snapshot from Orchestration.
         """
         segment = validate_discussion_path_segment(raw_id=session_id, label="session")
+        if session is not None:
+            await assert_cli_providers_enabled(
+                session=session,
+                providers=collect_discussion_providers(
+                    models=request.models,
+                    participant_model_swaps=request.participant_model_swaps,
+                ),
+            )
         body = _build_resume_discussion_body(request=request)
         result = await forward_orchestration_json(
             calling=self._calling,

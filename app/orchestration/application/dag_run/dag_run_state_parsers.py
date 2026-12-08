@@ -71,6 +71,7 @@ _RUN_OPTIONAL_KEYS = (
     "convergedDiffDigestHex",
     "settlementRequestId",
     "excludedModels",
+    "teamId",
 )
 _MEMBER_OPTIONAL_KEYS = (
     "parentMemberId",
@@ -212,6 +213,7 @@ def parse_dag_run(value: JsonValue) -> DagRunDto:
         updated_at_ms=parse_wire_int(value=payload["updatedAtMs"], label="updatedAtMs"),
         replayed=parse_wire_bool(value=payload["replayed"], label="replayed"),
         excluded_models=excluded_models,
+        team_id=wire_optional(value=payload.get("teamId"), parser=parse_wire_uuid),
     )
     if result.title == "":
         raise ValueError("DAG-run response title must be nonempty")
