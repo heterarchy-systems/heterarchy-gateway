@@ -41,6 +41,8 @@ _EXPECTED_TOOLS = [
     "heterarchy_broker_status",
     "heterarchy_list_organizations",
     "heterarchy_get_organization_ledger",
+    "heterarchy_list_team_missions",
+    "heterarchy_get_team_mission",
 ]
 _ZERO_ARG_READ_TOOLS = [
     "heterarchy_status",

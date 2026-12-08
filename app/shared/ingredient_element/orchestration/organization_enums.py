@@ -99,3 +99,124 @@ class OrganizationBudgetEnum(IntEnum):
     MAX_TEAMS_PER_READ = 256
     MAX_TEAM_MEMBERS_PER_READ = 256
     MAX_LEADERSHIP_HISTORY_LIMIT = 64
+
+
+class OrganizationMissionStateEnum(StrEnum):
+    """Native Organization Team Mission lifecycle states (uppercase HTTP labels)."""
+
+    OPEN = "OPEN"
+    CLOSED = "CLOSED"
+
+
+class OrganizationMissionCloseReasonEnum(StrEnum):
+    """Reason a native Organization Team Mission was closed."""
+
+    ABANDONED_BEFORE_START = "ABANDONED_BEFORE_START"
+    TEAM_RETIRED = "TEAM_RETIRED"
+    PLAN_DECIDED = "PLAN_DECIDED"
+    PLAN_REPLANNED = "PLAN_REPLANNED"
+
+
+class OrganizationMissionPlanStateEnum(StrEnum):
+    """Evaluation plan lifecycle states of one Mission."""
+
+    DRAFT = "DRAFT"
+    STARTED = "STARTED"
+    DECIDED = "DECIDED"
+    REPLANNED = "REPLANNED"
+
+
+class OrganizationObligationStatusEnum(StrEnum):
+    """Current verdict status of one pre-declared obligation."""
+
+    PENDING = "PENDING"
+    ACCEPTED = "ACCEPTED"
+    CONFIRMED_UNFULFILLED = "CONFIRMED_UNFULFILLED"
+
+
+class OrganizationVerdictEnum(StrEnum):
+    """Independent verdict recorded against one obligation."""
+
+    ACCEPTED = "ACCEPTED"
+    CONFIRMED_UNFULFILLED = "CONFIRMED_UNFULFILLED"
+
+
+class OrganizationCandidateResponseEnum(StrEnum):
+    """Leadership candidate response recorded by the operator."""
+
+    ACCEPTED = "ACCEPTED"
+    DECLINED = "DECLINED"
+    UNAVAILABLE = "UNAVAILABLE"
+
+
+class OrganizationCandidateEffectiveResponseEnum(StrEnum):
+    """Leadership candidate response as seen by merit evaluation."""
+
+    ACCEPTED = "ACCEPTED"
+    DECLINED = "DECLINED"
+    UNAVAILABLE = "UNAVAILABLE"
+    NO_RESPONSE = "NO_RESPONSE"
+
+
+class OrganizationCandidateEvidenceKindEnum(StrEnum):
+    """Kind of evidence recorded for one leadership candidate."""
+
+    SUBSTANTIVE_WORK = "SUBSTANTIVE_WORK"
+    QUALIFICATION = "QUALIFICATION"
+
+
+class OrganizationPerformanceStateEnum(StrEnum):
+    """Per-member performance evaluability against one plan."""
+
+    NOT_EVALUABLE = "NOT_EVALUABLE"
+    PENDING = "PENDING"
+    FINAL = "FINAL"
+
+
+class OrganizationDispositionKindEnum(StrEnum):
+    """Kind of disposition recorded for one started plan."""
+
+    PENDING_REVIEW = "PENDING_REVIEW"
+    HOLD = "HOLD"
+    DECIDED = "DECIDED"
+    REPLAN = "REPLAN"
+
+
+class OrganizationMeritOutcomeEnum(StrEnum):
+    """Initial merit selection outcome of one disposition."""
+
+    SELECTED = "SELECTED"
+    LEADERLESS = "LEADERLESS"
+    HOLD = "HOLD"
+
+
+class OrganizationMeritHoldReasonEnum(StrEnum):
+    """Reason an initial merit selection is held for new facts."""
+
+    REVALIDATION_REQUIRED = "REVALIDATION_REQUIRED"
+    MISSING_SUBSTANTIVE_WORK_EVIDENCE = "MISSING_SUBSTANTIVE_WORK_EVIDENCE"
+    MISSING_QUALIFICATION_EVIDENCE = "MISSING_QUALIFICATION_EVIDENCE"
+    MISSING_PERFORMANCE_EVALUATION = "MISSING_PERFORMANCE_EVALUATION"
+    PERFORMANCE_NOT_FINAL = "PERFORMANCE_NOT_FINAL"
+    TOP_CANDIDATE_UNAVAILABLE = "TOP_CANDIDATE_UNAVAILABLE"
+    TOP_CANDIDATE_NO_RESPONSE = "TOP_CANDIDATE_NO_RESPONSE"
+
+
+class OrganizationMeritLeaderlessReasonEnum(StrEnum):
+    """Reason an initial merit selection left the Team without a leader."""
+
+    NO_ELIGIBLE_CANDIDATE = "NO_ELIGIBLE_CANDIDATE"
+    EXACT_TIE = "EXACT_TIE"
+
+
+class OrganizationMissionLimitEnum(IntEnum):
+    """Native Organization Mission request bounds mirrored from the frozen slice-2 contract."""
+
+    MAX_PURPOSE_BYTES = 2_048
+    MAX_ACCEPTANCE_CRITERIA_BYTES = 8_192
+    MAX_TEXT_CHARS = 2_048
+    MIN_OBLIGATION_WEIGHT = 1
+    MAX_OBLIGATION_WEIGHT = 1_000_000
+    MIN_OBLIGATIONS = 1
+    MAX_OBLIGATIONS = 64
+    MAX_CANDIDATES = 8

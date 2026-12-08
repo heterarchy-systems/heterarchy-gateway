@@ -100,6 +100,11 @@ from app.orchestration.schema.organization.orchestration_native_organization_sch
     OrganizationListResponse,
     OrganizationTeamMutationResponse,
 )
+from app.orchestration.schema.organization.orchestration_organization_mission_schema import (
+    OrganizationMissionListResponse,
+    OrganizationMissionMutationResponse,
+    OrganizationMissionReadResponse,
+)
 from app.orchestration.schema.organization.orchestration_team_schema import (
     TeamMemberPageResponse,
     TeamMutationResponse,
@@ -183,6 +188,18 @@ def create_contract_catalog() -> dict[ContractName, type[BaseModel]]:
             OrganizationTeamMutationResponse
         ),
         ContractName.ORCHESTRATION_ORGANIZATION_TEAM_RETIRE: OrganizationTeamMutationResponse,
+        ContractName.ORCHESTRATION_ORGANIZATION_MISSION_LIST: OrganizationMissionListResponse,
+        ContractName.ORCHESTRATION_ORGANIZATION_MISSION_READ: OrganizationMissionReadResponse,
+        ContractName.ORCHESTRATION_ORGANIZATION_MISSION_CREATE: OrganizationMissionMutationResponse,
+        ContractName.ORCHESTRATION_ORGANIZATION_MISSION_CLOSE: OrganizationMissionMutationResponse,
+        ContractName.ORCHESTRATION_ORGANIZATION_MISSION_PLAN_PUBLISH: OrganizationMissionMutationResponse,
+        ContractName.ORCHESTRATION_ORGANIZATION_MISSION_PLAN_START: OrganizationMissionMutationResponse,
+        ContractName.ORCHESTRATION_ORGANIZATION_MISSION_SUBMISSION_RECORD: OrganizationMissionMutationResponse,
+        ContractName.ORCHESTRATION_ORGANIZATION_MISSION_VERDICT_RECORD: OrganizationMissionMutationResponse,
+        ContractName.ORCHESTRATION_ORGANIZATION_MISSION_CANDIDATE_RESPONSE_RECORD: OrganizationMissionMutationResponse,
+        ContractName.ORCHESTRATION_ORGANIZATION_MISSION_CANDIDATE_EVIDENCE_RECORD: OrganizationMissionMutationResponse,
+        ContractName.ORCHESTRATION_ORGANIZATION_MISSION_DISPOSITION_EVALUATE: OrganizationMissionMutationResponse,
+        ContractName.ORCHESTRATION_ORGANIZATION_MISSION_DISPOSITION_REPLAN: OrganizationMissionMutationResponse,
         ContractName.ORCHESTRATION_DAG_RUN_CREATE: CreateDagRunResponse,
         ContractName.ORCHESTRATION_DAG_RUN_FORGE_CREATE: ForgeCreateDagRunResponse,
         ContractName.ORCHESTRATION_DAG_RUN_LAUNCH: LaunchAutonomousDagRunResponse,

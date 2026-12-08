@@ -136,3 +136,5 @@ class HeterarchyMcpToolNameEnum(StrEnum):
     BROKER_STATUS = "heterarchy_broker_status"
     LIST_ORGANIZATIONS = "heterarchy_list_organizations"
     GET_ORGANIZATION_LEDGER = "heterarchy_get_organization_ledger"
+    LIST_TEAM_MISSIONS = "heterarchy_list_team_missions"
+    GET_TEAM_MISSION = "heterarchy_get_team_mission"

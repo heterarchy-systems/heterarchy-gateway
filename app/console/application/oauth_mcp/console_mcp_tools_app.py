@@ -17,6 +17,14 @@ from app.console.application.hub.console_schedule_runner import ConsoleScheduleR
 from app.console.application.inner_dto.types.console_wire_types import (
     McpStatusSummaryWireDict,
 )
+from app.console.application.oauth_mcp.console_mcp_organization_mission_tools_app import (
+    GET_TEAM_MISSION_DESCRIPTION,
+    LIST_TEAM_MISSIONS_DESCRIPTION,
+    list_team_missions_input_schema,
+    list_team_missions_mcp_tool,
+    team_mission_input_schema,
+    team_mission_mcp_tool,
+)
 from app.console.application.oauth_mcp.console_mcp_organization_tools_app import (
     list_organizations_input_schema,
     list_organizations_mcp_tool,
@@ -333,6 +341,8 @@ _TOOL_SCHEMAS: dict[HeterarchyMcpToolNameEnum, McpToolInputSchema] = {
     HeterarchyMcpToolNameEnum.BROKER_STATUS: _empty_schema(),
     HeterarchyMcpToolNameEnum.LIST_ORGANIZATIONS: list_organizations_input_schema(),
     HeterarchyMcpToolNameEnum.GET_ORGANIZATION_LEDGER: organization_ledger_input_schema(),
+    HeterarchyMcpToolNameEnum.LIST_TEAM_MISSIONS: list_team_missions_input_schema(),
+    HeterarchyMcpToolNameEnum.GET_TEAM_MISSION: team_mission_input_schema(),
 }
 
 _TOOLS: tuple[tuple[HeterarchyMcpToolNameEnum, str, ToolRunner | None], ...] = (
@@ -404,6 +414,16 @@ _TOOLS: tuple[tuple[HeterarchyMcpToolNameEnum, str, ToolRunner | None], ...] = (
         "Read one native Organization ledger: capacity usage (teams/agents caps) and every Team "
         "with leadership and joined members. Read-only.",
         organization_ledger_mcp_tool,
+    ),
+    (
+        HeterarchyMcpToolNameEnum.LIST_TEAM_MISSIONS,
+        LIST_TEAM_MISSIONS_DESCRIPTION,
+        list_team_missions_mcp_tool,
+    ),
+    (
+        HeterarchyMcpToolNameEnum.GET_TEAM_MISSION,
+        GET_TEAM_MISSION_DESCRIPTION,
+        team_mission_mcp_tool,
     ),
 )
 

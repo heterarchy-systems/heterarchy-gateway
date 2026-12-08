@@ -89,6 +89,32 @@ class ContractName(StrEnum):
     ORCHESTRATION_ORGANIZATION_TEAM_MEMBER_ADD = "orchestration.organization_team_member_add"
     ORCHESTRATION_ORGANIZATION_TEAM_MEMBER_REMOVE = "orchestration.organization_team_member_remove"
     ORCHESTRATION_ORGANIZATION_TEAM_RETIRE = "orchestration.organization_team_retire"
+    ORCHESTRATION_ORGANIZATION_MISSION_LIST = "orchestration.organization_mission_list"
+    ORCHESTRATION_ORGANIZATION_MISSION_READ = "orchestration.organization_mission_read"
+    ORCHESTRATION_ORGANIZATION_MISSION_CREATE = "orchestration.organization_mission_create"
+    ORCHESTRATION_ORGANIZATION_MISSION_CLOSE = "orchestration.organization_mission_close"
+    ORCHESTRATION_ORGANIZATION_MISSION_PLAN_PUBLISH = (
+        "orchestration.organization_mission_plan_publish"
+    )
+    ORCHESTRATION_ORGANIZATION_MISSION_PLAN_START = "orchestration.organization_mission_plan_start"
+    ORCHESTRATION_ORGANIZATION_MISSION_SUBMISSION_RECORD = (
+        "orchestration.organization_mission_submission_record"
+    )
+    ORCHESTRATION_ORGANIZATION_MISSION_VERDICT_RECORD = (
+        "orchestration.organization_mission_verdict_record"
+    )
+    ORCHESTRATION_ORGANIZATION_MISSION_CANDIDATE_RESPONSE_RECORD = (
+        "orchestration.organization_mission_candidate_response_record"
+    )
+    ORCHESTRATION_ORGANIZATION_MISSION_CANDIDATE_EVIDENCE_RECORD = (
+        "orchestration.organization_mission_candidate_evidence_record"
+    )
+    ORCHESTRATION_ORGANIZATION_MISSION_DISPOSITION_EVALUATE = (
+        "orchestration.organization_mission_disposition_evaluate"
+    )
+    ORCHESTRATION_ORGANIZATION_MISSION_DISPOSITION_REPLAN = (
+        "orchestration.organization_mission_disposition_replan"
+    )
     ORCHESTRATION_DAG_RUN_CREATE = "orchestration.dag_run_create"
     ORCHESTRATION_DAG_RUN_FORGE_CREATE = "orchestration.dag_run_forge_create"
     ORCHESTRATION_DAG_RUN_LAUNCH = "orchestration.dag_run_launch"

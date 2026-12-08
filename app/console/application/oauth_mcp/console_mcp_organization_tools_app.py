@@ -65,11 +65,17 @@ def organization_ledger_input_schema() -> McpToolInputSchema:
     return result
 
 
-def _raise_on_backend_error[ResultDictT](
+def raise_on_orchestration_rejection[ResultDictT](
     *,
     outcome: OrchestrationOutcomeDto[ResultDictT],
 ) -> None:
-    """Re-raise an Orchestration rejection with its original status and code."""
+    """Re-raise an Orchestration rejection with its original status and code.
+
+    Args:
+        outcome: Typed Orchestration outcome of one read.
+    Return:
+        None when the outcome carries a result.
+    """
     if outcome.body_kind is UpstreamReplyKind.ERROR:
         error = OrchestrationBackendErrorResponse.model_validate(outcome.response)
         raise OrchestrationExcept(
@@ -80,18 +86,33 @@ def _raise_on_backend_error[ResultDictT](
         )
 
 
-def _render(model: BaseModel) -> str:
+def render_mcp_json(model: BaseModel) -> str:
+    """Render a validated public response model as indented camelCase JSON text.
+
+    Args:
+        model: Strict public response model.
+    Return:
+        JSON text for an MCP tool result.
+    """
     result = json.dumps(model.model_dump(mode="json", by_alias=True), ensure_ascii=False, indent=2)
     return result
 
 
-def _organization_id_argument(*, arguments: ToolArguments) -> UUID:
-    raw = arguments.get("organization_id")
+def canonical_uuid_argument(*, arguments: ToolArguments, name: str) -> UUID:
+    """Read one required canonical non-nil lowercase UUID tool argument.
+
+    Args:
+        arguments: MCP tool arguments.
+        name: Argument name.
+    Return:
+        Parsed UUID.
+    """
+    raw = arguments.get(name)
     if not isinstance(raw, str):
-        raise ValueError("organization_id must be a canonical UUID string")
+        raise ValueError(f"{name} must be a canonical UUID string")
     parsed = UUID(raw)
     if parsed.int == 0 or str(parsed) != raw:
-        raise ValueError("organization_id must be a canonical non-nil lowercase UUID")
+        raise ValueError(f"{name} must be a canonical non-nil lowercase UUID")
     result = parsed
     return result
 
@@ -113,8 +134,8 @@ async def list_organizations_mcp_tool(
     outcome = await OrganizationNativeApplication(
         calling=orchestration_calling
     ).list_organizations()
-    _raise_on_backend_error(outcome=outcome)
-    result = _render(model=OrganizationListResponse.model_validate(outcome.response))
+    raise_on_orchestration_rejection(outcome=outcome)
+    result = render_mcp_json(model=OrganizationListResponse.model_validate(outcome.response))
     return result
 
 
@@ -132,10 +153,10 @@ async def organization_ledger_mcp_tool(
     Return:
         JSON text of the Organization ledger response.
     """
-    organization_id = _organization_id_argument(arguments=arguments)
+    organization_id = canonical_uuid_argument(arguments=arguments, name="organization_id")
     outcome = await OrganizationNativeApplication(calling=orchestration_calling).fetch_ledger(
         organization_id=organization_id,
     )
-    _raise_on_backend_error(outcome=outcome)
-    result = _render(model=OrganizationLedgerResponse.model_validate(outcome.response))
+    raise_on_orchestration_rejection(outcome=outcome)
+    result = render_mcp_json(model=OrganizationLedgerResponse.model_validate(outcome.response))
     return result
