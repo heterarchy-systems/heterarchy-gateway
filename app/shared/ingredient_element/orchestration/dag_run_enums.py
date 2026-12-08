@@ -116,10 +116,25 @@ class DagRunLaunchSlotProviderEnum(StrEnum):
     AUTO = "auto"
 
 
+class DagRunAcceptanceCriterionStatusEnum(StrEnum):
+    """Closed evaluation states reported for one DAG-run acceptance criterion."""
+
+    PENDING = "PENDING"
+    MET = "MET"
+    UNMET = "UNMET"
+    UNOBSERVED = "UNOBSERVED"
+
+
 class DagRunBudgetEnum(IntEnum):
     """Bounded character and count limits for DAG-run wire fields."""
 
     MAX_TERMINAL_SUMMARY_CHARS = 32_768
+    MAX_ACCEPTANCE_CRITERIA = 12
+    MAX_ACCEPTANCE_CRITERION_TEXT_CHARS = 400
 
 
 MAX_DAG_RUN_TERMINAL_SUMMARY_CHARS: Final[int] = int(DagRunBudgetEnum.MAX_TERMINAL_SUMMARY_CHARS)
+MAX_DAG_RUN_ACCEPTANCE_CRITERIA: Final[int] = int(DagRunBudgetEnum.MAX_ACCEPTANCE_CRITERIA)
+MAX_DAG_RUN_ACCEPTANCE_CRITERION_TEXT_CHARS: Final[int] = int(
+    DagRunBudgetEnum.MAX_ACCEPTANCE_CRITERION_TEXT_CHARS
+)

@@ -789,6 +789,7 @@ def test_team_roster_resolution_prior_summary_continuity_and_fail_closed_blockin
                     ),
                     "members": [],
                     "verdicts": [],
+                    "acceptanceCriteria": [],
                     "driverStatus": "IDLE",
                     "terminalDisposition": "DELIVERED",
                     "terminalSummary": "Settled 3 verification nodes cleanly.",
@@ -1155,6 +1156,7 @@ def test_concurrent_non_blocking_runner_startup_reattach_and_unknown_resolution(
                         )
                     ],
                     "verdicts": [],
+                    "acceptanceCriteria": [],
                     "driverStatus": "IDLE" if settled else "RUNNING",
                     "terminalDisposition": "DELIVERED" if settled else None,
                     "terminalSummary": "Re-attached DAG settled cleanly." if settled else None,

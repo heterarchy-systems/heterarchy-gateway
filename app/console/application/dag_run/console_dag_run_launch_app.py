@@ -436,6 +436,8 @@ def _build_orchestration_launch_request(
         priorWaveContext=cleaned_prior,
         reusedRosterNames=_clean_optional_string_list(values=request.reused_roster_names),
         teamId=request.team_id,
+        acceptanceCriteria=request.acceptance_criteria or None,
+        captureBaseline=request.capture_baseline,
     )
 
 

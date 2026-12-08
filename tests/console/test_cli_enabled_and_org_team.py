@@ -272,6 +272,7 @@ class _IntegratedMockBackend:
                     "run": inspected_run,
                     "members": [],
                     "verdicts": [],
+                    "acceptanceCriteria": [],
                 },
             )
 

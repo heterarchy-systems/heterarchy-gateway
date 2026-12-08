@@ -8,6 +8,7 @@ from app.orchestration.application.inner_dto.types.autonomy.autonomy_scope_types
     WorkspaceQueryScopeDict,
 )
 from app.orchestration.application.inner_dto.types.dag_run.dag_run_state_types import (
+    DagRunAcceptanceCriterionDict,
     DagRunDict,
     DagRunMemberDict,
     DagRunMemberIdentityRequestDict,
@@ -102,6 +103,7 @@ class DagRunInspectionResponseDict(TypedDict, total=True, closed=True):
     driverStatus: DagRunDriverStatusEnum | None
     terminalDisposition: DagRunTerminalDispositionEnum | None
     terminalSummary: str | None
+    acceptanceCriteria: list[DagRunAcceptanceCriterionDict]
 
 
 class KillDagRunMemberResponseDict(TypedDict, total=True, closed=True):

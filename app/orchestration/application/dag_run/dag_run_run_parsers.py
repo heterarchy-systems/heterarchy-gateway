@@ -11,6 +11,7 @@ from app.orchestration.application.dag_run.dag_run_state_parsers import (
     parse_dag_run_member,
 )
 from app.orchestration.application.dag_run.dag_run_verification_parsers import (
+    parse_dag_run_acceptance_criterion,
     parse_dag_run_verdict,
     parse_dag_run_verification_panel,
 )
@@ -212,7 +213,7 @@ def parse_dag_run_inspection(
     """
     payload = require_wire_object(
         payload=value,
-        required_keys=("run", "members", "verdicts"),
+        required_keys=("run", "members", "verdicts", "acceptanceCriteria"),
         optional_keys=(
             "verificationPanel",
             "driverStatus",
@@ -270,6 +271,12 @@ def parse_dag_run_inspection(
         value=payload.get("terminalSummary"),
         parser=parse_dag_run_terminal_summary,
     )
+    acceptance_criteria = tuple(
+        parse_dag_run_acceptance_criterion(value=item)
+        for item in parse_wire_array(
+            value=payload["acceptanceCriteria"], label="acceptanceCriteria"
+        )
+    )
     result = DagRunInspectionInnerDto(
         run=run,
         members=members,
@@ -278,6 +285,7 @@ def parse_dag_run_inspection(
         driver_status=driver_status,
         terminal_disposition=terminal_disposition,
         terminal_summary=terminal_summary,
+        acceptance_criteria=acceptance_criteria,
     ).to_dict()
     return result
 

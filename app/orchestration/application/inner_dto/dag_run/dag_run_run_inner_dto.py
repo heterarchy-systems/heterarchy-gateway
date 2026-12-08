@@ -9,6 +9,7 @@ from app.orchestration.application.inner_dto.autonomy.autonomy_scope_inner_dto i
     WorkspaceQueryScopeDto,
 )
 from app.orchestration.application.inner_dto.dag_run.dag_run_state_inner_dto import (
+    DagRunAcceptanceCriterionDto,
     DagRunDto,
     DagRunMemberDto,
     DagRunMemberIdentityDto,
@@ -271,6 +272,7 @@ class DagRunInspectionInnerDto:
     driver_status: DagRunDriverStatusEnum | None
     terminal_disposition: DagRunTerminalDispositionEnum | None
     terminal_summary: str | None
+    acceptance_criteria: tuple[DagRunAcceptanceCriterionDto, ...]
 
     def to_dict(self) -> DagRunInspectionResponseDict:
         """Serialize each typed inspection record in source order.
@@ -289,6 +291,7 @@ class DagRunInspectionInnerDto:
             driverStatus=self.driver_status,
             terminalDisposition=self.terminal_disposition,
             terminalSummary=self.terminal_summary,
+            acceptanceCriteria=[criterion.to_dict() for criterion in self.acceptance_criteria],
         )
         return result
 

@@ -1,14 +1,18 @@
-"""Source-shape parsers for Orchestration DAG-run verification panels and gates."""
+"""Source-shape parsers for Orchestration DAG-run verification panels, gates, and criteria."""
+
+from functools import partial
 
 from pydantic import JsonValue
 
 from app.orchestration.application.inner_dto.dag_run.dag_run_state_inner_dto import (
+    DagRunAcceptanceCriterionDto,
     DagRunConvergenceGateDto,
     DagRunPanelSeatDto,
     DagRunVerdictDto,
     DagRunVerificationPanelDto,
 )
 from app.shared.ingredient_element.orchestration.dag_run_enums import (
+    DagRunAcceptanceCriterionStatusEnum,
     DagRunPanelSeatKindEnum,
     DagRunVerdictOutcomeEnum,
 )
@@ -19,6 +23,7 @@ from app.shared.utils.wire_type_validation import (
     parse_wire_object_items,
     parse_wire_str,
     require_wire_object,
+    wire_optional,
 )
 
 _PANEL_KEYS = (
@@ -121,6 +126,34 @@ def parse_dag_run_verdict(value: JsonValue) -> DagRunVerdictDto:
         rationale=parse_wire_str(value=payload["rationale"], label="rationale"),
         recorded_at_ms=parse_wire_int(value=payload["recordedAtMs"], label="recordedAtMs"),
         replayed=parse_wire_bool(value=payload["replayed"], label="replayed"),
+    )
+    return result
+
+
+def parse_dag_run_acceptance_criterion(value: JsonValue) -> DagRunAcceptanceCriterionDto:
+    """Parse one source acceptance criterion and its closed evaluation status.
+
+    Args:
+        value: Decoded Orchestration JSON value.
+    Return:
+        Immutable acceptance criterion DTO.
+    """
+    payload = require_wire_object(
+        payload=value,
+        required_keys=("id", "text", "status", "evidence"),
+        label="DAG-run acceptance criterion",
+    )
+    result = DagRunAcceptanceCriterionDto(
+        id=parse_wire_str(value=payload["id"], label="acceptance criterion id"),
+        text=parse_wire_str(value=payload["text"], label="acceptance criterion text"),
+        status=parse_wire_enum(
+            enum_type=DagRunAcceptanceCriterionStatusEnum,
+            value=payload["status"],
+        ),
+        evidence=wire_optional(
+            value=payload["evidence"],
+            parser=partial(parse_wire_str, label="acceptance criterion evidence"),
+        ),
     )
     return result
 

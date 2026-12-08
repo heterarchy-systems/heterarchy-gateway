@@ -10,6 +10,8 @@ from pydantic import AfterValidator, BeforeValidator, Field, JsonValue
 
 from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleChatApprovalModeEnum
 from app.shared.ingredient_element.orchestration.dag_run_enums import (
+    MAX_DAG_RUN_ACCEPTANCE_CRITERION_TEXT_CHARS,
+    DagRunAcceptanceCriterionStatusEnum,
     DagRunConvergenceTargetEnum,
     DagRunDriverStatusEnum,
     DagRunEventAuthorKindEnum,
@@ -36,6 +38,7 @@ from app.shared.types.wire_scalar_types import (
     WireUUID,
     parse_wire_enum,
     parse_wire_uuid,
+    reject_control_chars,
     require_non_nil_uuid,
 )
 
@@ -103,6 +106,10 @@ type DagRunExecutionPlanKind = Annotated[
 type DagRunStaffingPolicyKind = Annotated[
     StaffingPolicyKindEnum,
     BeforeValidator(partial(parse_wire_enum, StaffingPolicyKindEnum)),
+]
+type DagRunAcceptanceCriterionStatus = Annotated[
+    DagRunAcceptanceCriterionStatusEnum,
+    BeforeValidator(partial(parse_wire_enum, DagRunAcceptanceCriterionStatusEnum)),
 ]
 
 
@@ -230,6 +237,18 @@ def parse_dag_run_commit_oid_input(value: str | JsonValue) -> str:
     result = value
     return result
 
+
+type DagRunAcceptanceCriterionId = Annotated[
+    str,
+    Field(pattern=r"^[a-z0-9][a-z0-9-]{0,31}$"),
+]
+type DagRunAcceptanceCriterionText = Annotated[
+    str,
+    Field(min_length=1, max_length=MAX_DAG_RUN_ACCEPTANCE_CRITERION_TEXT_CHARS),
+    AfterValidator(
+        partial(reject_control_chars, allow_newlines=False, label="Acceptance criterion text")
+    ),
+]
 
 type CanonicalDagRunUUID = Annotated[UUID, BeforeValidator(parse_canonical_dag_run_uuid)]
 type NonNilDagRunUUID = Annotated[CanonicalDagRunUUID, AfterValidator(require_non_nil_uuid)]

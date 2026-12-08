@@ -45,6 +45,22 @@ def _minimal_launch_request() -> JsonValue:
     return result
 
 
+def invalid_acceptance_criteria_cases() -> dict[str, JsonValue]:
+    """Build acceptanceCriteria values every BFF launch edge must reject before transport."""
+    result: dict[str, JsonValue] = {
+        "too_many": [{"id": f"c{index}", "text": "Criterion"} for index in range(13)],
+        "uppercase_id": [{"id": "Tests", "text": "Criterion"}],
+        "leading_hyphen_id": [{"id": "-tests", "text": "Criterion"}],
+        "overlong_id": [{"id": "a" * 33, "text": "Criterion"}],
+        "duplicate_id": [{"id": "dup", "text": "First"}, {"id": "dup", "text": "Second"}],
+        "multi_line_text": [{"id": "tests", "text": "line one\nline two"}],
+        "empty_text": [{"id": "tests", "text": ""}],
+        "overlong_text": [{"id": "tests", "text": "t" * 401}],
+        "unknown_item_field": [{"id": "tests", "text": "Criterion", "status": "MET"}],
+    }
+    return result
+
+
 def _launch_response_payload(
     *, replayed: bool = False, driver_status: str = "RUNNING"
 ) -> JsonValue:
@@ -148,6 +164,11 @@ def test_launch_dag_run_forwards_omitted_and_full_payloads_and_checks_replay_sta
         "startFromWaveIndex": 1,
         "priorWaveContext": "Wave 0 summary",
         "reusedRosterNames": ["coordinator"],
+        "acceptanceCriteria": [
+            {"id": "tests-pass", "text": "All workspace tests pass"},
+            {"id": "0-docs", "text": "README documents the new flag"},
+        ],
+        "captureBaseline": False,
     }
     captured_full: list[httpx.Request] = []
     client_full = make_client(
@@ -178,6 +199,11 @@ def test_launch_dag_run_forwards_omitted_and_full_payloads_and_checks_replay_sta
             "writeFiles": ["app/foo.py"],
         }
     ]
+    assert forwarded_full["acceptanceCriteria"] == [
+        {"id": "tests-pass", "text": "All workspace tests pass"},
+        {"id": "0-docs", "text": "README documents the new flag"},
+    ]
+    assert forwarded_full["captureBaseline"] is False
 
     captured_mismatch: list[httpx.Request] = []
     client_mismatch = make_client(
@@ -214,6 +240,10 @@ def test_launch_dag_run_rejects_invalid_inputs_and_foreign_scope_before_transpor
         "blank_excluded_model": request_with_field(base, "excludedModels", [""]),
         "blank_reused_roster": request_with_field(base, "reusedRosterNames", ["  "]),
         "unknown_extra_field": request_with_field(base, "unexpectedField", True),
+        **{
+            f"acceptance_{case_id}": request_with_field(base, "acceptanceCriteria", criteria)
+            for case_id, criteria in invalid_acceptance_criteria_cases().items()
+        },
     }
     for case_id, payload in invalid_cases.items():
         captured: list[httpx.Request] = []
@@ -459,6 +489,7 @@ def test_lifecycle_states_decode_across_status_list_and_resume_and_reject_unknow
             "run": run_payload(state=run_state),
             "members": [member_payload(roster_name="coordinator")],
             "verdicts": [],
+            "acceptanceCriteria": [],
             "driverStatus": "PAUSED" if run_state == "HUMAN_REVIEW" else "RUNNING",
         }
         captured_inspect: list[httpx.Request] = []

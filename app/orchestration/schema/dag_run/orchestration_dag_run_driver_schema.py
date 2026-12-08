@@ -9,6 +9,7 @@ from app.orchestration.application.inner_dto.autonomy.autonomy_scope_inner_dto i
     WorkspaceQueryScopeDto,
 )
 from app.orchestration.application.inner_dto.dag_run.dag_run_driver_inner_dto import (
+    DagRunAcceptanceCriterionInputDto,
     LaunchAutonomousDagRunCommandDto,
     LaunchDagRunAgentSlotDto,
 )
@@ -26,6 +27,8 @@ from app.orchestration.schema.execution.orchestration_execution_schema import (
     ExecutionPermissionsSchema,
 )
 from app.orchestration.schema.types.dag_run_types import (
+    DagRunAcceptanceCriterionId,
+    DagRunAcceptanceCriterionText,
     DagRunApprovalModeInput,
     DagRunCoordinatorProvider,
     DagRunDriverStatus,
@@ -40,6 +43,7 @@ from app.orchestration.schema.types.orchestration_types import UInt32
 from app.shared.base_schema import StrictSchemaModel
 from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleChatApprovalModeEnum
 from app.shared.ingredient_element.orchestration.dag_run_enums import (
+    MAX_DAG_RUN_ACCEPTANCE_CRITERIA,
     DagRunExecutionStyleEnum,
     DagRunLaunchSlotProviderEnum,
     DagRunLaunchSlotRoleEnum,
@@ -77,6 +81,8 @@ _LAUNCH_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
     ("priorWaveContext", None),
     ("reusedRosterNames", None),
     ("teamId", None),
+    ("acceptanceCriteria", None),
+    ("captureBaseline", None),
 )
 
 
@@ -119,6 +125,50 @@ def deduplicate_optional_models(*, values: list[str] | None) -> tuple[str, ...] 
     if validated is None:
         return None
     return tuple(dict.fromkeys(validated))
+
+
+class DagRunAcceptanceCriterionInputSchema(StrictSchemaModel):
+    """One declared acceptance criterion accepted by autonomous DAG-run launch."""
+
+    id: Annotated[
+        DagRunAcceptanceCriterionId,
+        Field(description="Criterion id matching ^[a-z0-9][a-z0-9-]{0,31}$, unique per run."),
+    ]
+    text: Annotated[
+        DagRunAcceptanceCriterionText,
+        Field(description="One-line criterion text of 1..=400 characters."),
+    ]
+
+    def to_inner_dto(self) -> DagRunAcceptanceCriterionInputDto:
+        """Convert the validated criterion into an immutable command DTO.
+
+        Args:
+            None.
+        Return:
+            Immutable acceptance criterion DTO.
+        """
+        result = DagRunAcceptanceCriterionInputDto(id=self.id, text=self.text)
+        return result
+
+
+def require_unique_acceptance_criterion_ids(
+    *,
+    criteria: list[DagRunAcceptanceCriterionInputSchema] | None,
+) -> list[DagRunAcceptanceCriterionInputSchema] | None:
+    """Reject duplicate acceptance criterion ids within one launch request.
+
+    Args:
+        criteria: Optional validated acceptance criteria list.
+    Return:
+        The unchanged criteria list or None.
+    """
+    if criteria is None:
+        return None
+    ids = [criterion.id for criterion in criteria]
+    if len(set(ids)) != len(ids):
+        raise ValueError("Acceptance criterion ids must be unique")
+    result = criteria
+    return result
 
 
 class LaunchDagRunAgentSlotSchema(StrictSchemaModel):
@@ -335,6 +385,21 @@ class LaunchAutonomousDagRunRequest(StrictSchemaModel):
             description="Optional Organization Team UUID staffing Coordinator, Workers, and Verifier.",
         ),
     ]
+    acceptance_criteria: Annotated[
+        list[DagRunAcceptanceCriterionInputSchema] | None,
+        Field(
+            alias="acceptanceCriteria",
+            max_length=MAX_DAG_RUN_ACCEPTANCE_CRITERIA,
+            description="Optional declared acceptance criteria (at most 12, unique ids).",
+        ),
+    ]
+    capture_baseline: Annotated[
+        bool | None,
+        Field(
+            alias="captureBaseline",
+            description="Optional request to capture a pre-run baseline for criterion evaluation.",
+        ),
+    ]
 
     @model_validator(mode="before")
     @classmethod
@@ -375,6 +440,22 @@ class LaunchAutonomousDagRunRequest(StrictSchemaModel):
         """
         _ = validate_optional_nonblank_list(values=value, label="Reused roster name")
         result = value
+        return result
+
+    @field_validator("acceptance_criteria")
+    @classmethod
+    def validate_acceptance_criteria(
+        cls,
+        value: list[DagRunAcceptanceCriterionInputSchema] | None,
+    ) -> list[DagRunAcceptanceCriterionInputSchema] | None:
+        """Reject duplicate ids in acceptanceCriteria.
+
+        Args:
+            value: Optional list of declared acceptance criteria.
+        Return:
+            Validated list or None.
+        """
+        result = require_unique_acceptance_criterion_ids(criteria=value)
         return result
 
     def to_inner_dto(self) -> LaunchAutonomousDagRunCommandDto:
@@ -447,6 +528,12 @@ class LaunchAutonomousDagRunRequest(StrictSchemaModel):
                 label="Reused roster name",
             ),
             team_id=self.team_id,
+            acceptance_criteria=(
+                tuple(criterion.to_inner_dto() for criterion in self.acceptance_criteria)
+                if self.acceptance_criteria is not None
+                else None
+            ),
+            capture_baseline=self.capture_baseline,
         )
         return result
 

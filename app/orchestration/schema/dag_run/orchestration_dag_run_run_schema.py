@@ -24,6 +24,7 @@ from app.orchestration.schema.autonomy.orchestration_autonomy_scope_schema impor
     WorkspaceQueryScopeSchema,
 )
 from app.orchestration.schema.dag_run.orchestration_dag_run_state_schema import (
+    DagRunAcceptanceCriterionSchema,
     DagRunMemberSchema,
     DagRunSchema,
     DagRunVerdictSchema,
@@ -574,6 +575,13 @@ class DagRunInspectionResponse(StrictSchemaModel):
             alias="terminalSummary",
             max_length=MAX_DAG_RUN_TERMINAL_SUMMARY_CHARS,
             description="Optional coordinator terminal synthesis summary, or null when absent.",
+        ),
+    ]
+    acceptance_criteria: Annotated[
+        list[DagRunAcceptanceCriterionSchema],
+        Field(
+            alias="acceptanceCriteria",
+            description="Declared acceptance criteria with evaluation status; empty when none.",
         ),
     ]
 

@@ -33,6 +33,13 @@ class LaunchDagRunAgentSlotRequestDict(TypedDict, total=True, closed=True):
     writeFiles: NotRequired[list[str]]
 
 
+class DagRunAcceptanceCriterionRequestDict(TypedDict, total=True, closed=True):
+    """Complete camelCase acceptance criterion declared on autonomous DAG-run launch."""
+
+    id: str
+    text: str
+
+
 class LaunchAutonomousDagRunRequestDict(TypedDict, total=True, closed=True):
     """Complete camelCase command forwarded to Orchestration DAG-run launch."""
 
@@ -58,6 +65,8 @@ class LaunchAutonomousDagRunRequestDict(TypedDict, total=True, closed=True):
     priorWaveContext: NotRequired[str]
     reusedRosterNames: NotRequired[list[str]]
     teamId: NotRequired[str]
+    acceptanceCriteria: NotRequired[list[DagRunAcceptanceCriterionRequestDict]]
+    captureBaseline: NotRequired[bool]
 
 
 class PauseAutonomousDagRunRequestDict(TypedDict, total=True, closed=True):

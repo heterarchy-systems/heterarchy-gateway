@@ -630,7 +630,22 @@ def test_inspection_normalizes_optional_fields_and_checks_path_identity() -> Non
         "run": run_payload(),
         "members": [member_payload()],
         "verdicts": [],
+        "acceptanceCriteria": [],
     }
+    evaluated_criteria: list[JsonValue] = [
+        {
+            "id": "tests-pass",
+            "text": "All workspace tests pass",
+            "status": "MET",
+            "evidence": "cargo test: 412 passed",
+        },
+        {
+            "id": "docs",
+            "text": "README documents the flag",
+            "status": "UNOBSERVED",
+            "evidence": None,
+        },
+    ]
     cases: dict[str, tuple[JsonValue, int]] = {
         "valid_snapshot": (source_payload, 200),
         "enriched_driver_snapshot": (
@@ -638,6 +653,7 @@ def test_inspection_normalizes_optional_fields_and_checks_path_identity() -> Non
                 "run": run_payload(state="SETTLED"),
                 "members": [member_payload()],
                 "verdicts": [],
+                "acceptanceCriteria": [],
                 "driverStatus": "IDLE",
                 "terminalDisposition": "DELIVERED",
                 "terminalSummary": "Reassembled coordinator terminal synthesis.",
@@ -649,6 +665,7 @@ def test_inspection_normalizes_optional_fields_and_checks_path_identity() -> Non
                 "run": run_payload(state="SETTLED"),
                 "members": [],
                 "verdicts": [],
+                "acceptanceCriteria": [],
                 "driverStatus": "IDLE",
                 "terminalDisposition": "DELIVERED",
                 "terminalSummary": "s" * 32_769,
@@ -660,6 +677,7 @@ def test_inspection_normalizes_optional_fields_and_checks_path_identity() -> Non
                 "run": run_payload(),
                 "members": [],
                 "verdicts": [],
+                "acceptanceCriteria": [],
                 "driverStatus": "NOT_A_STATUS",
             },
             502,
@@ -669,6 +687,45 @@ def test_inspection_normalizes_optional_fields_and_checks_path_identity() -> Non
                 "run": run_payload(workspace_id="00000000-0000-0000-0000-000000000009"),
                 "members": [],
                 "verdicts": [],
+                "acceptanceCriteria": [],
+            },
+            502,
+        ),
+        "evaluated_acceptance_criteria": (
+            {
+                "run": run_payload(state="SETTLED"),
+                "members": [],
+                "verdicts": [],
+                "acceptanceCriteria": evaluated_criteria,
+            },
+            200,
+        ),
+        "missing_acceptance_criteria": (
+            {"run": run_payload(), "members": [], "verdicts": []},
+            502,
+        ),
+        "unknown_criterion_status": (
+            {
+                "run": run_payload(),
+                "members": [],
+                "verdicts": [],
+                "acceptanceCriteria": [
+                    {
+                        "id": "tests-pass",
+                        "text": "Tests pass",
+                        "status": "PARTIAL",
+                        "evidence": None,
+                    }
+                ],
+            },
+            502,
+        ),
+        "criterion_missing_evidence_key": (
+            {
+                "run": run_payload(),
+                "members": [],
+                "verdicts": [],
+                "acceptanceCriteria": [{"id": "tests-pass", "text": "Tests pass", "status": "MET"}],
             },
             502,
         ),
@@ -686,6 +743,7 @@ def test_inspection_normalizes_optional_fields_and_checks_path_identity() -> Non
             assert response.json()["driverStatus"] is None, case_id
             assert response.json()["terminalDisposition"] is None, case_id
             assert response.json()["terminalSummary"] is None, case_id
+            assert response.json()["acceptanceCriteria"] == [], case_id
             assert response.json()["members"][0]["activeSnapshotId"] is None, case_id
             assert response.json()["members"][0]["latestSnapshotId"] is None, case_id
             assert response.json()["members"][0]["latestSnapshotAttempt"] is None, case_id
@@ -696,6 +754,8 @@ def test_inspection_normalizes_optional_fields_and_checks_path_identity() -> Non
             assert (
                 response.json()["terminalSummary"] == "Reassembled coordinator terminal synthesis."
             ), case_id
+        if case_id == "evaluated_acceptance_criteria":
+            assert response.json()["acceptanceCriteria"] == evaluated_criteria, case_id
 
 
 def test_add_member_canonicalizes_inputs_and_preserves_source_conflict() -> None:
@@ -868,6 +928,7 @@ def test_dag_run_member_execution_preference_passthrough_and_fail_closed() -> No
         "run": run_payload(),
         "members": [member_payload(execution_preference=preference)],
         "verdicts": [],
+        "acceptanceCriteria": [],
     }
     captured: list[httpx.Request] = []
     routes: RouteResponseTable = {
@@ -955,6 +1016,7 @@ def test_dag_run_member_latest_snapshot_passthrough_and_fail_closed() -> None:
         "run": run_payload(state="ABORTED"),
         "members": [killed_member],
         "verdicts": [],
+        "acceptanceCriteria": [],
     }
     captured: list[httpx.Request] = []
     routes: RouteResponseTable = {
@@ -1012,6 +1074,7 @@ def test_dag_run_member_latest_snapshot_passthrough_and_fail_closed() -> None:
             "run": run_payload(state="ABORTED"),
             "members": [bad_member],
             "verdicts": [],
+            "acceptanceCriteria": [],
         }
         bad_captured: list[httpx.Request] = []
         bad_client = make_client("GET", inspect_source, 200, bad_payload, bad_captured)

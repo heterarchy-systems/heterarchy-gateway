@@ -16,6 +16,7 @@ from app.orchestration.application.inner_dto.orchestration_execution_dto import 
     ExecutionPermissionsDto,
 )
 from app.orchestration.application.inner_dto.types.dag_run.dag_run_driver_types import (
+    DagRunAcceptanceCriterionRequestDict,
     DagRunDriverControlResponseDict,
     LaunchAutonomousDagRunRequestDict,
     LaunchAutonomousDagRunResponseDict,
@@ -91,6 +92,25 @@ class LaunchDagRunAgentSlotDto:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class DagRunAcceptanceCriterionInputDto:
+    """Immutable acceptance criterion forwarded during autonomous DAG-run launch."""
+
+    id: str
+    text: str
+
+    def to_dict(self) -> DagRunAcceptanceCriterionRequestDict:
+        """Serialize one declared acceptance criterion.
+
+        Args:
+            None.
+        Return:
+            Complete camelCase acceptance criterion request dictionary.
+        """
+        result = DagRunAcceptanceCriterionRequestDict(id=self.id, text=self.text)
+        return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class LaunchAutonomousDagRunCommandDto:
     """Immutable source command for launching an autonomous DAG run."""
 
@@ -116,6 +136,8 @@ class LaunchAutonomousDagRunCommandDto:
     prior_wave_context: str | None
     reused_roster_names: tuple[str, ...] | None
     team_id: UUID | None
+    acceptance_criteria: tuple[DagRunAcceptanceCriterionInputDto, ...] | None
+    capture_baseline: bool | None
 
     def to_dict(self) -> LaunchAutonomousDagRunRequestDict:
         """Serialize the launch command while omitting None optional wire keys.
@@ -147,6 +169,14 @@ class LaunchAutonomousDagRunCommandDto:
         scope_payload: JsonObject | None = (
             validate_json_object(value=self.scope.to_dict()) if self.scope is not None else None
         )
+        criteria_payloads: list[JsonObject] | None = (
+            [
+                validate_json_object(value=criterion.to_dict())
+                for criterion in self.acceptance_criteria
+            ]
+            if self.acceptance_criteria is not None
+            else None
+        )
         optional_fields = LaunchDagRunOptionalFilter(
             title=self.title,
             execution_style=self.execution_style,
@@ -167,6 +197,8 @@ class LaunchAutonomousDagRunCommandDto:
                 list(self.reused_roster_names) if self.reused_roster_names is not None else None
             ),
             team_id=self.team_id,
+            acceptance_criteria=criteria_payloads,
+            capture_baseline=self.capture_baseline,
         ).to_body()
         result = _LAUNCH_DAG_RUN_REQUEST_ADAPTER.validate_python(
             {**base, **optional_fields},

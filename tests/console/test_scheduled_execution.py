@@ -389,6 +389,7 @@ def test_dag_receipts_use_source_snapshot_and_do_not_confuse_active_with_running
                     ),
                     "members": [],
                     "verdicts": [],
+                    "acceptanceCriteria": [],
                 },
             )
         return httpx.Response(
@@ -817,6 +818,7 @@ def test_daemon_executes_lease_free_readonly_dag_and_blocks_conflicting_write_le
                         )
                     ],
                     "verdicts": [],
+                    "acceptanceCriteria": [],
                     "driverStatus": "IDLE" if settled else "RUNNING",
                     "terminalDisposition": "DELIVERED" if settled else None,
                 },
@@ -1100,6 +1102,7 @@ def test_thin_scheduled_dag_executor_maps_styles_slots_and_terminal_states(
                     ),
                     "members": [],
                     "verdicts": [],
+                    "acceptanceCriteria": [],
                     "driverStatus": terminal_driver_status if settled_phase else "RUNNING",
                     "terminalDisposition": terminal_disposition if settled_phase else None,
                     "terminalSummary": (

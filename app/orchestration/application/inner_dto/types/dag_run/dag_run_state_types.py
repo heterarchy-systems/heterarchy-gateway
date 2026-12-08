@@ -16,6 +16,7 @@ from app.orchestration.schema.types.dag_run_types import (
 )
 from app.orchestration.schema.types.orchestration_types import Int64, UInt32, UInt64
 from app.shared.ingredient_element.orchestration.dag_run_enums import (
+    DagRunAcceptanceCriterionStatusEnum,
     DagRunEventAuthorKindEnum,
     DagRunMemberStateEnum,
     DagRunPanelSeatKindEnum,
@@ -162,3 +163,12 @@ class DagRunConvergenceGateDict(TypedDict, total=True, closed=True):
     convergedDiffDigestHex: str
     requiredQuorum: UInt32
     acceptedVerdicts: list[DagRunVerdictDict]
+
+
+class DagRunAcceptanceCriterionDict(TypedDict, total=True, closed=True):
+    """Typed acceptance criterion evaluation projection on DAG-run inspection."""
+
+    id: str
+    text: str
+    status: DagRunAcceptanceCriterionStatusEnum
+    evidence: str | None

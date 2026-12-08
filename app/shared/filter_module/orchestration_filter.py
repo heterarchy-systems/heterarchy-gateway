@@ -255,6 +255,17 @@ class LaunchDagRunOptionalFilter(BaseFilter):
         WireUUID | None,
         Field(alias="teamId", description="Optional Organization Team UUID."),
     ] = None
+    acceptance_criteria: Annotated[
+        list[JsonObject] | None,
+        Field(
+            alias="acceptanceCriteria",
+            description="Optional declared acceptance criteria evaluated by Orchestration.",
+        ),
+    ] = None
+    capture_baseline: Annotated[
+        bool | None,
+        Field(alias="captureBaseline", description="Optional baseline capture request flag."),
+    ] = None
 
 
 class PauseDagRunOptionalFilter(BaseFilter):

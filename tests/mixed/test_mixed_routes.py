@@ -92,6 +92,7 @@ def _run_inspection(state: str = "ACTIVE") -> JsonValue:
         "members": [],
         "verificationPanel": None,
         "verdicts": [],
+        "acceptanceCriteria": [],
     }
     return result
 

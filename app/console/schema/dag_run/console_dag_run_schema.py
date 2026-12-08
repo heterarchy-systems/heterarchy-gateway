@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from pydantic import Field, JsonValue, model_validator
+from pydantic import Field, JsonValue, field_validator, model_validator
 
 from app.console.schema.types.console_dag_run_types import WireConsoleDagRunSlotRole
 from app.forge.schema.envelope.forge_envelope_schema import ForgeWorkspaceScope
@@ -10,8 +10,10 @@ from app.orchestration.schema.autonomy.orchestration_autonomy_scope_schema impor
     WorkspaceQueryScopeSchema,
 )
 from app.orchestration.schema.dag_run.orchestration_dag_run_driver_schema import (
+    DagRunAcceptanceCriterionInputSchema,
     NonBlankDagRunDriverText,
     fill_optional_wire_keys,
+    require_unique_acceptance_criterion_ids,
 )
 from app.orchestration.schema.dag_run.orchestration_dag_run_run_schema import (
     MAX_DAG_RUN_MEMBERS,
@@ -32,6 +34,9 @@ from app.orchestration.schema.types.dag_run_types import (
 )
 from app.orchestration.schema.types.orchestration_types import UInt32
 from app.shared.base_schema import StrictSchemaModel
+from app.shared.ingredient_element.orchestration.dag_run_enums import (
+    MAX_DAG_RUN_ACCEPTANCE_CRITERIA,
+)
 from app.shared.types.wire_scalar_types import WireUUID
 
 _DAG_TARGET_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
@@ -61,6 +66,8 @@ _CONSOLE_LAUNCH_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
     ("priorWaveContext", None),
     ("reusedRosterNames", None),
     ("teamId", None),
+    ("acceptanceCriteria", None),
+    ("captureBaseline", None),
 )
 
 
@@ -334,6 +341,37 @@ class ConsoleLaunchDagRunRequest(StrictSchemaModel):
             description="Optional Organization Team UUID staffing Coordinator, Workers, and Verifier.",
         ),
     ]
+    acceptance_criteria: Annotated[
+        list[DagRunAcceptanceCriterionInputSchema] | None,
+        Field(
+            alias="acceptanceCriteria",
+            max_length=MAX_DAG_RUN_ACCEPTANCE_CRITERIA,
+            description="Optional declared acceptance criteria (at most 12, unique ids).",
+        ),
+    ]
+    capture_baseline: Annotated[
+        bool | None,
+        Field(
+            alias="captureBaseline",
+            description="Optional request to capture a pre-run baseline for criterion evaluation.",
+        ),
+    ]
+
+    @field_validator("acceptance_criteria")
+    @classmethod
+    def validate_acceptance_criteria(
+        cls,
+        value: list[DagRunAcceptanceCriterionInputSchema] | None,
+    ) -> list[DagRunAcceptanceCriterionInputSchema] | None:
+        """Reject duplicate ids in acceptanceCriteria.
+
+        Args:
+            value: Optional list of declared acceptance criteria.
+        Return:
+            Validated list or None.
+        """
+        result = require_unique_acceptance_criterion_ids(criteria=value)
+        return result
 
     @model_validator(mode="before")
     @classmethod

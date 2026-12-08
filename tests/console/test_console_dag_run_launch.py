@@ -14,6 +14,7 @@ from app.console.application.dag_run.console_dag_run_context_app import expected
 from app.console.utils.time_utils import now_epoch_ms
 from app.forge.schema.envelope.forge_envelope_schema import ForgeWorkspaceScope
 from app.shared.types.base_types import JsonObject, JsonValue
+from tests.orchestration.test_dag_run_driver import invalid_acceptance_criteria_cases
 from tests.orchestration.test_dag_run_routes import member_payload, run_payload
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
 
@@ -534,6 +535,8 @@ def test_console_dag_run_launch_happy_path_auto_registers_scope_maps_slots_and_r
         }
         assert forwarded["participantId"] == expected_participant_id
         assert "forgeSessionId" not in forwarded
+        assert "acceptanceCriteria" not in forwarded
+        assert "captureBaseline" not in forwarded
         assert forwarded["defaultWorktreePath"] == "/workspaces/repo-main"
         assert forwarded["excludedModels"] == ["retired-model"]
         assert forwarded["agentSlots"] == [
@@ -950,12 +953,34 @@ def test_console_dag_run_launch_execution_contract_forwarding_lifecycle_and_upst
         else:
             assert forwarded["staffingPolicy"] == expected_staffing, (case_id, forwarded)
 
+    criteria: list[JsonValue] = [
+        {"id": "tests-pass", "text": "All workspace tests pass"},
+        {"id": "docs", "text": "README documents the new flag"},
+    ]
+    criteria_state = _DagRunLaunchMockState()
+    with _build_launch_client(state=criteria_state) as client:
+        criteria_resp = client.post(
+            _LAUNCH_ENDPOINT,
+            json={
+                **_base_launch_payload(),
+                "acceptanceCriteria": criteria,
+                "captureBaseline": True,
+            },
+        )
+    assert criteria_resp.status_code == status.HTTP_201_CREATED, criteria_resp.text
+    assert criteria_state.launch_bodies[0]["acceptanceCriteria"] == criteria
+    assert criteria_state.launch_bodies[0]["captureBaseline"] is True
+
     # BOARD and invalid executionPlan / staffingPolicy spellings fail closed with 422 before transport.
     invalid_contract_cases: dict[str, JsonObject] = {
         "deleted_board_plan": {**_base_launch_payload(), "executionPlan": "BOARD"},
         "invalid_execution_plan": {**_base_launch_payload(), "executionPlan": "DAG"},
         "lowercase_execution_plan": {**_base_launch_payload(), "executionPlan": "graph"},
         "invalid_staffing_policy": {**_base_launch_payload(), "staffingPolicy": "HYBRID"},
+        **{
+            f"acceptance_{case_id}": {**_base_launch_payload(), "acceptanceCriteria": bad_criteria}
+            for case_id, bad_criteria in invalid_acceptance_criteria_cases().items()
+        },
     }
     for case_id, bad_body in invalid_contract_cases.items():
         bad_state = _DagRunLaunchMockState()

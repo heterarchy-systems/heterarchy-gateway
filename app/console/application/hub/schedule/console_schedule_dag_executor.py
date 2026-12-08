@@ -267,6 +267,8 @@ def _build_launch_request(
         priorWaveContext=None,
         reusedRosterNames=None,
         teamId=team_id,
+        acceptanceCriteria=None,
+        captureBaseline=None,
     )
 
 

@@ -8,6 +8,7 @@ from app.orchestration.application.inner_dto.orchestration_execution_dto import 
     PrincipalIdentityDto,
 )
 from app.orchestration.application.inner_dto.types.dag_run.dag_run_state_types import (
+    DagRunAcceptanceCriterionDict,
     DagRunConvergenceGateDict,
     DagRunDict,
     DagRunEventDict,
@@ -25,6 +26,7 @@ from app.orchestration.schema.types.dag_run_types import (
 )
 from app.orchestration.schema.types.orchestration_types import Int64, UInt32, UInt64
 from app.shared.ingredient_element.orchestration.dag_run_enums import (
+    DagRunAcceptanceCriterionStatusEnum,
     DagRunEventAuthorKindEnum,
     DagRunMemberStateEnum,
     DagRunPanelSeatKindEnum,
@@ -371,5 +373,31 @@ class DagRunConvergenceGateDto:
             convergedDiffDigestHex=self.converged_diff_digest_hex,
             requiredQuorum=self.required_quorum,
             acceptedVerdicts=[verdict.to_dict() for verdict in self.accepted_verdicts],
+        )
+        return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DagRunAcceptanceCriterionDto:
+    """Immutable acceptance criterion with its current Orchestration evaluation."""
+
+    id: str
+    text: str
+    status: DagRunAcceptanceCriterionStatusEnum
+    evidence: str | None
+
+    def to_dict(self) -> DagRunAcceptanceCriterionDict:
+        """Serialize the criterion with its typed evaluation status.
+
+        Args:
+            None.
+        Return:
+            Complete typed acceptance criterion.
+        """
+        result = DagRunAcceptanceCriterionDict(
+            id=self.id,
+            text=self.text,
+            status=self.status,
+            evidence=self.evidence,
         )
         return result

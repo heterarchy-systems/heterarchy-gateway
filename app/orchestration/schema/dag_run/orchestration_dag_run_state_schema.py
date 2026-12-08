@@ -9,6 +9,7 @@ from app.orchestration.schema.execution.orchestration_execution_schema import (
     PrincipalIdentitySchema,
 )
 from app.orchestration.schema.types.dag_run_types import (
+    DagRunAcceptanceCriterionStatus,
     DagRunEventAuthorKind,
     DagRunExecutionPlanKind,
     DagRunMemberState,
@@ -377,6 +378,21 @@ class DagRunVerdictSchema(StrictSchemaModel):
         Field(alias="recordedAtMs", description="Recording time in milliseconds."),
     ]
     replayed: Annotated[bool, Field(description="Whether source replayed verdict creation.")]
+
+
+class DagRunAcceptanceCriterionSchema(StrictSchemaModel):
+    """Declared DAG-run acceptance criterion with its current Orchestration evaluation."""
+
+    id: Annotated[str, Field(description="Criterion id declared at launch.")]
+    text: Annotated[str, Field(description="Criterion text declared at launch.")]
+    status: Annotated[
+        DagRunAcceptanceCriterionStatus,
+        Field(description="Closed evaluation status (PENDING, MET, UNMET, or UNOBSERVED)."),
+    ]
+    evidence: Annotated[
+        str | None,
+        Field(description="Evaluation evidence recorded by Orchestration, or null when absent."),
+    ]
 
 
 class DagRunConvergenceGateSchema(StrictSchemaModel):
