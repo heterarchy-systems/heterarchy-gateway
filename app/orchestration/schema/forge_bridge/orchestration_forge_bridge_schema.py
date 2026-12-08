@@ -7,36 +7,36 @@ from typing import Annotated
 from pydantic import Field
 
 from app.orchestration.application.inner_dto.forge_bridge_inner_dto import (
-    ForgeConvergeSwarmCommandDto,
-    ForgeSettleSwarmCommandDto,
-    ForgeSettleSwarmOutboxOptionsDto,
+    ForgeConvergeDagRunCommandDto,
+    ForgeSettleDagRunCommandDto,
+    ForgeSettleDagRunOutboxOptionsDto,
     SyncAutonomyOutboxCommandDto,
 )
-from app.orchestration.schema.swarm.orchestration_swarm_state_schema import (
-    SwarmConvergenceGateSchema,
-    SwarmRunSchema,
+from app.orchestration.schema.dag_run.orchestration_dag_run_state_schema import (
+    DagRunConvergenceGateSchema,
+    DagRunSchema,
 )
+from app.orchestration.schema.types.dag_run_types import DagRunUUID, NonNilDagRunUUID
 from app.orchestration.schema.types.orchestration_types import Int64, UInt32, UInt64
-from app.orchestration.schema.types.swarm_types import NonNilSwarmUUID, SwarmUUID
 from app.shared.base_schema import StrictSchemaModel
 from app.shared.ingredient_element.orchestration.forge_bridge_enums import (
     ForgeBridgeFieldEnum,
 )
 
 
-class ForgeConvergeSwarmRequest(StrictSchemaModel):
+class ForgeConvergeDagRunRequest(StrictSchemaModel):
     """Request Forge candidate convergence through Orchestration."""
 
     request_id: Annotated[
-        NonNilSwarmUUID,
+        NonNilDagRunUUID,
         Field(alias=ForgeBridgeFieldEnum.REQUEST_ID.value, description="Stable convergence UUID."),
     ]
     session_id: Annotated[
-        NonNilSwarmUUID,
+        NonNilDagRunUUID,
         Field(alias=ForgeBridgeFieldEnum.SESSION_ID.value, description="Forge session UUID."),
     ]
     candidate_member_ids: Annotated[
-        list[NonNilSwarmUUID],
+        list[NonNilDagRunUUID],
         Field(
             alias=ForgeBridgeFieldEnum.CANDIDATE_MEMBER_IDS.value,
             description="Explicit candidate member IDs, or an empty list for source selection.",
@@ -50,7 +50,7 @@ class ForgeConvergeSwarmRequest(StrictSchemaModel):
         ),
     ]
 
-    def to_inner_dto(self) -> ForgeConvergeSwarmCommandDto:
+    def to_inner_dto(self) -> ForgeConvergeDagRunCommandDto:
         """Convert the strict request to its immutable command DTO.
 
         Args:
@@ -58,7 +58,7 @@ class ForgeConvergeSwarmRequest(StrictSchemaModel):
         Return:
             Immutable Forge converge command.
         """
-        result = ForgeConvergeSwarmCommandDto(
+        result = ForgeConvergeDagRunCommandDto(
             request_id=self.request_id,
             session_id=self.session_id,
             candidate_member_ids=tuple(self.candidate_member_ids),
@@ -67,44 +67,44 @@ class ForgeConvergeSwarmRequest(StrictSchemaModel):
         return result
 
 
-class ForgeConvergeSwarmResponse(StrictSchemaModel):
+class ForgeConvergeDagRunResponse(StrictSchemaModel):
     """Forge convergence projection and optional verified acceptance gate."""
 
-    run: Annotated[SwarmRunSchema, Field(description="Canonical converged Swarm run.")]
+    run: Annotated[DagRunSchema, Field(description="Canonical converged DAG run.")]
     changed_files: Annotated[
         list[str],
         Field(alias=ForgeBridgeFieldEnum.CHANGED_FILES.value, description="Changed paths."),
     ]
     gate: Annotated[
-        SwarmConvergenceGateSchema | None,
+        DagRunConvergenceGateSchema | None,
         Field(alias=ForgeBridgeFieldEnum.GATE.value, description="Verified gate, or null."),
     ]
 
 
-class ForgeSettleSwarmRequest(StrictSchemaModel):
+class ForgeSettleDagRunRequest(StrictSchemaModel):
     """Request cross-backend Forge settlement through Orchestration."""
 
     request_id: Annotated[
-        NonNilSwarmUUID,
+        NonNilDagRunUUID,
         Field(alias=ForgeBridgeFieldEnum.REQUEST_ID.value, description="Stable settlement UUID."),
     ]
     session_id: Annotated[
-        NonNilSwarmUUID,
+        NonNilDagRunUUID,
         Field(alias=ForgeBridgeFieldEnum.SESSION_ID.value, description="Forge session UUID."),
     ]
     activity_id: Annotated[
-        NonNilSwarmUUID | None,
+        NonNilDagRunUUID | None,
         Field(alias=ForgeBridgeFieldEnum.ACTIVITY_ID.value, description="Activity UUID, or null."),
     ]
     coordinator_agent_id: Annotated[
-        NonNilSwarmUUID,
+        NonNilDagRunUUID,
         Field(
             alias=ForgeBridgeFieldEnum.COORDINATOR_AGENT_ID.value,
             description="Coordinator agent UUID.",
         ),
     ]
     outbox_migration_id: Annotated[
-        NonNilSwarmUUID | None,
+        NonNilDagRunUUID | None,
         Field(
             alias=ForgeBridgeFieldEnum.OUTBOX_MIGRATION_ID.value,
             description="Outbox migration UUID, or null.",
@@ -121,11 +121,11 @@ class ForgeSettleSwarmRequest(StrictSchemaModel):
         bool,
         Field(
             alias=ForgeBridgeFieldEnum.PURGE_EPHEMERAL.value,
-            description="Whether source may purge ephemeral Swarm worktrees.",
+            description="Whether source may purge ephemeral DAG-run worktrees.",
         ),
     ]
 
-    def to_inner_dto(self) -> ForgeSettleSwarmCommandDto:
+    def to_inner_dto(self) -> ForgeSettleDagRunCommandDto:
         """Convert the strict request to its immutable settlement DTO.
 
         Args:
@@ -133,12 +133,12 @@ class ForgeSettleSwarmRequest(StrictSchemaModel):
         Return:
             Immutable Forge settlement command.
         """
-        result = ForgeSettleSwarmCommandDto(
+        result = ForgeSettleDagRunCommandDto(
             request_id=self.request_id,
             session_id=self.session_id,
             activity_id=self.activity_id,
             coordinator_agent_id=self.coordinator_agent_id,
-            outbox_options=ForgeSettleSwarmOutboxOptionsDto(
+            outbox_options=ForgeSettleDagRunOutboxOptionsDto(
                 migration_id=self.outbox_migration_id,
                 after_sequence=self.outbox_after_sequence,
             ),
@@ -151,7 +151,7 @@ class SyncAutonomyOutboxRequest(StrictSchemaModel):
     """Read one bounded Forge outbox page and reconcile its facts."""
 
     migration_id: Annotated[
-        NonNilSwarmUUID,
+        NonNilDagRunUUID,
         Field(alias=ForgeBridgeFieldEnum.MIGRATION_ID.value, description="Migration UUID."),
     ]
     after_sequence: Annotated[
@@ -187,16 +187,16 @@ class SyncAutonomyOutboxRequest(StrictSchemaModel):
         return result
 
 
-class ForgeSettleSwarmResponse(StrictSchemaModel):
+class ForgeSettleDagRunResponse(StrictSchemaModel):
     """Settled run and optional outbox reconciliation receipt."""
 
-    run: Annotated[SwarmRunSchema, Field(description="Canonical settled Swarm run.")]
+    run: Annotated[DagRunSchema, Field(description="Canonical settled DAG run.")]
     gate: Annotated[
-        SwarmConvergenceGateSchema,
+        DagRunConvergenceGateSchema,
         Field(alias=ForgeBridgeFieldEnum.GATE.value, description="Verified settle gate."),
     ]
     settlement_id: Annotated[
-        SwarmUUID,
+        DagRunUUID,
         Field(alias=ForgeBridgeFieldEnum.SETTLEMENT_ID.value, description="Settlement UUID."),
     ]
     settled_file_count: Annotated[
@@ -244,11 +244,11 @@ class SyncAutonomyOutboxResponse(StrictSchemaModel):
             description="New DAG settlement fact count.",
         ),
     ]
-    swarm_settled_count: Annotated[
+    dag_run_settled_count: Annotated[
         UInt64,
         Field(
-            alias=ForgeBridgeFieldEnum.SWARM_SETTLED_COUNT.value,
-            description="New Swarm settlement fact count.",
+            alias=ForgeBridgeFieldEnum.DAG_RUN_SETTLED_COUNT.value,
+            description="New DAG-run settlement fact count.",
         ),
     ]
     last_sequence: Annotated[

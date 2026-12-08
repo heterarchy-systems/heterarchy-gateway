@@ -16,7 +16,7 @@ from app.orchestration.application.inner_dto.profile_inner_dto import (
     ProfileLifecycleCommandDto,
 )
 from app.orchestration.application.orchestration_command_utils import (
-    ORCHESTRATION_SWARM_EXCHANGE_POLICY,
+    ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
 )
 from app.shared.api_calling_box.base_calling import _MAX_UPSTREAM_RESPONSE_BYTES
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
@@ -450,8 +450,8 @@ def test_compressed_response_is_rejected_before_body_iteration() -> None:
     assert trace.snapshot().events[0].raw is None
 
 
-def test_swarm_policy_enforces_encoded_request_body_boundary() -> None:
-    request_limit = ORCHESTRATION_SWARM_EXCHANGE_POLICY.max_request_bytes
+def test_dag_run_policy_enforces_encoded_request_body_boundary() -> None:
+    request_limit = ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY.max_request_bytes
     assert request_limit is not None
     empty_body = _SizedRequestDict(payload="")
     empty_length = len(encode_json(empty_body))
@@ -473,14 +473,14 @@ def test_swarm_policy_enforces_encoded_request_body_boundary() -> None:
                 "POST",
                 "/at-limit",
                 body=request_at_limit,
-                policy=ORCHESTRATION_SWARM_EXCHANGE_POLICY,
+                policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
             )
             with pytest.raises(OrchestrationExcept) as captured_error:
                 await caller.execute_json_exchange(
                     "POST",
                     "/over-limit",
                     body=request_over_limit,
-                    policy=ORCHESTRATION_SWARM_EXCHANGE_POLICY,
+                    policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
                 )
         result = captured_error.value
         return result
@@ -493,8 +493,8 @@ def test_swarm_policy_enforces_encoded_request_body_boundary() -> None:
     assert sent_body_lengths == [request_limit]
 
 
-def test_swarm_policy_accepts_response_above_default_and_rejects_above_2mib() -> None:
-    response_limit = ORCHESTRATION_SWARM_EXCHANGE_POLICY.max_response_bytes
+def test_dag_run_policy_accepts_response_above_default_and_rejects_above_2mib() -> None:
+    response_limit = ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY.max_response_bytes
     response_at_limit = b'"' + b"x" * (response_limit - 2) + b'"'
     response_over_limit = b'"' + b"x" * (response_limit - 1) + b'"'
 
@@ -509,13 +509,13 @@ def test_swarm_policy_accepts_response_above_default_and_rejects_above_2mib() ->
             accepted = await caller.execute_json_exchange(
                 "GET",
                 "/at-limit",
-                policy=ORCHESTRATION_SWARM_EXCHANGE_POLICY,
+                policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
             )
             with pytest.raises(OrchestrationExcept) as captured_error:
                 await caller.execute_json_exchange(
                     "GET",
                     "/over-limit",
-                    policy=ORCHESTRATION_SWARM_EXCHANGE_POLICY,
+                    policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
                 )
         result = accepted, captured_error.value
         return result
@@ -625,17 +625,17 @@ def test_harness_response_bounds_match_the_shared_transport_limit() -> None:
                 RealtimeSourceReadTimeoutSecondsEnum.IDLE_TIMEOUT_SECONDS * 1000
             )
             assert operation["timeout_scope"] == "read_phase"
-        elif operation_id.startswith("orchestration.swarm_") or (
+        elif operation_id.startswith("orchestration.dag_run_") or (
             operation_id == ContractName.ORCHESTRATION_AUTONOMY_OUTBOX_SYNC.value
         ):
             assert (
                 operation["max_response_bytes"]
-                == ORCHESTRATION_SWARM_EXCHANGE_POLICY.max_response_bytes
+                == ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY.max_response_bytes
             )
             if "max_request_bytes" in operation:
                 assert (
                     operation["max_request_bytes"]
-                    == ORCHESTRATION_SWARM_EXCHANGE_POLICY.max_request_bytes
+                    == ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY.max_request_bytes
                 )
         else:
             assert (

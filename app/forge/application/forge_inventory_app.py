@@ -5,7 +5,10 @@ from functools import partial
 from pydantic import JsonValue
 
 from app.forge.application.forge_command_utils import execute_forge_operation
-from app.forge.application.inner_dto.forge_envelope_dto import ForgeCommandOutcomeDto
+from app.forge.application.inner_dto.forge_envelope_dto import (
+    ForgeCommandOutcomeDto,
+    ForgeCommandSuccessEnvelopeDto,
+)
 from app.forge.application.inner_dto.forge_workspace_inventory_dto import (
     ForgeWorkspaceInventoryCommandDto,
     ForgeWorkspaceInventoryResultDto,
@@ -13,14 +16,24 @@ from app.forge.application.inner_dto.forge_workspace_inventory_dto import (
 from app.forge.application.inner_dto.types.forge_workspace_inventory_types import (
     ForgeWorkspaceInventoryResultDict,
 )
+from app.forge.application.inner_dto.types.forge_workspace_types import (
+    ForgeWorkspaceEntryDict,
+    ForgeWorkspaceListResultDict,
+)
 from app.forge.schema.workspace.forge_workspace_inventory_schema import (
     ForgeRegisteredInventoryEntry,
     ForgeWorkspaceInventoryPayload,
     ForgeWorkspaceInventoryRequest,
     ForgeWorkspaceInventoryResult,
 )
+from app.forge.schema.workspace.forge_workspace_schema import (
+    ForgeWorkspaceScopeSnapshotRequest,
+)
 from app.shared.api_calling_box.forge_calling import ForgeCalling
-from app.shared.ingredient_element.forge.forge_enums import ForgeCommandOpEnum
+from app.shared.ingredient_element.forge.forge_enums import (
+    ForgeCommandOpEnum,
+    WorkspaceInventoryEntryStatusEnum,
+)
 
 
 def _parse_workspace_inventory_result(
@@ -48,6 +61,34 @@ def _parse_workspace_inventory_result(
         ):
             raise ValueError("Forge workspace inventory entry escaped the requested Location")
     result = ForgeWorkspaceInventoryResultDto.from_schema(result_schema=response).to_dict()
+    return result
+
+
+def _project_registered_scope_snapshot(
+    *,
+    inventory_result: ForgeWorkspaceInventoryResultDict,
+) -> ForgeWorkspaceListResultDict:
+    """Project only registered inventory entries without host-path or fingerprint fields.
+
+    Args:
+        inventory_result: Validated workspace.inventory result dictionary.
+    Return:
+        Sanitized workspace list result stripping root_path_base64, root_fingerprint,
+        and unavailable entries.
+    """
+    entries: list[ForgeWorkspaceEntryDict] = []
+    for entry in inventory_result["entries"]:
+        if entry["status"] == WorkspaceInventoryEntryStatusEnum.REGISTERED:
+            workspace = entry["workspace"]
+            entries.append(
+                ForgeWorkspaceEntryDict(
+                    locator=entry["locator"],
+                    display_name=entry["display_name"],
+                    workspace_id=workspace["workspace_id"],
+                    workspace_revision=workspace["workspace_revision"],
+                )
+            )
+    result = ForgeWorkspaceListResultDict(entries=entries)
     return result
 
 
@@ -83,5 +124,45 @@ class ForgeInventoryApplication:
             payload=command.to_dict(),
             parse_result=partial(_parse_workspace_inventory_result, request.payload),
             mismatch_message="Forge command operation does not match workspace.inventory",
+        )
+        return result
+
+    async def read_workspace_scope_snapshot(
+        self,
+        request: ForgeWorkspaceScopeSnapshotRequest,
+    ) -> ForgeCommandOutcomeDto[ForgeWorkspaceListResultDict]:
+        """Read registered workspaces via workspace.inventory and strip host-path metadata.
+
+        Args:
+            request: Validated workspace.scope_snapshot command envelope.
+        Return:
+            Sanitized workspace list response and preserved HTTP status.
+        """
+        inventory_request = ForgeWorkspaceInventoryRequest(
+            forge_api=request.forge_api,
+            request_id=request.request_id,
+            op=ForgeCommandOpEnum.WORKSPACE_INVENTORY,
+            payload=request.payload,
+        )
+        outcome = await self.read_workspace_inventory(request=inventory_request)
+        if not isinstance(outcome.response, ForgeCommandSuccessEnvelopeDto):
+            failure_result: ForgeCommandOutcomeDto[ForgeWorkspaceListResultDict] = (
+                ForgeCommandOutcomeDto(
+                    status_code=outcome.status_code,
+                    response=outcome.response,
+                )
+            )
+            return failure_result
+        projected = _project_registered_scope_snapshot(
+            inventory_result=outcome.response.result,
+        )
+        envelope = ForgeCommandSuccessEnvelopeDto(
+            forge_api=outcome.response.forge_api,
+            request_id=outcome.response.request_id,
+            result=projected,
+        )
+        result: ForgeCommandOutcomeDto[ForgeWorkspaceListResultDict] = ForgeCommandOutcomeDto(
+            status_code=outcome.status_code,
+            response=envelope,
         )
         return result

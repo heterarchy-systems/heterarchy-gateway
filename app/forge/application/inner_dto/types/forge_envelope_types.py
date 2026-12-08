@@ -54,25 +54,25 @@ class ForgeCommandEnvelopeDict(TypedDict, total=True, closed=True):
     payload: JsonValue
 
 
-class ForgeSwarmWorkspaceReadbackDict(TypedDict, total=True, closed=True):
-    """Readback identity for Swarm workspace operations."""
+class ForgeDagRunWorkspaceReadbackDict(TypedDict, total=True, closed=True):
+    """Readback identity for DAG-run workspace operations."""
 
-    kind: Literal[ForgeReadbackKindEnum.SWARM_WORKSPACE]
+    kind: Literal[ForgeReadbackKindEnum.DAG_RUN_WORKSPACE]
     workspace_id: UUID
-    swarm_run_id: UUID
+    dag_run_id: UUID
     member_id: UUID
 
 
-class ForgeSwarmSettlementReadbackDict(TypedDict, total=True, closed=True):
-    """Readback identity for Swarm settlement operations."""
+class ForgeDagRunSettlementReadbackDict(TypedDict, total=True, closed=True):
+    """Readback identity for DAG-run settlement operations."""
 
-    kind: Literal[ForgeReadbackKindEnum.SWARM_SETTLEMENT]
+    kind: Literal[ForgeReadbackKindEnum.DAG_RUN_SETTLEMENT]
     workspace_id: UUID
-    swarm_run_id: UUID
+    dag_run_id: UUID
     settlement_id: UUID
 
 
-type ForgeReadbackDict = ForgeSwarmWorkspaceReadbackDict | ForgeSwarmSettlementReadbackDict
+type ForgeReadbackDict = ForgeDagRunWorkspaceReadbackDict | ForgeDagRunSettlementReadbackDict
 
 
 class ForgeWireErrorDict(TypedDict, total=True, closed=True):

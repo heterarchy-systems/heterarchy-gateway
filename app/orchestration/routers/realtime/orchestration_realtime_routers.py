@@ -11,7 +11,7 @@ from app.orchestration.realtime.realtime_sse import (
     SendTimeoutStreamingResponse,
     open_realtime_stream,
 )
-from app.orchestration.schema.types.swarm_types import NonNilSwarmUUID
+from app.orchestration.schema.types.dag_run_types import NonNilDagRunUUID
 from app.shared.api_calling_box.orchestration_event_calling import (
     OrchestrationEventCalling,
 )
@@ -33,7 +33,7 @@ router = APIRouter(
     responses=REALTIME_RESPONSES,
 )
 async def workspace_realtime_events_route(
-    workspace_id: NonNilSwarmUUID,
+    workspace_id: NonNilDagRunUUID,
     calling: FromDishka[OrchestrationEventCalling],
     last_event_id: Annotated[
         str | None,

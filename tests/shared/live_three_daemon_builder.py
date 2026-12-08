@@ -181,7 +181,7 @@ class LiveThreeDaemonBuilder:
 
         self._fixture_root.mkdir(mode=0o700, parents=True, exist_ok=False)
         self._fixture_root.chmod(0o700)
-        worktree_root = self._fixture_root / "heterarchy-forge-swarm-worktrees"
+        worktree_root = self._fixture_root / "heterarchy-forge-dag-run-worktrees"
         worktree_root.mkdir(mode=0o700)
         if not _CODEX_SHIM.is_file() or _CODEX_SHIM.stat().st_mode & 0o022:
             raise RuntimeError("the checked-in Codex fixture is missing or mutable by other users")

@@ -9,6 +9,7 @@ class ForgeCommandOpEnum(StrEnum):
     LOCATION_LIST = "location.list"
     LOCATION_REGISTER = "location.register"
     WORKSPACE_LIST = "workspace.list"
+    WORKSPACE_SCOPE_SNAPSHOT = "workspace.scope_snapshot"
     WORKSPACE_INVENTORY = "workspace.inventory"
     WORKSPACE_REGISTRATION_PROBE = "workspace.registration_probe"
     WORKSPACE_REGISTER = "workspace.register"
@@ -16,14 +17,13 @@ class ForgeCommandOpEnum(StrEnum):
     WRITER_LEASE_GET = "writer_lease.get"
     DAG_READ_CURRENT = "dag.read_current"
     DAG_SETTLE = "dag.settle"
-    SWARM_WORKSPACE_PROVISION = "swarm.workspace_provision"
-    SWARM_WORKSPACE_GET = "swarm.workspace_get"
-    SWARM_MEMBER_CAPTURE = "swarm.member_capture"
-    SWARM_CONVERGE = "swarm.converge"
-    SWARM_SETTLE = "swarm.settle"
-    SWARM_MATERIALIZE_HYBRID = "swarm.materialize_hybrid"
-    SWARM_SETTLEMENT_GET = "swarm.settlement_get"
-    SWARM_PURGE = "swarm.purge"
+    DAG_RUN_WORKSPACE_PROVISION = "dag_run.workspace_provision"
+    DAG_RUN_WORKSPACE_GET = "dag_run.workspace_get"
+    DAG_RUN_MEMBER_CAPTURE = "dag_run.member_capture"
+    DAG_RUN_CONVERGE = "dag_run.converge"
+    DAG_RUN_SETTLE = "dag_run.settle"
+    DAG_RUN_SETTLEMENT_GET = "dag_run.settlement_get"
+    DAG_RUN_PURGE = "dag_run.purge"
 
 
 class ForgeErrorCodeEnum(StrEnum):
@@ -106,30 +106,23 @@ class DagLineageKindEnum(StrEnum):
     MERGE = "merge"
 
 
-class SwarmWorkspaceModeEnum(StrEnum):
-    """Workspace isolation modes supported by Forge Swarm operations."""
+class DagRunWorkspaceModeEnum(StrEnum):
+    """Workspace isolation modes supported by Forge DAG-run operations."""
 
     INHERIT = "inherit"
     SHARE = "share"
     BRANCH = "branch"
 
 
-class SwarmTargetKindEnum(StrEnum):
-    """Tagged target variants for a Forge Swarm workspace."""
-
-    STANDALONE_SWARM = "standalone_swarm"
-    DAG_NODE_HYBRID = "dag_node_hybrid"
-
-
-class SwarmConvergenceStatusEnum(StrEnum):
-    """Tagged outcomes for a Forge Swarm convergence attempt."""
+class DagRunConvergenceStatusEnum(StrEnum):
+    """Tagged outcomes for a Forge DAG-run convergence attempt."""
 
     CONVERGED = "converged"
     CONFLICT = "conflict"
 
 
 class SettlementJournalStateEnum(StrEnum):
-    """Durable journal states attached to Swarm settlement receipts."""
+    """Durable journal states attached to DAG-run settlement receipts."""
 
     PREPARED = "prepared"
     APPLIED = "applied"
@@ -139,8 +132,8 @@ class SettlementJournalStateEnum(StrEnum):
 class ForgeReadbackKindEnum(StrEnum):
     """Readback identity variants emitted by Step 2 mutating commands."""
 
-    SWARM_WORKSPACE = "swarm_workspace"
-    SWARM_SETTLEMENT = "swarm_settlement"
+    DAG_RUN_WORKSPACE = "dag_run_workspace"
+    DAG_RUN_SETTLEMENT = "dag_run_settlement"
 
 
 class WriterLeaseScopeKindEnum(StrEnum):

@@ -28,9 +28,9 @@ Gateway는 `http://127.0.0.1:7979`에서 실행됩니다. 로컬 CLI 기능을 �
 
 | 기능 | 경로 |
 | --- | --- |
-| Forge Workspace·Activity·DAG·Swarm | `/forges` |
-| Orchestration Profile·Autonomy·Swarm·브리지·SSE | `/orchestrations` |
-| Swarm·DAG 조합 조회 | `/mixed` |
+| Forge Workspace·Activity·DAG·DAG Run | `/forges` |
+| Orchestration Profile·Autonomy·DAG Run·브리지·SSE | `/orchestrations` |
+| DAG Run·DAG 조합 조회 | `/mixed` |
 | 상태 확인 | `/health/live` · `/health/ready` · `/health/heartbeat` |
 | 응답 계약 조회·검증 | `/diagnostics/contracts` |
 

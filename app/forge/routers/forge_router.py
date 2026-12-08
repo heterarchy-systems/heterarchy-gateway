@@ -5,7 +5,7 @@ from fastapi import APIRouter, Security
 from fastapi.security import HTTPBearer
 
 from app.forge.routers.dag.forge_dag_routers import router as dag_router
-from app.forge.routers.swarm.forge_swarm_routers import router as swarm_router
+from app.forge.routers.dag_run.forge_dag_run_routers import router as dag_run_router
 from app.forge.routers.workspace.forge_workspace_routers import router as workspace_router
 
 router = APIRouter(
@@ -16,4 +16,4 @@ router = APIRouter(
 )
 router.include_router(workspace_router)
 router.include_router(dag_router)
-router.include_router(swarm_router)
+router.include_router(dag_run_router)

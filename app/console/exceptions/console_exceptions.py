@@ -57,7 +57,7 @@ CONSOLE_ERROR_RESPONSES: ResponseModels = build_response_models(
 )
 
 
-class ConsoleSwarmPreflightError(Exception):
+class ConsoleDagRunPreflightError(Exception):
     """Structured preflight rejection raised during shared Forge/Orchestration verification."""
 
     def __init__(
@@ -72,9 +72,9 @@ class ConsoleSwarmPreflightError(Exception):
 
         Args:
             status_code: Public HTTP status code for Console BFF callers.
-            code: Stable machine-readable Console Swarm error code.
+            code: Stable machine-readable Console DAG-run error code.
             message: Sanitized human-readable explanation.
-            schedule_prefix: Legacy schedule preflight category prefix (e.g. ``stale_scope``).
+            schedule_prefix: Schedule preflight category prefix (e.g. ``stale_scope``).
         Return:
             None.
         """

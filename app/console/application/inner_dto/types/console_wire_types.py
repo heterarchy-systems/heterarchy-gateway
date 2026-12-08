@@ -38,6 +38,17 @@ class OrchestrationCliConfigWireDict(TypedDict, total=True, closed=True):
     claudeBinary: str
     jsonStream: bool
     excludedBuildRoot: str | None
+    codexEnabled: bool
+    agyEnabled: bool
+    claudeEnabled: bool
+
+
+class OrchestrationCliEnabledWireDict(TypedDict, total=True, closed=True):
+    """Per-CLI enable/disable flags sent to Orchestration /internal/v1/cli-config."""
+
+    codexEnabled: bool
+    agyEnabled: bool
+    claudeEnabled: bool
 
 
 class OrchestrationExcludedBuildRootWireDict(TypedDict, total=True, closed=True):

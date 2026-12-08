@@ -1,4 +1,4 @@
-"""Builder-based route contracts for the Mixed Swarm and DAG views."""
+"""Builder-based route contracts for the Mixed DAG-run and DAG views."""
 
 import asyncio
 from collections.abc import AsyncIterator, Callable
@@ -14,8 +14,8 @@ from app.mixed_module.application.inner_dto.mixed_dependency_failure_inner_dto i
     OrchestrationSourceFailureDto,
 )
 from app.mixed_module.application.mixed_application_utils import dependency_failure_set
-from app.mixed_module.application.mixed_swarm_overview_app import (
-    MixedSwarmOverviewApplication,
+from app.mixed_module.application.mixed_dag_run_overview_app import (
+    MixedDagRunOverviewApplication,
 )
 from app.mixed_module.exceptions.mixed_exceptions import MixedDependencyFailureError
 from app.orchestration.application.inner_dto.orchestration_outcome_dto import (
@@ -23,12 +23,12 @@ from app.orchestration.application.inner_dto.orchestration_outcome_dto import (
 )
 from app.shared.api_calling_box.forge_calling import ForgeCalling
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
-from app.shared.filter_module.mixed_module_filter import MixedSwarmOverviewFilter
+from app.shared.filter_module.mixed_module_filter import MixedDagRunOverviewFilter
 from app.shared.types.json_contract import decode_json
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
 
 _WORKSPACE_ID = "10000000-0000-0000-0000-000000000001"
-_SWARM_RUN_ID = "20000000-0000-0000-0000-000000000002"
+_DAG_RUN_ID = "20000000-0000-0000-0000-000000000002"
 _LOCATION_ID = "30000000-0000-0000-0000-000000000003"
 _FORGE_REQUEST_ID = "40000000-0000-0000-0000-000000000004"
 _SECOND_FORGE_REQUEST_ID = "40000000-0000-0000-0000-000000000005"
@@ -37,9 +37,9 @@ _REVISION_ID = "60000000-0000-0000-0000-000000000006"
 _MIGRATION_ID = "70000000-0000-0000-0000-000000000007"
 _SETTLEMENT_ID = "80000000-0000-0000-0000-000000000008"
 _COORDINATOR_ID = "90000000-0000-0000-0000-000000000009"
-_OVERVIEW_PATH = f"/mixed/workspaces/{_WORKSPACE_ID}/swarms/{_SWARM_RUN_ID}/overview"
-_FORGE_SETTLEMENT_PATH = "/api/v1/commands/swarm.settlement_get"
-_ORCHESTRATION_INSPECTION_PATH = f"/v1/workspaces/{_WORKSPACE_ID}/swarms/{_SWARM_RUN_ID}"
+_OVERVIEW_PATH = f"/mixed/workspaces/{_WORKSPACE_ID}/dag-runs/{_DAG_RUN_ID}/overview"
+_FORGE_SETTLEMENT_PATH = "/api/v1/commands/dag_run.settlement_get"
+_ORCHESTRATION_INSPECTION_PATH = f"/v1/workspaces/{_WORKSPACE_ID}/dag-runs/{_DAG_RUN_ID}"
 _FORGE_DAG_PATH = "/api/v1/commands/dag.read_current"
 _ORCHESTRATION_GOVERNANCE_PATH = (
     f"/internal/v1/workspaces/{_WORKSPACE_ID}/dag-settlement-governance"
@@ -65,23 +65,22 @@ def _overview_query(request_id: str = _FORGE_REQUEST_ID) -> dict[str, str]:
 
 def _run_inspection(state: str = "ACTIVE") -> JsonValue:
     run: JsonValue = {
-        "swarmRunId": _SWARM_RUN_ID,
+        "dagRunId": _DAG_RUN_ID,
         "workspaceId": _WORKSPACE_ID,
         "title": "Mixed overview run",
-        "mode": {"kind": "STANDALONE"},
         "state": state,
+        "executionPlan": "GRAPH",
+        "staffingPolicy": "AUTO",
         "maxMembers": 8,
         "maxSpawnDepth": 2,
         "maxTotalTurns": 32,
         "totalTurnsUsed": 1,
         "requiredVerifierQuorum": 1,
-        "allowWorkerAllMention": False,
         "baselineCommitOid": "0123456789abcdef0123456789abcdef01234567",
         "baselineTreeBlake3Hex": "a" * 64,
         "convergedCommitOid": None,
         "convergedTreeBlake3Hex": None,
         "convergedDiffDigestHex": None,
-        "stallNudgeCount": 0,
         "settlementRequestId": None,
         "revision": 2,
         "createdAtMs": 100,
@@ -90,10 +89,7 @@ def _run_inspection(state: str = "ACTIVE") -> JsonValue:
     }
     result: JsonValue = {
         "run": run,
-        "channels": [],
         "members": [],
-        "subscriptions": [],
-        "pendingDoorbells": [],
         "verificationPanel": None,
         "verdicts": [],
     }
@@ -103,8 +99,7 @@ def _run_inspection(state: str = "ACTIVE") -> JsonValue:
 def _settlement_receipt(state: str = "applied") -> JsonValue:
     result: JsonValue = {
         "settlement_id": _SETTLEMENT_ID,
-        "swarm_run_id": _SWARM_RUN_ID,
-        "target": {"kind": "standalone_swarm"},
+        "dag_run_id": _DAG_RUN_ID,
         "state": state,
         "settled_at_ms": 200,
         "baseline_commit_oid": "baseline",
@@ -122,7 +117,7 @@ def _settlement_receipt(state: str = "applied") -> JsonValue:
 def _settlement_result(receipt: JsonValue | None = None) -> JsonValue:
     result: dict[str, JsonValue] = {
         "workspace_id": _WORKSPACE_ID,
-        "swarm_run_id": _SWARM_RUN_ID,
+        "dag_run_id": _DAG_RUN_ID,
     }
     if receipt is not None:
         result["receipt"] = receipt
@@ -318,7 +313,7 @@ def _transport_error_handler(
     return handler
 
 
-def test_swarm_overview_preserves_some_and_none_settlement_observations() -> None:
+def test_dag_run_overview_preserves_some_and_none_settlement_observations() -> None:
     cases: dict[str, tuple[JsonValue | None, dict[str, str], int]] = {
         "applied_receipt": (
             _settlement_receipt(),
@@ -368,7 +363,7 @@ def test_swarm_overview_preserves_some_and_none_settlement_observations() -> Non
             continue
         body = _json_object(decode_json(response.content))
         assert body["workspaceId"] == _WORKSPACE_ID
-        assert body["swarmRunId"] == _SWARM_RUN_ID
+        assert body["dagRunId"] == _DAG_RUN_ID
         forge = _json_object(body["forge"])
         result = _json_object(forge["result"])
         if receipt is None:
@@ -381,7 +376,7 @@ def test_swarm_overview_preserves_some_and_none_settlement_observations() -> Non
         assert len(captured) == 2
 
 
-def test_swarm_overview_filter_mismatch_records_both_source_reads() -> None:
+def test_dag_run_overview_filter_mismatch_records_both_source_reads() -> None:
     captured: list[httpx.Request] = []
     with _client(_successful_handler(captured)) as client:
         response = client.get(
@@ -769,15 +764,7 @@ def test_malformed_nested_orchestration_success_maps_to_correlated_502() -> None
         if request.url.path == _ORCHESTRATION_INSPECTION_PATH:
             inspection = _json_object(_run_inspection())
             run = _json_object(inspection["run"])
-            run["mode"] = {
-                "kind": "DAG_NODE_HYBRID",
-                "hybridTarget": {
-                    "goalId": _GOAL_ID,
-                    "dagRevision": -1,
-                    "nodeId": _REVISION_ID,
-                    "declaredWriteManifestBlake3Hex": "e" * 64,
-                },
-            }
+            run["executionPlan"] = "INVALID_PLAN"
             return httpx.Response(200, json=inspection)
         return httpx.Response(404, json={"detail": "unexpected upstream request"})
 
@@ -832,15 +819,15 @@ def test_external_request_cancellation_propagates_after_child_cleanup() -> None:
             transport=httpx.MockTransport(handler),
             timeout=httpx.Timeout(60),
         ) as client:
-            application = MixedSwarmOverviewApplication(
+            application = MixedDagRunOverviewApplication(
                 ForgeCalling(client, "https://forge.example.test/api/v1"),
                 OrchestrationCalling(client, "https://orchestration.example.test"),
             )
-            filters = MixedSwarmOverviewFilter.model_validate(_overview_query())
+            filters = MixedDagRunOverviewFilter.model_validate(_overview_query())
             task = asyncio.create_task(
                 application.execute(
                     UUID(_WORKSPACE_ID),
-                    UUID(_SWARM_RUN_ID),
+                    UUID(_DAG_RUN_ID),
                     filters,
                 )
             )

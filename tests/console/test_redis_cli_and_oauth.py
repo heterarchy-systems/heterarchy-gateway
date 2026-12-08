@@ -439,18 +439,24 @@ async def test_cli_settings_caches_clean_sync_only_and_invalidates_on_path_and_r
     """Settings cache skips failed Orchestration sync, caches clean sync EX 30, and invalidates on updates."""
     state_dir = _configure_isolated_env(tmp_path, monkeypatch)
     orch_healthy = False
+    runner_put_calls = 0
     runner_settings_calls = 0
     runner_quota_calls = 0
     orchestration_put_calls = 0
     bin_v1 = _write_executable(tmp_path / "bin-v1", "codex")
 
     def handle_sync(request: httpx.Request) -> httpx.Response:
-        nonlocal runner_settings_calls, runner_quota_calls, orchestration_put_calls
+        nonlocal \
+            runner_put_calls, \
+            runner_settings_calls, \
+            runner_quota_calls, \
+            orchestration_put_calls
         decoded: JsonValue = (
             json.loads(request.content.decode("utf-8")) if request.content else None
         )
         body: JsonObject = decoded if isinstance(decoded, dict) else {}
         if request.method == "PUT" and request.url.path == "/v1/cli/config":
+            runner_put_calls += 1
             return httpx.Response(status.HTTP_200_OK, json=body)
         if request.method == "GET" and request.url.path == "/v1/cli/settings":
             runner_settings_calls += 1
@@ -483,6 +489,10 @@ async def test_cli_settings_caches_clean_sync_only_and_invalidates_on_path_and_r
                 )
             return httpx.Response(status.HTTP_200_OK, json={"jsonStream": True})
         if request.method == "GET" and request.url.path == "/internal/v1/cli-config":
+            if not orch_healthy:
+                return httpx.Response(
+                    status.HTTP_503_SERVICE_UNAVAILABLE, json={"detail": "orch down"}
+                )
             return httpx.Response(
                 status.HTTP_200_OK,
                 json={
@@ -511,21 +521,25 @@ async def test_cli_settings_caches_clean_sync_only_and_invalidates_on_path_and_r
                 base_url="http://127.0.0.1:7979",
             ) as client,
         ):
-            # 1) Orchestration 503 must NOT cache CliSettingsResponse.
+            # 1) Orchestration 503 must NOT cache CliSettingsResponse or issue redundant PUTs.
             unsynced_1 = await client.get("/diagnostics/console/cli", headers=_LOOPBACK_HEADERS)
             unsynced_2 = await client.get("/diagnostics/console/cli", headers=_LOOPBACK_HEADERS)
             assert unsynced_1.status_code == status.HTTP_200_OK
             assert unsynced_2.status_code == status.HTTP_200_OK
             assert runner_settings_calls == 2
+            assert runner_put_calls == 0
+            assert orchestration_put_calls == 0
             assert not [k for k in redis_server.kv if k.startswith(f"{prefix}cli:settings:")]
 
-            # 2) Once Orchestration succeeds cleanly, response is cached with EX 30.
+            # 2) Once Orchestration matches cleanly, response is cached EX 30 with 0 redundant PUTs.
             orch_healthy = True
             clean_1 = await client.get("/diagnostics/console/cli", headers=_LOOPBACK_HEADERS)
             clean_2 = await client.get("/diagnostics/console/cli", headers=_LOOPBACK_HEADERS)
             assert clean_1.status_code == status.HTTP_200_OK
             assert clean_2.json() == clean_1.json()
             assert runner_settings_calls == 3
+            assert runner_put_calls == 0
+            assert orchestration_put_calls == 0
             settings_keys = [
                 k
                 for k in redis_server.kv
@@ -541,7 +555,7 @@ async def test_cli_settings_caches_clean_sync_only_and_invalidates_on_path_and_r
             assert q1.status_code == status.HTTP_200_OK
             assert runner_quota_calls == 1
 
-            # 3) POST /cli/path bumps cli:cache_gen and immediately invalidates both settings & quotas.
+            # 3) POST /cli/path pushes Runner+Orch config and bumps cli:cache_gen immediately.
             updated = await client.post(
                 "/diagnostics/console/cli/path",
                 headers=_LOOPBACK_HEADERS,
@@ -549,6 +563,8 @@ async def test_cli_settings_caches_clean_sync_only_and_invalidates_on_path_and_r
             )
             assert updated.status_code == status.HTTP_200_OK
             assert runner_settings_calls == 4
+            assert runner_put_calls == 1
+            assert orchestration_put_calls == 1
             assert f"{prefix}cli:cache_gen" in redis_server.kv
 
             # Clearing path back to original empty config MUST still miss earlier cached "0" entry!
@@ -559,13 +575,15 @@ async def test_cli_settings_caches_clean_sync_only_and_invalidates_on_path_and_r
             )
             assert cleared.status_code == status.HTTP_200_OK
             assert runner_settings_calls == 5
+            assert runner_put_calls == 2
+            assert orchestration_put_calls == 2
 
             # Quotas read after path mutation misses the earlier generation cache.
             q2 = await client.get("/diagnostics/console/cli/quotas", headers=_LOOPBACK_HEADERS)
             assert q2.status_code == status.HTTP_200_OK
             assert runner_quota_calls == 2
 
-            # 4) PUT /runtime-settings bumps cli:cache_gen so next GET /cli re-probes Runner & Orch.
+            # 4) PUT /runtime-settings bumps cli:cache_gen so next GET /cli reconciles drift.
             gen_before_runtime = redis_server.kv[f"{prefix}cli:cache_gen"]
             rt_update = await client.put(
                 "/diagnostics/console/runtime-settings",
@@ -574,11 +592,14 @@ async def test_cli_settings_caches_clean_sync_only_and_invalidates_on_path_and_r
             )
             assert rt_update.status_code == status.HTTP_200_OK
             assert redis_server.kv[f"{prefix}cli:cache_gen"] != gen_before_runtime
+            assert runner_put_calls == 3
+            assert orchestration_put_calls == 3
 
             after_rt = await client.get("/diagnostics/console/cli", headers=_LOOPBACK_HEADERS)
             assert after_rt.status_code == status.HTTP_200_OK
             assert runner_settings_calls == 6
-            assert orchestration_put_calls >= 5
+            assert runner_put_calls == 3
+            assert orchestration_put_calls == 4
 
 
 @pytest.mark.asyncio

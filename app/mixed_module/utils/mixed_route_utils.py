@@ -7,11 +7,11 @@ from uuid import UUID, uuid4
 from fastapi import HTTPException, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 
+from app.mixed_module.application.inner_dto.mixed_dag_run_overview_inner_dto import (
+    MixedDagRunOverviewInnerDto,
+)
 from app.mixed_module.application.inner_dto.mixed_dependency_failure_inner_dto import (
     MixedDependencyFailureSetDto,
-)
-from app.mixed_module.application.inner_dto.mixed_swarm_overview_inner_dto import (
-    MixedSwarmOverviewInnerDto,
 )
 from app.mixed_module.application.mixed_application_utils import (
     dependency_failure_set,
@@ -20,9 +20,9 @@ from app.mixed_module.application.mixed_application_utils import (
 from app.mixed_module.application.mixed_dag_governance_app import (
     MixedDagGovernanceApplication,
 )
-from app.mixed_module.application.mixed_swarm_dispatch_app import MixedSwarmDispatchApplication
-from app.mixed_module.application.mixed_swarm_overview_app import (
-    MixedSwarmOverviewApplication,
+from app.mixed_module.application.mixed_dag_run_dispatch_app import MixedDagRunDispatchApplication
+from app.mixed_module.application.mixed_dag_run_overview_app import (
+    MixedDagRunOverviewApplication,
 )
 from app.mixed_module.exceptions.mixed_exceptions import (
     MixedDependencyFailureError,
@@ -33,20 +33,22 @@ from app.mixed_module.schema.mixed_dag_governance_schema import (
     MixedDagGovernanceRequest,
     MixedDagGovernanceResponse,
 )
-from app.mixed_module.schema.mixed_swarm_dispatch_schema import ForgeDispatchSwarmTurnRequest
-from app.mixed_module.schema.mixed_swarm_overview_schema import (
-    MixedSwarmOverviewResponse,
+from app.mixed_module.schema.mixed_dag_run_dispatch_schema import ForgeDispatchDagRunTurnRequest
+from app.mixed_module.schema.mixed_dag_run_overview_schema import (
+    MixedDagRunOverviewResponse,
 )
 from app.mixed_module.schema.types.mixed_types import MixedRequestValidationIssue
 from app.orchestration.exceptions.orchestration_exceptions import (
     OrchestrationBackendErrorResponse,
 )
-from app.orchestration.schema.swarm.orchestration_swarm_turn_schema import DispatchSwarmTurnResponse
+from app.orchestration.schema.dag_run.orchestration_dag_run_turn_schema import (
+    DispatchDagRunTurnResponse,
+)
 from app.orchestration.utils.orchestration_route_utils import orchestration_http_response
 from app.shared.api_calling_box.forge_calling import ForgeCalling
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.filter_module.base_filter import BaseFilter
-from app.shared.filter_module.mixed_module_filter import MixedSwarmOverviewFilter
+from app.shared.filter_module.mixed_module_filter import MixedDagRunOverviewFilter
 from app.shared.ingredient_element.gateway.mixed_enums import MixedDependencyFailureTagEnum
 from app.shared.ingredient_element.gateway.request_trace_enums import (
     FailureScenario,
@@ -269,22 +271,22 @@ class MixedRouteExecutor:
         result = RequestValidationError([issue])
         return result
 
-    async def execute_swarm_overview(
+    async def execute_dag_run_overview(
         self,
         request: Request,
         response: Response,
         workspace_id: UUID,
-        swarm_run_id: UUID,
-        filters: MixedSwarmOverviewFilter,
+        dag_run_id: UUID,
+        filters: MixedDagRunOverviewFilter,
         failure_scenario: FailureScenario | None,
-    ) -> MixedSwarmOverviewResponse | MixedDependencyFailureResponse:
-        """Execute the filtered Mixed Swarm overview request.
+    ) -> MixedDagRunOverviewResponse | MixedDependencyFailureResponse:
+        """Execute the filtered Mixed DAG-run overview request.
 
         Args:
             request: Incoming request retaining the original query multimap.
             response: HTTP response for trace and upstream source status.
             workspace_id: Workspace identity selected by the route path.
-            swarm_run_id: Swarm identity selected by the route path.
+            dag_run_id: DAG-run identity selected by the route path.
             filters: Required Forge caller context and optional observations.
             failure_scenario: Optional development failure injection.
         Return:
@@ -303,7 +305,7 @@ class MixedRouteExecutor:
             trace_store=self._trace_store,
             trace=trace,
         )
-        application = MixedSwarmOverviewApplication(
+        application = MixedDagRunOverviewApplication(
             forge_calling=self._forge_calling.with_trace(
                 trace=trace, failure_scenario=failure_scenario
             ),
@@ -315,7 +317,7 @@ class MixedRouteExecutor:
         try:
             async with asyncio.timeout(self._runtime_settings.http_timeout_seconds):
                 outcome = await application.execute(
-                    workspace_id=workspace_id, swarm_run_id=swarm_run_id, filters=checked_filters
+                    workspace_id=workspace_id, dag_run_id=dag_run_id, filters=checked_filters
                 )
         except TimeoutError:
             result = build_mixed_timeout_response(
@@ -335,8 +337,8 @@ class MixedRouteExecutor:
                     stage_started=stage_started,
                 )
                 return result
-            case MixedSwarmOverviewInnerDto() if not outcome.matches_filter:
-                public_response = MixedSwarmOverviewResponse.model_validate(outcome.to_dict())
+            case MixedDagRunOverviewInnerDto() if not outcome.matches_filter:
+                public_response = MixedDagRunOverviewResponse.model_validate(outcome.to_dict())
                 inner_json = model_to_json_value(model=public_response)
                 trace.record_stage(name="BFF compose", started=stage_started, status="success")
                 trace.finish(
@@ -345,11 +347,11 @@ class MixedRouteExecutor:
                 record_mixed_trace(trace_store=self._trace_store, trace=trace)
                 raise HTTPException(
                     status.HTTP_404_NOT_FOUND,
-                    detail="No Swarm overview matches the requested observations",
+                    detail="No DAG-run overview matches the requested observations",
                     headers={"X-Trace-ID": trace.trace_id},
                 )
-            case MixedSwarmOverviewInnerDto():
-                result = MixedSwarmOverviewResponse.model_validate(outcome.to_dict())
+            case MixedDagRunOverviewInnerDto():
+                result = MixedDagRunOverviewResponse.model_validate(outcome.to_dict())
                 trace.record_stage(name="BFF compose", started=stage_started, status="success")
                 public_json = model_to_json_value(model=result)
                 trace.finish(
@@ -440,10 +442,12 @@ async def execute_forge_dispatch(
     runtime_settings: GatewayRuntimeSettings,
     response: Response,
     workspace_id: UUID,
-    swarm_run_id: UUID,
+    dag_run_id: UUID,
     member_id: UUID,
-    payload: ForgeDispatchSwarmTurnRequest,
-) -> DispatchSwarmTurnResponse | OrchestrationBackendErrorResponse | MixedDependencyFailureResponse:
+    payload: ForgeDispatchDagRunTurnRequest,
+) -> (
+    DispatchDagRunTurnResponse | OrchestrationBackendErrorResponse | MixedDependencyFailureResponse
+):
     """Resolve the current Forge lease and execute one typed Orchestration dispatch turn.
 
     Args:
@@ -452,19 +456,19 @@ async def execute_forge_dispatch(
         runtime_settings: Configured timeout policy.
         response: HTTP response retaining upstream status codes.
         workspace_id: Workspace identity selected by the route path.
-        swarm_run_id: Swarm run identity selected by the route path.
-        member_id: Swarm member identity selected by the route path.
+        dag_run_id: DAG-run identity selected by the route path.
+        member_id: DAG-run member identity selected by the route path.
         payload: Dispatch request carrying scope, lease fence, and snapshot identity.
     Return:
         Validated dispatch response, Orchestration error envelope, or Mixed dependency failure.
     """
     try:
-        outcome = await MixedSwarmDispatchApplication(
+        outcome = await MixedDagRunDispatchApplication(
             forge_calling=forge_calling,
             orchestration_calling=orchestration_calling,
         ).dispatch_turn(
             workspace_id=workspace_id,
-            swarm_run_id=swarm_run_id,
+            dag_run_id=dag_run_id,
             member_id=member_id,
             request=payload,
             timeout_floor_seconds=runtime_settings.http_timeout_seconds,
@@ -477,7 +481,7 @@ async def execute_forge_dispatch(
     result = orchestration_http_response(
         outcome=outcome,
         response=response,
-        response_model=DispatchSwarmTurnResponse,
+        response_model=DispatchDagRunTurnResponse,
         workspace_id=workspace_id,
     )
     return result

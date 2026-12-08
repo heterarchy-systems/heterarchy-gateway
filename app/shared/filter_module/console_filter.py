@@ -1,4 +1,4 @@
-"""Query filter schemas for Console governance and OAuth authorization routes."""
+"""Query filter schemas for Console discussion and OAuth authorization routes."""
 
 from typing import Annotated
 
@@ -9,19 +9,6 @@ from app.shared.ingredient_element.gateway.oauth_mcp_enums import (
     MCP_SCOPES,
     OAuthPkceMethodEnum,
 )
-
-
-class ConsoleGovernanceWorkspaceFilter(BaseFilter):
-    """Workspace selector query filter for Console organization governance endpoints."""
-
-    workspace_id: Annotated[
-        str,
-        Field(
-            min_length=1,
-            max_length=160,
-            description="Target workspace identifier for organization governance.",
-        ),
-    ] = "workspace-0"
 
 
 class OAuthAuthorizeQueryFilter(BaseFilter):

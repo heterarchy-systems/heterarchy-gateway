@@ -437,3 +437,97 @@ def test_runtime_settings_rejects_invalid_inputs_fail_closed_and_honors_env_fall
         ).json()
         assert env_oauth["oauth_enabled"] is True
         assert env_oauth["mcp_endpoint_url"] == "https://env-mcp.example.com/mcp"
+
+
+def test_cli_read_probe_reconciles_drift_once_without_redundant_puts_or_runner_flip(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """GET /diagnostics/console/cli avoids Runner PUT flip-flops and skips Orchestration PUT when synced."""
+    orch_state: JsonObject = {
+        "codexBinary": "codex",
+        "agyBinary": "agy",
+        "claudeBinary": "claude",
+        "jsonStream": True,
+    }
+    runner_puts: list[JsonObject] = []
+    orch_puts: list[JsonObject] = []
+    settings_queries: list[dict[str, str]] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        decoded: JsonValue = (
+            json.loads(request.content.decode("utf-8")) if request.content else None
+        )
+        body: JsonObject = decoded if isinstance(decoded, dict) else {}
+        if request.method == "PUT" and request.url.path == "/v1/cli/config":
+            runner_puts.append(body)
+            return httpx.Response(status.HTTP_200_OK, json=body)
+        if request.method == "GET" and request.url.path == "/v1/cli/settings":
+            settings_queries.append(dict(request.url.params))
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={
+                    "tools": [
+                        {
+                            "tool": "codex",
+                            "display_name": "Codex CLI",
+                            "configured_path": None,
+                            "effective_path": "/opt/homebrew/bin/codex",
+                            "source": "path",
+                            "detected_candidates": ["/opt/homebrew/bin/codex"],
+                            "executable_valid": True,
+                            "version": "1.0.0",
+                            "login_state": "logged_in",
+                            "login_detail": "ok",
+                            "json_stream_mode": "codex exec --json",
+                            "notes": [],
+                        },
+                    ],
+                    "detected_at_ms": 1700000000000,
+                },
+            )
+        if request.method == "GET" and request.url.path == "/internal/v1/cli-config":
+            return httpx.Response(status.HTTP_200_OK, json=dict(orch_state))
+        if request.method == "PUT" and request.url.path == "/internal/v1/cli-config":
+            orch_puts.append(body)
+            orch_state.update(body)
+            return httpx.Response(status.HTTP_200_OK, json=dict(orch_state))
+        return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
+
+    state_dir = tmp_path / "state"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    (state_dir / "operator.token").write_text("Bearer test-operator-token\n", encoding="utf-8")
+    monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(state_dir))
+    monkeypatch.delenv("HETERARCHY_EXCLUDED_BUILD_ROOT", raising=False)
+    monkeypatch.delenv("HETERARCHY_RUST_BUILD_ROOT", raising=False)
+
+    with (
+        GatewayTestClientBuilder()
+        .with_local_auth_fallback_dir(path=state_dir)
+        .with_handler(handle)
+        .build_client()
+    ) as client:
+        # 1) Initial drift ("codex" -> "/opt/homebrew/bin/codex"): 0 Runner PUTs, 1 Orch PUT.
+        first = client.get("/diagnostics/console/cli", headers=_LOOPBACK_HEADERS)
+        assert first.status_code == status.HTTP_200_OK
+        assert len(runner_puts) == 0
+        assert len(orch_puts) == 1
+        assert orch_puts[0]["codexBinary"] == "/opt/homebrew/bin/codex"
+        assert settings_queries[-1] == {"codex_path": "", "agy_path": "", "claude_path": ""}
+
+        # 2) Repeated read probe when Orchestration already matches: 0 Runner PUTs, 0 new Orch PUTs.
+        second = client.get("/diagnostics/console/cli", headers=_LOOPBACK_HEADERS)
+        assert second.status_code == status.HTTP_200_OK
+        assert len(runner_puts) == 0
+        assert len(orch_puts) == 1
+        assert any(
+            "Orchestration 동기화 완료" in note for note in second.json()["tools"][0]["notes"]
+        )
+
+        # 3) If Orchestration restarts and resets to defaults, next read probe self-heals with 1 PUT.
+        orch_state["codexBinary"] = "codex"
+        healed = client.get("/diagnostics/console/cli", headers=_LOOPBACK_HEADERS)
+        assert healed.status_code == status.HTTP_200_OK
+        assert len(runner_puts) == 0
+        assert len(orch_puts) == 2
+        assert orch_puts[-1]["codexBinary"] == "/opt/homebrew/bin/codex"

@@ -5,27 +5,29 @@ from uuid import UUID
 
 from pydantic import TypeAdapter
 
-from app.orchestration.application.inner_dto.swarm.swarm_state_inner_dto import (
-    SwarmConvergenceGateDto,
-    SwarmRunDto,
+from app.orchestration.application.inner_dto.dag_run.dag_run_state_inner_dto import (
+    DagRunConvergenceGateDto,
+    DagRunDto,
 )
 from app.orchestration.application.inner_dto.types.forge_bridge_types import (
-    ForgeConvergeSwarmRequestDict,
-    ForgeConvergeSwarmResponseDict,
-    ForgeSettleSwarmOutboxOptionalRequestDict,
-    ForgeSettleSwarmRequestDict,
-    ForgeSettleSwarmResponseDict,
+    ForgeConvergeDagRunRequestDict,
+    ForgeConvergeDagRunResponseDict,
+    ForgeSettleDagRunOutboxOptionalRequestDict,
+    ForgeSettleDagRunRequestDict,
+    ForgeSettleDagRunResponseDict,
     SyncAutonomyOutboxRequestDict,
     SyncAutonomyOutboxResponseDict,
 )
 from app.orchestration.schema.types.orchestration_types import Int64, UInt32, UInt64
-from app.shared.filter_module.orchestration_filter import ForgeSettleSwarmOutboxOptionalFilter
+from app.shared.filter_module.orchestration_filter import ForgeSettleDagRunOutboxOptionalFilter
 
-_FORGE_SETTLE_SWARM_OUTBOX_OPTIONAL_ADAPTER = TypeAdapter(ForgeSettleSwarmOutboxOptionalRequestDict)
+_FORGE_SETTLE_DAG_RUN_OUTBOX_OPTIONAL_ADAPTER = TypeAdapter(
+    ForgeSettleDagRunOutboxOptionalRequestDict
+)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ForgeConvergeSwarmCommandDto:
+class ForgeConvergeDagRunCommandDto:
     """Immutable Source converge request."""
 
     request_id: UUID
@@ -33,7 +35,7 @@ class ForgeConvergeSwarmCommandDto:
     candidate_member_ids: tuple[UUID, ...]
     stage_candidate_only: bool
 
-    def to_dict(self) -> ForgeConvergeSwarmRequestDict:
+    def to_dict(self) -> ForgeConvergeDagRunRequestDict:
         """Serialize the complete converge command.
 
         Args:
@@ -41,7 +43,7 @@ class ForgeConvergeSwarmCommandDto:
         Return:
             Closed converge request dictionary.
         """
-        result = ForgeConvergeSwarmRequestDict(
+        result = ForgeConvergeDagRunRequestDict(
             requestId=str(self.request_id),
             sessionId=str(self.session_id),
             candidateMemberIds=[str(member_id) for member_id in self.candidate_member_ids],
@@ -51,13 +53,13 @@ class ForgeConvergeSwarmCommandDto:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ForgeSettleSwarmOutboxOptionsDto:
+class ForgeSettleDagRunOutboxOptionsDto:
     """Optional outbox cursor values grouped for Source omission rules."""
 
     migration_id: UUID | None
     after_sequence: UInt64 | None
 
-    def to_dict(self) -> ForgeSettleSwarmOutboxOptionalRequestDict:
+    def to_dict(self) -> ForgeSettleDagRunOutboxOptionalRequestDict:
         """Serialize only outbox fields whose Source values are present.
 
         Args:
@@ -65,11 +67,11 @@ class ForgeSettleSwarmOutboxOptionsDto:
         Return:
             Typed optional outbox request fields.
         """
-        optional_fields = ForgeSettleSwarmOutboxOptionalFilter(
+        optional_fields = ForgeSettleDagRunOutboxOptionalFilter(
             migration_id=self.migration_id,
             after_sequence=self.after_sequence,
         ).to_body()
-        result = _FORGE_SETTLE_SWARM_OUTBOX_OPTIONAL_ADAPTER.validate_python(
+        result = _FORGE_SETTLE_DAG_RUN_OUTBOX_OPTIONAL_ADAPTER.validate_python(
             optional_fields,
             strict=True,
         )
@@ -77,17 +79,17 @@ class ForgeSettleSwarmOutboxOptionsDto:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ForgeSettleSwarmCommandDto:
+class ForgeSettleDagRunCommandDto:
     """Immutable Source settlement request."""
 
     request_id: UUID
     session_id: UUID
     activity_id: UUID | None
     coordinator_agent_id: UUID
-    outbox_options: ForgeSettleSwarmOutboxOptionsDto
+    outbox_options: ForgeSettleDagRunOutboxOptionsDto
     purge_ephemeral: bool
 
-    def to_dict(self) -> ForgeSettleSwarmRequestDict:
+    def to_dict(self) -> ForgeSettleDagRunRequestDict:
         """Serialize Source option fields only when they are present.
 
         Args:
@@ -95,7 +97,7 @@ class ForgeSettleSwarmCommandDto:
         Return:
             Closed settlement request dictionary.
         """
-        result = ForgeSettleSwarmRequestDict(
+        result = ForgeSettleDagRunRequestDict(
             requestId=str(self.request_id),
             sessionId=str(self.session_id),
             coordinatorAgentId=str(self.coordinator_agent_id),
@@ -138,7 +140,7 @@ class SyncAutonomyOutboxResponseDto:
 
     applied_count: UInt64
     dag_settled_count: UInt64
-    swarm_settled_count: UInt64
+    dag_run_settled_count: UInt64
     last_sequence: UInt64
 
     def to_dict(self) -> SyncAutonomyOutboxResponseDict:
@@ -152,21 +154,21 @@ class SyncAutonomyOutboxResponseDto:
         result = SyncAutonomyOutboxResponseDict(
             appliedCount=self.applied_count,
             dagSettledCount=self.dag_settled_count,
-            swarmSettledCount=self.swarm_settled_count,
+            dagRunSettledCount=self.dag_run_settled_count,
             lastSequence=self.last_sequence,
         )
         return result
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ForgeConvergeSwarmResponseDto:
+class ForgeConvergeDagRunResponseDto:
     """Immutable convergence result and optional verified gate."""
 
-    run: SwarmRunDto
+    run: DagRunDto
     changed_files: tuple[str, ...]
-    gate: SwarmConvergenceGateDto | None
+    gate: DagRunConvergenceGateDto | None
 
-    def to_dict(self) -> ForgeConvergeSwarmResponseDict:
+    def to_dict(self) -> ForgeConvergeDagRunResponseDict:
         """Serialize the validated convergence projection.
 
         Args:
@@ -175,7 +177,7 @@ class ForgeConvergeSwarmResponseDto:
             Closed convergence response dictionary.
         """
         gate = self.gate.to_dict() if self.gate is not None else None
-        result = ForgeConvergeSwarmResponseDict(
+        result = ForgeConvergeDagRunResponseDict(
             run=self.run.to_dict(),
             changedFiles=list(self.changed_files),
             gate=gate,
@@ -184,11 +186,11 @@ class ForgeConvergeSwarmResponseDto:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ForgeSettleSwarmResponseDto:
+class ForgeSettleDagRunResponseDto:
     """Immutable settlement result with normalized optional outbox evidence."""
 
-    run: SwarmRunDto
-    gate: SwarmConvergenceGateDto
+    run: DagRunDto
+    gate: DagRunConvergenceGateDto
     settlement_id: UUID
     settled_file_count: UInt64
     settled_at_ms: Int64
@@ -196,7 +198,7 @@ class ForgeSettleSwarmResponseDto:
     outbox_sync: SyncAutonomyOutboxResponseDto | None
     purged_ephemeral: bool
 
-    def to_dict(self) -> ForgeSettleSwarmResponseDict:
+    def to_dict(self) -> ForgeSettleDagRunResponseDict:
         """Serialize the settlement and nullable outbox observations.
 
         Args:
@@ -204,7 +206,7 @@ class ForgeSettleSwarmResponseDto:
         Return:
             Closed settlement response dictionary.
         """
-        result = ForgeSettleSwarmResponseDict(
+        result = ForgeSettleDagRunResponseDict(
             run=self.run.to_dict(),
             gate=self.gate.to_dict(),
             settlementId=self.settlement_id,

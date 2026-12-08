@@ -178,7 +178,7 @@ class McpGrantSchema(StrictSchemaModel):
 
 
 class PurgeExecutionSnapshotsCombinedRequest(StrictSchemaModel):
-    """Purge retained outputs for explicit snapshot IDs and a Swarm or DAG run."""
+    """Purge retained outputs for explicit snapshot IDs and a DAG run."""
 
     snapshot_ids: Annotated[
         list[NonNilWireUUID],
@@ -188,11 +188,11 @@ class PurgeExecutionSnapshotsCombinedRequest(StrictSchemaModel):
             description="Bounded list of execution snapshot UUIDs to purge.",
         ),
     ]
-    swarm_run_id: Annotated[
+    dag_run_id: Annotated[
         NonNilWireUUID,
         Field(
-            alias="swarmRunId",
-            description="Swarm or DAG run UUID whose execution snapshot outputs to purge.",
+            alias="dagRunId",
+            description="DAG run UUID whose execution snapshot outputs to purge.",
         ),
     ]
 
@@ -211,14 +211,14 @@ class PurgeExecutionSnapshotsByIdsRequest(StrictSchemaModel):
     ]
 
 
-class PurgeExecutionSnapshotsBySwarmRunRequest(StrictSchemaModel):
-    """Purge all retained execution snapshot outputs associated with a Swarm or DAG run."""
+class PurgeExecutionSnapshotsByDagRunRequest(StrictSchemaModel):
+    """Purge all retained execution snapshot outputs associated with a DAG run."""
 
-    swarm_run_id: Annotated[
+    dag_run_id: Annotated[
         NonNilWireUUID,
         Field(
-            alias="swarmRunId",
-            description="Swarm or DAG run UUID whose execution snapshot outputs to purge.",
+            alias="dagRunId",
+            description="DAG run UUID whose execution snapshot outputs to purge.",
         ),
     ]
 
@@ -226,7 +226,7 @@ class PurgeExecutionSnapshotsBySwarmRunRequest(StrictSchemaModel):
 type PurgeExecutionSnapshotsRequest = (
     PurgeExecutionSnapshotsCombinedRequest
     | PurgeExecutionSnapshotsByIdsRequest
-    | PurgeExecutionSnapshotsBySwarmRunRequest
+    | PurgeExecutionSnapshotsByDagRunRequest
 )
 
 

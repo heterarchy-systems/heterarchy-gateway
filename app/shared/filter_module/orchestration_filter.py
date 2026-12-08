@@ -1,37 +1,29 @@
 """Shared query and optional-body filter schemas for Orchestration."""
 
 from typing import Annotated
-from uuid import UUID
 
-from pydantic import BeforeValidator, ConfigDict, Field, JsonValue
+from pydantic import ConfigDict, Field
 
 from app.shared.filter_module.base_filter import BaseFilter
 from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleChatApprovalModeEnum
-from app.shared.ingredient_element.orchestration.swarm_enums import SwarmExecutionStyleEnum
+from app.shared.ingredient_element.orchestration.dag_run_enums import (
+    DagRunConvergenceTargetEnum,
+    DagRunExecutionStyleEnum,
+)
+from app.shared.ingredient_element.orchestration.execution_contract_enums import (
+    ExecutionPlanKindEnum,
+    StaffingPolicyKindEnum,
+)
 from app.shared.types.base_types import JsonObject
 from app.shared.types.wire_scalar_types import (
-    Int64,
     UInt32,
     UInt64,
     WireUUID,
-    parse_wire_uuid,
-    require_non_nil_uuid,
 )
 
 _MAX_PROFILE_LIST_LIMIT = 64
-MAX_SWARM_RUN_LIST_SIZE = 128
-MAX_SWARM_BOARD_PAGE_SIZE = 128
-
-
-def _parse_non_nil_canonical_uuid(value: UUID | JsonValue) -> UUID:
-    parsed = parse_wire_uuid(value=value)
-    if isinstance(value, str) and str(parsed) != value:
-        raise ValueError("Swarm identity must use canonical lowercase UUID text")
-    result = require_non_nil_uuid(value=parsed)
-    return result
-
-
-type _NonNilCanonicalUUID = Annotated[UUID, BeforeValidator(_parse_non_nil_canonical_uuid)]
+MAX_DAG_RUN_LIST_SIZE = 128
+MAX_DAG_RUN_EVENTS_PAGE_SIZE = 128
 
 
 class ProfileListFilter(BaseFilter):
@@ -47,105 +39,86 @@ class ProfileListFilter(BaseFilter):
     ] = None
 
 
-class SwarmRunListFilter(BaseFilter):
-    """Optional bounded Swarm run list query."""
+class DagRunListFilter(BaseFilter):
+    """Optional bounded DAG-run list query."""
 
     limit: Annotated[
         int | None,
         Field(
             description="Optional result count from 1 through 128.",
             ge=1,
-            le=MAX_SWARM_RUN_LIST_SIZE,
+            le=MAX_DAG_RUN_LIST_SIZE,
         ),
     ] = None
 
 
-class SwarmBoardMessagesFilter(BaseFilter):
-    """Optional query filter for bounded incremental board reads."""
+class DagRunEventsFilter(BaseFilter):
+    """Optional query filter for bounded incremental DAG-run structured event reads."""
 
-    since_sequence: Annotated[
+    after_seq: Annotated[
         UInt64 | None,
-        Field(description="Return messages after this sequence.", alias="sinceSequence"),
-    ] = None
-    channel_id: Annotated[
-        _NonNilCanonicalUUID | None,
-        Field(description="Optional channel UUID.", alias="channelId"),
+        Field(
+            description="Return events strictly after this monotonic sequence.",
+            alias="afterSeq",
+        ),
     ] = None
     limit: Annotated[
         int | None,
         Field(
             description="Maximum page size from one through 128.",
             ge=1,
-            le=MAX_SWARM_BOARD_PAGE_SIZE,
+            le=MAX_DAG_RUN_EVENTS_PAGE_SIZE,
         ),
     ] = None
 
 
-class SwarmStallCheckBodyFilter(BaseFilter):
-    """Optional wire thresholds serialized without absent keys for stall checks."""
+class CreateDagRunOptionalFilter(BaseFilter):
+    """Optional wire fields serialized without absent keys for DAG-run creation."""
 
     model_config = ConfigDict(strict=False, validate_by_name=True, validate_by_alias=True)
 
-    stall_grace_ms: Annotated[
-        Int64 | None,
-        Field(alias="stallGraceMs", description="Optional stall grace period in milliseconds."),
+    scope: Annotated[
+        JsonObject | None,
+        Field(description="Optional Workspace scope snapshot."),
     ] = None
-    max_stall_nudges: Annotated[
-        UInt32 | None,
-        Field(alias="maxStallNudges", description="Optional maximum stall nudges per member."),
+    excluded_models: Annotated[
+        list[str] | None,
+        Field(alias="excludedModels", description="Optional excluded model identifiers."),
     ] = None
-    max_ping_pong_streak: Annotated[
-        UInt32 | None,
-        Field(
-            alias="maxPingPongStreak",
-            description="Optional maximum ping-pong streak threshold.",
-        ),
-    ] = None
-    max_member_turns: Annotated[
-        UInt64 | None,
-        Field(alias="maxMemberTurns", description="Optional maximum turns per member."),
-    ] = None
-    observed_at_ms: Annotated[
-        Int64 | None,
-        Field(
-            alias="observedAtMs",
-            description="Optional observer timestamp in Unix milliseconds.",
-        ),
+    staffing_policy: Annotated[
+        StaffingPolicyKindEnum | None,
+        Field(alias="staffingPolicy", description="Optional canonical staffing policy kind."),
     ] = None
 
 
-class PostSwarmMessageOptionalFilter(BaseFilter):
-    """Optional wire fields serialized without absent keys for board message posts."""
+class ForgeCreateDagRunOptionalFilter(BaseFilter):
+    """Optional wire fields serialized without absent keys for Forge-backed DAG-run creation."""
 
     model_config = ConfigDict(strict=False, validate_by_name=True, validate_by_alias=True)
 
-    channel_id: Annotated[
-        WireUUID | None,
-        Field(alias="channelId", description="Optional target channel UUID."),
+    excluded_models: Annotated[
+        list[str] | None,
+        Field(alias="excludedModels", description="Optional excluded model identifiers."),
     ] = None
+    staffing_policy: Annotated[
+        StaffingPolicyKindEnum | None,
+        Field(alias="staffingPolicy", description="Optional canonical staffing policy kind."),
+    ] = None
+
+
+class PostDagRunEventOptionalFilter(BaseFilter):
+    """Optional wire fields serialized without absent keys for DAG-run event posts."""
+
+    model_config = ConfigDict(strict=False, validate_by_name=True, validate_by_alias=True)
+
     author_member_id: Annotated[
         WireUUID | None,
         Field(alias="authorMemberId", description="Optional author member UUID."),
     ] = None
 
 
-class CreateSwarmChannelOptionalFilter(BaseFilter):
-    """Optional wire fields serialized without absent keys for channel creation."""
-
-    model_config = ConfigDict(strict=False, validate_by_name=True, validate_by_alias=True)
-
-    purpose: Annotated[
-        str | None,
-        Field(description="Optional channel purpose summary."),
-    ] = None
-    created_by_member_id: Annotated[
-        WireUUID | None,
-        Field(alias="createdByMemberId", description="Optional creator member UUID."),
-    ] = None
-
-
-class AddSwarmMemberOptionalFilter(BaseFilter):
-    """Optional wire fields serialized without absent keys for adding a Swarm member."""
+class AddDagRunMemberOptionalFilter(BaseFilter):
+    """Optional wire fields serialized without absent keys for adding a DAG-run member."""
 
     model_config = ConfigDict(strict=False, validate_by_name=True, validate_by_alias=True)
 
@@ -159,8 +132,30 @@ class AddSwarmMemberOptionalFilter(BaseFilter):
     ] = None
 
 
-class ForgeSettleSwarmOutboxOptionalFilter(BaseFilter):
-    """Optional wire fields serialized without absent keys for Forge swarm outbox settlement."""
+class RecordDagRunVerdictOptionalFilter(BaseFilter):
+    """Optional wire fields serialized without absent keys for DAG-run verdict recording."""
+
+    model_config = ConfigDict(strict=False, validate_by_name=True, validate_by_alias=True)
+
+    panel_id: Annotated[
+        WireUUID | None,
+        Field(alias="panelId", description="Optional verification panel UUID."),
+    ] = None
+
+
+class ConvergeDagRunOptionalFilter(BaseFilter):
+    """Optional wire fields serialized without absent keys for DAG-run convergence."""
+
+    model_config = ConfigDict(strict=False, validate_by_name=True, validate_by_alias=True)
+
+    target_state: Annotated[
+        DagRunConvergenceTargetEnum | None,
+        Field(alias="targetState", description="Optional explicit convergence target state."),
+    ] = None
+
+
+class ForgeSettleDagRunOutboxOptionalFilter(BaseFilter):
+    """Optional wire fields serialized without absent keys for Forge DAG-run outbox settlement."""
 
     model_config = ConfigDict(strict=False, validate_by_name=True, validate_by_alias=True)
 
@@ -174,8 +169,8 @@ class ForgeSettleSwarmOutboxOptionalFilter(BaseFilter):
     ] = None
 
 
-class LaunchSwarmAgentSlotOptionalFilter(BaseFilter):
-    """Optional wire fields serialized without absent keys for Swarm launch agent slots."""
+class LaunchDagRunAgentSlotOptionalFilter(BaseFilter):
+    """Optional wire fields serialized without absent keys for DAG-run launch agent slots."""
 
     model_config = ConfigDict(strict=False, validate_by_name=True, validate_by_alias=True)
 
@@ -189,18 +184,32 @@ class LaunchSwarmAgentSlotOptionalFilter(BaseFilter):
     ] = None
 
 
-class LaunchSwarmOptionalFilter(BaseFilter):
-    """Optional wire fields serialized without absent keys for autonomous Swarm launch."""
+class LaunchDagRunOptionalFilter(BaseFilter):
+    """Optional wire fields serialized without absent keys for autonomous DAG-run launch."""
 
     model_config = ConfigDict(strict=False, validate_by_name=True, validate_by_alias=True)
 
     title: Annotated[
         str | None,
-        Field(description="Optional display title for the launched Swarm run."),
+        Field(description="Optional display title for the launched DAG run."),
     ] = None
     execution_style: Annotated[
-        SwarmExecutionStyleEnum | None,
+        DagRunExecutionStyleEnum | None,
         Field(alias="executionStyle", description="Optional autonomous execution style."),
+    ] = None
+    execution_plan: Annotated[
+        ExecutionPlanKindEnum | None,
+        Field(
+            alias="executionPlan",
+            description="Optional canonical execution plan kind (GRAPH).",
+        ),
+    ] = None
+    staffing_policy: Annotated[
+        StaffingPolicyKindEnum | None,
+        Field(
+            alias="staffingPolicy",
+            description="Optional canonical staffing policy kind (AUTO or MANUAL).",
+        ),
     ] = None
     agent_slots: Annotated[
         list[JsonObject] | None,
@@ -244,8 +253,8 @@ class LaunchSwarmOptionalFilter(BaseFilter):
     ] = None
 
 
-class PauseSwarmOptionalFilter(BaseFilter):
-    """Optional wire fields serialized without absent keys for autonomous Swarm pause."""
+class PauseDagRunOptionalFilter(BaseFilter):
+    """Optional wire fields serialized without absent keys for autonomous DAG-run pause."""
 
     model_config = ConfigDict(strict=False, validate_by_name=True, validate_by_alias=True)
 
@@ -255,8 +264,8 @@ class PauseSwarmOptionalFilter(BaseFilter):
     ] = None
 
 
-class ResumeSwarmOptionalFilter(BaseFilter):
-    """Optional wire fields serialized without absent keys for autonomous Swarm resume."""
+class ResumeDagRunOptionalFilter(BaseFilter):
+    """Optional wire fields serialized without absent keys for autonomous DAG-run resume."""
 
     model_config = ConfigDict(strict=False, validate_by_name=True, validate_by_alias=True)
 

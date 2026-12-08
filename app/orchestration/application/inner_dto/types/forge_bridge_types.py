@@ -1,18 +1,18 @@
-"""Closed wire dictionaries owned by the corresponding internal DTOs."""
+"""Closed wire dictionaries owned by the corresponding internal Forge-bridge DTOs."""
 
 from typing import NotRequired
 from uuid import UUID
 
 from typing_extensions import TypedDict
 
-from app.orchestration.application.inner_dto.types.swarm.swarm_state_types import (
-    SwarmConvergenceGateDict,
-    SwarmRunDict,
+from app.orchestration.application.inner_dto.types.dag_run.dag_run_state_types import (
+    DagRunConvergenceGateDict,
+    DagRunDict,
 )
 from app.orchestration.schema.types.orchestration_types import Int64, UInt32, UInt64
 
 
-class ForgeConvergeSwarmRequestDict(TypedDict, total=True, closed=True):
+class ForgeConvergeDagRunRequestDict(TypedDict, total=True, closed=True):
     """Complete converge command sent to Orchestration."""
 
     requestId: str
@@ -21,14 +21,14 @@ class ForgeConvergeSwarmRequestDict(TypedDict, total=True, closed=True):
     stageCandidateOnly: bool
 
 
-class ForgeSettleSwarmOutboxOptionalRequestDict(TypedDict, total=True, closed=True):
+class ForgeSettleDagRunOutboxOptionalRequestDict(TypedDict, total=True, closed=True):
     """Serde-omitted optional outbox request fields."""
 
     outboxMigrationId: NotRequired[str]
     outboxAfterSequence: NotRequired[UInt64]
 
 
-class ForgeSettleSwarmRequestDict(TypedDict, total=True, closed=True):
+class ForgeSettleDagRunRequestDict(TypedDict, total=True, closed=True):
     """Serde-compatible settle command sent to Orchestration."""
 
     requestId: str
@@ -53,23 +53,23 @@ class SyncAutonomyOutboxResponseDict(TypedDict, total=True, closed=True):
 
     appliedCount: UInt64
     dagSettledCount: UInt64
-    swarmSettledCount: UInt64
+    dagRunSettledCount: UInt64
     lastSequence: UInt64
 
 
-class ForgeConvergeSwarmResponseDict(TypedDict, total=True, closed=True):
+class ForgeConvergeDagRunResponseDict(TypedDict, total=True, closed=True):
     """Convergence response with source optionality normalized."""
 
-    run: SwarmRunDict
+    run: DagRunDict
     changedFiles: list[str]
-    gate: SwarmConvergenceGateDict | None
+    gate: DagRunConvergenceGateDict | None
 
 
-class ForgeSettleSwarmResponseDict(TypedDict, total=True, closed=True):
+class ForgeSettleDagRunResponseDict(TypedDict, total=True, closed=True):
     """Settlement response with source optionality normalized."""
 
-    run: SwarmRunDict
-    gate: SwarmConvergenceGateDict
+    run: DagRunDict
+    gate: DagRunConvergenceGateDict
     settlementId: UUID
     settledFileCount: UInt64
     settledAtMs: Int64

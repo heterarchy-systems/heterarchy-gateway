@@ -9,6 +9,9 @@ from app.forge.schema.envelope.forge_envelope_schema import (
     ForgeSuccessEnvelope,
 )
 from app.forge.schema.types.forge_types import ForgeUUID, Int64
+from app.forge.schema.workspace.forge_workspace_inventory_schema import (
+    ForgeWorkspaceInventoryPayload,
+)
 from app.shared.base_schema import StrictSchemaModel
 from app.shared.ingredient_element.forge.forge_enums import ForgeCommandOpEnum
 
@@ -41,6 +44,15 @@ class ForgeWorkspaceListRequest(ForgeCommandRequest[ForgeWorkspaceListPayload]):
     op: Annotated[
         Literal[ForgeCommandOpEnum.WORKSPACE_LIST],
         Field(description="This route executes workspace.list."),
+    ]
+
+
+class ForgeWorkspaceScopeSnapshotRequest(ForgeCommandRequest[ForgeWorkspaceInventoryPayload]):
+    """Versioned workspace.scope_snapshot command request."""
+
+    op: Annotated[
+        Literal[ForgeCommandOpEnum.WORKSPACE_SCOPE_SNAPSHOT],
+        Field(description="This route executes workspace.scope_snapshot."),
     ]
 
 

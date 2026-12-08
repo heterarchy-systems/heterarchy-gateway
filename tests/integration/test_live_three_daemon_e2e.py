@@ -136,7 +136,6 @@ def _member_request(
             "participantId": str(uuid4()),
             "principal": {"kind": "direct_token", "id": principal_id},
         },
-        "initialChannels": [],
     }
     return result
 
@@ -212,22 +211,20 @@ async def _register_workspace_scope(
     return body
 
 
-async def _create_swarm_run(
+async def _create_dag_run(
     client: httpx.AsyncClient,
     context: LiveThreeDaemonContext,
 ) -> str:
     response = await client.post(
-        f"/orchestrations/workspaces/{context.workspace_id}/swarms",
+        f"/orchestrations/workspaces/{context.workspace_id}/dag-runs",
         headers={"Authorization": context.orchestration_authorization},
         json={
             "requestId": str(uuid4()),
             "title": f"Gateway East-West {uuid4()}",
-            "mode": {"kind": "STANDALONE", "hybridTarget": None},
             "maxMembers": 8,
             "maxSpawnDepth": 3,
             "maxTotalTurns": 16,
             "requiredVerifierQuorum": 1,
-            "allowWorkerAllMention": False,
             "baselineCommitOid": "0123456789abcdef0123456789abcdef01234567",
             "baselineTreeBlake3Hex": "b" * 64,
             "scope": {
@@ -239,11 +236,9 @@ async def _create_swarm_run(
             },
         },
     )
-    body = _json_response(response, 201, "swarm_create")
-    run = _json_object(body["run"], "swarm_create.run")
-    main_channel = _json_object(body["mainChannel"], "swarm_create.mainChannel")
-    assert main_channel["swarmRunId"] == run["swarmRunId"]
-    result = _text_field(run, "swarmRunId", "swarm_create.run")
+    body = _json_response(response, 201, "dag_run_create")
+    run = _json_object(body["run"], "dag_run_create.run")
+    result = _text_field(run, "dagRunId", "dag_run_create.run")
     return result
 
 
@@ -254,7 +249,7 @@ async def _add_members(
     worker_profile_id: str,
     verifier_profile_id: str,
 ) -> tuple[str, str, str]:
-    base = f"/orchestrations/workspaces/{context.workspace_id}/swarms/{run_id}/members"
+    base = f"/orchestrations/workspaces/{context.workspace_id}/dag-runs/{run_id}/members"
     headers = {"Authorization": context.orchestration_authorization}
     coordinator_request = _member_request(
         worker_profile_id,
@@ -265,8 +260,8 @@ async def _add_members(
         None,
     )
     coordinator_response = await client.post(base, headers=headers, json=coordinator_request)
-    coordinator_body = _json_response(coordinator_response, 201, "swarm_coordinator_add")
-    coordinator_id = _text_field(coordinator_body, "memberId", "swarm_coordinator_add")
+    coordinator_body = _json_response(coordinator_response, 201, "dag_run_coordinator_add")
+    coordinator_id = _text_field(coordinator_body, "memberId", "dag_run_coordinator_add")
 
     worker_request = _member_request(
         worker_profile_id,
@@ -277,8 +272,8 @@ async def _add_members(
         coordinator_id,
     )
     worker_response = await client.post(base, headers=headers, json=worker_request)
-    worker_body = _json_response(worker_response, 201, "swarm_worker_add")
-    worker_id = _text_field(worker_body, "memberId", "swarm_worker_add")
+    worker_body = _json_response(worker_response, 201, "dag_run_worker_add")
+    worker_id = _text_field(worker_body, "memberId", "dag_run_worker_add")
 
     verifier_request = _member_request(
         verifier_profile_id,
@@ -289,8 +284,8 @@ async def _add_members(
         None,
     )
     verifier_response = await client.post(base, headers=headers, json=verifier_request)
-    verifier_body = _json_response(verifier_response, 201, "swarm_verifier_add")
-    verifier_id = _text_field(verifier_body, "memberId", "swarm_verifier_add")
+    verifier_body = _json_response(verifier_response, 201, "dag_run_verifier_add")
+    verifier_id = _text_field(verifier_body, "memberId", "dag_run_verifier_add")
     return coordinator_id, worker_id, verifier_id
 
 
@@ -302,7 +297,7 @@ async def _create_verification_panel(
     verifier_id: str,
 ) -> str:
     response = await client.post(
-        f"/orchestrations/workspaces/{context.workspace_id}/swarms/{run_id}/panels",
+        f"/orchestrations/workspaces/{context.workspace_id}/dag-runs/{run_id}/panels",
         headers={"Authorization": context.orchestration_authorization},
         json={
             "requestId": str(uuid4()),
@@ -311,8 +306,8 @@ async def _create_verification_panel(
             "requiredQuorum": 1,
         },
     )
-    body = _json_response(response, 201, "swarm_panel_create")
-    result = _text_field(body, "panelId", "swarm_panel_create")
+    body = _json_response(response, 201, "dag_run_panel_create")
+    result = _text_field(body, "panelId", "dag_run_panel_create")
     return result
 
 
@@ -324,7 +319,7 @@ async def _dispatch_share_worker(
 ) -> str:
     now_ms = int(time.time() * 1000)
     response = await client.post(
-        f"/orchestrations/workspaces/{context.workspace_id}/swarms/{run_id}"
+        f"/orchestrations/workspaces/{context.workspace_id}/dag-runs/{run_id}"
         f"/members/{worker_id}/turns/dispatch",
         headers={"Authorization": context.orchestration_authorization},
         json={
@@ -352,14 +347,18 @@ async def _dispatch_share_worker(
             "forgeSessionId": context.session_id,
         },
     )
-    body = _json_response(response, 200, "swarm_turn_dispatch")
-    disposition = _json_object(body["disposition"], "swarm_turn_dispatch.disposition")
-    member = _json_object(disposition["member"], "swarm_turn_dispatch.disposition.member")
-    snapshot = _json_object(body["committedSnapshot"], "swarm_turn_dispatch.committedSnapshot")
+    body = _json_response(response, 200, "dag_run_turn_dispatch")
+    disposition = _json_object(body["disposition"], "dag_run_turn_dispatch.disposition")
+    member = _json_object(disposition["member"], "dag_run_turn_dispatch.disposition.member")
+    snapshot = _json_object(body["committedSnapshot"], "dag_run_turn_dispatch.committedSnapshot")
     assert disposition["kind"] == "COMPLETED"
     assert member["lastOutputCommitOid"] is not None
     assert member["lastOutputTreeBlake3Hex"] is not None
-    worktree_path = _text_field(snapshot, "worktreePath", "swarm_turn_dispatch.committedSnapshot")
+    worktree_path = _text_field(
+        snapshot,
+        "worktreePath",
+        "dag_run_turn_dispatch.committedSnapshot",
+    )
     return worktree_path
 
 
@@ -369,7 +368,7 @@ async def _forge_converge(
     run_id: str,
 ) -> str:
     response = await client.post(
-        f"/orchestrations/workspaces/{context.workspace_id}/swarms/{run_id}/forge-converge",
+        f"/orchestrations/workspaces/{context.workspace_id}/dag-runs/{run_id}/forge-converge",
         headers={"Authorization": context.orchestration_authorization},
         json={
             "requestId": str(uuid4()),
@@ -396,7 +395,7 @@ async def _record_verifier_verdict(
     reviewed_diff_digest: str,
 ) -> None:
     response = await client.post(
-        f"/orchestrations/workspaces/{context.workspace_id}/swarms/{run_id}/verdicts",
+        f"/orchestrations/workspaces/{context.workspace_id}/dag-runs/{run_id}/verdicts",
         headers={"Authorization": context.orchestration_authorization},
         json={
             "requestId": str(uuid4()),
@@ -407,7 +406,7 @@ async def _record_verifier_verdict(
             "rationale": "Verified the isolated worker output and merged diff.",
         },
     )
-    body = _json_response(response, 201, "swarm_verdict_record")
+    body = _json_response(response, 201, "dag_run_verdict_record")
     assert body["outcome"] == "ACCEPTED"
 
 
@@ -417,7 +416,7 @@ async def _forge_settle(
     run_id: str,
 ) -> JsonObject:
     response = await client.post(
-        f"/orchestrations/workspaces/{context.workspace_id}/swarms/{run_id}/forge-settle",
+        f"/orchestrations/workspaces/{context.workspace_id}/dag-runs/{run_id}/forge-settle",
         headers={"Authorization": context.orchestration_authorization},
         json={
             "requestId": str(uuid4()),
@@ -435,7 +434,7 @@ async def _forge_settle(
     assert body["purgedEphemeral"] is False
     sync = _json_object(body["outboxSync"], "forge_settle.outboxSync")
     assert sync["appliedCount"] == 1
-    assert sync["swarmSettledCount"] == 1
+    assert sync["dagRunSettledCount"] == 1
     result = body
     return result
 
@@ -457,13 +456,13 @@ async def _sync_autonomy_outbox(
     return body
 
 
-async def _mixed_swarm_overview(
+async def _mixed_dag_run_overview(
     client: httpx.AsyncClient,
     context: LiveThreeDaemonContext,
     run_id: str,
 ) -> JsonObject:
     response = await client.get(
-        f"/mixed/workspaces/{context.workspace_id}/swarms/{run_id}/overview",
+        f"/mixed/workspaces/{context.workspace_id}/dag-runs/{run_id}/overview",
         params={
             "forge_request_id": str(uuid4()),
             "workspace_revision": str(context.workspace_revision),
@@ -487,13 +486,13 @@ async def _mixed_swarm_overview(
                 raise AssertionError(
                     f"mixed overview filter rejected observed projections: {trace.get('inner_dto')}"
                 )
-    body = _json_response(response, 200, "mixed_swarm_overview")
-    forge = _json_object(body["forge"], "mixed_swarm_overview.forge")
-    result = _json_object(forge["result"], "mixed_swarm_overview.forge.result")
-    receipt = _json_object(result["receipt"], "mixed_swarm_overview.forge.receipt")
+    body = _json_response(response, 200, "mixed_dag_run_overview")
+    forge = _json_object(body["forge"], "mixed_dag_run_overview.forge")
+    result = _json_object(forge["result"], "mixed_dag_run_overview.forge.result")
+    receipt = _json_object(result["receipt"], "mixed_dag_run_overview.forge.receipt")
     assert receipt["state"] == "applied"
     assert result["workspace_id"] == context.workspace_id
-    assert result["swarm_run_id"] == run_id
+    assert result["dag_run_id"] == run_id
     return body
 
 
@@ -535,7 +534,7 @@ async def test_live_three_daemon_east_west_lifecycle_uses_gateway_http_only(
             worker_profile_id, verifier_profile_id = await _create_profiles(client, context)
             scope = await _register_workspace_scope(client, context)
             assert scope["active"] is True
-            run_id = await _create_swarm_run(client, context)
+            run_id = await _create_dag_run(client, context)
             _, worker_id, verifier_id = await _add_members(
                 client,
                 context,
@@ -551,18 +550,17 @@ async def test_live_three_daemon_east_west_lifecycle_uses_gateway_http_only(
                 verifier_id,
             )
 
-            message_response = await client.post(
-                f"/orchestrations/workspaces/{context.workspace_id}/swarms/{run_id}/messages",
+            event_response = await client.post(
+                f"/orchestrations/workspaces/{context.workspace_id}/dag-runs/{run_id}/events",
                 headers={"Authorization": context.orchestration_authorization},
                 json={
-                    "messageId": str(uuid4()),
-                    "channelId": None,
+                    "eventId": str(uuid4()),
                     "authorMemberId": None,
                     "body": "@gateway-worker create e2e7_settled.txt",
                 },
             )
-            message_body = _json_response(message_response, 201, "swarm_message_post")
-            assert worker_id in message_body["wokenMemberIds"]
+            event_body = _json_response(event_response, 201, "dag_run_event_post")
+            assert worker_id in event_body["wokenMemberIds"]
 
             worktree_path = await _dispatch_share_worker(
                 client,
@@ -588,7 +586,7 @@ async def test_live_three_daemon_east_west_lifecycle_uses_gateway_http_only(
             assert (
                 _integer_field(
                     repeated_sync,
-                    "swarmSettledCount",
+                    "dagRunSettledCount",
                     "autonomy_outbox_sync_replay",
                 )
                 == 0
@@ -606,16 +604,16 @@ async def test_live_three_daemon_east_west_lifecycle_uses_gateway_http_only(
                 context.workspace_root,
             )
             assert settled_contents == "east-west worker output\n"
-            overview = await _mixed_swarm_overview(client, context, run_id)
+            overview = await _mixed_dag_run_overview(client, context, run_id)
             assert overview["workspaceId"] == context.workspace_id
-            assert overview["swarmRunId"] == run_id
+            assert overview["dagRunId"] == run_id
 
             expected_kinds = [
                 "workspace_scope_changed",
-                "swarm_run_changed",
-                "swarm_member_state_changed",
-                "swarm_board_message_posted",
-                "swarm_verdict_recorded",
+                "dag_run_changed",
+                "dag_run_member_state_changed",
+                "dag_run_event_posted",
+                "dag_run_verdict_recorded",
                 "settlement_projected",
             ]
             deadline = asyncio.get_running_loop().time() + 35

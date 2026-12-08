@@ -269,20 +269,20 @@ def _source_purge_command(
     Args:
         request: Strictly validated snapshot purge request variant.
     Return:
-        Immutable purge command DTO carrying normalized IDs and optional Swarm run ID.
+        Immutable purge command DTO carrying normalized IDs and optional DAG-run ID.
     """
     if isinstance(request, PurgeExecutionSnapshotsCombinedRequest):
         snapshot_ids = tuple(request.snapshot_ids)
-        swarm_run_id: UUID | None = request.swarm_run_id
+        dag_run_id: UUID | None = request.dag_run_id
     elif isinstance(request, PurgeExecutionSnapshotsByIdsRequest):
         snapshot_ids = tuple(request.snapshot_ids)
-        swarm_run_id = None
+        dag_run_id = None
     else:
         snapshot_ids = ()
-        swarm_run_id = request.swarm_run_id
+        dag_run_id = request.dag_run_id
     result = PurgeExecutionSnapshotsCommandDto(
         snapshot_ids=snapshot_ids,
-        swarm_run_id=swarm_run_id,
+        dag_run_id=dag_run_id,
     )
     return result
 
@@ -377,7 +377,7 @@ class AutonomySnapshotApplication:
         workspace_id: UUID,
         request: PurgeExecutionSnapshotsRequest,
     ) -> OrchestrationOutcomeDto[PurgeExecutionSnapshotsResponseDict]:
-        """Purge retained execution snapshot outputs by snapshot IDs and/or Swarm run ID.
+        """Purge retained execution snapshot outputs by snapshot IDs and/or DAG-run ID.
 
         Args:
             workspace_id: Workspace identity selected by the public route.

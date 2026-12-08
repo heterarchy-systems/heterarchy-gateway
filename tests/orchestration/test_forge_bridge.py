@@ -10,18 +10,18 @@ from app.shared.types.json_contract import decode_json
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
 
 _WORKSPACE_ID = "00000000-0000-7000-8000-000000000101"
-_SWARM_RUN_ID = "00000000-0000-7000-8000-000000000102"
+_DAG_RUN_ID = "00000000-0000-7000-8000-000000000102"
 _REQUEST_ID = "00000000-0000-7000-8000-000000000103"
 _SESSION_ID = "00000000-0000-7000-8000-000000000104"
 _AGENT_ID = "00000000-0000-7000-8000-000000000105"
 _MIGRATION_ID = "00000000-0000-7000-8000-000000000106"
 _PANEL_ID = "00000000-0000-7000-8000-000000000107"
 _SETTLEMENT_ID = _REQUEST_ID
-_CONVERGE_PATH = f"/orchestrations/workspaces/{_WORKSPACE_ID}/swarms/{_SWARM_RUN_ID}/forge-converge"
-_SETTLE_PATH = f"/orchestrations/workspaces/{_WORKSPACE_ID}/swarms/{_SWARM_RUN_ID}/forge-settle"
+_CONVERGE_PATH = f"/orchestrations/workspaces/{_WORKSPACE_ID}/dag-runs/{_DAG_RUN_ID}/forge-converge"
+_SETTLE_PATH = f"/orchestrations/workspaces/{_WORKSPACE_ID}/dag-runs/{_DAG_RUN_ID}/forge-settle"
 _SYNC_PATH = f"/orchestrations/workspaces/{_WORKSPACE_ID}/autonomy-outbox/sync"
-_CONVERGE_UPSTREAM = f"/v1/workspaces/{_WORKSPACE_ID}/swarms/{_SWARM_RUN_ID}/forge-converge"
-_SETTLE_UPSTREAM = f"/v1/workspaces/{_WORKSPACE_ID}/swarms/{_SWARM_RUN_ID}/forge-settle"
+_CONVERGE_UPSTREAM = f"/v1/workspaces/{_WORKSPACE_ID}/dag-runs/{_DAG_RUN_ID}/forge-converge"
+_SETTLE_UPSTREAM = f"/v1/workspaces/{_WORKSPACE_ID}/dag-runs/{_DAG_RUN_ID}/forge-settle"
 _SYNC_UPSTREAM = f"/internal/v1/workspaces/{_WORKSPACE_ID}/autonomy-outbox/sync"
 _CALLER_HEADERS = {"Authorization": "Bearer bridge-caller"}
 
@@ -29,27 +29,26 @@ _CALLER_HEADERS = {"Authorization": "Bearer bridge-caller"}
 def _run_wire(
     *,
     workspace_id: str = _WORKSPACE_ID,
-    swarm_run_id: str = _SWARM_RUN_ID,
+    dag_run_id: str = _DAG_RUN_ID,
     state: str = "CANDIDATE_READY",
 ) -> JsonValue:
     result: JsonValue = {
-        "swarmRunId": swarm_run_id,
+        "dagRunId": dag_run_id,
         "workspaceId": workspace_id,
         "title": "East-West contract test",
-        "mode": {"kind": "STANDALONE", "hybridTarget": None},
         "state": state,
+        "executionPlan": "GRAPH",
+        "staffingPolicy": "AUTO",
         "maxMembers": 8,
         "maxSpawnDepth": 2,
         "maxTotalTurns": 32,
         "totalTurnsUsed": 2,
         "requiredVerifierQuorum": 1,
-        "allowWorkerAllMention": False,
         "baselineCommitOid": "0123456789abcdef0123456789abcdef01234567",
         "baselineTreeBlake3Hex": "a" * 64,
         "convergedCommitOid": "1123456789abcdef0123456789abcdef01234567",
         "convergedTreeBlake3Hex": "b" * 64,
         "convergedDiffDigestHex": "c" * 64,
-        "stallNudgeCount": 0,
         "settlementRequestId": None,
         "revision": 3,
         "createdAtMs": 100,
@@ -59,10 +58,10 @@ def _run_wire(
     return result
 
 
-def _gate_wire(*, swarm_run_id: str = _SWARM_RUN_ID) -> JsonValue:
+def _gate_wire(*, dag_run_id: str = _DAG_RUN_ID) -> JsonValue:
     result: JsonValue = {
         "panelId": _PANEL_ID,
-        "swarmRunId": swarm_run_id,
+        "dagRunId": dag_run_id,
         "convergedDiffDigestHex": "c" * 64,
         "requiredQuorum": 1,
         "acceptedVerdicts": [],
@@ -70,15 +69,13 @@ def _gate_wire(*, swarm_run_id: str = _SWARM_RUN_ID) -> JsonValue:
     return result
 
 
-def _converge_response(
-    *, include_gate: bool = True, swarm_run_id: str = _SWARM_RUN_ID
-) -> JsonValue:
+def _converge_response(*, include_gate: bool = True, dag_run_id: str = _DAG_RUN_ID) -> JsonValue:
     result: dict[str, JsonValue] = {
-        "run": _run_wire(swarm_run_id=swarm_run_id),
+        "run": _run_wire(dag_run_id=dag_run_id),
         "changedFiles": ["src/bridge-output.txt"],
     }
     if include_gate:
-        result["gate"] = _gate_wire(swarm_run_id=swarm_run_id)
+        result["gate"] = _gate_wire(dag_run_id=dag_run_id)
     return result
 
 
@@ -98,7 +95,7 @@ def _sync_response(*, last_sequence: int = 7) -> JsonValue:
     result: JsonValue = {
         "appliedCount": 2,
         "dagSettledCount": 1,
-        "swarmSettledCount": 1,
+        "dagRunSettledCount": 1,
         "lastSequence": last_sequence,
     }
     return result
@@ -270,7 +267,7 @@ def test_bridge_requests_serialize_source_omissions_and_responses_normalize_null
     assert public_responses[_SYNC_PATH] == {
         "appliedCount": 2,
         "dagSettledCount": 1,
-        "swarmSettledCount": 1,
+        "dagRunSettledCount": 1,
         "lastSequence": 7,
     }
 
@@ -306,9 +303,9 @@ def test_bridge_rejects_missing_unknown_and_invalid_request_fields_before_send()
         _CONVERGE_PATH.replace(_WORKSPACE_ID, "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"),
         converge_body,
     )
-    cases["nil_swarm_path"] = (
+    cases["nil_dag_run_path"] = (
         "POST",
-        _CONVERGE_PATH.replace(_SWARM_RUN_ID, "00000000-0000-0000-0000-000000000000"),
+        _CONVERGE_PATH.replace(_DAG_RUN_ID, "00000000-0000-0000-0000-000000000000"),
         converge_body,
     )
 
@@ -360,7 +357,7 @@ def test_bridge_preserves_source_errors_and_rejects_bad_success_projections() ->
             "POST",
             _CONVERGE_PATH,
             200,
-            _converge_response(swarm_run_id=_SESSION_ID),
+            _converge_response(dag_run_id=_SESSION_ID),
             502,
         ),
         "converge_unknown_response_field": (

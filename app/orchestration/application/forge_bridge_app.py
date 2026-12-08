@@ -6,32 +6,32 @@ from uuid import UUID
 from fastapi import status
 from pydantic import JsonValue
 
+from app.orchestration.application.dag_run.dag_run_state_parsers import parse_dag_run
+from app.orchestration.application.dag_run.dag_run_verification_parsers import (
+    parse_dag_run_convergence_gate,
+)
 from app.orchestration.application.inner_dto.forge_bridge_inner_dto import (
-    ForgeConvergeSwarmResponseDto,
-    ForgeSettleSwarmResponseDto,
+    ForgeConvergeDagRunResponseDto,
+    ForgeSettleDagRunResponseDto,
     SyncAutonomyOutboxResponseDto,
 )
 from app.orchestration.application.inner_dto.orchestration_outcome_dto import (
     OrchestrationOutcomeDto,
 )
 from app.orchestration.application.inner_dto.types.forge_bridge_types import (
-    ForgeConvergeSwarmResponseDict,
-    ForgeSettleSwarmResponseDict,
+    ForgeConvergeDagRunResponseDict,
+    ForgeSettleDagRunResponseDict,
     SyncAutonomyOutboxResponseDict,
 )
 from app.orchestration.application.orchestration_command_utils import (
-    ORCHESTRATION_SWARM_EXCHANGE_POLICY,
+    ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
     execute_orchestration_operation,
 )
-from app.orchestration.application.swarm.swarm_state_parsers import parse_swarm_run
-from app.orchestration.application.swarm.swarm_verification_parsers import (
-    parse_swarm_convergence_gate,
-)
 from app.orchestration.schema.forge_bridge.orchestration_forge_bridge_schema import (
-    ForgeConvergeSwarmRequest,
-    ForgeConvergeSwarmResponse,
-    ForgeSettleSwarmRequest,
-    ForgeSettleSwarmResponse,
+    ForgeConvergeDagRunRequest,
+    ForgeConvergeDagRunResponse,
+    ForgeSettleDagRunRequest,
+    ForgeSettleDagRunResponse,
     SyncAutonomyOutboxRequest,
 )
 from app.orchestration.schema.types.orchestration_types import UInt64
@@ -76,7 +76,7 @@ def _parse_outbox_sync_dto(payload: JsonValue) -> SyncAutonomyOutboxResponseDto:
         required_keys=(
             ForgeBridgeFieldEnum.APPLIED_COUNT.value,
             ForgeBridgeFieldEnum.DAG_SETTLED_COUNT.value,
-            ForgeBridgeFieldEnum.SWARM_SETTLED_COUNT.value,
+            ForgeBridgeFieldEnum.DAG_RUN_SETTLED_COUNT.value,
             ForgeBridgeFieldEnum.LAST_SEQUENCE.value,
         ),
         optional_keys=(),
@@ -90,9 +90,9 @@ def _parse_outbox_sync_dto(payload: JsonValue) -> SyncAutonomyOutboxResponseDto:
             value=source[ForgeBridgeFieldEnum.DAG_SETTLED_COUNT.value],
             field=ForgeBridgeFieldEnum.DAG_SETTLED_COUNT,
         ),
-        swarm_settled_count=_parse_uint64_field(
-            value=source[ForgeBridgeFieldEnum.SWARM_SETTLED_COUNT.value],
-            field=ForgeBridgeFieldEnum.SWARM_SETTLED_COUNT,
+        dag_run_settled_count=_parse_uint64_field(
+            value=source[ForgeBridgeFieldEnum.DAG_RUN_SETTLED_COUNT.value],
+            field=ForgeBridgeFieldEnum.DAG_RUN_SETTLED_COUNT,
         ),
         last_sequence=_parse_uint64_field(
             value=source[ForgeBridgeFieldEnum.LAST_SEQUENCE.value],
@@ -117,14 +117,14 @@ def _parse_outbox_sync_response(payload: JsonValue) -> SyncAutonomyOutboxRespons
 def _parse_converge_response(
     payload: JsonValue,
     expected_workspace_id: UUID,
-    expected_swarm_run_id: UUID,
-) -> ForgeConvergeSwarmResponseDict:
+    expected_dag_run_id: UUID,
+) -> ForgeConvergeDagRunResponseDict:
     """Parse a convergence result and fence its source path identities.
 
     Args:
         payload: Decoded Orchestration response JSON value.
         expected_workspace_id: Workspace selected by the Gateway path.
-        expected_swarm_run_id: Swarm selected by the Gateway path.
+        expected_dag_run_id: DAG run selected by the Gateway path.
     Return:
         Closed typed convergence response with absent gate normalized to null.
     """
@@ -133,16 +133,16 @@ def _parse_converge_response(
         required_keys=(ForgeBridgeFieldEnum.RUN.value, ForgeBridgeFieldEnum.CHANGED_FILES.value),
         optional_keys=(ForgeBridgeFieldEnum.GATE.value,),
     )
-    run = parse_swarm_run(value=source[ForgeBridgeFieldEnum.RUN.value])
-    if run.workspace_id != expected_workspace_id or run.swarm_run_id != expected_swarm_run_id:
-        raise ValueError("Forge convergence response escaped the requested Workspace or Swarm")
+    run = parse_dag_run(value=source[ForgeBridgeFieldEnum.RUN.value])
+    if run.workspace_id != expected_workspace_id or run.dag_run_id != expected_dag_run_id:
+        raise ValueError("Forge convergence response escaped the requested Workspace or DAG run")
     gate = wire_optional(
         value=source.get(ForgeBridgeFieldEnum.GATE.value),
-        parser=parse_swarm_convergence_gate,
+        parser=parse_dag_run_convergence_gate,
     )
-    if gate is not None and gate.swarm_run_id != expected_swarm_run_id:
-        raise ValueError("Forge convergence gate escaped the requested Swarm")
-    response = ForgeConvergeSwarmResponseDto(
+    if gate is not None and gate.dag_run_id != expected_dag_run_id:
+        raise ValueError("Forge convergence gate escaped the requested DAG run")
+    response = ForgeConvergeDagRunResponseDto(
         run=run,
         changed_files=parse_wire_str_tuple(
             value=source[ForgeBridgeFieldEnum.CHANGED_FILES.value],
@@ -151,23 +151,23 @@ def _parse_converge_response(
         gate=gate,
     )
     result = response.to_dict()
-    ForgeConvergeSwarmResponse.model_validate(result)
+    ForgeConvergeDagRunResponse.model_validate(result)
     return result
 
 
 def _parse_settle_response(
     payload: JsonValue,
     expected_workspace_id: UUID,
-    expected_swarm_run_id: UUID,
+    expected_dag_run_id: UUID,
     expected_settlement_id: UUID,
     expected_after_sequence: UInt64,
-) -> ForgeSettleSwarmResponseDict:
+) -> ForgeSettleDagRunResponseDict:
     """Parse a settlement receipt and fence Source identities and sequence bounds.
 
     Args:
         payload: Decoded Orchestration response JSON value.
         expected_workspace_id: Workspace selected by the Gateway path.
-        expected_swarm_run_id: Swarm selected by the Gateway path.
+        expected_dag_run_id: DAG run selected by the Gateway path.
         expected_settlement_id: Caller-supplied settlement request UUID.
     Return:
         Closed typed settlement response with absent options normalized to null.
@@ -187,15 +187,15 @@ def _parse_settle_response(
             ForgeBridgeFieldEnum.OUTBOX_SYNC.value,
         ),
     )
-    run = parse_swarm_run(value=source[ForgeBridgeFieldEnum.RUN.value])
-    if run.workspace_id != expected_workspace_id or run.swarm_run_id != expected_swarm_run_id:
-        raise ValueError("Forge settlement response escaped the requested Workspace or Swarm")
+    run = parse_dag_run(value=source[ForgeBridgeFieldEnum.RUN.value])
+    if run.workspace_id != expected_workspace_id or run.dag_run_id != expected_dag_run_id:
+        raise ValueError("Forge settlement response escaped the requested Workspace or DAG run")
     settlement_id = parse_wire_uuid(value=source[ForgeBridgeFieldEnum.SETTLEMENT_ID.value])
     if settlement_id != expected_settlement_id:
         raise ValueError("Forge settlement response changed the request identity")
-    gate = parse_swarm_convergence_gate(value=source[ForgeBridgeFieldEnum.GATE.value])
-    if gate.swarm_run_id != expected_swarm_run_id:
-        raise ValueError("Forge settlement gate escaped the requested Swarm")
+    gate = parse_dag_run_convergence_gate(value=source[ForgeBridgeFieldEnum.GATE.value])
+    if gate.dag_run_id != expected_dag_run_id:
+        raise ValueError("Forge settlement gate escaped the requested DAG run")
     outbox_sequence = wire_optional(
         value=source.get(ForgeBridgeFieldEnum.OUTBOX_SEQUENCE.value),
         parser=partial(
@@ -209,7 +209,7 @@ def _parse_settle_response(
     )
     if outbox_sync is not None and outbox_sync.last_sequence < expected_after_sequence:
         raise ValueError("Settlement outbox cursor regressed behind its requested sequence")
-    response = ForgeSettleSwarmResponseDto(
+    response = ForgeSettleDagRunResponseDto(
         run=run,
         gate=gate,
         settlement_id=settlement_id,
@@ -229,7 +229,7 @@ def _parse_settle_response(
         ),
     )
     result = response.to_dict()
-    ForgeSettleSwarmResponse.model_validate(result)
+    ForgeSettleDagRunResponse.model_validate(result)
     return result
 
 
@@ -246,17 +246,17 @@ class ForgeBridgeApplication:
         """
         self._calling = calling
 
-    async def forge_converge_swarm(
+    async def forge_converge_dag_run(
         self,
         workspace_id: UUID,
-        swarm_run_id: UUID,
-        request: ForgeConvergeSwarmRequest,
-    ) -> OrchestrationOutcomeDto[ForgeConvergeSwarmResponseDict]:
-        """Converge one Swarm run through Orchestration's Forge bridge.
+        dag_run_id: UUID,
+        request: ForgeConvergeDagRunRequest,
+    ) -> OrchestrationOutcomeDto[ForgeConvergeDagRunResponseDict]:
+        """Converge one DAG run through Orchestration's Forge bridge.
 
         Args:
             workspace_id: Workspace identity selected by the Gateway path.
-            swarm_run_id: Swarm identity selected by the Gateway path.
+            dag_run_id: DAG-run identity selected by the Gateway path.
             request: Strict caller convergence command.
         Return:
             Source HTTP status and typed convergence response or error.
@@ -265,29 +265,29 @@ class ForgeBridgeApplication:
         result = await execute_orchestration_operation(
             calling=self._calling,
             method="POST",
-            path=f"/v1/workspaces/{workspace_id}/swarms/{swarm_run_id}/forge-converge",
+            path=f"/v1/workspaces/{workspace_id}/dag-runs/{dag_run_id}/forge-converge",
             parse_result=partial(
                 _parse_converge_response,
                 expected_workspace_id=workspace_id,
-                expected_swarm_run_id=swarm_run_id,
+                expected_dag_run_id=dag_run_id,
             ),
             body=command.to_dict(),
             workspace_id=workspace_id,
-            exchange_policy=ORCHESTRATION_SWARM_EXCHANGE_POLICY,
+            exchange_policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
         )
         return result
 
-    async def forge_settle_swarm(
+    async def forge_settle_dag_run(
         self,
         workspace_id: UUID,
-        swarm_run_id: UUID,
-        request: ForgeSettleSwarmRequest,
-    ) -> OrchestrationOutcomeDto[ForgeSettleSwarmResponseDict]:
-        """Settle one Swarm run and preserve its Source outcome.
+        dag_run_id: UUID,
+        request: ForgeSettleDagRunRequest,
+    ) -> OrchestrationOutcomeDto[ForgeSettleDagRunResponseDict]:
+        """Settle one DAG run and preserve its Source outcome.
 
         Args:
             workspace_id: Workspace identity selected by the Gateway path.
-            swarm_run_id: Swarm identity selected by the Gateway path.
+            dag_run_id: DAG-run identity selected by the Gateway path.
             request: Strict caller settlement command.
         Return:
             Source HTTP status and typed settlement response or error.
@@ -296,17 +296,17 @@ class ForgeBridgeApplication:
         result = await execute_orchestration_operation(
             calling=self._calling,
             method="POST",
-            path=f"/v1/workspaces/{workspace_id}/swarms/{swarm_run_id}/forge-settle",
+            path=f"/v1/workspaces/{workspace_id}/dag-runs/{dag_run_id}/forge-settle",
             parse_result=partial(
                 _parse_settle_response,
                 expected_workspace_id=workspace_id,
-                expected_swarm_run_id=swarm_run_id,
+                expected_dag_run_id=dag_run_id,
                 expected_settlement_id=request.request_id,
                 expected_after_sequence=request.outbox_after_sequence or 0,
             ),
             body=command.to_dict(),
             workspace_id=workspace_id,
-            exchange_policy=ORCHESTRATION_SWARM_EXCHANGE_POLICY,
+            exchange_policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
         )
         return result
 
@@ -335,7 +335,7 @@ class ForgeBridgeApplication:
                 after_sequence=request.after_sequence,
             ),
             workspace_id=workspace_id,
-            exchange_policy=ORCHESTRATION_SWARM_EXCHANGE_POLICY,
+            exchange_policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
         )
         return result
 

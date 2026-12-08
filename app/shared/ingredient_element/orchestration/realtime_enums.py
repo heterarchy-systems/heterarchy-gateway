@@ -22,12 +22,10 @@ class RealtimeEventKindEnum(StrEnum):
     REVIEWER_ASSIGNMENT_CHANGED = "reviewer_assignment_changed"
     REVIEWER_VERDICT_RECORDED = "reviewer_verdict_recorded"
     EXECUTION_SNAPSHOT_COMMITTED = "execution_snapshot_committed"
-    SWARM_RUN_CHANGED = "swarm_run_changed"
-    SWARM_CHANNEL_CHANGED = "swarm_channel_changed"
-    SWARM_MEMBER_STATE_CHANGED = "swarm_member_state_changed"
-    SWARM_BOARD_MESSAGE_POSTED = "swarm_board_message_posted"
-    SWARM_VERDICT_RECORDED = "swarm_verdict_recorded"
-    SWARM_STALL_EVALUATED = "swarm_stall_evaluated"
+    DAG_RUN_CHANGED = "dag_run_changed"
+    DAG_RUN_MEMBER_STATE_CHANGED = "dag_run_member_state_changed"
+    DAG_RUN_EVENT_POSTED = "dag_run_event_posted"
+    DAG_RUN_VERDICT_RECORDED = "dag_run_verdict_recorded"
     SETTLEMENT_PROJECTED = "settlement_projected"
 
 

@@ -18,6 +18,7 @@ from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleCliP
 from app.shared.utils.file_safety import is_regular_non_symlink_file
 
 META_KEY_PREFIX: Final[str] = "cli_path:"
+CLI_ENABLED_META_KEY_PREFIX: Final[str] = "cli.enabled."
 _MACHO_ELF_MAGICS: Final[tuple[bytes, ...]] = (
     b"\xcf\xfa\xed\xfe",
     b"\xce\xfa\xed\xfe",
@@ -219,6 +220,41 @@ def looks_like_native_or_script(path: Path) -> bool:
     return result
 
 
+def apply_cli_enabled_flags(
+    *,
+    snapshot: CliSettingsResponse,
+    enabled_map: dict[str, bool],
+) -> CliSettingsResponse:
+    """Create a strict CliSettingsResponse merging persisted enabled flags onto every tool entry.
+
+    Args:
+        snapshot: Existing CLI detection snapshot from Runner.
+        enabled_map: Persisted enabled flags keyed by CLI tool name.
+    Return:
+        Fresh strictly validated CliSettingsResponse with authoritative enabled flags.
+    """
+    updated_tools = [
+        CliToolStatus(
+            tool=item.tool,
+            display_name=item.display_name,
+            configured_path=item.configured_path,
+            effective_path=item.effective_path,
+            source=item.source,
+            detected_candidates=list(item.detected_candidates),
+            executable_valid=item.executable_valid,
+            version=item.version,
+            login_state=item.login_state,
+            login_detail=item.login_detail,
+            json_stream_mode=item.json_stream_mode,
+            notes=list(item.notes),
+            enabled=enabled_map.get(item.tool, True),
+        )
+        for item in snapshot.tools
+    ]
+    result = CliSettingsResponse(tools=updated_tools, detected_at_ms=snapshot.detected_at_ms)
+    return result
+
+
 def append_cli_sync_note(
     snapshot: CliSettingsResponse,
     *,
@@ -246,6 +282,7 @@ def append_cli_sync_note(
             login_detail=item.login_detail,
             json_stream_mode=item.json_stream_mode,
             notes=[*item.notes, sync_note],
+            enabled=item.enabled,
         )
         for item in snapshot.tools
     ]
@@ -256,9 +293,11 @@ def append_cli_sync_note(
 __all__ = [
     "CLI_BINARY_NAMES",
     "CLI_DISPLAY_NAMES",
+    "CLI_ENABLED_META_KEY_PREFIX",
     "CLI_JSON_MODES",
     "META_KEY_PREFIX",
     "append_cli_sync_note",
+    "apply_cli_enabled_flags",
     "effective_forbidden_build_roots",
     "ensure_local_cli_chat_request",
     "is_direct_local_request",

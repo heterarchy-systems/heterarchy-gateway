@@ -9,8 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.mixed_module.exceptions.mixed_exceptions import (
     MIXED_DAG_GOVERNANCE_RESPONSES,
+    MIXED_DAG_RUN_OVERVIEW_RESPONSES,
     MIXED_FORGE_DISPATCH_RESPONSES,
-    MIXED_SWARM_OVERVIEW_RESPONSES,
     MIXED_WORKSPACE_SKILLS_RESPONSES,
     MixedDependencyFailureResponse,
 )
@@ -18,9 +18,9 @@ from app.mixed_module.schema.mixed_dag_governance_schema import (
     MixedDagGovernanceRequest,
     MixedDagGovernanceResponse,
 )
-from app.mixed_module.schema.mixed_swarm_dispatch_schema import ForgeDispatchSwarmTurnRequest
-from app.mixed_module.schema.mixed_swarm_overview_schema import (
-    MixedSwarmOverviewResponse,
+from app.mixed_module.schema.mixed_dag_run_dispatch_schema import ForgeDispatchDagRunTurnRequest
+from app.mixed_module.schema.mixed_dag_run_overview_schema import (
+    MixedDagRunOverviewResponse,
 )
 from app.mixed_module.schema.mixed_workspace_skills_schema import (
     MixedWorkspaceSkillsResponse,
@@ -30,12 +30,14 @@ from app.mixed_module.utils.mixed_skills_route_utils import MixedSkillsRouteExec
 from app.orchestration.exceptions.orchestration_exceptions import (
     OrchestrationBackendErrorResponse,
 )
-from app.orchestration.schema.swarm.orchestration_swarm_turn_schema import DispatchSwarmTurnResponse
-from app.orchestration.schema.types.swarm_types import NonNilSwarmUUID
+from app.orchestration.schema.dag_run.orchestration_dag_run_turn_schema import (
+    DispatchDagRunTurnResponse,
+)
+from app.orchestration.schema.types.dag_run_types import NonNilDagRunUUID
 from app.shared.api_calling_box.forge_calling import ForgeCalling
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.filter_module.mixed_module_filter import (
-    MixedSwarmOverviewFilter,
+    MixedDagRunOverviewFilter,
     MixedWorkspaceSkillsFilter,
 )
 from app.shared.ingredient_element.gateway.request_trace_enums import FailureScenario
@@ -47,22 +49,24 @@ router = APIRouter(prefix="/mixed", tags=["mixed-module"], route_class=DishkaRou
 
 
 @router.post(
-    "/workspaces/{workspace_id}/swarms/{swarm_run_id}/members/{member_id}/forge-dispatch",
-    response_model=DispatchSwarmTurnResponse
+    "/workspaces/{workspace_id}/dag-runs/{dag_run_id}/members/{member_id}/forge-dispatch",
+    response_model=DispatchDagRunTurnResponse
     | OrchestrationBackendErrorResponse
     | MixedDependencyFailureResponse,
     responses=MIXED_FORGE_DISPATCH_RESPONSES,
 )
-async def mixed_forge_dispatch_swarm_route(
-    workspace_id: NonNilSwarmUUID,
-    swarm_run_id: NonNilSwarmUUID,
-    member_id: NonNilSwarmUUID,
-    payload: ForgeDispatchSwarmTurnRequest,
+async def mixed_forge_dispatch_dag_run_route(
+    workspace_id: NonNilDagRunUUID,
+    dag_run_id: NonNilDagRunUUID,
+    member_id: NonNilDagRunUUID,
+    payload: ForgeDispatchDagRunTurnRequest,
     response: Response,
     forge_calling: FromDishka[ForgeCalling],
     orchestration_calling: FromDishka[OrchestrationCalling],
     runtime_settings: FromDishka[GatewayRuntimeSettings],
-) -> DispatchSwarmTurnResponse | OrchestrationBackendErrorResponse | MixedDependencyFailureResponse:
+) -> (
+    DispatchDagRunTurnResponse | OrchestrationBackendErrorResponse | MixedDependencyFailureResponse
+):
     """Dispatch one CLI turn after resolving the current Forge lease."""
     result = await execute_forge_dispatch(
         forge_calling=forge_calling,
@@ -70,7 +74,7 @@ async def mixed_forge_dispatch_swarm_route(
         runtime_settings=runtime_settings,
         response=response,
         workspace_id=workspace_id,
-        swarm_run_id=swarm_run_id,
+        dag_run_id=dag_run_id,
         member_id=member_id,
         payload=payload,
     )
@@ -78,16 +82,16 @@ async def mixed_forge_dispatch_swarm_route(
 
 
 @router.get(
-    "/workspaces/{workspace_id}/swarms/{swarm_run_id}/overview",
-    response_model=MixedSwarmOverviewResponse | MixedDependencyFailureResponse,
+    "/workspaces/{workspace_id}/dag-runs/{dag_run_id}/overview",
+    response_model=MixedDagRunOverviewResponse | MixedDependencyFailureResponse,
     status_code=status.HTTP_200_OK,
-    responses=MIXED_SWARM_OVERVIEW_RESPONSES,
+    responses=MIXED_DAG_RUN_OVERVIEW_RESPONSES,
 )
-async def mixed_swarm_overview_route(
+async def mixed_dag_run_overview_route(
     workspace_id: UUID,
-    swarm_run_id: UUID,
+    dag_run_id: UUID,
     request: Request,
-    filters: Annotated[MixedSwarmOverviewFilter, Query()],
+    filters: Annotated[MixedDagRunOverviewFilter, Query()],
     response: Response,
     forge_authorization: Annotated[
         str,
@@ -105,18 +109,18 @@ async def mixed_swarm_overview_route(
         FailureScenario | None,
         Header(alias="X-BFF-Failure"),
     ] = None,
-) -> MixedSwarmOverviewResponse | MixedDependencyFailureResponse:
-    """Return the exact Forge and Orchestration observations for one Swarm."""
+) -> MixedDagRunOverviewResponse | MixedDependencyFailureResponse:
+    """Return the exact Forge and Orchestration observations for one DAG run."""
     result = await MixedRouteExecutor(
         forge_calling=forge_calling,
         orchestration_calling=orchestration_calling,
         runtime_settings=runtime_settings,
         trace_store=trace_store,
-    ).execute_swarm_overview(
+    ).execute_dag_run_overview(
         request=request,
         response=response,
         workspace_id=workspace_id,
-        swarm_run_id=swarm_run_id,
+        dag_run_id=dag_run_id,
         filters=filters,
         failure_scenario=failure_scenario,
     )

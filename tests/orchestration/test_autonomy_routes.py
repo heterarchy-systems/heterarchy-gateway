@@ -925,33 +925,33 @@ def test_malformed_scope_result_is_rejected_as_invalid_upstream_payload() -> Non
     assert response.json()["code"] == "orchestration_invalid_payload"
 
 
-def test_snapshot_purge_forwards_by_ids_swarm_run_and_combined_payloads() -> None:
+def test_snapshot_purge_forwards_by_ids_dag_run_and_combined_payloads() -> None:
     """Forward strict snapshot-purge variants and validate source purge receipts."""
     source_path = f"/internal/v1/workspaces/{_WORKSPACE_ID}/execution-snapshots/purge"
     public_path = f"/orchestrations/workspaces/{_WORKSPACE_ID}/execution-snapshots/purge"
     snapshot_a = "00000000-0000-7000-8000-000000000021"
     snapshot_b = "00000000-0000-7000-8000-000000000022"
-    swarm_run_id = "00000000-0000-7000-8000-000000000023"
+    dag_run_id = "00000000-0000-7000-8000-000000000023"
 
     valid_cases: dict[str, tuple[dict[str, JsonValue], dict[str, JsonValue], int]] = {
         "snapshot_ids_only": (
             {"snapshotIds": [snapshot_a, snapshot_b]},
-            {"snapshotIds": [snapshot_a, snapshot_b], "swarmRunId": None},
+            {"snapshotIds": [snapshot_a, snapshot_b], "dagRunId": None},
             2,
         ),
-        "swarm_run_only": (
-            {"swarmRunId": swarm_run_id},
-            {"snapshotIds": [], "swarmRunId": swarm_run_id},
+        "dag_run_only": (
+            {"dagRunId": dag_run_id},
+            {"snapshotIds": [], "dagRunId": dag_run_id},
             4,
         ),
         "combined": (
-            {"snapshotIds": [snapshot_a], "swarmRunId": swarm_run_id},
-            {"snapshotIds": [snapshot_a], "swarmRunId": swarm_run_id},
+            {"snapshotIds": [snapshot_a], "dagRunId": dag_run_id},
+            {"snapshotIds": [snapshot_a], "dagRunId": dag_run_id},
             5,
         ),
-        "combined_empty_ids_with_swarm_run": (
-            {"snapshotIds": [], "swarmRunId": swarm_run_id},
-            {"snapshotIds": [], "swarmRunId": swarm_run_id},
+        "combined_empty_ids_with_dag_run": (
+            {"snapshotIds": [], "dagRunId": dag_run_id},
+            {"snapshotIds": [], "dagRunId": dag_run_id},
             1,
         ),
     }
@@ -978,7 +978,7 @@ def test_snapshot_purge_forwards_by_ids_swarm_run_and_combined_payloads() -> Non
     ):
         client = _build_client({("POST", source_path): (200, bad_reply)})
         with client:
-            response = client.post(public_path, json={"swarmRunId": swarm_run_id})
+            response = client.post(public_path, json={"dagRunId": dag_run_id})
         assert response.status_code == 502, bad_reply_name
         assert response.json()["code"] == "orchestration_invalid_payload", bad_reply_name
         assert response.json()["workspace_id"] == _WORKSPACE_ID, bad_reply_name
@@ -1002,10 +1002,10 @@ def test_snapshot_purge_rejects_empty_oversized_nil_and_unknown_payloads() -> No
     invalid_cases: dict[str, dict[str, JsonValue]] = {
         "empty_object": {},
         "empty_snapshot_ids_only": {"snapshotIds": []},
-        "null_swarm_run": {"swarmRunId": None},
-        "empty_ids_and_null_swarm_run": {"snapshotIds": [], "swarmRunId": None},
+        "null_dag_run": {"dagRunId": None},
+        "empty_ids_and_null_dag_run": {"snapshotIds": [], "dagRunId": None},
         "nil_snapshot_id": {"snapshotIds": [nil_uuid]},
-        "nil_swarm_run_id": {"swarmRunId": nil_uuid},
+        "nil_dag_run_id": {"dagRunId": nil_uuid},
         "malformed_snapshot_id": {"snapshotIds": ["not-a-uuid"]},
         "oversized_snapshot_ids": {"snapshotIds": [valid_uuid] * 257},
         "unknown_field": {"snapshotIds": [valid_uuid], "extra": True},

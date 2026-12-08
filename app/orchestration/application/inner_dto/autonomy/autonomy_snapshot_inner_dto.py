@@ -253,7 +253,7 @@ class PurgeExecutionSnapshotsCommandDto:
     """Immutable source request to purge retained execution snapshot outputs."""
 
     snapshot_ids: tuple[UUID, ...]
-    swarm_run_id: UUID | None
+    dag_run_id: UUID | None
 
     def to_dict(self) -> PurgeExecutionSnapshotsRequestDict:
         """Serialize the exact camelCase purge request with explicit null when absent.
@@ -263,10 +263,10 @@ class PurgeExecutionSnapshotsCommandDto:
         Return:
             Closed typed execution snapshot purge request.
         """
-        swarm_run_id = str(self.swarm_run_id) if self.swarm_run_id is not None else None
+        dag_run_id = str(self.dag_run_id) if self.dag_run_id is not None else None
         result = PurgeExecutionSnapshotsRequestDict(
             snapshotIds=[str(snapshot_id) for snapshot_id in self.snapshot_ids],
-            swarmRunId=swarm_run_id,
+            dagRunId=dag_run_id,
         )
         return result
 

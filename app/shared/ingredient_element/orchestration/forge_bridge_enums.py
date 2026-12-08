@@ -29,5 +29,5 @@ class ForgeBridgeFieldEnum(StrEnum):
     LIMIT = "limit"
     APPLIED_COUNT = "appliedCount"
     DAG_SETTLED_COUNT = "dagSettledCount"
-    SWARM_SETTLED_COUNT = "swarmSettledCount"
+    DAG_RUN_SETTLED_COUNT = "dagRunSettledCount"
     LAST_SEQUENCE = "lastSequence"

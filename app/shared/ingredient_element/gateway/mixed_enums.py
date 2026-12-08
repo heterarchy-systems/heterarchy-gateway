@@ -22,7 +22,7 @@ class MixedDependencyFailureTagEnum(StrEnum):
 
 
 class MixedOverviewQueryKeyEnum(StrEnum):
-    """Exact snake-case query keys accepted by the Swarm overview route."""
+    """Exact snake-case query keys accepted by the DAG-run overview route."""
 
     FORGE_REQUEST_ID = "forge_request_id"
     WORKSPACE_REVISION = "workspace_revision"

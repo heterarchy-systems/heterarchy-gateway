@@ -323,7 +323,7 @@ async def purge_execution_snapshots_route(
 
     Args:
         workspace_id: Workspace identity selected by the URL path.
-        payload: Strict snapshot IDs and/or Swarm run ID purge request.
+        payload: Strict snapshot IDs and/or DAG-run ID purge request.
         response: FastAPI response whose status follows the source.
         calling: Request-scoped Orchestration caller.
     Return:

@@ -16,10 +16,10 @@ from app.forge.application.inner_dto.forge_envelope_dto import (
     ForgeWorkspaceScopeDto,
 )
 from app.forge.exceptions.forge_exceptions import (
+    ForgeDagRunSettlementReadback,
+    ForgeDagRunWorkspaceReadback,
     ForgeFailureEnvelope,
     ForgeReadbackHint,
-    ForgeSwarmSettlementReadback,
-    ForgeSwarmWorkspaceReadback,
 )
 from app.forge.schema.envelope.forge_envelope_schema import (
     ForgeCommandRequest,
@@ -192,44 +192,43 @@ def validate_command_exchange[ResultDictT](
     return result
 
 
-def _readback_scope_and_swarm(payload: JsonValue) -> tuple[JsonObject, UUID, UUID]:
-    """Extract common scope workspace and swarm-run IDs from a Forge command payload."""
+def _readback_scope_and_dag_run(payload: JsonValue) -> tuple[JsonObject, UUID, UUID]:
+    """Extract common scope workspace and DAG-run IDs from a Forge command payload."""
     if not isinstance(payload, dict):
         raise ValueError("Forge command payload must be an object")
     scope = ForgeWorkspaceScope.model_validate(payload["scope"])
-    result = (payload, scope.workspace_id, parse_wire_uuid(value=payload["swarm_run_id"]))
+    result = (payload, scope.workspace_id, parse_wire_uuid(value=payload["dag_run_id"]))
     return result
 
 
-def _workspace_readback(payload: JsonValue) -> ForgeSwarmWorkspaceReadback:
+def _workspace_readback(payload: JsonValue) -> ForgeDagRunWorkspaceReadback:
     """Project the exact source workspace readback identity from a command payload."""
-    object_payload, workspace_id, swarm_run_id = _readback_scope_and_swarm(payload=payload)
-    result = ForgeSwarmWorkspaceReadback(
-        kind=ForgeReadbackKindEnum.SWARM_WORKSPACE,
+    object_payload, workspace_id, dag_run_id = _readback_scope_and_dag_run(payload=payload)
+    result = ForgeDagRunWorkspaceReadback(
+        kind=ForgeReadbackKindEnum.DAG_RUN_WORKSPACE,
         workspace_id=workspace_id,
-        swarm_run_id=swarm_run_id,
+        dag_run_id=dag_run_id,
         member_id=parse_wire_uuid(value=object_payload["member_id"]),
     )
     return result
 
 
-def _settlement_readback(payload: JsonValue) -> ForgeSwarmSettlementReadback:
+def _settlement_readback(payload: JsonValue) -> ForgeDagRunSettlementReadback:
     """Project the exact source settlement readback identity from a command payload."""
-    object_payload, workspace_id, swarm_run_id = _readback_scope_and_swarm(payload=payload)
-    result = ForgeSwarmSettlementReadback(
-        kind=ForgeReadbackKindEnum.SWARM_SETTLEMENT,
+    object_payload, workspace_id, dag_run_id = _readback_scope_and_dag_run(payload=payload)
+    result = ForgeDagRunSettlementReadback(
+        kind=ForgeReadbackKindEnum.DAG_RUN_SETTLEMENT,
         workspace_id=workspace_id,
-        swarm_run_id=swarm_run_id,
+        dag_run_id=dag_run_id,
         settlement_id=parse_wire_uuid(value=object_payload["settlement_id"]),
     )
     return result
 
 
 _READBACK_IDENTITIES: dict[ForgeCommandOpEnum, Callable[[JsonValue], ForgeReadbackHint]] = {
-    ForgeCommandOpEnum.SWARM_WORKSPACE_PROVISION: _workspace_readback,
-    ForgeCommandOpEnum.SWARM_MEMBER_CAPTURE: _workspace_readback,
-    ForgeCommandOpEnum.SWARM_SETTLE: _settlement_readback,
-    ForgeCommandOpEnum.SWARM_MATERIALIZE_HYBRID: _settlement_readback,
+    ForgeCommandOpEnum.DAG_RUN_WORKSPACE_PROVISION: _workspace_readback,
+    ForgeCommandOpEnum.DAG_RUN_MEMBER_CAPTURE: _workspace_readback,
+    ForgeCommandOpEnum.DAG_RUN_SETTLE: _settlement_readback,
 }
 
 

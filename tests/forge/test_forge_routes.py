@@ -886,3 +886,134 @@ def test_forge_workspace_list_accepts_canonical_hf1_and_rejects_foreign_hf1_loca
         bad_response = client.post("/forges/workspaces/list", json=request_body)
         assert bad_response.status_code == 502
         assert bad_response.json()["code"] == "forge_invalid_payload"
+
+
+def test_forge_workspace_scope_snapshot_projects_registered_entries_without_host_paths() -> None:
+    """Project registered root and direct-child workspaces while stripping host-path metadata."""
+    request_body: dict[str, JsonValue] = {
+        "forge_api": 1,
+        "request_id": _REQUEST_ID,
+        "op": "workspace.scope_snapshot",
+        "payload": {"location_id": _LOCATION_ID, "expected_revision": 2},
+    }
+    root_locator = f"hf1:{_LOCATION_ID}:2:Lg"
+    child_locator = f"hf1:{_LOCATION_ID}:2:cHJvamVjdA"
+    inventory_reply: dict[str, JsonValue] = {
+        "forge_api": 1,
+        "request_id": _REQUEST_ID,
+        "ok": True,
+        "result": {
+            "location_id": _LOCATION_ID,
+            "location_revision": 2,
+            "entries": [
+                {
+                    "status": "registered",
+                    "locator": root_locator,
+                    "display_name": "Root Workspace",
+                    "workspace": {
+                        "workspace_id": _WORKSPACE_ID,
+                        "workspace_revision": 4,
+                        "location_id": _LOCATION_ID,
+                        "root_path_base64": "L3RtcC9yb290",
+                        "root_fingerprint": "a" * 32,
+                        "created_at_ms": 100,
+                        "updated_at_ms": 200,
+                    },
+                },
+                {
+                    "status": "registered",
+                    "locator": child_locator,
+                    "display_name": "Child Workspace",
+                    "workspace": {
+                        "workspace_id": _OTHER_WORKSPACE_ID,
+                        "workspace_revision": 7,
+                        "location_id": _LOCATION_ID,
+                        "root_path_base64": "L3RtcC9yb290L3Byb2plY3Q",
+                        "root_fingerprint": "b" * 32,
+                        "created_at_ms": 150,
+                        "updated_at_ms": 250,
+                    },
+                },
+                {
+                    "status": "unavailable",
+                    "locator": f"hf1:{_LOCATION_ID}:2:bWlzc2luZw",
+                    "reason": "missing_on_disk",
+                    "known_workspace_id": None,
+                },
+            ],
+        },
+    }
+    forwarded: list[tuple[str, JsonValue]] = []
+
+    def record_request(request: httpx.Request) -> None:
+        forwarded.append((request.url.path, decode_json(request.content)))
+
+    with (
+        GatewayTestClientBuilder()
+        .with_route_table(
+            {("POST", "/api/v1/commands/workspace.inventory"): (200, inventory_reply)},
+            on_match=record_request,
+        )
+        .build_client()
+    ) as client:
+        response = client.post("/forges/workspaces/scope-snapshot", json=request_body)
+
+    assert response.status_code == 200, response.text
+    assert forwarded == [
+        (
+            "/api/v1/commands/workspace.inventory",
+            {
+                "forge_api": 1,
+                "request_id": _REQUEST_ID,
+                "op": "workspace.inventory",
+                "payload": {"location_id": _LOCATION_ID, "expected_revision": 2},
+            },
+        )
+    ]
+    assert response.json() == {
+        "forge_api": 1,
+        "request_id": _REQUEST_ID,
+        "ok": True,
+        "result": {
+            "entries": [
+                {
+                    "locator": root_locator,
+                    "display_name": "Root Workspace",
+                    "workspace_id": _WORKSPACE_ID,
+                    "workspace_revision": 4,
+                },
+                {
+                    "locator": child_locator,
+                    "display_name": "Child Workspace",
+                    "workspace_id": _OTHER_WORKSPACE_ID,
+                    "workspace_revision": 7,
+                },
+            ],
+        },
+    }
+    raw_body = response.text
+    for forbidden_token in ("root_path_base64", "root_fingerprint", "L3RtcC9yb290", "unavailable"):
+        assert forbidden_token not in raw_body
+
+    stale_reply: dict[str, JsonValue] = {
+        "forge_api": 1,
+        "request_id": _REQUEST_ID,
+        "ok": False,
+        "error": {
+            "code": "STALE_REVISION",
+            "message": "Location revision changed",
+            "category": "conflict",
+            "retryable": False,
+            "recovery_action": "refresh_location",
+            "recovery_hint": "Reload locations",
+            "readback": None,
+        },
+    }
+    with (
+        GatewayTestClientBuilder()
+        .with_route_table({("POST", "/api/v1/commands/workspace.inventory"): (409, stale_reply)})
+        .build_client()
+    ) as client:
+        stale_response = client.post("/forges/workspaces/scope-snapshot", json=request_body)
+    assert stale_response.status_code == 409
+    assert stale_response.json()["error"]["code"] == "STALE_REVISION"

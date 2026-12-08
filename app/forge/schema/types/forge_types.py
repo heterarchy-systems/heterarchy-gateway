@@ -11,12 +11,12 @@ from app.shared.ingredient_element.forge.forge_enums import (
     DagLineageKindEnum,
     DagNodeLifecycleEnum,
     DagNodeStatusEnum,
+    DagRunWorkspaceModeEnum,
     ForgeCommandOpEnum,
     ForgeErrorCodeEnum,
     ForgePrincipalKindEnum,
     LocationStateEnum,
     SettlementJournalStateEnum,
-    SwarmWorkspaceModeEnum,
     WriterLeaseRecoveryActionEnum,
     WriterLeaseScopeKindEnum,
     WriterLeaseStateEnum,
@@ -78,9 +78,9 @@ type DagLineageKind = Annotated[
     DagLineageKindEnum,
     BeforeValidator(partial(parse_wire_enum, DagLineageKindEnum)),
 ]
-type SwarmWorkspaceMode = Annotated[
-    SwarmWorkspaceModeEnum,
-    BeforeValidator(partial(parse_wire_enum, SwarmWorkspaceModeEnum)),
+type DagRunWorkspaceMode = Annotated[
+    DagRunWorkspaceModeEnum,
+    BeforeValidator(partial(parse_wire_enum, DagRunWorkspaceModeEnum)),
 ]
 type WriterLeaseScopeKind = Annotated[
     WriterLeaseScopeKindEnum,

@@ -108,7 +108,7 @@ class PurgeExecutionSnapshotsRequestDict(TypedDict, total=True, closed=True):
     """Closed wire request for purging retained execution snapshot outputs."""
 
     snapshotIds: list[str]
-    swarmRunId: str | None
+    dagRunId: str | None
 
 
 class PurgeExecutionSnapshotsResponseDict(TypedDict, total=True, closed=True):

@@ -26,8 +26,8 @@ from app.orchestration.schema.profile.orchestration_profile_schema import (
     ProfileMutationEcho,
     ProfileUpdateEcho,
 )
+from app.orchestration.schema.types.dag_run_types import parse_non_zero_digest_hex
 from app.orchestration.schema.types.orchestration_types import ProfileRevision
-from app.orchestration.schema.types.swarm_types import parse_non_zero_digest_hex
 from app.shared.ingredient_element.orchestration.profile_enums import (
     CliEngineEnum,
     ProfileCreationOriginEnum,

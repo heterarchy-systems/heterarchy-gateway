@@ -1,4 +1,4 @@
-"""Strict caller context and observation filters for Mixed Swarm overview."""
+"""Strict caller context and observation filters for Mixed DAG-run overview."""
 
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -12,34 +12,34 @@ from app.shared.ingredient_element.gateway.mixed_enums import (
     MixedOverviewQueryKeyEnum,
     WorkspaceSkillsQueryKeyEnum,
 )
-from app.shared.ingredient_element.orchestration.swarm_enums import SwarmRunStateEnum
+from app.shared.ingredient_element.orchestration.dag_run_enums import DagRunStateEnum
 from app.shared.types.wire_scalar_types import INT64_MAX, INT64_MIN, WireUUID
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class _SwarmOverviewObservation:
-    run_state: SwarmRunStateEnum
+class _DagRunOverviewObservation:
+    run_state: DagRunStateEnum
     has_applied_settlement: bool
 
 
-def _matches_run_state(criterion: str, observation: _SwarmOverviewObservation) -> bool:
+def _matches_run_state(criterion: str, observation: _DagRunOverviewObservation) -> bool:
     result = criterion == observation.run_state.value
     return result
 
 
-def _matches_settled_only(criterion: str, observation: _SwarmOverviewObservation) -> bool:
+def _matches_settled_only(criterion: str, observation: _DagRunOverviewObservation) -> bool:
     result = criterion == "false" or observation.has_applied_settlement
     return result
 
 
-_OVERVIEW_PREDICATES: dict[str, Callable[[str, _SwarmOverviewObservation], bool]] = {
+_OVERVIEW_PREDICATES: dict[str, Callable[[str, _DagRunOverviewObservation], bool]] = {
     MixedOverviewQueryKeyEnum.RUN_STATE.value: _matches_run_state,
     MixedOverviewQueryKeyEnum.SETTLED_ONLY.value: _matches_settled_only,
 }
 
 
-class MixedSwarmOverviewFilter(BaseFilter):
-    """Bind caller-supplied Forge scope and optional Swarm observations."""
+class MixedDagRunOverviewFilter(BaseFilter):
+    """Bind caller-supplied Forge scope and optional DAG-run observations."""
 
     forge_request_id: Annotated[
         WireUUID,
@@ -78,7 +78,7 @@ class MixedSwarmOverviewFilter(BaseFilter):
         Field(description="Caller-supplied relative Forge Workspace root."),
     ]
     run_state: Annotated[
-        SwarmRunStateEnum | None,
+        DagRunStateEnum | None,
         Field(
             description="Optional canonical Orchestration run-state observation.",
             alias=MixedOverviewQueryKeyEnum.RUN_STATE.value,
@@ -94,7 +94,7 @@ class MixedSwarmOverviewFilter(BaseFilter):
 
     def matches_observation(
         self,
-        run_state: SwarmRunStateEnum,
+        run_state: DagRunStateEnum,
         settlement_state: SettlementJournalStateEnum | None,
     ) -> bool:
         """Match only explicitly requested state observations.
@@ -105,7 +105,7 @@ class MixedSwarmOverviewFilter(BaseFilter):
         Return:
             Whether all configured observation filters match.
         """
-        observation = _SwarmOverviewObservation(
+        observation = _DagRunOverviewObservation(
             run_state=run_state,
             has_applied_settlement=settlement_state == SettlementJournalStateEnum.APPLIED,
         )

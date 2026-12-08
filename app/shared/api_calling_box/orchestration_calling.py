@@ -1,5 +1,6 @@
 """Orchestration API caller inheriting BaseCalling."""
 
+from collections.abc import Mapping
 from typing import override
 
 import httpx
@@ -7,7 +8,9 @@ import httpx
 from app.shared.api_calling_box.base_calling import BaseCalling
 from app.shared.exception import OrchestrationExcept
 from app.shared.ingredient_element.gateway.request_trace_enums import FailureScenario
+from app.shared.ingredient_element.orchestration.realtime_enums import RealtimeHeaderNameEnum
 from app.shared.tracing.request_trace import RequestTrace
+from app.shared.types.base_types import JsonValue
 
 
 class OrchestrationCalling(BaseCalling):
@@ -21,6 +24,7 @@ class OrchestrationCalling(BaseCalling):
         failure_scenario: FailureScenario | None = None,
         *,
         authorization: str | None = None,
+        session_id: str | None = None,
     ) -> None:
         """Initialize the orchestration API caller.
 
@@ -30,6 +34,7 @@ class OrchestrationCalling(BaseCalling):
             trace: Optional request-scoped trace recorder.
             failure_scenario: Optional development failure injection.
             authorization: Optional request-scoped bearer authorization value.
+            session_id: Optional request-scoped Orchestration session selector header value.
         Return:
             None.
         """
@@ -41,6 +46,7 @@ class OrchestrationCalling(BaseCalling):
             failure_scenario,
             authorization=authorization,
         )
+        self._session_id = session_id
 
     def with_trace(
         self,
@@ -61,8 +67,27 @@ class OrchestrationCalling(BaseCalling):
             trace=trace,
             failure_scenario=failure_scenario,
             authorization=self._authorization,
+            session_id=self._session_id,
         )
         return caller
+
+    @override
+    def _build_request_headers(
+        self,
+        body: Mapping[str, JsonValue] | None,
+    ) -> httpx.Headers:
+        """Build request-local headers forwarding an optional Orchestration session selector.
+
+        Args:
+            body: Optional JSON body indicating whether a content type is needed.
+        Return:
+            Headers isolated to this upstream Orchestration request.
+        """
+        headers = super()._build_request_headers(body=body)
+        if self._session_id is not None:
+            headers[RealtimeHeaderNameEnum.SESSION_ID.value] = self._session_id
+        result = headers
+        return result
 
     @override
     def _build_upstream_exception(

@@ -24,7 +24,7 @@ from app.shared.types.upstream_exchange import (
     UpstreamJsonExchange,
 )
 
-ORCHESTRATION_SWARM_EXCHANGE_POLICY = UpstreamExchangePolicy(
+ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY = UpstreamExchangePolicy(
     max_response_bytes=2_097_152,
     max_request_bytes=131_072,
     timeout_seconds=None,

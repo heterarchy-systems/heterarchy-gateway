@@ -170,7 +170,7 @@ def test_shared_error_response_definitions_match_openapi_status_models() -> None
 
     mixed_get = _response_schema(
         document,
-        "/mixed/workspaces/{workspace_id}/swarms/{swarm_run_id}/overview",
+        "/mixed/workspaces/{workspace_id}/dag-runs/{dag_run_id}/overview",
         "get",
         "403",
     )
@@ -182,7 +182,7 @@ def test_shared_error_response_definitions_match_openapi_status_models() -> None
         item["$ref"]
         for item in _response_schema(
             document,
-            "/mixed/workspaces/{workspace_id}/swarms/{swarm_run_id}/overview",
+            "/mixed/workspaces/{workspace_id}/dag-runs/{dag_run_id}/overview",
             "get",
             "404",
         )["anyOf"]

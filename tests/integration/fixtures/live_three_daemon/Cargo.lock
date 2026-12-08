@@ -365,31 +365,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aedcfb3409746eddb02b9e19ebda1c3394f759a152e48ee875a0844d1b955484"
 
 [[package]]
-name = "forge-backend"
-version = "0.1.0"
-dependencies = [
- "axum",
- "base64 0.22.1",
- "forge-control",
- "forge-domain",
- "forge-execution",
- "forge-persistence",
- "forge-workspace",
- "futures-core",
- "http-body-util",
- "hyper",
- "hyper-util",
- "rustix",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "thiserror",
- "tokio",
- "tokio-util",
- "uuid",
-]
-
-[[package]]
 name = "forge-control"
 version = "0.1.0"
 dependencies = [
@@ -398,6 +373,7 @@ dependencies = [
  "forge-domain",
  "forge-execution",
  "forge-persistence",
+ "forge-wire",
  "forge-workspace",
  "getrandom",
  "heterarchy-orchestration-policy",
@@ -435,11 +411,29 @@ name = "forge-persistence"
 version = "0.1.0"
 dependencies = [
  "forge-domain",
+ "forge-wire",
  "forge-workspace",
  "heterarchy-orchestration-policy",
  "rusqlite",
  "sha2 0.10.9",
  "thiserror",
+ "uuid",
+]
+
+[[package]]
+name = "forge-wire"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "forge-domain",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror",
+ "tokio",
  "uuid",
 ]
 
@@ -450,6 +444,7 @@ dependencies = [
  "base64 0.22.1",
  "blake3",
  "forge-domain",
+ "forge-wire",
  "rustix",
  "similar",
  "thiserror",
@@ -567,6 +562,60 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 
 [[package]]
+name = "heterarchy-contracts"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "heterarchy-dag-engine"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "heterarchy-contracts",
+ "heterarchy-execution-substrate",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "heterarchy-discussion-engine"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "heterarchy-orchestration-runtime",
+ "heterarchy-orchestration-sessions",
+ "postgres",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "toml",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "heterarchy-execution-substrate"
+version = "0.1.0"
+dependencies = [
+ "heterarchy-contracts",
+ "serde",
+ "thiserror",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "heterarchy-orchestration-auth"
 version = "0.1.0"
 dependencies = [
@@ -588,10 +637,14 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
- "forge-backend",
- "forge-control",
+ "blake3",
  "forge-domain",
+ "forge-wire",
  "futures-core",
+ "heterarchy-contracts",
+ "heterarchy-dag-engine",
+ "heterarchy-discussion-engine",
+ "heterarchy-execution-substrate",
  "heterarchy-orchestration-auth",
  "heterarchy-orchestration-operations",
  "heterarchy-orchestration-runtime",
@@ -623,9 +676,11 @@ dependencies = [
  "agent-broker-protocol",
  "blake3",
  "forge-domain",
- "forge-persistence",
+ "forge-wire",
+ "heterarchy-contracts",
  "heterarchy-orchestration-policy",
  "heterarchy-orchestration-sessions",
+ "postgres",
  "rusqlite",
  "serde",
  "serde_json",
@@ -653,7 +708,6 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "rusqlite",
  "serde",
  "serde_json",
  "thiserror",
@@ -667,10 +721,8 @@ dependencies = [
 name = "heterarchy-orchestration-sessions"
 version = "0.1.0"
 dependencies = [
- "forge-control",
  "forge-domain",
- "forge-persistence",
- "forge-workspace",
+ "forge-wire",
  "postgres",
  "thiserror",
  "uuid",
@@ -1224,6 +1276,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha1_smol"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbfa15b3dddfee50a0fff136974b3e1bde555604ba463834a7eb7deb6417705d"
+
+[[package]]
 name = "sha2"
 version = "0.10.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1644,6 +1702,7 @@ dependencies = [
  "getrandom",
  "js-sys",
  "serde_core",
+ "sha1_smol",
  "wasm-bindgen",
 ]
 

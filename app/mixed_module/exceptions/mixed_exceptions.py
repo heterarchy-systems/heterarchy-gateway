@@ -299,7 +299,7 @@ _MIXED_GATEWAY_FAILURE_STATUSES = (
     status.HTTP_504_GATEWAY_TIMEOUT,
 )
 
-MIXED_SWARM_OVERVIEW_RESPONSES: ResponseModels = _mixed_error_responses(
+MIXED_DAG_RUN_OVERVIEW_RESPONSES: ResponseModels = _mixed_error_responses(
     not_found_model=MixedDependencyFailureResponse | MixedHttpDetailResponse,
 )
 

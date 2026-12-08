@@ -1,19 +1,29 @@
-"""Suppress successful Uvicorn health probe access records."""
+"""Suppress routine 200 Uvicorn access records for health and background polling endpoints."""
 
 import logging
 from typing import override
 
 from fastapi import status
 
-_HEALTH_PATHS = ("/healthz", "/health/live", "/health/ready", "/health/heartbeat")
+_SUPPRESSED_POLLING_PATHS: tuple[str, ...] = (
+    "/health",
+    "/healthz",
+    "/health/live",
+    "/health/ready",
+    "/health/heartbeat",
+    "/diagnostics/console/broker",
+    "/diagnostics/console/cli/quotas",
+    "/diagnostics/console/schedule-runs/pending",
+    "/v1/discussion-completions",
+)
 
 
 class HealthAccessLogFilter(logging.Filter):
-    """Keep errors and other access records visible."""
+    """Suppress routine 200 polling access logs while keeping errors and business routes visible."""
 
     @override
     def filter(self, record: logging.LogRecord) -> bool:
-        """Filter Uvicorn's positional access record using the request path and status.
+        """Filter Uvicorn's positional access record using method, path, and status code.
 
         Args:
             record: Uvicorn access log record.
@@ -28,8 +38,8 @@ class HealthAccessLogFilter(logging.Filter):
         emit = not (
             method in ("GET", "HEAD")
             and isinstance(target, str)
-            and target.partition("?")[0] in _HEALTH_PATHS
+            and target.partition("?")[0] in _SUPPRESSED_POLLING_PATHS
             and isinstance(status_code, int)
-            and status.HTTP_200_OK <= status_code < status.HTTP_400_BAD_REQUEST
+            and status_code == status.HTTP_200_OK
         )
         return emit

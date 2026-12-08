@@ -7,8 +7,8 @@ from pydantic import Field
 
 from app.forge.application.inner_dto.forge_envelope_dto import (
     ForgeCommandFailureEnvelopeDto,
-    ForgeSwarmSettlementReadbackDto,
-    ForgeSwarmWorkspaceReadbackDto,
+    ForgeDagRunSettlementReadbackDto,
+    ForgeDagRunWorkspaceReadbackDto,
     ForgeWireErrorDto,
 )
 from app.forge.schema.envelope.forge_envelope_schema import (
@@ -29,62 +29,62 @@ from app.shared.types.http_types import (
 )
 
 
-class ForgeSwarmWorkspaceReadback(StrictSchemaModel):
-    """Durable identity for Swarm workspace readback after unknown outcome."""
+class ForgeDagRunWorkspaceReadback(StrictSchemaModel):
+    """Durable identity for DAG-run workspace readback after unknown outcome."""
 
     kind: Annotated[
-        Literal[ForgeReadbackKindEnum.SWARM_WORKSPACE],
+        Literal[ForgeReadbackKindEnum.DAG_RUN_WORKSPACE],
         Field(description="Readback identity kind."),
     ]
     workspace_id: Annotated[ForgeUUID, Field(description="Workspace identity.")]
-    swarm_run_id: Annotated[ForgeUUID, Field(description="Swarm run identity.")]
-    member_id: Annotated[ForgeUUID, Field(description="Swarm member identity.")]
+    dag_run_id: Annotated[ForgeUUID, Field(description="DAG-run identity.")]
+    member_id: Annotated[ForgeUUID, Field(description="DAG-run member identity.")]
 
-    def to_inner_dto(self) -> ForgeSwarmWorkspaceReadbackDto:
-        """Build an immutable Swarm workspace readback DTO.
+    def to_inner_dto(self) -> ForgeDagRunWorkspaceReadbackDto:
+        """Build an immutable DAG-run workspace readback DTO.
 
         Args:
             None.
         Return:
             Typed workspace readback identity.
         """
-        result = ForgeSwarmWorkspaceReadbackDto(
+        result = ForgeDagRunWorkspaceReadbackDto(
             workspace_id=self.workspace_id,
-            swarm_run_id=self.swarm_run_id,
+            dag_run_id=self.dag_run_id,
             member_id=self.member_id,
         )
         return result
 
 
-class ForgeSwarmSettlementReadback(StrictSchemaModel):
-    """Durable identity for Swarm settlement readback after unknown outcome."""
+class ForgeDagRunSettlementReadback(StrictSchemaModel):
+    """Durable identity for DAG-run settlement readback after unknown outcome."""
 
     kind: Annotated[
-        Literal[ForgeReadbackKindEnum.SWARM_SETTLEMENT],
+        Literal[ForgeReadbackKindEnum.DAG_RUN_SETTLEMENT],
         Field(description="Readback identity kind."),
     ]
     workspace_id: Annotated[ForgeUUID, Field(description="Workspace identity.")]
-    swarm_run_id: Annotated[ForgeUUID, Field(description="Swarm run identity.")]
-    settlement_id: Annotated[ForgeUUID, Field(description="Swarm settlement identity.")]
+    dag_run_id: Annotated[ForgeUUID, Field(description="DAG-run identity.")]
+    settlement_id: Annotated[ForgeUUID, Field(description="DAG-run settlement identity.")]
 
-    def to_inner_dto(self) -> ForgeSwarmSettlementReadbackDto:
-        """Build an immutable Swarm settlement readback DTO.
+    def to_inner_dto(self) -> ForgeDagRunSettlementReadbackDto:
+        """Build an immutable DAG-run settlement readback DTO.
 
         Args:
             None.
         Return:
             Typed settlement readback identity.
         """
-        result = ForgeSwarmSettlementReadbackDto(
+        result = ForgeDagRunSettlementReadbackDto(
             workspace_id=self.workspace_id,
-            swarm_run_id=self.swarm_run_id,
+            dag_run_id=self.dag_run_id,
             settlement_id=self.settlement_id,
         )
         return result
 
 
 type ForgeReadbackHint = Annotated[
-    ForgeSwarmWorkspaceReadback | ForgeSwarmSettlementReadback,
+    ForgeDagRunWorkspaceReadback | ForgeDagRunSettlementReadback,
     Field(discriminator="kind"),
 ]
 

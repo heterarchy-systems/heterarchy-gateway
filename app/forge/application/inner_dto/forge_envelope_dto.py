@@ -9,6 +9,8 @@ from app.forge.application.inner_dto.types.forge_envelope_types import (
     ForgeCommandEnvelopeDict,
     ForgeCommandOutcomeDict,
     ForgeCommandResponseDict,
+    ForgeDagRunSettlementReadbackDict,
+    ForgeDagRunWorkspaceReadbackDict,
     ForgeErrorDtoDict,
     ForgeErrorReadbackDict,
     ForgeFailureEnvelopeDict,
@@ -16,8 +18,6 @@ from app.forge.application.inner_dto.types.forge_envelope_types import (
     ForgePrincipalDict,
     ForgeSessionActorDict,
     ForgeSuccessEnvelopeDict,
-    ForgeSwarmSettlementReadbackDict,
-    ForgeSwarmWorkspaceReadbackDict,
     ForgeWireErrorDict,
     ForgeWorkspaceScopeDict,
 )
@@ -56,56 +56,56 @@ class ForgeLocatorDto:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ForgeSwarmWorkspaceReadbackDto:
-    """Immutable Swarm workspace readback identity."""
+class ForgeDagRunWorkspaceReadbackDto:
+    """Immutable DAG-run workspace readback identity."""
 
     workspace_id: UUID
-    swarm_run_id: UUID
+    dag_run_id: UUID
     member_id: UUID
 
-    def to_dict(self) -> ForgeSwarmWorkspaceReadbackDict:
-        """Serialize the exact Swarm workspace readback tag and identity.
+    def to_dict(self) -> ForgeDagRunWorkspaceReadbackDict:
+        """Serialize the exact DAG-run workspace readback tag and identity.
 
         Args:
             None.
         Return:
-            Typed Swarm workspace readback key.
+            Typed DAG-run workspace readback key.
         """
-        result: ForgeSwarmWorkspaceReadbackDict = ForgeSwarmWorkspaceReadbackDict(
-            kind=ForgeReadbackKindEnum.SWARM_WORKSPACE,
+        result: ForgeDagRunWorkspaceReadbackDict = ForgeDagRunWorkspaceReadbackDict(
+            kind=ForgeReadbackKindEnum.DAG_RUN_WORKSPACE,
             workspace_id=self.workspace_id,
-            swarm_run_id=self.swarm_run_id,
+            dag_run_id=self.dag_run_id,
             member_id=self.member_id,
         )
         return result
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ForgeSwarmSettlementReadbackDto:
-    """Immutable Swarm settlement readback identity."""
+class ForgeDagRunSettlementReadbackDto:
+    """Immutable DAG-run settlement readback identity."""
 
     workspace_id: UUID
-    swarm_run_id: UUID
+    dag_run_id: UUID
     settlement_id: UUID
 
-    def to_dict(self) -> ForgeSwarmSettlementReadbackDict:
-        """Serialize the exact Swarm settlement readback tag and identity.
+    def to_dict(self) -> ForgeDagRunSettlementReadbackDict:
+        """Serialize the exact DAG-run settlement readback tag and identity.
 
         Args:
             None.
         Return:
-            Typed Swarm settlement readback key.
+            Typed DAG-run settlement readback key.
         """
-        result: ForgeSwarmSettlementReadbackDict = ForgeSwarmSettlementReadbackDict(
-            kind=ForgeReadbackKindEnum.SWARM_SETTLEMENT,
+        result: ForgeDagRunSettlementReadbackDict = ForgeDagRunSettlementReadbackDict(
+            kind=ForgeReadbackKindEnum.DAG_RUN_SETTLEMENT,
             workspace_id=self.workspace_id,
-            swarm_run_id=self.swarm_run_id,
+            dag_run_id=self.dag_run_id,
             settlement_id=self.settlement_id,
         )
         return result
 
 
-type ForgeErrorReadbackDto = ForgeSwarmWorkspaceReadbackDto | ForgeSwarmSettlementReadbackDto
+type ForgeErrorReadbackDto = ForgeDagRunWorkspaceReadbackDto | ForgeDagRunSettlementReadbackDto
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -331,9 +331,9 @@ def _readback_to_dict(
     readback: ForgeErrorReadbackDto | None,
 ) -> ForgeErrorReadbackDict | None:
     """Serialize a source-omitted readback identity when present."""
-    if isinstance(readback, ForgeSwarmWorkspaceReadbackDto):
+    if isinstance(readback, ForgeDagRunWorkspaceReadbackDto):
         result: ForgeErrorReadbackDict | None = readback.to_dict()
-    elif isinstance(readback, ForgeSwarmSettlementReadbackDto):
+    elif isinstance(readback, ForgeDagRunSettlementReadbackDto):
         result = readback.to_dict()
     else:
         result = None

@@ -1,6 +1,7 @@
 import logging
 import os
 import sys
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 import pytest
@@ -109,24 +110,60 @@ def test_access_logs_keep_failed_health_checks_and_other_requests(
             },
         ).apply()
         logger = logging.getLogger("uvicorn.access")
-        with TestClient(create_app()) as client, caplog.at_level(logging.INFO, logger=logger.name):
-            for path, code in (
-                ("/health/live", 200),
-                ("/healthz?probe=test", 200),
-                ("/health/ready", 503),
-                ("/diagnostics/daemon-logs", 200),
+        stdout_handler = logging.StreamHandler(sys.stdout)
+        logger.addHandler(stdout_handler)
+        try:
+            with (
+                TestClient(create_app()) as client,
+                caplog.at_level(logging.INFO, logger=logger.name),
             ):
-                logger.info('%s - "%s %s HTTP/%s" %d', "local", "GET", path, "1.1", code)
-            response = client.get("/diagnostics/daemon-logs", params={"tailLines": 2})
-        assert [record.getMessage() for record in caplog.records if record.name == logger.name] == [
+                rotating_handlers = [
+                    handler
+                    for handler in logger.handlers
+                    if isinstance(handler, RotatingFileHandler)
+                ]
+                assert len(rotating_handlers) == 1
+                assert rotating_handlers[0].maxBytes == 10 * 1024 * 1024
+                assert rotating_handlers[0].backupCount == 3
+                assert stdout_handler not in logger.handlers
+                for method, path, code in (
+                    ("GET", "/health", 200),
+                    ("HEAD", "/health", 200),
+                    ("GET", "/health/live", 200),
+                    ("GET", "/health/ready", 200),
+                    ("GET", "/healthz?probe=test", 200),
+                    ("GET", "/diagnostics/console/broker", 200),
+                    ("GET", "/diagnostics/console/cli/quotas", 200),
+                    ("GET", "/diagnostics/console/schedule-runs/pending?limit=10", 200),
+                    ("GET", "/v1/discussion-completions?limit=200", 200),
+                    ("GET", "/health/ready", 503),
+                    ("GET", "/diagnostics/console/broker", 403),
+                    ("GET", "/diagnostics/console/cli/quotas", 502),
+                    ("GET", "/v1/discussion-completions?limit=200", 401),
+                    ("POST", "/diagnostics/console/broker", 200),
+                    ("GET", "/diagnostics/daemon-logs", 200),
+                ):
+                    logger.info('%s - "%s %s HTTP/%s" %d', "local", method, path, "1.1", code)
+                response = client.get("/diagnostics/daemon-logs", params={"tailLines": 10})
+            assert stdout_handler in logger.handlers
+        finally:
+            logger.removeHandler(stdout_handler)
+        expected_messages = [
             'local - "GET /health/ready HTTP/1.1" 503',
+            'local - "GET /diagnostics/console/broker HTTP/1.1" 403',
+            'local - "GET /diagnostics/console/cli/quotas HTTP/1.1" 502',
+            'local - "GET /v1/discussion-completions?limit=200 HTTP/1.1" 401',
+            'local - "POST /diagnostics/console/broker HTTP/1.1" 200',
             'local - "GET /diagnostics/daemon-logs HTTP/1.1" 200',
         ]
+        assert [
+            record.getMessage() for record in caplog.records if record.name == logger.name
+        ] == expected_messages
         assert response.status_code == 200
         logs = {entry["service"]: entry["lines"] for entry in response.json()["services"]}
-        assert len(logs["gateway"]) == 2
-        assert logs["gateway"][0].endswith('local - "GET /health/ready HTTP/1.1" 503')
-        assert logs["gateway"][1].endswith('local - "GET /diagnostics/daemon-logs HTTP/1.1" 200')
+        assert len(logs["gateway"]) == len(expected_messages)
+        for line, expected in zip(logs["gateway"], expected_messages, strict=True):
+            assert line.endswith(expected)
         assert logs["forge"] == ["Forge started"]
         assert logs["orchestration"] == ["Orchestration started"]
         assert logs["runner"] == ["Runner started"]

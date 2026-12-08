@@ -88,18 +88,14 @@ def test_console_router_tags_and_openapi_responses(
         assert "422" in stream_op["responses"]
 
 
-def test_governance_workspace_filter_and_oauth_authorize_filter(
+def test_oauth_authorize_filter_and_removed_governance_route(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify BaseFilter query binding defaults and validation bounds on governance and OAuth."""
+    """Verify OAuth BaseFilter validation bounds and 404 removal of console governance."""
     with _console_client(tmp_path=tmp_path, monkeypatch=monkeypatch, enable_redis=True) as client:
-        default_gov = client.get("/diagnostics/console/governance")
-        assert default_gov.status_code == status.HTTP_200_OK
-        assert default_gov.json()["workspace_id"] == "workspace-0"
-
-        empty_gov = client.get("/diagnostics/console/governance", params={"workspace_id": ""})
-        assert empty_gov.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+        removed_gov = client.get("/diagnostics/console/governance")
+        assert removed_gov.status_code == status.HTTP_404_NOT_FOUND
 
         receipt = client.get("/oauth/authorize")
         assert receipt.status_code == status.HTTP_200_OK

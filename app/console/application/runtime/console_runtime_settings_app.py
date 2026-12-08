@@ -3,13 +3,15 @@
 import hashlib
 import json
 import secrets
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 
+from fastapi import status
 from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.inner_dto.types.console_wire_types import (
+    OrchestrationCliEnabledWireDict,
     OrchestrationExcludedBuildRootWireDict,
     RunnerCliConfigWireDict,
 )
@@ -44,6 +46,7 @@ from app.shared.ingredient_element.gateway.console_hub_enums import (
     ConsoleRuntimeMetaKeyEnum,
 )
 from app.shared.redis.redis_store import RedisCacheStore
+from app.shared.types.base_types import JsonValue
 from app.shared.types.upstream_exchange import (
     DEFAULT_UPSTREAM_EXCHANGE_POLICY,
     UpstreamExchangePolicy,
@@ -93,6 +96,7 @@ def build_cli_cache_key(
     generation: str,
     configured: dict[str, str],
     excluded_build_root: str | None,
+    enabled_map: dict[str, bool] | None = None,
 ) -> str:
     """Build a deterministic Redis cache key from CLI binary overrides and build-root scope.
 
@@ -101,17 +105,17 @@ def build_cli_cache_key(
         generation: Current CLI cache generation token.
         configured: Registered CLI path overrides loaded from HubMetaORM.
         excluded_build_root: Optional persisted excluded build root path.
+        enabled_map: Optional persisted per-CLI enabled flags keyed by tool name.
     Return:
         Canonical logical Redis cache key string.
     """
-    canonical = json.dumps(
-        {
-            "paths": sorted((tool, path) for tool, path in configured.items() if path),
-            "excluded_build_root": excluded_build_root,
-        },
-        separators=(",", ":"),
-        ensure_ascii=True,
-    )
+    key_payload: dict[str, JsonValue] = {
+        "paths": [[tool, path] for tool, path in sorted(configured.items()) if path],
+        "excluded_build_root": excluded_build_root,
+    }
+    if enabled_map is not None:
+        key_payload["enabled"] = [[tool, enabled] for tool, enabled in sorted(enabled_map.items())]
+    canonical = json.dumps(key_payload, separators=(",", ":"), ensure_ascii=True)
     digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
     result = f"{prefix.value}{generation}:{digest}"
     return result
@@ -128,6 +132,7 @@ async def fetch_cached_cli_model[TModel: StrictSchemaModel](
     lock_ttl_ms: int,
     wait_budget_ms: int,
     compute: Callable[[], Awaitable[tuple[TModel, bool]]],
+    enabled_map: dict[str, bool] | None = None,
 ) -> TModel:
     """Fetch a typed CLI response from Redis or coalesce concurrent recomputation via single-flight.
 
@@ -141,6 +146,7 @@ async def fetch_cached_cli_model[TModel: StrictSchemaModel](
         lock_ttl_ms: Positive single-flight lock TTL in milliseconds.
         wait_budget_ms: Non-negative follower wait budget in milliseconds.
         compute: Async producer returning ``(model, allow_cache)``.
+        enabled_map: Optional persisted per-CLI enabled flags included in the cache key.
     Return:
         Cached, coalesced, or freshly computed ``TModel`` instance.
     """
@@ -154,6 +160,7 @@ async def fetch_cached_cli_model[TModel: StrictSchemaModel](
         generation=generation,
         configured=configured,
         excluded_build_root=excluded_build_root,
+        enabled_map=enabled_map,
     )
     allow_cache_flag = False
     computed_model: TModel | None = None
@@ -244,11 +251,16 @@ async def load_stored_excluded_build_root(*, session: AsyncSession) -> str | Non
     return normalized
 
 
-async def hydrate_runtime_settings_from_database(*, database: ConsoleDatabase) -> None:
-    """Best-effort hydrate cached runtime settings from hub_meta during lifespan startup.
+async def hydrate_runtime_settings_from_database(
+    *,
+    database: ConsoleDatabase,
+    orchestration_calling: OrchestrationCalling | None = None,
+) -> None:
+    """Best-effort hydrate cached runtime settings and disabled CLI flags on startup.
 
     Args:
         database: Application-scoped ConsoleDatabase owner.
+        orchestration_calling: Optional Orchestration caller used to sync disabled CLI flags.
     Return:
         None.
     """
@@ -258,8 +270,18 @@ async def hydrate_runtime_settings_from_database(*, database: ConsoleDatabase) -
         try:
             await load_stored_public_domain(session=session)
             await load_stored_excluded_build_root(session=session)
+            enabled_map = await load_cli_enabled_map(session=session)
         finally:
             await session.close()
+        if (
+            orchestration_calling is not None
+            and orchestration_calling.authorization_present()
+            and any(not enabled for enabled in enabled_map.values())
+        ):
+            await _best_effort_sync_cli_enabled_flags(
+                enabled_map=enabled_map,
+                orchestration_calling=orchestration_calling,
+            )
     except Exception:
         return
 
@@ -322,6 +344,83 @@ async def load_cli_paths(*, session: AsyncSession) -> dict[str, str]:
     rows = await session.scalars(stmt)
     result = {row.key.removeprefix(prefix): row.value for row in rows}
     return result
+
+
+async def load_cli_enabled_map(*, session: AsyncSession) -> dict[str, bool]:
+    """Load persisted per-CLI enabled flags from hub_meta, defaulting absent tools to True.
+
+    Args:
+        session: Open async console database session.
+    Return:
+        Mapping across codex, agy, and claude indicating whether each CLI tool is enabled.
+    """
+    prefix = cli_utils.CLI_ENABLED_META_KEY_PREFIX
+    stmt = select(HubMetaORM).where(HubMetaORM.key.startswith(prefix))
+    rows = await session.scalars(stmt)
+    stored = {row.key.removeprefix(prefix): row.value.strip().lower() for row in rows}
+    result = {tool: stored.get(tool, "true") != "false" for tool in cli_utils.CLI_BINARY_NAMES}
+    return result
+
+
+async def assert_cli_providers_enabled(
+    *,
+    session: AsyncSession,
+    providers: Sequence[str],
+) -> dict[str, bool]:
+    """Reject explicit selection of any disabled CLI provider fail-closed with HTTP 422.
+
+    Args:
+        session: Open async console database session.
+        providers: Candidate CLI provider names requested by the caller.
+    Return:
+        Loaded per-CLI enabled map when all requested providers are enabled.
+    """
+    enabled_map = await load_cli_enabled_map(session=session)
+    for raw_provider in providers:
+        provider = raw_provider.strip().lower()
+        if provider in cli_utils.CLI_BINARY_NAMES and not enabled_map.get(provider, True):
+            raise BaseExcept(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                code="CLI_PROVIDER_DISABLED",
+                message=f"CLI provider '{provider}' is disabled in Console settings.",
+                retryable=False,
+            )
+    return enabled_map
+
+
+async def _best_effort_sync_cli_enabled_flags(
+    *,
+    enabled_map: dict[str, bool],
+    orchestration_calling: OrchestrationCalling,
+) -> None:
+    """Best-effort push persisted CLI enabled booleans to Orchestration PUT /internal/v1/cli-config.
+
+    Args:
+        enabled_map: Persisted enabled flags keyed by CLI tool name.
+        orchestration_calling: Authorized Orchestration caller.
+    Return:
+        None.
+    """
+    body = OrchestrationCliEnabledWireDict(
+        codexEnabled=enabled_map.get(ConsoleCliProviderEnum.CODEX.value, True),
+        agyEnabled=enabled_map.get(ConsoleCliProviderEnum.AGY.value, True),
+        claudeEnabled=enabled_map.get(ConsoleCliProviderEnum.CLAUDE.value, True),
+    )
+    policy = UpstreamExchangePolicy(
+        max_response_bytes=DEFAULT_UPSTREAM_EXCHANGE_POLICY.max_response_bytes,
+        max_request_bytes=DEFAULT_UPSTREAM_EXCHANGE_POLICY.max_request_bytes,
+        timeout_seconds=ConsoleCliBudgetEnum.SYNC_TIMEOUT_MS / 1000.0,
+        unbounded_read_timeout=False,
+    )
+    try:
+        await orchestration_calling.execute_json_exchange(
+            method="PUT",
+            path="/internal/v1/cli-config",
+            body=body,
+            policy=policy,
+        )
+    except OrchestrationExcept, BaseExcept:
+        return
 
 
 def build_runner_cli_config_body(
