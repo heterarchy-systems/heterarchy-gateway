@@ -3,7 +3,7 @@ PYTHON := 3.14.7t
 RUN := $(UV) run --locked --python $(PYTHON)
 BFF_RULES_COMMAND := $(RUN) python .agents/python_bff_harness/guardrails/guardrail_runner.py app
 
-.PHONY: sync runtime bff-rules harness-gate format lint typecheck guards test run check container-config ci
+.PHONY: sync runtime bff-rules harness-gate precommit hooks format lint typecheck guards test run check container-config ci
 
 sync:
 	$(UV) sync --locked --python $(PYTHON)
@@ -18,6 +18,9 @@ harness-gate:
 	$(RUN) python hooks/verify_harness.py
 	$(BFF_RULES_COMMAND)
 	$(RUN) python -m pytest tests/harness -q
+
+hooks:
+	$(RUN) pre-commit install
 
 format:
 	$(RUN) ruff format app tests hooks
@@ -42,6 +45,9 @@ ci:
 	$(MAKE) lint
 	$(MAKE) typecheck
 	$(RUN) python -m pytest tests -q --ignore=tests/harness
+
+precommit:
+	$(RUN) pre-commit run --all-files --hook-stage pre-commit
 
 check: ci harness-gate
 
