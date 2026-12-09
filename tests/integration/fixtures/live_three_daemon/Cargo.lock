@@ -678,6 +678,7 @@ dependencies = [
  "blake3",
  "forge-domain",
  "forge-wire",
+ "getrandom",
  "heterarchy-contracts",
  "heterarchy-orchestration-policy",
  "heterarchy-orchestration-sessions",
@@ -695,6 +696,7 @@ name = "heterarchy-orchestration-policy"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "serde_json",
 ]
 
 [[package]]
