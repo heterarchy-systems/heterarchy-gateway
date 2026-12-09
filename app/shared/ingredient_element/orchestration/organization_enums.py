@@ -210,10 +210,10 @@ class OrganizationMeritLeaderlessReasonEnum(StrEnum):
 
 
 class OrganizationMissionLimitEnum(IntEnum):
-    """Native Organization Mission bounds mirrored from the slice-2 and slice-4 contracts.
+    """Native Organization Mission request bounds mirrored from the slice-2 and slice-4 contracts.
 
-    A published obligation weight is its difficulty in stars (slice 4); stored plans published
-    before slice 4 keep weights up to the slice-2 bound and stay readable.
+    A published obligation weight is its difficulty in stars (slice 4). Reads carry no upper
+    weight bound, so plans published before slice 4 stay readable.
     """
 
     MAX_PURPOSE_BYTES = 1_024
@@ -221,7 +221,6 @@ class OrganizationMissionLimitEnum(IntEnum):
     MAX_TEXT_CHARS = 1_024
     MIN_OBLIGATION_WEIGHT = 1
     MAX_OBLIGATION_STARS = 5
-    MAX_STORED_OBLIGATION_WEIGHT = 1_000_000
     MIN_OBLIGATIONS = 1
     MAX_OBLIGATIONS = 32
     MAX_CANDIDATES = 8
@@ -297,12 +296,7 @@ class OrganizationGovernanceLimitEnum(IntEnum):
     OPEN_MOTION_REVISION = 1
     CLOSED_MOTION_REVISION = 2
     MAX_MOTION_SUMMARIES = 32
-    MAX_SELECTION_SUMMARIES = 32
     MIN_SELECTION_ROUND = 1
-    MAX_TURN_ATTEMPTS = 2
-    MAX_SUCCESSOR_CRITERIA = 4
-    MAX_STATEMENT_CITATIONS = 16
-    MAX_SUCCESSOR_TEXT_CHARS = 600
 
 
 class OrganizationSuccessorStandingEnum(StrEnum):

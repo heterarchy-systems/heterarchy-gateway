@@ -47,11 +47,8 @@ type NonNegativeMissionRevision = Annotated[Int64, Field(ge=0)]
 type PositiveMissionRevision = Annotated[Int64, Field(ge=1)]
 type MissionWeightSum = Annotated[Int64, Field(ge=0)]
 type MissionObligationWeight = Annotated[
-    int,
-    Field(
-        ge=int(OrganizationMissionLimitEnum.MIN_OBLIGATION_WEIGHT),
-        le=int(OrganizationMissionLimitEnum.MAX_STORED_OBLIGATION_WEIGHT),
-    ),
+    Int64,
+    Field(ge=int(OrganizationMissionLimitEnum.MIN_OBLIGATION_WEIGHT)),
 ]
 type MissionObligationStars = Annotated[
     int,

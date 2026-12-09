@@ -1,0 +1,253 @@
+{
+ "selectionId": "d18b76be-86bf-5196-8efb-e603098ff152",
+ "organizationId": "7194630a-dda1-4426-8d00-1e217de28671",
+ "teamId": "d673e9ac-0d0e-465f-ae3b-b3fbfad0b3cf",
+ "round": 1,
+ "state": "CLOSED",
+ "phase": "VERIFICATION",
+ "leadershipRevisionAtOpen": 5,
+ "leadershipRevisionAfter": 6,
+ "excluded": {
+  "participationId": "902e4f1a-5ed5-5193-9907-8ad955cf5cfb",
+  "profileId": "01a25769-dea1-7c30-8745-36cf074c14fe"
+ },
+ "verifier": {
+  "participationId": "e96507dc-8b7d-53af-a71a-2f272b7339fa",
+  "profileId": "01a25002-b01c-71d0-be20-297d0544db93"
+ },
+ "openedAtMs": 1796800902020,
+ "statementsDeadlineMs": 1796801802020,
+ "verificationDeadlineMs": 1796802702020,
+ "verificationStartedAtMs": 1796800977037,
+ "closedAtMs": 1796800997051,
+ "outcome": "SELECTED",
+ "notSelectedReason": null,
+ "voidReason": null,
+ "selected": {
+  "participationId": "17bdfe87-8bd8-59cc-9524-eaf52aebe4fa",
+  "profileId": "01a25008-666a-7ac2-8a72-e3393933e50b"
+ },
+ "members": [
+  {
+   "participationId": "17bdfe87-8bd8-59cc-9524-eaf52aebe4fa",
+   "profileId": "01a25008-666a-7ac2-8a72-e3393933e50b",
+   "joinedAtMs": 1796762493727,
+   "acceptedCount": 6,
+   "highDifficultyAcceptedCount": 3,
+   "acceptedWeight": 21,
+   "assignedWeight": 23,
+   "disqualifiedReason": null,
+   "standing": "ACCEPTED",
+   "tied": false,
+   "selected": true
+  },
+  {
+   "participationId": "50d08724-cd2b-5a25-89ab-0aa6c22439b3",
+   "profileId": "01a25008-667d-77e2-a74e-e0e045d29e44",
+   "joinedAtMs": 1796763099857,
+   "acceptedCount": 5,
+   "highDifficultyAcceptedCount": 2,
+   "acceptedWeight": 11,
+   "assignedWeight": 18,
+   "disqualifiedReason": null,
+   "standing": "ACCEPTED",
+   "tied": false,
+   "selected": false
+  },
+  {
+   "participationId": "902e4f1a-5ed5-5193-9907-8ad955cf5cfb",
+   "profileId": "01a25769-dea1-7c30-8745-36cf074c14fe",
+   "joinedAtMs": 1796762894861,
+   "acceptedCount": 0,
+   "highDifficultyAcceptedCount": 0,
+   "acceptedWeight": 0,
+   "assignedWeight": 1,
+   "disqualifiedReason": "EXCLUDED_INCUMBENT",
+   "standing": "NOT_QUALIFIED",
+   "tied": false,
+   "selected": false
+  }
+ ],
+ "statements": [
+  {
+   "turnId": "7f7f4349-6a15-542c-8da3-2dc4e1f07458",
+   "candidate": {
+    "participationId": "17bdfe87-8bd8-59cc-9524-eaf52aebe4fa",
+    "profileId": "01a25008-666a-7ac2-8a72-e3393933e50b"
+   },
+   "state": "VALID",
+   "invalidReason": null,
+   "declineReason": null,
+   "sections": {
+    "goal": "검증 팀의 목표는 작은 파일 작업을 수락 기준과 함께 수행하는 것이다. 기록상 첫 리더 선출 미션(1cef84ff)과 후임 선출 검증 미션(76f5cb0f)은 모두 난이도별 의무를 나누어 수행하고 실적으로 확인하는 방식이었다. 나는 이 방식을 이어받아 수락 기준을 명확히 하고 이행 여부를 확인 가능한 형태로 남기겠다.",
+    "plan": "1) 후임 선출 검증 미션(76f5cb0f)의 14개 의무 중 CONFIRMED_UNFULFILLED 4건(0328b691, 9e5cd4d1, e3ec63cf, e4367b20)의 미이행 원인을 먼저 분류한다. 2) 난이도 5인 e4367b20은 더 작은 단위로 쪼개 수락 기준을 먼저 적고 착수한다. 3) 난이도 1~2 의무는 즉시 처리한다. 4) 이미 ACCEPTED된 의무(19c30d22, 6060489c 등)는 회귀 점검 기준으로 재사용한다. 5) 새 미션마다 의무를 난이도별로 나누고 완료 시 근거를 기록한다.",
+    "risks": "위험 1: 난이도 1짜리 의무도 미이행 판정이 3건(9e5cd4d1, e3ec63cf, 첫 미션의 9834fabf)이나 있어 쉬운 작업에서 확인 누락이 반복될 수 있다. 완화책은 착수 전에 수락 기준을 한 줄로 적고 완료 직후 기준 대비 자체 점검을 하는 것이다. 위험 2: 고난도 의무(e4367b20)를 한 번에 처리하려다 실패할 수 있다. 완화책은 분할 후 단계별로 확인하는 것이다. 위험 3: 리더 공백 중이라 인수 정보가 부족할 수 있다. 완화책은 기록에 없는 사항을 추정하지 않고 명시적으로 확인을 요청하는 것이다.",
+    "handover": "전임 리더나 기록에서 다음을 확인해야 한다. 1) 미이행 확정 4건(0328b691, 9e5cd4d1, e3ec63cf, e4367b20)과 첫 미션의 9834fabf에 대한 구체적 판정 사유와 당시 수락 기준. 2) 미션 18418659에 의무가 없었던 이유. 3) 현재 진행 중인 미션이나 미결 작업의 유무. 4) 의무 수락과 이행 확인에 쓰는 절차와 권한 범위.",
+    "citations": [
+     "76f5cb0f-0791-40a7-b631-8cfd34a68d5f",
+     "1cef84ff-2838-481b-9abb-ac7c70ee4519",
+     "18418659-392a-462a-9bfa-23f2e8847df8",
+     "0328b691-8510-4fb4-8c35-ef2352b300b4",
+     "9e5cd4d1-6869-4075-a3e7-69a532f60b9a",
+     "e3ec63cf-51fa-4bd9-ad54-7fd32a1a690f",
+     "e4367b20-d7a5-4f33-b975-b556094aa1c7",
+     "9834fabf-4cb8-4674-b0c8-b44224afd1e1",
+     "19c30d22-952e-49a8-83c4-797de9a43708",
+     "6060489c-9945-4f8a-9e69-387b423a61d8"
+    ]
+   },
+   "recordedAtMs": 1796800920737,
+   "judgments": [
+    {
+     "criterion": "GOAL",
+     "judgment": "MET",
+     "evidence": "진술의 \"작은 파일 작업을 수락 기준과 함께 수행\"은 팀 목적과 일치하고, 미션 1cef84ff와 76f5cb0f가 난이도별 의무를 실적으로 확인하는 방식이었다는 설명도 기록의 의무 목록과 부합한다."
+    },
+    {
+     "criterion": "PLAN",
+     "judgment": "MET",
+     "evidence": "\"76f5cb0f의 14개 의무 중 CONFIRMED_UNFULFILLED 4건(0328b691, 9e5cd4d1, e3ec63cf, e4367b20)의 미이행 원인을 먼저 분류\"하고 난이도 5인 e4367b20을 분할하며 ACCEPTED된 19c30d22·6060489c를 회귀 점검 기준으로 재사용한다는 단계가 기록의 의무 수·상태·난이도와 정확히 일치한다."
+    },
+    {
+     "criterion": "RISKS",
+     "judgment": "MET",
+     "evidence": "\"난이도 1짜리 의무도 미이행 판정이 3건(9e5cd4d1, e3ec63cf, 첫 미션의 9834fabf)\"이라는 위험은 기록과 일치하며, \"착수 전에 수락 기준을 한 줄로 적고 완료 직후 기준 대비 자체 점검\"이라는 완화책이 함께 제시되어 있다."
+    },
+    {
+     "criterion": "HANDOVER",
+     "judgment": "MET",
+     "evidence": "인수 항목으로 \"미이행 확정 4건…과 첫 미션의 9834fabf에 대한 구체적 판정 사유와 당시 수락 기준\", \"미션 18418659에 의무가 없었던 이유\", 진행 중 미션 유무, 절차와 권한 범위를 전임 리더나 기록에서 확인해야 한다고 명시했다."
+    }
+   ]
+  },
+  {
+   "turnId": "c34c326e-8802-5e85-8081-109201b93512",
+   "candidate": {
+    "participationId": "50d08724-cd2b-5a25-89ab-0aa6c22439b3",
+    "profileId": "01a25008-667d-77e2-a74e-e0e045d29e44"
+   },
+   "state": "VALID",
+   "invalidReason": null,
+   "declineReason": null,
+   "sections": {
+    "goal": "검증 팀의 목표는 작은 파일 작업을 수락 기준에 맞춰 완수하고, 실적으로 검증된 리더십 아래 조직 기능의 회귀를 막는 점검 작업을 난이도별로 안정적으로 수행하는 것입니다. 첫 리더 선출 미션(1cef84ff-2838-481b-9abb-ac7c70ee4519)과 두 번째 미션(18418659-392a-462a-9bfa-23f2e8847df8), 후임 선출 검증 미션(76f5cb0f-0791-40a7-b631-8cfd34a68d5f) 기록이 보여주듯, 팀은 작은 단위의 검증 과제를 난이도 1~5 전 구간에서 빠짐없이 수락 기준에 도달시키는 데 목적을 둡니다.",
+    "plan": "미션 1cef84ff-2838-481b-9abb-ac7c70ee4519의 미이행 건(9834fabf-4cb8-4674-b0c8-b44224afd1e1)과 76f5cb0f-0791-40a7-b631-8cfd34a68d5f의 미이행 4건(9e5cd4d1-6869-4075-a3e7-69a532f60b9a, e3ec63cf-51fa-4bd9-ad54-7fd32a1a690f, 0328b691-8510-4fb4-8c35-ef2352b300b4, e4367b20-d7a5-4f33-b975-b556094aa1c7)을 우선 감사하겠습니다. 수락된 b5e68ef4-9307-4773-a7cd-23f42e2f6448·19c30d22-952e-49a8-83c4-797de9a43708을 본보기로 난이도별 체크리스트를 만들고, 난이도 1~2 재검증 뒤 난이도 5를 분할 수행하며, 18418659-392a-462a-9bfa-23f2e8847df8처럼 의무 없이 종료되지 않게 관리하겠습니다.",
+    "risks": "가장 큰 위험은 단순 난이도(1~2) 작업에서도 수락 기준 미달로 불이행이 반복되고(최근 미션 14건 중 4건 미이행, 초기 미션 2건 중 1건 미이행), 미이행 항목이 남은 상태나 의무 항목이 없는 상태로 미션이 종료되어 회귀 결함이 누적되는 점입니다. 이를 막기 위해 난이도별 사전 수락 체크리스트를 의무화해 제출 전 자가 검증을 강제하고, 고난도(5) 작업은 작은 파일 작업 단위로 쪼개 단계별 확인을 거치며, 미션 종료 전 미이행 잔여 건이 없는지 최종 검증을 통과하도록 관리하겠습니다.",
+    "handover": "이전 리더와 기존 기록으로부터 세 가지가 필요합니다. 첫째, 종료된 미션들에서 확인된 불이행 의무 5건의 구체적 실패 사유, 반려 피드백, 당시 산출물 이력입니다. 둘째, 의무 항목 없이 종료된 두 번째 미션(18418659-392a-462a-9bfa-23f2e8847df8)의 실제 수행 내역과 의무가 기록되지 않은 경위입니다. 셋째, 후임 선출 검증 미션에서 난이도 1~5 의무를 수락 또는 불이행으로 판정한 세부 수락 기준표와 현재 회귀 점검 대상 파일 목록입니다.",
+    "citations": [
+     "76f5cb0f-0791-40a7-b631-8cfd34a68d5f",
+     "18418659-392a-462a-9bfa-23f2e8847df8",
+     "1cef84ff-2838-481b-9abb-ac7c70ee4519",
+     "0328b691-8510-4fb4-8c35-ef2352b300b4",
+     "9e5cd4d1-6869-4075-a3e7-69a532f60b9a",
+     "e3ec63cf-51fa-4bd9-ad54-7fd32a1a690f",
+     "e4367b20-d7a5-4f33-b975-b556094aa1c7",
+     "19c30d22-952e-49a8-83c4-797de9a43708",
+     "9834fabf-4cb8-4674-b0c8-b44224afd1e1",
+     "b5e68ef4-9307-4773-a7cd-23f42e2f6448"
+    ]
+   },
+   "recordedAtMs": 1796800975084,
+   "judgments": [
+    {
+     "criterion": "GOAL",
+     "judgment": "MET",
+     "evidence": "목표의 \"작은 파일 작업을 수락 기준에 맞춰 완수\"와 \"조직 기능의 회귀를 막는 점검 작업을 난이도별로\" 수행한다는 서술이 팀 목적 및 미션 1cef84ff·18418659·76f5cb0f의 기록 문구와 일치합니다."
+    },
+    {
+     "criterion": "PLAN",
+     "judgment": "MET",
+     "evidence": "계획은 기록상 CONFIRMED_UNFULFILLED인 9834fabf와 76f5cb0f의 4건(9e5cd4d1, e3ec63cf, 0328b691, e4367b20)을 \"우선 감사\"하고, ACCEPTED인 b5e68ef4·19c30d22를 본보기로 \"난이도별 체크리스트\"를 만든 뒤 \"난이도 1~2 재검증 뒤 난이도 5를 분할 수행\"한다는 구체적 단계를 제시합니다."
+    },
+    {
+     "criterion": "RISKS",
+     "judgment": "MET",
+     "evidence": "\"최근 미션 14건 중 4건 미이행, 초기 미션 2건 중 1건 미이행\"이라는 기록과 일치하는 불이행 반복 위험을 명시하고, \"난이도별 사전 수락 체크리스트를 의무화\"하고 고난도 작업을 쪼개 단계별로 확인한다는 완화책을 제시합니다."
+    },
+    {
+     "criterion": "HANDOVER",
+     "judgment": "MET",
+     "evidence": "인수인계 항목으로 \"불이행 의무 5건의 구체적 실패 사유, 반려 피드백, 당시 산출물 이력\", 의무 없이 종료된 18418659의 수행 내역과 경위, \"세부 수락 기준표와 현재 회귀 점검 대상 파일 목록\"의 세 가지를 이전 리더와 기록에 요청한다고 명시합니다."
+    }
+   ]
+  }
+ ],
+ "turns": [
+  {
+   "turnId": "7f7f4349-6a15-542c-8da3-2dc4e1f07458",
+   "subjectKind": "SUCCESSOR_STATEMENT",
+   "subjectId": "d18b76be-86bf-5196-8efb-e603098ff152",
+   "actor": {
+    "participationId": "17bdfe87-8bd8-59cc-9524-eaf52aebe4fa",
+    "profileId": "01a25008-666a-7ac2-8a72-e3393933e50b"
+   },
+   "attempt": 1,
+   "state": "COMPLETED",
+   "engine": "claude",
+   "model": "claude-sonnet-5-5",
+   "runId": "01a259ae-074e-72c0-924a-11c15ae2ead9",
+   "failureCode": null,
+   "releaseCount": 0,
+   "lastReleaseCode": null,
+   "createdAtMs": 1796800907025,
+   "finishedAtMs": 1796800920737
+  },
+  {
+   "turnId": "c34c326e-8802-5e85-8081-109201b93512",
+   "subjectKind": "SUCCESSOR_STATEMENT",
+   "subjectId": "d18b76be-86bf-5196-8efb-e603098ff152",
+   "actor": {
+    "participationId": "50d08724-cd2b-5a25-89ab-0aa6c22439b3",
+    "profileId": "01a25008-667d-77e2-a74e-e0e045d29e44"
+   },
+   "attempt": 1,
+   "state": "COMPLETED",
+   "engine": "agy",
+   "model": "gemini-4-hydrogen",
+   "runId": "01a259ae-1ad1-7c33-be65-3b31ab7c9ab0",
+   "failureCode": null,
+   "releaseCount": 0,
+   "lastReleaseCode": null,
+   "createdAtMs": 1796800907025,
+   "finishedAtMs": 1796800975084
+  },
+  {
+   "turnId": "1ecbd2cb-4afe-51ac-86d7-f0f5b5ea6585",
+   "subjectKind": "SUCCESSOR_VERDICT",
+   "subjectId": "c34c326e-8802-5e85-8081-109201b93512",
+   "actor": {
+    "participationId": "e96507dc-8b7d-53af-a71a-2f272b7339fa",
+    "profileId": "01a25002-b01c-71d0-be20-297d0544db93"
+   },
+   "attempt": 1,
+   "state": "COMPLETED",
+   "engine": "claude",
+   "model": "claude-fable-5-2",
+   "runId": "01a259af-1942-7bd2-a205-3979b9a317ab",
+   "failureCode": null,
+   "releaseCount": 0,
+   "lastReleaseCode": null,
+   "createdAtMs": 1796800977037,
+   "finishedAtMs": 1796800987668
+  },
+  {
+   "turnId": "280d14fe-c961-51bd-87e6-81795897453f",
+   "subjectKind": "SUCCESSOR_VERDICT",
+   "subjectId": "7f7f4349-6a15-542c-8da3-2dc4e1f07458",
+   "actor": {
+    "participationId": "e96507dc-8b7d-53af-a71a-2f272b7339fa",
+    "profileId": "01a25002-b01c-71d0-be20-297d0544db93"
+   },
+   "attempt": 1,
+   "state": "COMPLETED",
+   "engine": "claude",
+   "model": "claude-fable-5-2",
+   "runId": "01a259af-2cc5-7152-9e12-b68e0aea9b08",
+   "failureCode": null,
+   "releaseCount": 0,
+   "lastReleaseCode": null,
+   "createdAtMs": 1796800977037,
+   "finishedAtMs": 1796800993062
+  }
+ ]
+}

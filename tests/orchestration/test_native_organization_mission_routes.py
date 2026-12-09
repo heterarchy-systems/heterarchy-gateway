@@ -118,7 +118,13 @@ def test_mission_routes_forward_exact_requests_and_round_trip_strict_responses()
     open_reply = _mutation_reply(decided=False)
     decided_reply = _mutation_reply(decided=True)
     replayed_reply = _mutation_reply(decided=True, replayed=True)
-    read_reply: dict[str, JsonValue] = {"mission": mission_wire()}
+    legacy_mission = mission_wire()
+    legacy_plan = legacy_mission["plan"]
+    assert isinstance(legacy_plan, dict)
+    legacy_obligations = legacy_plan["obligations"]
+    assert isinstance(legacy_obligations, list) and isinstance(legacy_obligations[0], dict)
+    legacy_obligations[0]["weight"] = 1000  # stored before weights became 1..=5 stars
+    read_reply: dict[str, JsonValue] = {"mission": legacy_mission}
     list_reply = mission_list_wire()
     candidate = f"{MISSION_ID}/candidates/{PARTICIPATION_A}"
     calls: dict[str, MissionCall] = {
@@ -132,7 +138,13 @@ def test_mission_routes_forward_exact_requests_and_round_trip_strict_responses()
         ),
         "read": ("GET", f"/{MISSION_ID}", None, 200, read_reply),
         "close": ("POST", f"/{MISSION_ID}/close", {"requestId": _REQUEST_ID}, 200, open_reply),
-        "publish": ("POST", f"/{MISSION_ID}/plan/publish", _publish_body(), 200, open_reply),
+        "publish": (
+            "POST",
+            f"/{MISSION_ID}/plan/publish",
+            _publish_body(weight=5),
+            200,
+            open_reply,
+        ),
         "start": (
             "POST",
             f"/{MISSION_ID}/plan/start",

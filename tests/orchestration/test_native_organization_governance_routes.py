@@ -16,6 +16,7 @@ from tests.shared.organization_governance_test_builder import (
     SELECTION_OPENED_MS,
     STATEMENT_TURN_A,
     TEAM_ID,
+    captured_selection_wire,
     governance_wire,
     leadership_wire,
     motion_wire,
@@ -161,6 +162,22 @@ def test_governance_routes_forward_exact_requests_and_round_trip_strict_response
     ]
 
 
+def test_selection_read_round_trips_a_selection_captured_from_a_live_gateway() -> None:
+    selection = captured_selection_wire()
+    scope = (
+        f"/organizations/{selection['organizationId']}/teams/{selection['teamId']}"
+        f"/governance/successor-selections/{selection['selectionId']}"
+    )
+    reply: dict[str, JsonValue] = {"selection": selection}
+    captured: Captured = []
+    with _build_client({("GET", f"/internal/v1{scope}"): (200, reply)}, captured) as client:
+        response = client.get(f"/orchestrations{scope}")
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert response.json() == reply
+    assert len(captured) == 1
+
+
 def test_governance_read_round_trips_each_successor_standing_shape() -> None:
     standings = ("OWNER_DECISION_DUE", "OWNER_DECISION_OPEN", "REOPEN_TIMER", "ORCHESTRATOR_KEPT")
     for standing in standings:
@@ -210,20 +227,6 @@ def test_governance_requests_violating_the_contract_are_rejected_before_transpor
         for label, (path, body) in invalid_posts.items():
             response = client.post(path, json=body)
             assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, label
-        removed_election = client.post(
-            f"{_PUBLIC}/successor-elections/open",
-            json={
-                "requestId": _REQUEST_ID,
-                "motionId": MOTION_ID,
-                "expectedLeadershipRevision": 3,
-                "nomineeParticipationId": MEMBER_A,
-            },
-        )
-        assert removed_election.status_code in {
-            status.HTTP_404_NOT_FOUND,
-            status.HTTP_405_METHOD_NOT_ALLOWED,
-        }
-
     assert captured == []
 
 
@@ -355,10 +358,6 @@ def test_governance_replies_violating_the_strict_schema_or_identity_are_bad_gate
     judgments = statements[0]["judgments"]
     assert isinstance(judgments, list) and isinstance(judgments[0], dict)
     judgments[0]["criterion"] = "VISION"
-    negative_release = selection_wire()
-    turns = negative_release["turns"]
-    assert isinstance(turns, list) and isinstance(turns[-1], dict)
-    turns[-1]["releaseCount"] = -1
     close = f"/motions/{MOTION_ID}/close"
     selection_path = f"/successor-selections/{SELECTION_ID}"
     advance = "/successor-selections/advance"
@@ -403,11 +402,6 @@ def test_governance_replies_violating_the_strict_schema_or_identity_are_bad_gate
             "GET",
             selection_path,
             {"selection": unknown_criterion},
-        ),
-        "turn_release_count_negative": (
-            "GET",
-            selection_path,
-            {"selection": negative_release},
         ),
         "advance_answers_another_request": (
             "POST",

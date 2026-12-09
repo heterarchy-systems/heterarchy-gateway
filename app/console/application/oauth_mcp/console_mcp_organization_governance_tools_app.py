@@ -29,7 +29,9 @@ GET_TEAM_GOVERNANCE_DESCRIPTION = (
     "(state, leader, revision and basis such as RECALLED or SUCCESSOR), the single OPEN recall "
     "motion if any, an active recall lockout end time, the OPEN system-run successor selection "
     "and the OPEN owner decision if any, the successor standing (NOT_APPLICABLE, "
-    "NO_QUALIFIED_MEMBER, SELECTION_DUE, SELECTION_OPEN, WAITING_REOPEN or OWNER_DECISION_OPEN), "
+    "NO_QUALIFIED_MEMBER, SELECTION_DUE, SELECTION_OPEN, WAITING_REOPEN, OWNER_DECISION_DUE or "
+    "OWNER_DECISION_OPEN), what a WAITING_REOPEN Team waits for (REOPEN_TIMER with its reopen "
+    "time, or ORCHESTRATOR_KEPT), the successor qualification thresholds, "
     "the newest motions (up to 32; legacy SUCCESSOR_ELECTION motions stay readable) and the "
     "newest successor selections (up to 32) with round, phase, outcome and deadlines. Read-only."
 )

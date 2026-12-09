@@ -1,6 +1,10 @@
 """Wire fixtures for native Organization governance and succession Orchestration replies."""
 
+from pathlib import Path
+
 from pydantic import JsonValue
+
+from app.shared.types.json_contract import decode_json
 
 ORGANIZATION_ID = "00000000-0000-7000-8000-000000000401"
 TEAM_ID = "00000000-0000-7000-8000-000000000402"
@@ -29,7 +33,14 @@ STATEMENT_TURN_B = "00000000-0000-7000-8000-000000000424"
 STATEMENT_TURN_C = "00000000-0000-7000-8000-000000000425"
 STATEMENT_TURN_D = "00000000-0000-7000-8000-000000000426"
 VERDICT_TURN_A = "00000000-0000-7000-8000-000000000427"
+MEMBER_E = "00000000-0000-7000-8000-000000000428"
+MEMBER_E_PROFILE = "00000000-0000-7000-8000-000000000429"
+STATEMENT_TURN_E = "00000000-0000-7000-8000-000000000430"
+VERDICT_TURN_E = "00000000-0000-7000-8000-000000000431"
 RUN_ID_BASE = "00000000-0000-7000-8000-0000000005"
+_CAPTURED_SELECTION = (
+    Path(__file__).parent / "fixtures" / "organization" / ("successor_selection_selected.json")
+)
 
 OPENED_MS = 1_700_100_000_000
 DEADLINE_MS = OPENED_MS + 300_000
@@ -368,12 +379,14 @@ def selection_wire(
     """Build a CLOSED SELECTED selection exercising every statement and turn outcome.
 
     The recalled incumbent is excluded; member A states VALID and meets every criterion; B
-    declines with a reason; C is INVALID for a bad citation; D's statement turn was SKIPPED.
+    declines with a reason; C is INVALID for a bad citation; D's statement turn was SKIPPED; E's
+    VALID statement was not accepted because the verifier left PLAN UNOBSERVED without evidence.
     """
     member_a = _actor(participation_id=MEMBER_A, profile_id=MEMBER_A_PROFILE)
     member_b = _actor(participation_id=MEMBER_B, profile_id=MEMBER_B_PROFILE)
     member_c = _actor(participation_id=MEMBER_C, profile_id=MEMBER_C_PROFILE)
     member_d = _actor(participation_id=MEMBER_D, profile_id=MEMBER_D_PROFILE)
+    member_e = _actor(participation_id=MEMBER_E, profile_id=MEMBER_E_PROFILE)
     verifier = _actor(participation_id=VERIFIER_PARTICIPATION, profile_id=VERIFIER_PROFILE)
     criteria = ("GOAL", "PLAN", "RISKS", "HANDOVER")
     recorded_ms = SELECTION_OPENED_MS + 300_000
@@ -434,6 +447,13 @@ def selection_wire(
                 disqualified=None,
                 standing="NO_STATEMENT",
             ),
+            _member(
+                participation_id=MEMBER_E,
+                profile_id=MEMBER_E_PROFILE,
+                counts=(7, 3, 22, 30),
+                disqualified=None,
+                standing="NOT_ACCEPTED",
+            ),
         ],
         "statements": [
             {
@@ -478,6 +498,27 @@ def selection_wire(
                 "sections": None,
                 "recordedAtMs": recorded_ms,
                 "judgments": [],
+            },
+            {
+                "turnId": STATEMENT_TURN_E,
+                "candidate": member_e,
+                "state": "VALID",
+                "invalidReason": None,
+                "declineReason": None,
+                "sections": {
+                    "goal": "Keep the audit pipeline green.",
+                    "plan": "Rotate reviews.",
+                    "risks": "Thin coverage of the parser.",
+                    "handover": "None needed.",
+                    "citations": [],
+                },
+                "recordedAtMs": recorded_ms,
+                "judgments": [
+                    {"criterion": "GOAL", "judgment": "MET", "evidence": "Matches the purpose."},
+                    {"criterion": "PLAN", "judgment": "UNOBSERVED", "evidence": None},
+                    {"criterion": "RISKS", "judgment": "MET", "evidence": "Names a real gap."},
+                    {"criterion": "HANDOVER", "judgment": "UNMET", "evidence": "Nothing to hand."},
+                ],
             },
         ],
         "turns": [
@@ -524,6 +565,30 @@ def selection_wire(
                 release_count=1,
                 last_release_code="RUNNER_BUSY",
             ),
+            _turn(
+                turn_id=STATEMENT_TURN_E,
+                subject_kind="SUCCESSOR_STATEMENT",
+                subject_id=selection_id,
+                actor=member_e,
+                state="COMPLETED",
+                run_suffix="05",
+            ),
+            _turn(
+                turn_id=VERDICT_TURN_E,
+                subject_kind="SUCCESSOR_VERDICT",
+                subject_id=STATEMENT_TURN_E,
+                actor=verifier,
+                state="COMPLETED",
+                run_suffix="06",
+            ),
         ],
     }
+    return result
+
+
+def captured_selection_wire() -> dict[str, JsonValue]:
+    """Load a selection object as a live Gateway returned it for a test Organization."""
+    captured = decode_json(_CAPTURED_SELECTION.read_bytes())
+    assert isinstance(captured, dict)
+    result = captured
     return result

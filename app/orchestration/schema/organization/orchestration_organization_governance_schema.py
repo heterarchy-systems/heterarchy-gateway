@@ -504,10 +504,7 @@ class OrganizationTeamGovernanceReadResponse(StrictSchemaModel):
     ]
     selections: Annotated[
         list[OrganizationSuccessorSelectionSummarySchema],
-        Field(
-            max_length=int(OrganizationGovernanceLimitEnum.MAX_SELECTION_SUMMARIES),
-            description="Newest successor selections first (at most 32).",
-        ),
+        Field(description="Newest successor selections first."),
     ]
 
 

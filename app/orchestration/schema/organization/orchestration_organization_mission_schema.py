@@ -93,7 +93,10 @@ class OrganizationMissionObligationSchema(StrictSchemaModel):
         NonNilCanonicalOrganizationUUID,
         Field(alias="assigneeProfileId", description="Assignee Agent Profile UUID."),
     ]
-    weight: Annotated[MissionObligationWeight, Field(description="Exact integer weight.")]
+    weight: Annotated[
+        MissionObligationWeight,
+        Field(description="Exact integer weight; difficulty stars for plans since slice 4."),
+    ]
     acceptance_criteria: Annotated[
         str,
         Field(alias="acceptanceCriteria", description="Pre-declared acceptance criteria."),

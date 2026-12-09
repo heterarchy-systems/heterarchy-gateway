@@ -35,9 +35,6 @@ from app.orchestration.schema.types.organization_types import (
     PositiveOrganizationRevision,
 )
 from app.shared.base_schema import StrictSchemaModel
-from app.shared.ingredient_element.orchestration.organization_enums import (
-    OrganizationGovernanceLimitEnum,
-)
 
 
 class OrganizationGovernanceActorSchema(StrictSchemaModel):
@@ -108,10 +105,7 @@ class OrganizationSuccessorStatementSectionsSchema(StrictSchemaModel):
     handover: Annotated[SuccessorText, Field(description="Handover section.")]
     citations: Annotated[
         list[NonNilCanonicalOrganizationUUID],
-        Field(
-            max_length=int(OrganizationGovernanceLimitEnum.MAX_STATEMENT_CITATIONS),
-            description="Cited Mission and obligation UUIDs.",
-        ),
+        Field(description="Cited Mission and obligation UUIDs."),
     ]
 
 
@@ -159,10 +153,7 @@ class OrganizationSuccessorStatementSchema(StrictSchemaModel):
     ]
     judgments: Annotated[
         list[OrganizationSuccessorJudgmentSchema],
-        Field(
-            max_length=int(OrganizationGovernanceLimitEnum.MAX_SUCCESSOR_CRITERIA),
-            description="Empty until the verifier acts, then one per criterion.",
-        ),
+        Field(description="Empty until the verifier acts, then one per criterion."),
     ]
 
 
@@ -188,7 +179,7 @@ class OrganizationGovernanceTurnSchema(StrictSchemaModel):
         OrganizationGovernanceActorSchema,
         Field(description="Member whose agent runs the turn."),
     ]
-    attempt: Annotated[GovernanceTurnAttempt, Field(description="Attempt number (1 or 2).")]
+    attempt: Annotated[GovernanceTurnAttempt, Field(description="Attempt number (1-based).")]
     state: Annotated[
         GovernanceTurnState,
         Field(

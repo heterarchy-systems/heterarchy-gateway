@@ -113,18 +113,12 @@ type SelectionRound = Annotated[
     Int64,
     Field(ge=int(OrganizationGovernanceLimitEnum.MIN_SELECTION_ROUND)),
 ]
-type GovernanceTurnAttempt = Annotated[
-    int,
-    Field(ge=1, le=int(OrganizationGovernanceLimitEnum.MAX_TURN_ATTEMPTS)),
-]
+type GovernanceTurnAttempt = Annotated[Int64, Field(ge=1)]
 type SuccessorWorkCount = Annotated[Int64, Field(ge=0)]
 type SuccessorPolicyThreshold = Annotated[Int64, Field(ge=0)]
 type SuccessorText = Annotated[
     str,
-    Field(
-        min_length=1,
-        max_length=int(OrganizationGovernanceLimitEnum.MAX_SUCCESSOR_TEXT_CHARS),
-    ),
+    Field(min_length=1),
     AfterValidator(partial(require_non_blank_str, label="Successor selection text")),
 ]
 type GovernanceTurnLabel = Annotated[str, Field(min_length=1)]
