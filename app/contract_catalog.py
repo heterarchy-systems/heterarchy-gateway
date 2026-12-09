@@ -115,6 +115,18 @@ from app.orchestration.schema.organization.orchestration_organization_mission_sc
     OrganizationMissionMutationResponse,
     OrganizationMissionReadResponse,
 )
+from app.orchestration.schema.organization.orchestration_organization_orchestrator_governance_schema import (
+    OrchestratorAdvanceResponse,
+    OrchestratorGovernanceReadResponse,
+    OrchestratorRecallOpenResponse,
+)
+from app.orchestration.schema.organization.orchestration_organization_orchestrator_motion_schema import (
+    OrchestratorMotionReadResponse,
+)
+from app.orchestration.schema.organization.orchestration_organization_orchestrator_selection_schema import (
+    OrchestratorDecisionResolveResponse,
+    OrchestratorSelectionReadResponse,
+)
 from app.orchestration.schema.organization.orchestration_team_schema import (
     TeamMemberPageResponse,
     TeamMutationResponse,
@@ -216,6 +228,12 @@ def create_contract_catalog() -> dict[ContractName, type[BaseModel]]:
         ContractName.ORCHESTRATION_ORGANIZATION_GOVERNANCE_SUCCESSOR_SELECTION_READ: OrganizationSuccessorSelectionReadResponse,
         ContractName.ORCHESTRATION_ORGANIZATION_GOVERNANCE_ADVANCE: OrganizationGovernanceAdvanceResponse,
         ContractName.ORCHESTRATION_ORGANIZATION_GOVERNANCE_OWNER_DECISION_RESOLVE: OrganizationOwnerDecisionResolveResponse,
+        ContractName.ORCHESTRATION_ORGANIZATION_ORCHESTRATOR_GOVERNANCE_READ: OrchestratorGovernanceReadResponse,
+        ContractName.ORCHESTRATION_ORGANIZATION_ORCHESTRATOR_GOVERNANCE_MOTION_READ: OrchestratorMotionReadResponse,
+        ContractName.ORCHESTRATION_ORGANIZATION_ORCHESTRATOR_GOVERNANCE_SELECTION_READ: OrchestratorSelectionReadResponse,
+        ContractName.ORCHESTRATION_ORGANIZATION_ORCHESTRATOR_GOVERNANCE_RECALL_OPEN: OrchestratorRecallOpenResponse,
+        ContractName.ORCHESTRATION_ORGANIZATION_ORCHESTRATOR_GOVERNANCE_ADVANCE: OrchestratorAdvanceResponse,
+        ContractName.ORCHESTRATION_ORGANIZATION_ORCHESTRATOR_GOVERNANCE_DECISION_RESOLVE: OrchestratorDecisionResolveResponse,
         ContractName.ORCHESTRATION_DAG_RUN_CREATE: CreateDagRunResponse,
         ContractName.ORCHESTRATION_DAG_RUN_FORGE_CREATE: ForgeCreateDagRunResponse,
         ContractName.ORCHESTRATION_DAG_RUN_LAUNCH: LaunchAutonomousDagRunResponse,

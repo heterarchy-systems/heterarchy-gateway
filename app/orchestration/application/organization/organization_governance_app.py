@@ -74,7 +74,9 @@ from app.orchestration.schema.organization.orchestration_organization_governance
     OrganizationMotionReadResponse,
     OrganizationMotionSchema,
     OrganizationMotionSummarySchema,
+    OrganizationMotionTallySchema,
     OrganizationOwnerDecisionSchema,
+    OrganizationSuccessorPolicySchema,
     OrganizationSuccessorSelectionSummarySchema,
     OrganizationTeamGovernanceReadResponse,
 )
@@ -82,6 +84,7 @@ from app.orchestration.schema.organization.orchestration_organization_governance
     OrganizationOwnerDecisionResolveResponse,
     OrganizationSuccessorSelectionReadResponse,
     OrganizationSuccessorSelectionSchema,
+    OrganizationSuccessorStatementSchema,
 )
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.ingredient_element.orchestration.organization_enums import (
@@ -141,6 +144,86 @@ def _to_summary_dto(summary: OrganizationMotionSummarySchema) -> OrganizationMot
     return result
 
 
+def to_tally_dto(tally: OrganizationMotionTallySchema) -> OrganizationMotionTallyDto:
+    """Convert one validated closed tally of a Team or Organization vote.
+
+    Args:
+        tally: Strictly validated tally.
+    Return:
+        Immutable tally DTO.
+    """
+    result = OrganizationMotionTallyDto(
+        yes_count=tally.yes_count,
+        no_count=tally.no_count,
+        abstain_count=tally.abstain_count,
+        absent_count=tally.absent_count,
+    )
+    return result
+
+
+def to_successor_policy_dto(
+    policy: OrganizationSuccessorPolicySchema,
+) -> OrganizationSuccessorPolicyDto:
+    """Convert the validated successor qualification thresholds.
+
+    Args:
+        policy: Strictly validated successor policy.
+    Return:
+        Immutable successor policy DTO.
+    """
+    result = OrganizationSuccessorPolicyDto(
+        min_accepted=policy.min_accepted,
+        min_high_difficulty_accepted=policy.min_high_difficulty_accepted,
+        high_difficulty_stars=policy.high_difficulty_stars,
+        min_rate_percent=policy.min_rate_percent,
+        max_stars=policy.max_stars,
+        min_members_for_leader=policy.min_members_for_leader,
+    )
+    return result
+
+
+def to_statement_dto(
+    statement: OrganizationSuccessorStatementSchema,
+) -> OrganizationSuccessorStatementDto:
+    """Convert one validated candidate statement with its judgments.
+
+    Args:
+        statement: Strictly validated candidate statement.
+    Return:
+        Immutable statement DTO.
+    """
+    sections = statement.sections
+    invalid_reason = statement.invalid_reason
+    result = OrganizationSuccessorStatementDto(
+        turn_id=statement.turn_id,
+        candidate=to_actor_dto(actor=statement.candidate),
+        state=OrganizationSuccessorStatementStateEnum(statement.state),
+        invalid_reason=OrganizationSuccessorStatementInvalidReasonEnum(invalid_reason)
+        if invalid_reason is not None
+        else None,
+        decline_reason=statement.decline_reason,
+        sections=OrganizationSuccessorStatementSectionsDto(
+            goal=sections.goal,
+            plan=sections.plan,
+            risks=sections.risks,
+            handover=sections.handover,
+            citations=tuple(sections.citations),
+        )
+        if sections is not None
+        else None,
+        recorded_at_ms=statement.recorded_at_ms,
+        judgments=tuple(
+            OrganizationSuccessorJudgmentDto(
+                criterion=OrganizationSuccessorCriterionEnum(judgment.criterion),
+                judgment=OrganizationSuccessorJudgmentEnum(judgment.judgment),
+                evidence=judgment.evidence,
+            )
+            for judgment in statement.judgments
+        ),
+    )
+    return result
+
+
 def _to_motion_dto(
     motion: OrganizationMotionSchema,
     *,
@@ -185,14 +268,7 @@ def _to_motion_dto(
         if void_reason is not None
         else None,
         lockout_until_ms=motion.lockout_until_ms,
-        tally=OrganizationMotionTallyDto(
-            yes_count=tally.yes_count,
-            no_count=tally.no_count,
-            abstain_count=tally.abstain_count,
-            absent_count=tally.absent_count,
-        )
-        if tally is not None
-        else None,
+        tally=to_tally_dto(tally=tally) if tally is not None else None,
         roster=tuple(
             OrganizationMotionRosterEntryDto(
                 participation_id=item.participation_id,
@@ -306,7 +382,6 @@ def _to_governance_read_dto(
     owner_decision = governance.owner_decision
     owner_review = governance.owner_review
     waiting = governance.successor_waiting
-    policy = governance.successor_policy
     result = OrganizationTeamGovernanceReadResponseDto(
         team_id=schema.team_id,
         leadership=to_leadership_dto(leadership=schema.leadership),
@@ -330,14 +405,7 @@ def _to_governance_read_dto(
             )
             if waiting is not None
             else None,
-            successor_policy=OrganizationSuccessorPolicyDto(
-                min_accepted=policy.min_accepted,
-                min_high_difficulty_accepted=policy.min_high_difficulty_accepted,
-                high_difficulty_stars=policy.high_difficulty_stars,
-                min_rate_percent=policy.min_rate_percent,
-                max_stars=policy.max_stars,
-                min_members_for_leader=policy.min_members_for_leader,
-            ),
+            successor_policy=to_successor_policy_dto(policy=governance.successor_policy),
         ),
         motions=tuple(_to_summary_dto(summary=item) for item in schema.motions),
         selections=tuple(_to_selection_summary_dto(summary=item) for item in schema.selections),
@@ -437,36 +505,7 @@ def _to_selection_dto(
             )
             for item in selection.members
         ),
-        statements=tuple(
-            OrganizationSuccessorStatementDto(
-                turn_id=item.turn_id,
-                candidate=to_actor_dto(actor=item.candidate),
-                state=OrganizationSuccessorStatementStateEnum(item.state),
-                invalid_reason=OrganizationSuccessorStatementInvalidReasonEnum(item.invalid_reason)
-                if item.invalid_reason is not None
-                else None,
-                decline_reason=item.decline_reason,
-                sections=OrganizationSuccessorStatementSectionsDto(
-                    goal=item.sections.goal,
-                    plan=item.sections.plan,
-                    risks=item.sections.risks,
-                    handover=item.sections.handover,
-                    citations=tuple(item.sections.citations),
-                )
-                if item.sections is not None
-                else None,
-                recorded_at_ms=item.recorded_at_ms,
-                judgments=tuple(
-                    OrganizationSuccessorJudgmentDto(
-                        criterion=OrganizationSuccessorCriterionEnum(judgment.criterion),
-                        judgment=OrganizationSuccessorJudgmentEnum(judgment.judgment),
-                        evidence=judgment.evidence,
-                    )
-                    for judgment in item.judgments
-                ),
-            )
-            for item in selection.statements
-        ),
+        statements=tuple(to_statement_dto(statement=item) for item in selection.statements),
         turns=tuple(to_turn_dto(turn=item) for item in selection.turns),
     )
     return result

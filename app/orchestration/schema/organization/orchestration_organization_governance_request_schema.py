@@ -61,7 +61,7 @@ class OrganizationRecallOpenRequest(StrictSchemaModel):
 
 
 class OrganizationGovernanceAdvanceRequest(StrictSchemaModel):
-    """Run the governance steps that are due for the Team now."""
+    """Run the governance steps that are due now, for a Team or for the Organization."""
 
     request_id: Annotated[
         NonNilCanonicalOrganizationUUID,

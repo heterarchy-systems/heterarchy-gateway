@@ -54,9 +54,16 @@ def to_actor_dto(actor: OrganizationGovernanceActorSchema) -> OrganizationGovern
     return result
 
 
-def _to_named_actor_dto(
+def to_named_actor_dto(
     actor: OrganizationGovernanceNamedActorSchema,
 ) -> OrganizationGovernanceNamedActorDto:
+    """Convert one validated named governance actor.
+
+    Args:
+        actor: Strictly validated named actor.
+    Return:
+        Immutable named actor DTO.
+    """
     result = OrganizationGovernanceNamedActorDto(
         participation_id=actor.participation_id,
         profile_id=actor.profile_id,
@@ -166,7 +173,7 @@ def to_opinion_dto(opinion: OrganizationRecallOpinionSchema) -> OrganizationReca
         Immutable recall opinion DTO.
     """
     result = OrganizationRecallOpinionDto(
-        author=_to_named_actor_dto(actor=opinion.author),
+        author=to_named_actor_dto(actor=opinion.author),
         turn_id=opinion.turn_id,
         opinion=opinion.opinion,
         recorded_at_ms=opinion.recorded_at_ms,
@@ -184,7 +191,7 @@ def to_ballot_act_dto(act: OrganizationRecallBallotActSchema) -> OrganizationRec
     """
     invalid_code = act.invalid_code
     result = OrganizationRecallBallotActDto(
-        voter=_to_named_actor_dto(actor=act.voter),
+        voter=to_named_actor_dto(actor=act.voter),
         turn_id=act.turn_id,
         kind=OrganizationRecallActKindEnum(act.kind),
         reason=act.reason,
@@ -207,7 +214,7 @@ def to_exclusion_dto(
         Immutable recall exclusion DTO.
     """
     result = OrganizationRecallExclusionDto(
-        member=_to_named_actor_dto(actor=exclusion.member),
+        member=to_named_actor_dto(actor=exclusion.member),
         reason=OrganizationRecallExclusionReasonEnum(exclusion.reason),
     )
     return result

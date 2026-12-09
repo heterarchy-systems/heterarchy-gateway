@@ -416,12 +416,16 @@ class OrganizationSuccessorJudgmentEnum(StrEnum):
 
 
 class OrganizationGovernanceTurnSubjectKindEnum(StrEnum):
-    """Act a backend-driven governance turn asks its agent for."""
+    """Act a backend-driven governance turn asks its agent for, at Team or Organization level."""
 
     SUCCESSOR_STATEMENT = "SUCCESSOR_STATEMENT"
     SUCCESSOR_VERDICT = "SUCCESSOR_VERDICT"
     RECALL_OPINION = "RECALL_OPINION"
     RECALL_BALLOT = "RECALL_BALLOT"
+    ORCHESTRATOR_OPINION = "ORCHESTRATOR_OPINION"
+    ORCHESTRATOR_BALLOT = "ORCHESTRATOR_BALLOT"
+    ORCHESTRATOR_STATEMENT = "ORCHESTRATOR_STATEMENT"
+    ORCHESTRATOR_VERDICT = "ORCHESTRATOR_VERDICT"
 
 
 class OrganizationGovernanceTurnStateEnum(StrEnum):

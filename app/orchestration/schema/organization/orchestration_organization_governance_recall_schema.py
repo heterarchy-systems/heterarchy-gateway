@@ -82,7 +82,9 @@ class OrganizationGovernanceTurnSchema(StrictSchemaModel):
         Field(
             alias="subjectKind",
             description=(
-                "SUCCESSOR_STATEMENT, SUCCESSOR_VERDICT, RECALL_OPINION or RECALL_BALLOT."
+                "SUCCESSOR_STATEMENT, SUCCESSOR_VERDICT, RECALL_OPINION, RECALL_BALLOT, "
+                "ORCHESTRATOR_OPINION, ORCHESTRATOR_BALLOT, ORCHESTRATOR_STATEMENT or "
+                "ORCHESTRATOR_VERDICT."
             ),
         ),
     ]
@@ -92,7 +94,7 @@ class OrganizationGovernanceTurnSchema(StrictSchemaModel):
             alias="subjectId",
             description=(
                 "The selection for a statement turn, the statement turn for a verdict, "
-                "the motion for a recall opinion or ballot turn."
+                "the vote for an opinion or ballot turn."
             ),
         ),
     ]
