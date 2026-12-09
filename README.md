@@ -46,12 +46,16 @@ Gateway는 기본적으로 `~/.heterarchy/runtime/logs`에서 Forge와 Orchestra
 ## 검증
 
 ```sh
-make ci
+make hooks   # 저장소를 받은 뒤 한 번: pre-commit 훅(커밋·푸시)을 설치합니다
+make check   # 로컬 전체 관문
 ```
 
-런타임·Ruff·Pyrefly·가드레일·전체 테스트를 실행합니다. 비공개 하네스 `.agents/python_bff_harness/`, 인접 Forge checkout, Orchestration `4643381` checkout 및 Rust SSD 빌드 환경이 필요합니다.
+- `make ci`: 런타임·Ruff·Pyrefly·회귀 테스트. GitHub CI가 실행하는 것과 같습니다.
+- `make harness-gate`: 비공개 하네스 `.agents/python_bff_harness/`의 무결성, 가드레일, 하네스 대조 테스트(`tests/harness/`).
+- `make precommit`: Ruff·Pyrefly·하네스 관문. `.pre-commit-config.yaml`의 커밋 훅이 커밋마다 실행하는 것과 같습니다.
+- `make check`: `make ci`와 `make harness-gate`를 모두 실행합니다. `.pre-commit-config.yaml`의 푸시 훅이 푸시마다 실행하며, 하나라도 실패하거나 하네스가 없으면 푸시를 막습니다.
 
-실제 3서비스 연동 테스트는 격리된 Forge·Orchestration·Gateway 프로세스와 로컬 worker·broker fixture를 사용합니다.
+GitHub CI의 성공은 하네스 준수를 뜻하지 않습니다. 하네스 준수는 커밋·푸시 훅이 보장합니다.
 
 ## 이미지 발행
 

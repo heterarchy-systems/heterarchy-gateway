@@ -45,9 +45,7 @@ jobs:
       run:
         working-directory: heterarchy-gateway
     env:
-      GATEWAY_LIVE_RUST_LAUNCHER: ${{ github.workspace }}/heterarchy-gateway/.github/scripts/rust_ci.sh
       GATEWAY_TEST_DATABASE_URL: postgresql+asyncpg://heterarchy:heterarchy@127.0.0.1:5433/heterarchy_console_test
-      HETERARCHY_ORCHESTRATION_TEST_DATABASE_URL: postgresql://heterarchy:heterarchy@127.0.0.1:5433/heterarchy_orchestration_test
       GATEWAY_TEST_REDIS_URL: redis://127.0.0.1:6379/0
     steps:
       - name: Checkout Gateway
@@ -67,58 +65,7 @@ jobs:
           uv python install 3.14.7t
           uv sync --locked --python 3.14.7t
 
-      - name: Restore private harness
-        env:
-          GATEWAY_PRIVATE_HARNESS_TAR_GZ_B64: ${{ secrets.GATEWAY_PRIVATE_HARNESS_TAR_GZ_B64 }}
-          GATEWAY_PRIVATE_HARNESS_SHA256: ${{ secrets.GATEWAY_PRIVATE_HARNESS_SHA256 }}
-        run: >-
-          uv run --locked --python 3.14.7t python
-          .github/scripts/restore_private_harness.py
-          --destination "$GITHUB_WORKSPACE/heterarchy-gateway"
-
-      - name: Checkout Forge source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: heterarchy-systems/heterarchy-forge
-          ref: b25533c634644eedbe46a483f28c9179616de865
-          path: heterarchy-forge
-          persist-credentials: false
-
-      - name: Checkout Orchestration source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: heterarchy-systems/heterarchy-orchestration
-          ref: 655b57ed6f887657fb3a5a35bcce10d8d6c534bc
-          path: heterarchy-orchestration
-          persist-credentials: false
-
-      - name: Checkout Broker source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: heterarchy-systems/heterarchy-broker
-          ref: c61c9bf185399777f3791a9f6a9aaaf4a7ecb313
-          path: heterarchy-broker
-          persist-credentials: false
-
-      - name: Install locked Rust toolchain
-        run: |
-          printf 'GATEWAY_LIVE_RUST_BUILD_ROOT=%s/gateway-rust-build\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-          rustup toolchain install 1.98.0 --profile minimal --component clippy --component rustfmt --component rust-analyzer
-
-      - name: Fetch and build Forge with locked dependencies
-        working-directory: heterarchy-forge
-        run: |
-          "$GATEWAY_LIVE_RUST_LAUNCHER" forge cargo fetch --locked --target x86_64-unknown-linux-gnu
-          "$GATEWAY_LIVE_RUST_LAUNCHER" forge cargo build --locked --offline -p forge-backend
-
-      - name: Fetch and build source-backed Orchestration fixture
-        working-directory: heterarchy-orchestration
-        run: |
-          manifest="$GITHUB_WORKSPACE/heterarchy-gateway/tests/integration/fixtures/live_three_daemon/Cargo.toml"
-          "$GATEWAY_LIVE_RUST_LAUNCHER" orchestration cargo fetch --locked --target x86_64-unknown-linux-gnu --manifest-path "$manifest"
-          "$GATEWAY_LIVE_RUST_LAUNCHER" orchestration cargo build --locked --offline --manifest-path "$manifest" --bin gateway-live-three-daemon-host
-
-      - name: Run Python runtime, type, guardrail, and regression gates
+      - name: Run runtime, lint, type, and regression gates
         run: make ci
 
       - name: Validate CI helper scripts
@@ -131,11 +78,6 @@ jobs:
 
       - name: Validate local container configuration
         run: make container-config
-
-      - name: Remove private CI material
-        if: always()
-        working-directory: ${{ github.workspace }}
-        run: rm -rf "$GITHUB_WORKSPACE/heterarchy-gateway/.agents/python_bff_harness"
 
   image:
     name: Verify and publish Gateway image
