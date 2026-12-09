@@ -45,6 +45,7 @@ _EXPECTED_TOOLS = [
     "heterarchy_get_team_mission",
     "heterarchy_get_team_governance",
     "heterarchy_get_team_motion",
+    "heterarchy_get_team_successor_selection",
 ]
 _ZERO_ARG_READ_TOOLS = [
     "heterarchy_status",

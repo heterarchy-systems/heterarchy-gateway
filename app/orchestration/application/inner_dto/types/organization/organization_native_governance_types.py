@@ -15,6 +15,8 @@ from app.orchestration.schema.types.organization_governance_types import (
     MotionRequiredQuorum,
     MotionRevision,
     MotionVoteCount,
+    SelectionRound,
+    SuccessorPolicyThreshold,
 )
 from app.orchestration.schema.types.organization_types import PositiveOrganizationRevision
 
@@ -25,15 +27,6 @@ class OrganizationRecallOpenRequestDict(TypedDict, total=True, closed=True):
     requestId: str
     motionId: str
     expectedLeadershipRevision: PositiveOrganizationRevision
-
-
-class OrganizationSuccessorElectionOpenRequestDict(TypedDict, total=True, closed=True):
-    """Complete camelCase successor election open command."""
-
-    requestId: str
-    motionId: str
-    expectedLeadershipRevision: PositiveOrganizationRevision
-    nomineeParticipationId: str
 
 
 class OrganizationMotionBallotRecordRequestDict(TypedDict, total=True, closed=True):
@@ -49,6 +42,19 @@ class OrganizationMotionCloseRequestDict(TypedDict, total=True, closed=True):
 
     requestId: str
     expectedLeadershipRevision: PositiveOrganizationRevision
+
+
+class OrganizationSuccessorAdvanceRequestDict(TypedDict, total=True, closed=True):
+    """Complete camelCase successor advance command."""
+
+    requestId: str
+
+
+class OrganizationOwnerDecisionResolveRequestDict(TypedDict, total=True, closed=True):
+    """Complete camelCase owner decision resolve command."""
+
+    requestId: str
+    resolution: str
 
 
 class OrganizationMotionTallyDict(TypedDict, total=True, closed=True):
@@ -129,11 +135,63 @@ class OrganizationMotionSummaryDict(TypedDict, total=True, closed=True):
     lockoutUntilMs: TimestampMs | None
 
 
+class OrganizationSuccessorSelectionSummaryDict(TypedDict, total=True, closed=True):
+    """Complete camelCase successor selection summary dictionary."""
+
+    selectionId: str
+    round: SelectionRound
+    state: str
+    phase: str
+    outcome: str | None
+    notSelectedReason: str | None
+    voidReason: str | None
+    selectedParticipationId: str | None
+    openedAtMs: TimestampMs
+    statementsDeadlineMs: TimestampMs
+    verificationDeadlineMs: TimestampMs
+    closedAtMs: TimestampMs | None
+
+
+class OrganizationOwnerDecisionDict(TypedDict, total=True, closed=True):
+    """Complete camelCase owner decision dictionary."""
+
+    decisionId: str
+    kind: str
+    state: str
+    leadershipRevisionAtOpen: PositiveOrganizationRevision
+    openingSelectionId: str | None
+    openedAtMs: TimestampMs
+    resolution: str | None
+    closedAtMs: TimestampMs | None
+
+
+class OrganizationSuccessorWaitingDict(TypedDict, total=True, closed=True):
+    """Complete camelCase successor waiting dictionary."""
+
+    reason: str
+    reopenAtMs: TimestampMs | None
+
+
+class OrganizationSuccessorPolicyDict(TypedDict, total=True, closed=True):
+    """Complete camelCase successor qualification policy dictionary."""
+
+    minAccepted: SuccessorPolicyThreshold
+    minHighDifficultyAccepted: SuccessorPolicyThreshold
+    highDifficultyStars: SuccessorPolicyThreshold
+    minRatePercent: SuccessorPolicyThreshold
+    maxStars: SuccessorPolicyThreshold
+
+
 class OrganizationTeamGovernanceDict(TypedDict, total=True, closed=True):
     """Complete camelCase Team governance state dictionary."""
 
     openMotion: OrganizationMotionSummaryDict | None
     recallLockedUntilMs: TimestampMs | None
+    openSelection: OrganizationSuccessorSelectionSummaryDict | None
+    ownerDecision: OrganizationOwnerDecisionDict | None
+    successorStanding: str
+    successorWaiting: OrganizationSuccessorWaitingDict | None
+    successorPolicy: OrganizationSuccessorPolicyDict
 
 
 class OrganizationGovernanceMutationResponseDict(TypedDict, total=True, closed=True):
@@ -151,6 +209,7 @@ class OrganizationTeamGovernanceReadResponseDict(TypedDict, total=True, closed=T
     leadership: OrganizationTeamLeadershipDict
     governance: OrganizationTeamGovernanceDict
     motions: list[OrganizationMotionSummaryDict]
+    selections: list[OrganizationSuccessorSelectionSummaryDict]
 
 
 class OrganizationMotionReadResponseDict(TypedDict, total=True, closed=True):

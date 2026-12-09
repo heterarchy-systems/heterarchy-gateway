@@ -119,9 +119,6 @@ class ContractName(StrEnum):
     ORCHESTRATION_ORGANIZATION_GOVERNANCE_RECALL_OPEN = (
         "orchestration.organization_governance_recall_open"
     )
-    ORCHESTRATION_ORGANIZATION_GOVERNANCE_SUCCESSOR_ELECTION_OPEN = (
-        "orchestration.organization_governance_successor_election_open"
-    )
     ORCHESTRATION_ORGANIZATION_GOVERNANCE_MOTION_READ = (
         "orchestration.organization_governance_motion_read"
     )
@@ -130,6 +127,15 @@ class ContractName(StrEnum):
     )
     ORCHESTRATION_ORGANIZATION_GOVERNANCE_MOTION_CLOSE = (
         "orchestration.organization_governance_motion_close"
+    )
+    ORCHESTRATION_ORGANIZATION_GOVERNANCE_SUCCESSOR_SELECTION_READ = (
+        "orchestration.organization_governance_successor_selection_read"
+    )
+    ORCHESTRATION_ORGANIZATION_GOVERNANCE_SUCCESSOR_SELECTION_ADVANCE = (
+        "orchestration.organization_governance_successor_selection_advance"
+    )
+    ORCHESTRATION_ORGANIZATION_GOVERNANCE_OWNER_DECISION_RESOLVE = (
+        "orchestration.organization_governance_owner_decision_resolve"
     )
     ORCHESTRATION_DAG_RUN_CREATE = "orchestration.dag_run_create"
     ORCHESTRATION_DAG_RUN_FORGE_CREATE = "orchestration.dag_run_forge_create"

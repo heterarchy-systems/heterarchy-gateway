@@ -248,6 +248,10 @@ def test_mission_requests_violating_contract_bounds_are_rejected_before_transpor
             _publish_body(weight="3"),
         ),
         "weight_float": (f"{_PUBLIC}/{MISSION_ID}/plan/publish", _publish_body(weight=3.0)),
+        "weight_above_five_stars": (
+            f"{_PUBLIC}/{MISSION_ID}/plan/publish",
+            _publish_body(weight=6),
+        ),
         "thirty_three_obligations": (
             f"{_PUBLIC}/{MISSION_ID}/plan/publish",
             _publish_body(obligation_count=33),

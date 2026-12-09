@@ -1,8 +1,8 @@
-"""Strict response contracts for native Organization Team governance routes (slice-3 v1.1)."""
+"""Strict response contracts for native Organization Team governance reads and motion commands."""
 
-from typing import Annotated
+from typing import Annotated, Self
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from app.orchestration.schema.organization.orchestration_native_organization_schema import (
     OrganizationTeamLeadershipSchema,
@@ -24,6 +24,18 @@ from app.orchestration.schema.types.organization_governance_types import (
     MotionState,
     MotionVoidReason,
     MotionVoteCount,
+    OwnerDecisionKind,
+    OwnerDecisionState,
+    OwnerResolution,
+    SelectionNotSelectedReason,
+    SelectionOutcome,
+    SelectionPhase,
+    SelectionRound,
+    SelectionState,
+    SelectionVoidReason,
+    SuccessorPolicyThreshold,
+    SuccessorStanding,
+    SuccessorWaitingReason,
 )
 from app.orchestration.schema.types.organization_types import (
     NonNilCanonicalOrganizationUUID,
@@ -32,6 +44,8 @@ from app.orchestration.schema.types.organization_types import (
 from app.shared.base_schema import StrictSchemaModel
 from app.shared.ingredient_element.orchestration.organization_enums import (
     OrganizationGovernanceLimitEnum,
+    OrganizationSuccessorStandingEnum,
+    OrganizationSuccessorWaitingReasonEnum,
 )
 
 
@@ -108,7 +122,7 @@ class OrganizationMotionBallotSchema(StrictSchemaModel):
 
 
 class OrganizationMotionSchema(StrictSchemaModel):
-    """One recall or successor election motion (OrganizationMotionWire)."""
+    """One recall motion, or a legacy closed successor election (OrganizationMotionWire)."""
 
     motion_id: Annotated[
         NonNilCanonicalOrganizationUUID,
@@ -122,7 +136,10 @@ class OrganizationMotionSchema(StrictSchemaModel):
         NonNilCanonicalOrganizationUUID,
         Field(alias="teamId", description="Organization Team UUID."),
     ]
-    kind: Annotated[MotionKind, Field(description="RECALL or SUCCESSOR_ELECTION.")]
+    kind: Annotated[
+        MotionKind,
+        Field(description="RECALL, or SUCCESSOR_ELECTION for a legacy read-only election."),
+    ]
     state: Annotated[MotionState, Field(description="OPEN or CLOSED.")]
     revision: Annotated[MotionRevision, Field(description="Motion revision (OPEN 1, CLOSED 2).")]
     leadership_revision_at_open: Annotated[
@@ -245,6 +262,149 @@ class OrganizationMotionSummarySchema(StrictSchemaModel):
     ]
 
 
+class OrganizationSuccessorSelectionSummarySchema(StrictSchemaModel):
+    """One successor selection row of the Team governance read."""
+
+    selection_id: Annotated[
+        NonNilCanonicalOrganizationUUID,
+        Field(alias="selectionId", description="Successor selection UUID."),
+    ]
+    round: Annotated[
+        SelectionRound,
+        Field(description="Selection round within one leadership revision (1-based)."),
+    ]
+    state: Annotated[SelectionState, Field(description="OPEN or CLOSED.")]
+    phase: Annotated[SelectionPhase, Field(description="STATEMENTS or VERIFICATION.")]
+    outcome: Annotated[
+        SelectionOutcome | None,
+        Field(description="SELECTED, NOT_SELECTED or VOIDED; null while OPEN."),
+    ]
+    not_selected_reason: Annotated[
+        SelectionNotSelectedReason | None,
+        Field(alias="notSelectedReason", description="Set exactly when NOT_SELECTED."),
+    ]
+    void_reason: Annotated[
+        SelectionVoidReason | None,
+        Field(alias="voidReason", description="Set exactly when VOIDED."),
+    ]
+    selected_participation_id: Annotated[
+        NonNilCanonicalOrganizationUUID | None,
+        Field(alias="selectedParticipationId", description="Selected member, if SELECTED."),
+    ]
+    opened_at_ms: Annotated[
+        TimestampMs,
+        Field(alias="openedAtMs", description="Open time in Unix milliseconds."),
+    ]
+    statements_deadline_ms: Annotated[
+        TimestampMs,
+        Field(alias="statementsDeadlineMs", description="Statements phase deadline."),
+    ]
+    verification_deadline_ms: Annotated[
+        TimestampMs,
+        Field(alias="verificationDeadlineMs", description="Verification phase deadline."),
+    ]
+    closed_at_ms: Annotated[
+        TimestampMs | None,
+        Field(alias="closedAtMs", description="Close time, null while OPEN."),
+    ]
+
+
+class OrganizationOwnerDecisionSchema(StrictSchemaModel):
+    """One decision the Organization owner is asked to take for a Team."""
+
+    decision_id: Annotated[
+        NonNilCanonicalOrganizationUUID,
+        Field(alias="decisionId", description="Owner decision UUID."),
+    ]
+    kind: Annotated[
+        OwnerDecisionKind,
+        Field(description="SUCCESSOR_SELECTION_STALLED or VERIFIER_UNAVAILABLE."),
+    ]
+    state: Annotated[OwnerDecisionState, Field(description="OPEN, RESOLVED or SUPERSEDED.")]
+    leadership_revision_at_open: Annotated[
+        PositiveOrganizationRevision,
+        Field(alias="leadershipRevisionAtOpen", description="Leadership revision at open."),
+    ]
+    opening_selection_id: Annotated[
+        NonNilCanonicalOrganizationUUID | None,
+        Field(alias="openingSelectionId", description="Selection whose close opened it, if any."),
+    ]
+    opened_at_ms: Annotated[
+        TimestampMs,
+        Field(alias="openedAtMs", description="Open time in Unix milliseconds."),
+    ]
+    resolution: Annotated[
+        OwnerResolution | None,
+        Field(description="RETRY, KEEP_ORCHESTRATOR or REINSTATE_VERIFIER once RESOLVED."),
+    ]
+    closed_at_ms: Annotated[
+        TimestampMs | None,
+        Field(alias="closedAtMs", description="Resolve or supersede time, null while OPEN."),
+    ]
+
+
+class OrganizationSuccessorWaitingSchema(StrictSchemaModel):
+    """What a WAITING_REOPEN Team waits for before a new successor selection opens."""
+
+    reason: Annotated[
+        SuccessorWaitingReason,
+        Field(description="REOPEN_TIMER or ORCHESTRATOR_KEPT."),
+    ]
+    reopen_at_ms: Annotated[
+        TimestampMs | None,
+        Field(
+            alias="reopenAtMs",
+            description="Reopen time for REOPEN_TIMER; null for ORCHESTRATOR_KEPT.",
+        ),
+    ]
+
+    @model_validator(mode="after")
+    def validate_reopen_time(self) -> Self:
+        """Require reopenAtMs exactly when the Team waits on the reopen timer.
+
+        Args:
+            None.
+        Return:
+            Validated waiting state.
+        """
+        timer = self.reason == OrganizationSuccessorWaitingReasonEnum.REOPEN_TIMER
+        if timer != (self.reopen_at_ms is not None):
+            raise ValueError("reopenAtMs is required if and only if reason is REOPEN_TIMER")
+        result = self
+        return result
+
+
+class OrganizationSuccessorPolicySchema(StrictSchemaModel):
+    """Fixed successor qualification thresholds applied by Orchestration."""
+
+    min_accepted: Annotated[
+        SuccessorPolicyThreshold,
+        Field(alias="minAccepted", description="Accepted obligations a candidate needs."),
+    ]
+    min_high_difficulty_accepted: Annotated[
+        SuccessorPolicyThreshold,
+        Field(
+            alias="minHighDifficultyAccepted",
+            description="Accepted high-difficulty obligations a candidate needs.",
+        ),
+    ]
+    high_difficulty_stars: Annotated[
+        SuccessorPolicyThreshold,
+        Field(alias="highDifficultyStars", description="Stars from which work is high difficulty."),
+    ]
+    min_rate_percent: Annotated[
+        SuccessorPolicyThreshold,
+        Field(
+            alias="minRatePercent",
+            description="Minimum difficulty-weighted acceptance rate in percent.",
+        ),
+    ]
+    max_stars: Annotated[
+        SuccessorPolicyThreshold,
+        Field(alias="maxStars", description="Highest obligation difficulty in stars."),
+    ]
+
+
 class OrganizationTeamGovernanceSchema(StrictSchemaModel):
     """Current governance state of one Team."""
 
@@ -259,6 +419,54 @@ class OrganizationTeamGovernanceSchema(StrictSchemaModel):
             description="End of an active recall lockout, if any.",
         ),
     ]
+    open_selection: Annotated[
+        OrganizationSuccessorSelectionSummarySchema | None,
+        Field(alias="openSelection", description="The OPEN successor selection, if any."),
+    ]
+    owner_decision: Annotated[
+        OrganizationOwnerDecisionSchema | None,
+        Field(alias="ownerDecision", description="The OPEN owner decision, if any."),
+    ]
+    successor_standing: Annotated[
+        SuccessorStanding,
+        Field(
+            alias="successorStanding",
+            description=(
+                "NOT_APPLICABLE, NO_QUALIFIED_MEMBER, SELECTION_DUE, SELECTION_OPEN, "
+                "WAITING_REOPEN, OWNER_DECISION_DUE or OWNER_DECISION_OPEN."
+            ),
+        ),
+    ]
+    successor_waiting: Annotated[
+        OrganizationSuccessorWaitingSchema | None,
+        Field(
+            alias="successorWaiting",
+            description="What the Team waits for; set exactly when WAITING_REOPEN.",
+        ),
+    ]
+    successor_policy: Annotated[
+        OrganizationSuccessorPolicySchema,
+        Field(alias="successorPolicy", description="Successor qualification thresholds."),
+    ]
+
+    @model_validator(mode="after")
+    def validate_standing_pairing(self) -> Self:
+        """Pair ownerDecision and successorWaiting with the successor standing they explain.
+
+        Args:
+            None.
+        Return:
+            Validated Team governance state.
+        """
+        standing = self.successor_standing
+        decision_open = standing == OrganizationSuccessorStandingEnum.OWNER_DECISION_OPEN
+        if decision_open != (self.owner_decision is not None):
+            raise ValueError("ownerDecision is set if and only if standing is OWNER_DECISION_OPEN")
+        waiting = standing == OrganizationSuccessorStandingEnum.WAITING_REOPEN
+        if waiting != (self.successor_waiting is not None):
+            raise ValueError("successorWaiting is set if and only if standing is WAITING_REOPEN")
+        result = self
+        return result
 
 
 class OrganizationGovernanceMutationResponse(StrictSchemaModel):
@@ -273,7 +481,7 @@ class OrganizationGovernanceMutationResponse(StrictSchemaModel):
 
 
 class OrganizationTeamGovernanceReadResponse(StrictSchemaModel):
-    """Team leadership, governance state and the newest motion summaries."""
+    """Team leadership, governance state and the newest motion and selection summaries."""
 
     team_id: Annotated[
         NonNilCanonicalOrganizationUUID,
@@ -285,13 +493,20 @@ class OrganizationTeamGovernanceReadResponse(StrictSchemaModel):
     ]
     governance: Annotated[
         OrganizationTeamGovernanceSchema,
-        Field(description="Open motion and recall lockout."),
+        Field(description="Open motion, recall lockout and successor state with its policy."),
     ]
     motions: Annotated[
         list[OrganizationMotionSummarySchema],
         Field(
             max_length=int(OrganizationGovernanceLimitEnum.MAX_MOTION_SUMMARIES),
             description="Newest motions first (at most 32).",
+        ),
+    ]
+    selections: Annotated[
+        list[OrganizationSuccessorSelectionSummarySchema],
+        Field(
+            max_length=int(OrganizationGovernanceLimitEnum.MAX_SELECTION_SUMMARIES),
+            description="Newest successor selections first (at most 32).",
         ),
     ]
 

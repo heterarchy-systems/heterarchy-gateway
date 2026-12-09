@@ -1,6 +1,7 @@
 """Immutable DTOs for native Organization Team governance commands and projections."""
 
 from dataclasses import dataclass
+from enum import StrEnum
 from uuid import UUID
 
 from app.orchestration.application.inner_dto.organization.organization_native_inner_dto import (
@@ -16,8 +17,13 @@ from app.orchestration.application.inner_dto.types.organization.organization_nat
     OrganizationMotionRosterEntryDict,
     OrganizationMotionSummaryDict,
     OrganizationMotionTallyDict,
+    OrganizationOwnerDecisionDict,
+    OrganizationOwnerDecisionResolveRequestDict,
     OrganizationRecallOpenRequestDict,
-    OrganizationSuccessorElectionOpenRequestDict,
+    OrganizationSuccessorAdvanceRequestDict,
+    OrganizationSuccessorPolicyDict,
+    OrganizationSuccessorSelectionSummaryDict,
+    OrganizationSuccessorWaitingDict,
     OrganizationTeamGovernanceDict,
     OrganizationTeamGovernanceReadResponseDict,
 )
@@ -31,6 +37,8 @@ from app.orchestration.schema.types.organization_governance_types import (
     MotionRequiredQuorum,
     MotionRevision,
     MotionVoteCount,
+    SelectionRound,
+    SuccessorPolicyThreshold,
 )
 from app.orchestration.schema.types.organization_types import PositiveOrganizationRevision
 from app.shared.ingredient_element.orchestration.organization_enums import (
@@ -41,17 +49,25 @@ from app.shared.ingredient_element.orchestration.organization_enums import (
     OrganizationMotionPositionEnum,
     OrganizationMotionStateEnum,
     OrganizationMotionVoidReasonEnum,
+    OrganizationOwnerDecisionKindEnum,
+    OrganizationOwnerDecisionStateEnum,
+    OrganizationOwnerResolutionEnum,
+    OrganizationSuccessorNotSelectedReasonEnum,
+    OrganizationSuccessorSelectionOutcomeEnum,
+    OrganizationSuccessorSelectionPhaseEnum,
+    OrganizationSuccessorSelectionStateEnum,
+    OrganizationSuccessorSelectionVoidReasonEnum,
+    OrganizationSuccessorStandingEnum,
+    OrganizationSuccessorWaitingReasonEnum,
 )
 
 
-def _optional_uuid(value: UUID | None) -> str | None:
+def optional_uuid(value: UUID | None) -> str | None:
     result = str(value) if value is not None else None
     return result
 
 
-def _optional_label(
-    value: OrganizationMotionOutcomeEnum | OrganizationMotionVoidReasonEnum | None,
-) -> str | None:
+def optional_label(value: StrEnum | None) -> str | None:
     result = value.value if value is not None else None
     return result
 
@@ -76,32 +92,6 @@ class OrganizationRecallOpenCommandDto:
             requestId=str(self.request_id),
             motionId=str(self.motion_id),
             expectedLeadershipRevision=self.expected_leadership_revision,
-        )
-        return result
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class OrganizationSuccessorElectionOpenCommandDto:
-    """Immutable successor election open command."""
-
-    request_id: UUID
-    motion_id: UUID
-    expected_leadership_revision: PositiveOrganizationRevision
-    nominee_participation_id: UUID
-
-    def to_dict(self) -> OrganizationSuccessorElectionOpenRequestDict:
-        """Serialize the successor election open command using source camelCase keys.
-
-        Args:
-            None.
-        Return:
-            Complete camelCase successor election open request dictionary.
-        """
-        result = OrganizationSuccessorElectionOpenRequestDict(
-            requestId=str(self.request_id),
-            motionId=str(self.motion_id),
-            expectedLeadershipRevision=self.expected_leadership_revision,
-            nomineeParticipationId=str(self.nominee_participation_id),
         )
         return result
 
@@ -148,6 +138,46 @@ class OrganizationMotionCloseCommandDto:
         result = OrganizationMotionCloseRequestDict(
             requestId=str(self.request_id),
             expectedLeadershipRevision=self.expected_leadership_revision,
+        )
+        return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class OrganizationSuccessorAdvanceCommandDto:
+    """Immutable successor advance command."""
+
+    request_id: UUID
+
+    def to_dict(self) -> OrganizationSuccessorAdvanceRequestDict:
+        """Serialize the advance command using source camelCase keys.
+
+        Args:
+            None.
+        Return:
+            Complete camelCase successor advance request dictionary.
+        """
+        result = OrganizationSuccessorAdvanceRequestDict(requestId=str(self.request_id))
+        return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class OrganizationOwnerDecisionResolveCommandDto:
+    """Immutable owner decision resolve command."""
+
+    request_id: UUID
+    resolution: OrganizationOwnerResolutionEnum
+
+    def to_dict(self) -> OrganizationOwnerDecisionResolveRequestDict:
+        """Serialize the resolve command using source camelCase keys.
+
+        Args:
+            None.
+        Return:
+            Complete camelCase owner decision resolve request dictionary.
+        """
+        result = OrganizationOwnerDecisionResolveRequestDict(
+            requestId=str(self.request_id),
+            resolution=self.resolution.value,
         )
         return result
 
@@ -207,7 +237,7 @@ class OrganizationMotionRosterEntryDto:
             joined=self.joined,
             position=self.position.value,
             eligibility=self.eligibility.value,
-            performanceDispositionId=_optional_uuid(value=self.performance_disposition_id),
+            performanceDispositionId=optional_uuid(value=self.performance_disposition_id),
             acceptedWeight=self.accepted_weight,
             obligationWeight=self.obligation_weight,
         )
@@ -244,7 +274,7 @@ class OrganizationMotionBallotDto:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class OrganizationMotionDto:
-    """Immutable recall or successor election motion."""
+    """Immutable recall motion or legacy closed successor election."""
 
     motion_id: UUID
     organization_id: UUID
@@ -290,10 +320,10 @@ class OrganizationMotionDto:
             revision=self.revision,
             leadershipRevisionAtOpen=self.leadership_revision_at_open,
             leadershipRevisionAfter=self.leadership_revision_after,
-            incumbentParticipationId=_optional_uuid(value=self.incumbent_participation_id),
-            incumbentProfileId=_optional_uuid(value=self.incumbent_profile_id),
-            nomineeParticipationId=_optional_uuid(value=self.nominee_participation_id),
-            nomineeProfileId=_optional_uuid(value=self.nominee_profile_id),
+            incumbentParticipationId=optional_uuid(value=self.incumbent_participation_id),
+            incumbentProfileId=optional_uuid(value=self.incumbent_profile_id),
+            nomineeParticipationId=optional_uuid(value=self.nominee_participation_id),
+            nomineeProfileId=optional_uuid(value=self.nominee_profile_id),
             registeredMemberCount=self.registered_member_count,
             incumbentIncluded=self.incumbent_included,
             electorateCount=self.electorate_count,
@@ -302,8 +332,8 @@ class OrganizationMotionDto:
             openedAtMs=self.opened_at_ms,
             deadlineAtMs=self.deadline_at_ms,
             closedAtMs=self.closed_at_ms,
-            outcome=_optional_label(value=self.outcome),
-            voidReason=_optional_label(value=self.void_reason),
+            outcome=optional_label(value=self.outcome),
+            voidReason=optional_label(value=self.void_reason),
             lockoutUntilMs=self.lockout_until_ms,
             tally=self.tally.to_dict() if self.tally is not None else None,
             roster=[item.to_dict() for item in self.roster],
@@ -338,12 +368,138 @@ class OrganizationMotionSummaryDto:
             motionId=str(self.motion_id),
             kind=self.kind.value,
             state=self.state.value,
-            outcome=_optional_label(value=self.outcome),
-            voidReason=_optional_label(value=self.void_reason),
+            outcome=optional_label(value=self.outcome),
+            voidReason=optional_label(value=self.void_reason),
             openedAtMs=self.opened_at_ms,
             deadlineAtMs=self.deadline_at_ms,
             closedAtMs=self.closed_at_ms,
             lockoutUntilMs=self.lockout_until_ms,
+        )
+        return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class OrganizationSuccessorSelectionSummaryDto:
+    """Immutable successor selection summary row."""
+
+    selection_id: UUID
+    round: SelectionRound
+    state: OrganizationSuccessorSelectionStateEnum
+    phase: OrganizationSuccessorSelectionPhaseEnum
+    outcome: OrganizationSuccessorSelectionOutcomeEnum | None
+    not_selected_reason: OrganizationSuccessorNotSelectedReasonEnum | None
+    void_reason: OrganizationSuccessorSelectionVoidReasonEnum | None
+    selected_participation_id: UUID | None
+    opened_at_ms: TimestampMs
+    statements_deadline_ms: TimestampMs
+    verification_deadline_ms: TimestampMs
+    closed_at_ms: TimestampMs | None
+
+    def to_dict(self) -> OrganizationSuccessorSelectionSummaryDict:
+        """Serialize the selection summary using source camelCase keys.
+
+        Args:
+            None.
+        Return:
+            Complete camelCase successor selection summary dictionary.
+        """
+        result = OrganizationSuccessorSelectionSummaryDict(
+            selectionId=str(self.selection_id),
+            round=self.round,
+            state=self.state.value,
+            phase=self.phase.value,
+            outcome=optional_label(value=self.outcome),
+            notSelectedReason=optional_label(value=self.not_selected_reason),
+            voidReason=optional_label(value=self.void_reason),
+            selectedParticipationId=optional_uuid(value=self.selected_participation_id),
+            openedAtMs=self.opened_at_ms,
+            statementsDeadlineMs=self.statements_deadline_ms,
+            verificationDeadlineMs=self.verification_deadline_ms,
+            closedAtMs=self.closed_at_ms,
+        )
+        return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class OrganizationOwnerDecisionDto:
+    """Immutable owner decision."""
+
+    decision_id: UUID
+    kind: OrganizationOwnerDecisionKindEnum
+    state: OrganizationOwnerDecisionStateEnum
+    leadership_revision_at_open: PositiveOrganizationRevision
+    opening_selection_id: UUID | None
+    opened_at_ms: TimestampMs
+    resolution: OrganizationOwnerResolutionEnum | None
+    closed_at_ms: TimestampMs | None
+
+    def to_dict(self) -> OrganizationOwnerDecisionDict:
+        """Serialize the owner decision using source camelCase keys.
+
+        Args:
+            None.
+        Return:
+            Complete camelCase owner decision dictionary.
+        """
+        result = OrganizationOwnerDecisionDict(
+            decisionId=str(self.decision_id),
+            kind=self.kind.value,
+            state=self.state.value,
+            leadershipRevisionAtOpen=self.leadership_revision_at_open,
+            openingSelectionId=optional_uuid(value=self.opening_selection_id),
+            openedAtMs=self.opened_at_ms,
+            resolution=optional_label(value=self.resolution),
+            closedAtMs=self.closed_at_ms,
+        )
+        return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class OrganizationSuccessorWaitingDto:
+    """Immutable reason a WAITING_REOPEN Team waits."""
+
+    reason: OrganizationSuccessorWaitingReasonEnum
+    reopen_at_ms: TimestampMs | None
+
+    def to_dict(self) -> OrganizationSuccessorWaitingDict:
+        """Serialize the waiting state using source camelCase keys.
+
+        Args:
+            None.
+        Return:
+            Complete camelCase successor waiting dictionary.
+        """
+        result = OrganizationSuccessorWaitingDict(
+            reason=self.reason.value,
+            reopenAtMs=self.reopen_at_ms,
+        )
+        return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class OrganizationSuccessorPolicyDto:
+    """Immutable successor qualification thresholds."""
+
+    min_accepted: SuccessorPolicyThreshold
+    min_high_difficulty_accepted: SuccessorPolicyThreshold
+    high_difficulty_stars: SuccessorPolicyThreshold
+    min_rate_percent: SuccessorPolicyThreshold
+    max_stars: SuccessorPolicyThreshold
+
+    def to_dict(self) -> OrganizationSuccessorPolicyDict:
+        """Serialize the thresholds using source camelCase keys.
+
+        Args:
+            None.
+        Return:
+            Complete camelCase successor policy dictionary.
+        """
+        result = OrganizationSuccessorPolicyDict(
+            minAccepted=self.min_accepted,
+            minHighDifficultyAccepted=self.min_high_difficulty_accepted,
+            highDifficultyStars=self.high_difficulty_stars,
+            minRatePercent=self.min_rate_percent,
+            maxStars=self.max_stars,
         )
         return result
 
@@ -354,6 +510,11 @@ class OrganizationTeamGovernanceDto:
 
     open_motion: OrganizationMotionSummaryDto | None
     recall_locked_until_ms: TimestampMs | None
+    open_selection: OrganizationSuccessorSelectionSummaryDto | None
+    owner_decision: OrganizationOwnerDecisionDto | None
+    successor_standing: OrganizationSuccessorStandingEnum
+    successor_waiting: OrganizationSuccessorWaitingDto | None
+    successor_policy: OrganizationSuccessorPolicyDto
 
     def to_dict(self) -> OrganizationTeamGovernanceDict:
         """Serialize the governance state using source camelCase keys.
@@ -366,6 +527,17 @@ class OrganizationTeamGovernanceDto:
         result = OrganizationTeamGovernanceDict(
             openMotion=self.open_motion.to_dict() if self.open_motion is not None else None,
             recallLockedUntilMs=self.recall_locked_until_ms,
+            openSelection=self.open_selection.to_dict()
+            if self.open_selection is not None
+            else None,
+            ownerDecision=self.owner_decision.to_dict()
+            if self.owner_decision is not None
+            else None,
+            successorStanding=self.successor_standing.value,
+            successorWaiting=self.successor_waiting.to_dict()
+            if self.successor_waiting is not None
+            else None,
+            successorPolicy=self.successor_policy.to_dict(),
         )
         return result
 
@@ -402,6 +574,7 @@ class OrganizationTeamGovernanceReadResponseDto:
     leadership: OrganizationTeamLeadershipDto
     governance: OrganizationTeamGovernanceDto
     motions: tuple[OrganizationMotionSummaryDto, ...]
+    selections: tuple[OrganizationSuccessorSelectionSummaryDto, ...]
 
     def to_dict(self) -> OrganizationTeamGovernanceReadResponseDict:
         """Serialize the Team governance read using source camelCase keys.
@@ -416,6 +589,7 @@ class OrganizationTeamGovernanceReadResponseDto:
             leadership=self.leadership.to_dict(),
             governance=self.governance.to_dict(),
             motions=[item.to_dict() for item in self.motions],
+            selections=[item.to_dict() for item in self.selections],
         )
         return result
 

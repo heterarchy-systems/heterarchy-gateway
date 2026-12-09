@@ -7,6 +7,7 @@ from app.orchestration.application.inner_dto.types.organization.organization_nat
 )
 from app.orchestration.schema.types.orchestration_types import TimestampMs
 from app.orchestration.schema.types.organization_mission_types import (
+    MissionObligationStars,
     MissionObligationWeight,
     MissionWeightSum,
     NonNegativeMissionRevision,
@@ -33,7 +34,7 @@ class OrganizationMissionObligationInputDict(TypedDict, total=True, closed=True)
 
     obligationId: str
     assigneeParticipationId: str
-    weight: MissionObligationWeight
+    weight: MissionObligationStars
     acceptanceCriteria: str
 
 

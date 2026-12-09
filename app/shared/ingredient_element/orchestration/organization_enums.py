@@ -210,13 +210,18 @@ class OrganizationMeritLeaderlessReasonEnum(StrEnum):
 
 
 class OrganizationMissionLimitEnum(IntEnum):
-    """Native Organization Mission request bounds mirrored from the frozen slice-2 contract."""
+    """Native Organization Mission bounds mirrored from the slice-2 and slice-4 contracts.
+
+    A published obligation weight is its difficulty in stars (slice 4); stored plans published
+    before slice 4 keep weights up to the slice-2 bound and stay readable.
+    """
 
     MAX_PURPOSE_BYTES = 1_024
     MAX_ACCEPTANCE_CRITERIA_BYTES = 2_048
     MAX_TEXT_CHARS = 1_024
     MIN_OBLIGATION_WEIGHT = 1
-    MAX_OBLIGATION_WEIGHT = 1_000_000
+    MAX_OBLIGATION_STARS = 5
+    MAX_STORED_OBLIGATION_WEIGHT = 1_000_000
     MIN_OBLIGATIONS = 1
     MAX_OBLIGATIONS = 32
     MAX_CANDIDATES = 8
@@ -282,7 +287,7 @@ class OrganizationBallotChoiceEnum(StrEnum):
 
 
 class OrganizationGovernanceLimitEnum(IntEnum):
-    """Native Organization governance wire bounds mirrored from the frozen slice-3 contract."""
+    """Native Organization governance wire bounds mirrored from the slice-3 and slice-4 contracts."""
 
     MIN_REGISTERED_MEMBERS = 1
     MIN_ELECTORATE = 2
@@ -292,3 +297,164 @@ class OrganizationGovernanceLimitEnum(IntEnum):
     OPEN_MOTION_REVISION = 1
     CLOSED_MOTION_REVISION = 2
     MAX_MOTION_SUMMARIES = 32
+    MAX_SELECTION_SUMMARIES = 32
+    MIN_SELECTION_ROUND = 1
+    MAX_TURN_ATTEMPTS = 2
+    MAX_SUCCESSOR_CRITERIA = 4
+    MAX_STATEMENT_CITATIONS = 16
+    MAX_SUCCESSOR_TEXT_CHARS = 600
+
+
+class OrganizationSuccessorStandingEnum(StrEnum):
+    """Where a Team stands on the way to a successor, projected by the governance read."""
+
+    NOT_APPLICABLE = "NOT_APPLICABLE"
+    NO_QUALIFIED_MEMBER = "NO_QUALIFIED_MEMBER"
+    SELECTION_DUE = "SELECTION_DUE"
+    SELECTION_OPEN = "SELECTION_OPEN"
+    WAITING_REOPEN = "WAITING_REOPEN"
+    OWNER_DECISION_DUE = "OWNER_DECISION_DUE"
+    OWNER_DECISION_OPEN = "OWNER_DECISION_OPEN"
+
+
+class OrganizationSuccessorWaitingReasonEnum(StrEnum):
+    """Why a WAITING_REOPEN Team waits before a new successor selection opens."""
+
+    REOPEN_TIMER = "REOPEN_TIMER"
+    ORCHESTRATOR_KEPT = "ORCHESTRATOR_KEPT"
+
+
+class OrganizationSuccessorSelectionStateEnum(StrEnum):
+    """Lifecycle state of one system-run successor selection."""
+
+    OPEN = "OPEN"
+    CLOSED = "CLOSED"
+
+
+class OrganizationSuccessorSelectionPhaseEnum(StrEnum):
+    """Current phase of one successor selection."""
+
+    STATEMENTS = "STATEMENTS"
+    VERIFICATION = "VERIFICATION"
+
+
+class OrganizationSuccessorSelectionOutcomeEnum(StrEnum):
+    """Decided outcome of one successor selection."""
+
+    SELECTED = "SELECTED"
+    NOT_SELECTED = "NOT_SELECTED"
+    VOIDED = "VOIDED"
+
+
+class OrganizationSuccessorNotSelectedReasonEnum(StrEnum):
+    """Reason a successor selection closed NOT_SELECTED."""
+
+    NO_ACCEPTED_CANDIDATE = "NO_ACCEPTED_CANDIDATE"
+    EXACT_TIE = "EXACT_TIE"
+
+
+class OrganizationSuccessorSelectionVoidReasonEnum(StrEnum):
+    """Reason a successor selection became moot and was voided."""
+
+    LEADERSHIP_CHANGED = "LEADERSHIP_CHANGED"
+    TEAM_RETIRED = "TEAM_RETIRED"
+
+
+class OrganizationSuccessorDisqualifiedReasonEnum(StrEnum):
+    """Reason a member of the frozen selection snapshot did not qualify as a candidate."""
+
+    EXCLUDED_INCUMBENT = "EXCLUDED_INCUMBENT"
+    NOT_EVALUABLE = "NOT_EVALUABLE"
+    BELOW_MINIMUM_WORK = "BELOW_MINIMUM_WORK"
+    NO_HIGH_DIFFICULTY_WORK = "NO_HIGH_DIFFICULTY_WORK"
+    BELOW_MINIMUM_RATE = "BELOW_MINIMUM_RATE"
+
+
+class OrganizationSuccessorMemberStandingEnum(StrEnum):
+    """Final standing of one selection member, set when the selection is decided."""
+
+    NOT_JOINED = "NOT_JOINED"
+    NOT_QUALIFIED = "NOT_QUALIFIED"
+    DECLINED = "DECLINED"
+    INVALID = "INVALID"
+    NO_STATEMENT = "NO_STATEMENT"
+    NOT_ACCEPTED = "NOT_ACCEPTED"
+    ACCEPTED = "ACCEPTED"
+
+
+class OrganizationSuccessorStatementStateEnum(StrEnum):
+    """Mechanical check result of one candidate statement."""
+
+    DECLINED = "DECLINED"
+    INVALID = "INVALID"
+    VALID = "VALID"
+
+
+class OrganizationSuccessorStatementInvalidReasonEnum(StrEnum):
+    """Reason one candidate statement was recorded INVALID."""
+
+    MISSING_SECTION = "MISSING_SECTION"
+    SECTION_OUT_OF_BOUNDS = "SECTION_OUT_OF_BOUNDS"
+    BAD_CITATION = "BAD_CITATION"
+    DECLINE_REASON_MISSING = "DECLINE_REASON_MISSING"
+    MALFORMED_REPLY = "MALFORMED_REPLY"
+
+
+class OrganizationSuccessorCriterionEnum(StrEnum):
+    """Understanding criterion the verifier judges on a VALID statement."""
+
+    GOAL = "GOAL"
+    PLAN = "PLAN"
+    RISKS = "RISKS"
+    HANDOVER = "HANDOVER"
+
+
+class OrganizationSuccessorJudgmentEnum(StrEnum):
+    """Verifier judgment of one statement criterion."""
+
+    MET = "MET"
+    UNMET = "UNMET"
+    UNOBSERVED = "UNOBSERVED"
+
+
+class OrganizationGovernanceTurnSubjectKindEnum(StrEnum):
+    """Act a backend-driven governance turn asks its agent for."""
+
+    SUCCESSOR_STATEMENT = "SUCCESSOR_STATEMENT"
+    SUCCESSOR_VERDICT = "SUCCESSOR_VERDICT"
+
+
+class OrganizationGovernanceTurnStateEnum(StrEnum):
+    """Lifecycle state of one backend-driven governance turn."""
+
+    PENDING = "PENDING"
+    DISPATCHED = "DISPATCHED"
+    COMPLETED = "COMPLETED"
+    MALFORMED = "MALFORMED"
+    FAILED = "FAILED"
+    SKIPPED = "SKIPPED"
+    LOST = "LOST"
+    CANCELLED = "CANCELLED"
+
+
+class OrganizationOwnerDecisionKindEnum(StrEnum):
+    """Condition that asks the Organization owner for a decision."""
+
+    SUCCESSOR_SELECTION_STALLED = "SUCCESSOR_SELECTION_STALLED"
+    VERIFIER_UNAVAILABLE = "VERIFIER_UNAVAILABLE"
+
+
+class OrganizationOwnerDecisionStateEnum(StrEnum):
+    """Lifecycle state of one owner decision."""
+
+    OPEN = "OPEN"
+    RESOLVED = "RESOLVED"
+    SUPERSEDED = "SUPERSEDED"
+
+
+class OrganizationOwnerResolutionEnum(StrEnum):
+    """Owner answer to an OPEN decision; which answers fit a decision kind is backend policy."""
+
+    RETRY = "RETRY"
+    KEEP_ORCHESTRATOR = "KEEP_ORCHESTRATOR"
+    REINSTATE_VERIFIER = "REINSTATE_VERIFIER"

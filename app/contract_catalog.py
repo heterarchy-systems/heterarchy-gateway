@@ -105,6 +105,11 @@ from app.orchestration.schema.organization.orchestration_organization_governance
     OrganizationMotionReadResponse,
     OrganizationTeamGovernanceReadResponse,
 )
+from app.orchestration.schema.organization.orchestration_organization_governance_succession_schema import (
+    OrganizationOwnerDecisionResolveResponse,
+    OrganizationSuccessorAdvanceResponse,
+    OrganizationSuccessorSelectionReadResponse,
+)
 from app.orchestration.schema.organization.orchestration_organization_mission_schema import (
     OrganizationMissionListResponse,
     OrganizationMissionMutationResponse,
@@ -207,10 +212,12 @@ def create_contract_catalog() -> dict[ContractName, type[BaseModel]]:
         ContractName.ORCHESTRATION_ORGANIZATION_MISSION_DISPOSITION_REPLAN: OrganizationMissionMutationResponse,
         ContractName.ORCHESTRATION_ORGANIZATION_GOVERNANCE_READ: OrganizationTeamGovernanceReadResponse,
         ContractName.ORCHESTRATION_ORGANIZATION_GOVERNANCE_RECALL_OPEN: OrganizationGovernanceMutationResponse,
-        ContractName.ORCHESTRATION_ORGANIZATION_GOVERNANCE_SUCCESSOR_ELECTION_OPEN: OrganizationGovernanceMutationResponse,
         ContractName.ORCHESTRATION_ORGANIZATION_GOVERNANCE_MOTION_READ: OrganizationMotionReadResponse,
         ContractName.ORCHESTRATION_ORGANIZATION_GOVERNANCE_MOTION_BALLOT_RECORD: OrganizationGovernanceMutationResponse,
         ContractName.ORCHESTRATION_ORGANIZATION_GOVERNANCE_MOTION_CLOSE: OrganizationGovernanceMutationResponse,
+        ContractName.ORCHESTRATION_ORGANIZATION_GOVERNANCE_SUCCESSOR_SELECTION_READ: OrganizationSuccessorSelectionReadResponse,
+        ContractName.ORCHESTRATION_ORGANIZATION_GOVERNANCE_SUCCESSOR_SELECTION_ADVANCE: OrganizationSuccessorAdvanceResponse,
+        ContractName.ORCHESTRATION_ORGANIZATION_GOVERNANCE_OWNER_DECISION_RESOLVE: OrganizationOwnerDecisionResolveResponse,
         ContractName.ORCHESTRATION_DAG_RUN_CREATE: CreateDagRunResponse,
         ContractName.ORCHESTRATION_DAG_RUN_FORGE_CREATE: ForgeCreateDagRunResponse,
         ContractName.ORCHESTRATION_DAG_RUN_LAUNCH: LaunchAutonomousDagRunResponse,

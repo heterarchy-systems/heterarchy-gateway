@@ -13,13 +13,19 @@ from app.orchestration.exceptions.orchestration_exceptions import (
 from app.orchestration.schema.organization.orchestration_organization_governance_request_schema import (
     OrganizationMotionBallotRecordRequest,
     OrganizationMotionCloseRequest,
+    OrganizationOwnerDecisionResolveRequest,
     OrganizationRecallOpenRequest,
-    OrganizationSuccessorElectionOpenRequest,
+    OrganizationSuccessorAdvanceRequest,
 )
 from app.orchestration.schema.organization.orchestration_organization_governance_schema import (
     OrganizationGovernanceMutationResponse,
     OrganizationMotionReadResponse,
     OrganizationTeamGovernanceReadResponse,
+)
+from app.orchestration.schema.organization.orchestration_organization_governance_succession_schema import (
+    OrganizationOwnerDecisionResolveResponse,
+    OrganizationSuccessorAdvanceResponse,
+    OrganizationSuccessorSelectionReadResponse,
 )
 from app.orchestration.schema.types.organization_types import NonNilCanonicalOrganizationUUID
 from app.orchestration.utils.orchestration_route_utils import orchestration_http_response
@@ -44,7 +50,7 @@ async def fetch_organization_team_governance_route(
     response: Response,
     calling: FromDishka[OrchestrationCalling],
 ) -> OrganizationTeamGovernanceReadResponse | OrchestrationBackendErrorResponse:
-    """Read Team leadership, governance state and the newest motion summaries."""
+    """Read Team leadership, governance and succession state, and the newest summaries."""
     outcome = await OrganizationGovernanceApplication(calling=calling).fetch_governance(
         organization_id=organization_id,
         team_id=team_id,
@@ -72,33 +78,6 @@ async def open_organization_team_recall_route(
 ) -> OrganizationGovernanceMutationResponse | OrchestrationBackendErrorResponse:
     """Open or replay a recall motion against the Team Leader by requestId."""
     outcome = await OrganizationGovernanceApplication(calling=calling).open_recall(
-        organization_id=organization_id,
-        team_id=team_id,
-        request=payload,
-    )
-    result = orchestration_http_response(
-        outcome=outcome,
-        response=response,
-        response_model=OrganizationGovernanceMutationResponse,
-    )
-    return result
-
-
-@router.post(
-    "/successor-elections/open",
-    response_model=OrganizationGovernanceMutationResponse | OrchestrationBackendErrorResponse,
-    responses=ORCHESTRATION_ERROR_RESPONSES,
-    status_code=status.HTTP_200_OK,
-)
-async def open_organization_team_successor_election_route(
-    organization_id: NonNilCanonicalOrganizationUUID,
-    team_id: NonNilCanonicalOrganizationUUID,
-    payload: OrganizationSuccessorElectionOpenRequest,
-    response: Response,
-    calling: FromDishka[OrchestrationCalling],
-) -> OrganizationGovernanceMutationResponse | OrchestrationBackendErrorResponse:
-    """Open or replay a single-nominee successor election by requestId."""
-    outcome = await OrganizationGovernanceApplication(calling=calling).open_successor_election(
         organization_id=organization_id,
         team_id=team_id,
         request=payload,
@@ -192,5 +171,88 @@ async def close_organization_team_motion_route(
         outcome=outcome,
         response=response,
         response_model=OrganizationGovernanceMutationResponse,
+    )
+    return result
+
+
+@router.get(
+    "/successor-selections/{selection_id}",
+    response_model=OrganizationSuccessorSelectionReadResponse | OrchestrationBackendErrorResponse,
+    responses=ORCHESTRATION_ERROR_RESPONSES,
+    status_code=status.HTTP_200_OK,
+)
+async def fetch_organization_team_successor_selection_route(
+    organization_id: NonNilCanonicalOrganizationUUID,
+    team_id: NonNilCanonicalOrganizationUUID,
+    selection_id: NonNilCanonicalOrganizationUUID,
+    response: Response,
+    calling: FromDishka[OrchestrationCalling],
+) -> OrganizationSuccessorSelectionReadResponse | OrchestrationBackendErrorResponse:
+    """Read one successor selection with its snapshot, statements, judgments and turns."""
+    outcome = await OrganizationGovernanceApplication(calling=calling).fetch_successor_selection(
+        organization_id=organization_id,
+        team_id=team_id,
+        selection_id=selection_id,
+    )
+    result = orchestration_http_response(
+        outcome=outcome,
+        response=response,
+        response_model=OrganizationSuccessorSelectionReadResponse,
+    )
+    return result
+
+
+@router.post(
+    "/successor-selections/advance",
+    response_model=OrganizationSuccessorAdvanceResponse | OrchestrationBackendErrorResponse,
+    responses=ORCHESTRATION_ERROR_RESPONSES,
+    status_code=status.HTTP_200_OK,
+)
+async def advance_organization_team_successor_selection_route(
+    organization_id: NonNilCanonicalOrganizationUUID,
+    team_id: NonNilCanonicalOrganizationUUID,
+    payload: OrganizationSuccessorAdvanceRequest,
+    response: Response,
+    calling: FromDishka[OrchestrationCalling],
+) -> OrganizationSuccessorAdvanceResponse | OrchestrationBackendErrorResponse:
+    """Run the successor selection steps that are due for the Team now."""
+    outcome = await OrganizationGovernanceApplication(calling=calling).advance_successor_selection(
+        organization_id=organization_id,
+        team_id=team_id,
+        request=payload,
+    )
+    result = orchestration_http_response(
+        outcome=outcome,
+        response=response,
+        response_model=OrganizationSuccessorAdvanceResponse,
+    )
+    return result
+
+
+@router.post(
+    "/owner-decisions/{decision_id}/resolve",
+    response_model=OrganizationOwnerDecisionResolveResponse | OrchestrationBackendErrorResponse,
+    responses=ORCHESTRATION_ERROR_RESPONSES,
+    status_code=status.HTTP_200_OK,
+)
+async def resolve_organization_team_owner_decision_route(
+    organization_id: NonNilCanonicalOrganizationUUID,
+    team_id: NonNilCanonicalOrganizationUUID,
+    decision_id: NonNilCanonicalOrganizationUUID,
+    payload: OrganizationOwnerDecisionResolveRequest,
+    response: Response,
+    calling: FromDishka[OrchestrationCalling],
+) -> OrganizationOwnerDecisionResolveResponse | OrchestrationBackendErrorResponse:
+    """Resolve or replay resolving one OPEN owner decision by requestId."""
+    outcome = await OrganizationGovernanceApplication(calling=calling).resolve_owner_decision(
+        organization_id=organization_id,
+        team_id=team_id,
+        decision_id=decision_id,
+        request=payload,
+    )
+    result = orchestration_http_response(
+        outcome=outcome,
+        response=response,
+        response_model=OrganizationOwnerDecisionResolveResponse,
     )
     return result

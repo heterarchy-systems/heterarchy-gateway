@@ -23,7 +23,7 @@ from app.orchestration.schema.types.organization_mission_types import (
     CandidateResponse,
     MissionAcceptanceCriteria,
     MissionCandidateIdList,
-    MissionObligationWeight,
+    MissionObligationStars,
     MissionPurpose,
     MissionText,
     MissionVerdict,
@@ -104,8 +104,8 @@ class OrganizationMissionObligationInputSchema(StrictSchemaModel):
         Field(alias="assigneeParticipationId", description="JOINED member participation UUID."),
     ]
     weight: Annotated[
-        MissionObligationWeight,
-        Field(description="Exact integer weight of 1..=1000000."),
+        MissionObligationStars,
+        Field(description="Difficulty of the obligation in stars, an exact integer of 1..=5."),
     ]
     acceptance_criteria: Annotated[
         MissionAcceptanceCriteria,

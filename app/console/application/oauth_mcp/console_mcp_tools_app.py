@@ -20,10 +20,13 @@ from app.console.application.inner_dto.types.console_wire_types import (
 from app.console.application.oauth_mcp.console_mcp_organization_governance_tools_app import (
     GET_TEAM_GOVERNANCE_DESCRIPTION,
     GET_TEAM_MOTION_DESCRIPTION,
+    GET_TEAM_SUCCESSOR_SELECTION_DESCRIPTION,
     team_governance_input_schema,
     team_governance_mcp_tool,
     team_motion_input_schema,
     team_motion_mcp_tool,
+    team_successor_selection_input_schema,
+    team_successor_selection_mcp_tool,
 )
 from app.console.application.oauth_mcp.console_mcp_organization_mission_tools_app import (
     GET_TEAM_MISSION_DESCRIPTION,
@@ -353,6 +356,7 @@ _TOOL_SCHEMAS: dict[HeterarchyMcpToolNameEnum, McpToolInputSchema] = {
     HeterarchyMcpToolNameEnum.GET_TEAM_MISSION: team_mission_input_schema(),
     HeterarchyMcpToolNameEnum.GET_TEAM_GOVERNANCE: team_governance_input_schema(),
     HeterarchyMcpToolNameEnum.GET_TEAM_MOTION: team_motion_input_schema(),
+    HeterarchyMcpToolNameEnum.GET_TEAM_SUCCESSOR_SELECTION: team_successor_selection_input_schema(),
 }
 
 _TOOLS: tuple[tuple[HeterarchyMcpToolNameEnum, str, ToolRunner | None], ...] = (
@@ -444,6 +448,11 @@ _TOOLS: tuple[tuple[HeterarchyMcpToolNameEnum, str, ToolRunner | None], ...] = (
         HeterarchyMcpToolNameEnum.GET_TEAM_MOTION,
         GET_TEAM_MOTION_DESCRIPTION,
         team_motion_mcp_tool,
+    ),
+    (
+        HeterarchyMcpToolNameEnum.GET_TEAM_SUCCESSOR_SELECTION,
+        GET_TEAM_SUCCESSOR_SELECTION_DESCRIPTION,
+        team_successor_selection_mcp_tool,
     ),
 )
 

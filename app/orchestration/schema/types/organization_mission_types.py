@@ -50,7 +50,14 @@ type MissionObligationWeight = Annotated[
     int,
     Field(
         ge=int(OrganizationMissionLimitEnum.MIN_OBLIGATION_WEIGHT),
-        le=int(OrganizationMissionLimitEnum.MAX_OBLIGATION_WEIGHT),
+        le=int(OrganizationMissionLimitEnum.MAX_STORED_OBLIGATION_WEIGHT),
+    ),
+]
+type MissionObligationStars = Annotated[
+    int,
+    Field(
+        ge=int(OrganizationMissionLimitEnum.MIN_OBLIGATION_WEIGHT),
+        le=int(OrganizationMissionLimitEnum.MAX_OBLIGATION_STARS),
     ),
 ]
 type MissionPurpose = Annotated[

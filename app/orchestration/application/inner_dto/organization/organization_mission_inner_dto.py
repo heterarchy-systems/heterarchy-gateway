@@ -36,6 +36,7 @@ from app.orchestration.application.inner_dto.types.organization.organization_nat
 )
 from app.orchestration.schema.types.orchestration_types import TimestampMs
 from app.orchestration.schema.types.organization_mission_types import (
+    MissionObligationStars,
     MissionObligationWeight,
     MissionWeightSum,
     NonNegativeMissionRevision,
@@ -126,7 +127,7 @@ class OrganizationMissionObligationInputDto:
 
     obligation_id: UUID
     assignee_participation_id: UUID
-    weight: MissionObligationWeight
+    weight: MissionObligationStars
     acceptance_criteria: str
 
     def to_dict(self) -> OrganizationMissionObligationInputDict:

@@ -1,4 +1,4 @@
-"""Source-preserving application for native Organization Team governance (slice-3 v1.1)."""
+"""Source-preserving application for native Organization Team governance and succession."""
 
 from collections.abc import Mapping
 from functools import partial
@@ -18,8 +18,30 @@ from app.orchestration.application.inner_dto.organization.organization_governanc
     OrganizationMotionRosterEntryDto,
     OrganizationMotionSummaryDto,
     OrganizationMotionTallyDto,
+    OrganizationOwnerDecisionDto,
+    OrganizationSuccessorPolicyDto,
+    OrganizationSuccessorSelectionSummaryDto,
+    OrganizationSuccessorWaitingDto,
     OrganizationTeamGovernanceDto,
     OrganizationTeamGovernanceReadResponseDto,
+)
+from app.orchestration.application.inner_dto.organization.organization_governance_succession_inner_dto import (
+    OrganizationGovernanceActorDto,
+    OrganizationGovernanceTurnDto,
+    OrganizationOwnerDecisionResolveResponseDto,
+    OrganizationSuccessorAdvanceDto,
+    OrganizationSuccessorAdvanceResponseDto,
+    OrganizationSuccessorJudgmentDto,
+    OrganizationSuccessorSelectionDto,
+    OrganizationSuccessorSelectionMemberDto,
+    OrganizationSuccessorSelectionReadResponseDto,
+    OrganizationSuccessorStatementDto,
+    OrganizationSuccessorStatementSectionsDto,
+)
+from app.orchestration.application.inner_dto.types.organization.organization_native_governance_succession_types import (
+    OrganizationOwnerDecisionResolveResponseDict,
+    OrganizationSuccessorAdvanceResponseDict,
+    OrganizationSuccessorSelectionReadResponseDict,
 )
 from app.orchestration.application.inner_dto.types.organization.organization_native_governance_types import (
     OrganizationGovernanceMutationResponseDict,
@@ -35,25 +57,53 @@ from app.orchestration.application.organization.organization_mission_app import 
 from app.orchestration.schema.organization.orchestration_organization_governance_request_schema import (
     OrganizationMotionBallotRecordRequest,
     OrganizationMotionCloseRequest,
+    OrganizationOwnerDecisionResolveRequest,
     OrganizationRecallOpenRequest,
-    OrganizationSuccessorElectionOpenRequest,
+    OrganizationSuccessorAdvanceRequest,
 )
 from app.orchestration.schema.organization.orchestration_organization_governance_schema import (
     OrganizationGovernanceMutationResponse,
     OrganizationMotionReadResponse,
     OrganizationMotionSchema,
     OrganizationMotionSummarySchema,
+    OrganizationOwnerDecisionSchema,
+    OrganizationSuccessorSelectionSummarySchema,
     OrganizationTeamGovernanceReadResponse,
+)
+from app.orchestration.schema.organization.orchestration_organization_governance_succession_schema import (
+    OrganizationGovernanceActorSchema,
+    OrganizationOwnerDecisionResolveResponse,
+    OrganizationSuccessorAdvanceResponse,
+    OrganizationSuccessorSelectionReadResponse,
+    OrganizationSuccessorSelectionSchema,
 )
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.ingredient_element.orchestration.organization_enums import (
     OrganizationBallotChoiceEnum,
+    OrganizationGovernanceTurnStateEnum,
+    OrganizationGovernanceTurnSubjectKindEnum,
     OrganizationMotionEligibilityEnum,
     OrganizationMotionKindEnum,
     OrganizationMotionOutcomeEnum,
     OrganizationMotionPositionEnum,
     OrganizationMotionStateEnum,
     OrganizationMotionVoidReasonEnum,
+    OrganizationOwnerDecisionKindEnum,
+    OrganizationOwnerDecisionStateEnum,
+    OrganizationOwnerResolutionEnum,
+    OrganizationSuccessorCriterionEnum,
+    OrganizationSuccessorDisqualifiedReasonEnum,
+    OrganizationSuccessorJudgmentEnum,
+    OrganizationSuccessorMemberStandingEnum,
+    OrganizationSuccessorNotSelectedReasonEnum,
+    OrganizationSuccessorSelectionOutcomeEnum,
+    OrganizationSuccessorSelectionPhaseEnum,
+    OrganizationSuccessorSelectionStateEnum,
+    OrganizationSuccessorSelectionVoidReasonEnum,
+    OrganizationSuccessorStandingEnum,
+    OrganizationSuccessorStatementInvalidReasonEnum,
+    OrganizationSuccessorStatementStateEnum,
+    OrganizationSuccessorWaitingReasonEnum,
 )
 
 _ORGANIZATIONS_PATH = "/internal/v1/organizations"
@@ -184,22 +234,100 @@ def _parse_governance_mutation(
     return result
 
 
-def _parse_governance_read(
-    payload: JsonValue, *, team_id: UUID
-) -> OrganizationTeamGovernanceReadResponseDict:
-    schema = OrganizationTeamGovernanceReadResponse.model_validate(payload)
+def _to_selection_summary_dto(
+    summary: OrganizationSuccessorSelectionSummarySchema,
+) -> OrganizationSuccessorSelectionSummaryDto:
+    outcome = summary.outcome
+    not_selected_reason = summary.not_selected_reason
+    void_reason = summary.void_reason
+    result = OrganizationSuccessorSelectionSummaryDto(
+        selection_id=summary.selection_id,
+        round=summary.round,
+        state=OrganizationSuccessorSelectionStateEnum(summary.state),
+        phase=OrganizationSuccessorSelectionPhaseEnum(summary.phase),
+        outcome=OrganizationSuccessorSelectionOutcomeEnum(outcome) if outcome is not None else None,
+        not_selected_reason=OrganizationSuccessorNotSelectedReasonEnum(not_selected_reason)
+        if not_selected_reason is not None
+        else None,
+        void_reason=OrganizationSuccessorSelectionVoidReasonEnum(void_reason)
+        if void_reason is not None
+        else None,
+        selected_participation_id=summary.selected_participation_id,
+        opened_at_ms=summary.opened_at_ms,
+        statements_deadline_ms=summary.statements_deadline_ms,
+        verification_deadline_ms=summary.verification_deadline_ms,
+        closed_at_ms=summary.closed_at_ms,
+    )
+    return result
+
+
+def _to_owner_decision_dto(
+    decision: OrganizationOwnerDecisionSchema,
+) -> OrganizationOwnerDecisionDto:
+    resolution = decision.resolution
+    result = OrganizationOwnerDecisionDto(
+        decision_id=decision.decision_id,
+        kind=OrganizationOwnerDecisionKindEnum(decision.kind),
+        state=OrganizationOwnerDecisionStateEnum(decision.state),
+        leadership_revision_at_open=decision.leadership_revision_at_open,
+        opening_selection_id=decision.opening_selection_id,
+        opened_at_ms=decision.opened_at_ms,
+        resolution=OrganizationOwnerResolutionEnum(resolution) if resolution is not None else None,
+        closed_at_ms=decision.closed_at_ms,
+    )
+    return result
+
+
+def _to_governance_read_dto(
+    schema: OrganizationTeamGovernanceReadResponse, *, team_id: UUID
+) -> OrganizationTeamGovernanceReadResponseDto:
+    """Fence one Team governance read to its path Team."""
     if schema.team_id != team_id:
         raise ValueError("Governance read answered a different Team")
-    open_motion = schema.governance.open_motion
+    governance = schema.governance
+    open_motion = governance.open_motion
+    open_selection = governance.open_selection
+    owner_decision = governance.owner_decision
+    waiting = governance.successor_waiting
+    policy = governance.successor_policy
     result = OrganizationTeamGovernanceReadResponseDto(
         team_id=schema.team_id,
         leadership=to_leadership_dto(leadership=schema.leadership),
         governance=OrganizationTeamGovernanceDto(
             open_motion=_to_summary_dto(summary=open_motion) if open_motion is not None else None,
-            recall_locked_until_ms=schema.governance.recall_locked_until_ms,
+            recall_locked_until_ms=governance.recall_locked_until_ms,
+            open_selection=_to_selection_summary_dto(summary=open_selection)
+            if open_selection is not None
+            else None,
+            owner_decision=_to_owner_decision_dto(decision=owner_decision)
+            if owner_decision is not None
+            else None,
+            successor_standing=OrganizationSuccessorStandingEnum(governance.successor_standing),
+            successor_waiting=OrganizationSuccessorWaitingDto(
+                reason=OrganizationSuccessorWaitingReasonEnum(waiting.reason),
+                reopen_at_ms=waiting.reopen_at_ms,
+            )
+            if waiting is not None
+            else None,
+            successor_policy=OrganizationSuccessorPolicyDto(
+                min_accepted=policy.min_accepted,
+                min_high_difficulty_accepted=policy.min_high_difficulty_accepted,
+                high_difficulty_stars=policy.high_difficulty_stars,
+                min_rate_percent=policy.min_rate_percent,
+                max_stars=policy.max_stars,
+            ),
         ),
         motions=tuple(_to_summary_dto(summary=item) for item in schema.motions),
-    ).to_dict()
+        selections=tuple(_to_selection_summary_dto(summary=item) for item in schema.selections),
+    )
+    return result
+
+
+def _parse_governance_read(
+    payload: JsonValue, *, team_id: UUID
+) -> OrganizationTeamGovernanceReadResponseDict:
+    schema = OrganizationTeamGovernanceReadResponse.model_validate(payload)
+    result = _to_governance_read_dto(schema=schema, team_id=team_id).to_dict()
     return result
 
 
@@ -218,6 +346,187 @@ def _parse_motion_read(
             team_id=team_id,
             motion_id=motion_id,
         ),
+    ).to_dict()
+    return result
+
+
+def _to_actor_dto(actor: OrganizationGovernanceActorSchema) -> OrganizationGovernanceActorDto:
+    result = OrganizationGovernanceActorDto(
+        participation_id=actor.participation_id,
+        profile_id=actor.profile_id,
+    )
+    return result
+
+
+def _to_selection_dto(
+    selection: OrganizationSuccessorSelectionSchema,
+    *,
+    organization_id: UUID,
+    team_id: UUID,
+    selection_id: UUID,
+) -> OrganizationSuccessorSelectionDto:
+    """Fence one selection to its path Organization, Team and selection identity."""
+    if selection.organization_id != organization_id:
+        raise ValueError("Successor selection escaped its Organization")
+    if selection.team_id != team_id:
+        raise ValueError("Successor selection escaped its Team")
+    if selection.selection_id != selection_id:
+        raise ValueError("Successor selection read answered a different selection")
+    outcome = selection.outcome
+    not_selected_reason = selection.not_selected_reason
+    void_reason = selection.void_reason
+    excluded = selection.excluded
+    selected = selection.selected
+    result = OrganizationSuccessorSelectionDto(
+        selection_id=selection.selection_id,
+        organization_id=selection.organization_id,
+        team_id=selection.team_id,
+        round=selection.round,
+        state=OrganizationSuccessorSelectionStateEnum(selection.state),
+        phase=OrganizationSuccessorSelectionPhaseEnum(selection.phase),
+        leadership_revision_at_open=selection.leadership_revision_at_open,
+        leadership_revision_after=selection.leadership_revision_after,
+        excluded=_to_actor_dto(actor=excluded) if excluded is not None else None,
+        verifier=_to_actor_dto(actor=selection.verifier),
+        opened_at_ms=selection.opened_at_ms,
+        statements_deadline_ms=selection.statements_deadline_ms,
+        verification_deadline_ms=selection.verification_deadline_ms,
+        verification_started_at_ms=selection.verification_started_at_ms,
+        closed_at_ms=selection.closed_at_ms,
+        outcome=OrganizationSuccessorSelectionOutcomeEnum(outcome) if outcome is not None else None,
+        not_selected_reason=OrganizationSuccessorNotSelectedReasonEnum(not_selected_reason)
+        if not_selected_reason is not None
+        else None,
+        void_reason=OrganizationSuccessorSelectionVoidReasonEnum(void_reason)
+        if void_reason is not None
+        else None,
+        selected=_to_actor_dto(actor=selected) if selected is not None else None,
+        members=tuple(
+            OrganizationSuccessorSelectionMemberDto(
+                participation_id=item.participation_id,
+                profile_id=item.profile_id,
+                joined_at_ms=item.joined_at_ms,
+                accepted_count=item.accepted_count,
+                high_difficulty_accepted_count=item.high_difficulty_accepted_count,
+                accepted_weight=item.accepted_weight,
+                assigned_weight=item.assigned_weight,
+                disqualified_reason=OrganizationSuccessorDisqualifiedReasonEnum(
+                    item.disqualified_reason
+                )
+                if item.disqualified_reason is not None
+                else None,
+                standing=OrganizationSuccessorMemberStandingEnum(item.standing)
+                if item.standing is not None
+                else None,
+                tied=item.tied,
+                selected=item.selected,
+            )
+            for item in selection.members
+        ),
+        statements=tuple(
+            OrganizationSuccessorStatementDto(
+                turn_id=item.turn_id,
+                candidate=_to_actor_dto(actor=item.candidate),
+                state=OrganizationSuccessorStatementStateEnum(item.state),
+                invalid_reason=OrganizationSuccessorStatementInvalidReasonEnum(item.invalid_reason)
+                if item.invalid_reason is not None
+                else None,
+                decline_reason=item.decline_reason,
+                sections=OrganizationSuccessorStatementSectionsDto(
+                    goal=item.sections.goal,
+                    plan=item.sections.plan,
+                    risks=item.sections.risks,
+                    handover=item.sections.handover,
+                    citations=tuple(item.sections.citations),
+                )
+                if item.sections is not None
+                else None,
+                recorded_at_ms=item.recorded_at_ms,
+                judgments=tuple(
+                    OrganizationSuccessorJudgmentDto(
+                        criterion=OrganizationSuccessorCriterionEnum(judgment.criterion),
+                        judgment=OrganizationSuccessorJudgmentEnum(judgment.judgment),
+                        evidence=judgment.evidence,
+                    )
+                    for judgment in item.judgments
+                ),
+            )
+            for item in selection.statements
+        ),
+        turns=tuple(
+            OrganizationGovernanceTurnDto(
+                turn_id=item.turn_id,
+                subject_kind=OrganizationGovernanceTurnSubjectKindEnum(item.subject_kind),
+                subject_id=item.subject_id,
+                actor=_to_actor_dto(actor=item.actor),
+                attempt=item.attempt,
+                state=OrganizationGovernanceTurnStateEnum(item.state),
+                engine=item.engine,
+                model=item.model,
+                run_id=item.run_id,
+                failure_code=item.failure_code,
+                release_count=item.release_count,
+                last_release_code=item.last_release_code,
+                created_at_ms=item.created_at_ms,
+                finished_at_ms=item.finished_at_ms,
+            )
+            for item in selection.turns
+        ),
+    )
+    return result
+
+
+def _parse_selection_read(
+    payload: JsonValue,
+    *,
+    organization_id: UUID,
+    team_id: UUID,
+    selection_id: UUID,
+) -> OrganizationSuccessorSelectionReadResponseDict:
+    schema = OrganizationSuccessorSelectionReadResponse.model_validate(payload)
+    result = OrganizationSuccessorSelectionReadResponseDto(
+        selection=_to_selection_dto(
+            selection=schema.selection,
+            organization_id=organization_id,
+            team_id=team_id,
+            selection_id=selection_id,
+        ),
+    ).to_dict()
+    return result
+
+
+def _parse_advance(
+    payload: JsonValue, *, team_id: UUID, request_id: UUID
+) -> OrganizationSuccessorAdvanceResponseDict:
+    schema = OrganizationSuccessorAdvanceResponse.model_validate(payload)
+    advance = schema.advance
+    if advance.request_id != request_id:
+        raise ValueError("Successor advance answered a different request")
+    decided_outcome = advance.decided_outcome
+    result = OrganizationSuccessorAdvanceResponseDto(
+        advance=OrganizationSuccessorAdvanceDto(
+            request_id=advance.request_id,
+            opened_selection_id=advance.opened_selection_id,
+            launched_turn_ids=tuple(advance.launched_turn_ids),
+            skipped_turn_ids=tuple(advance.skipped_turn_ids),
+            decided_outcome=OrganizationSuccessorSelectionOutcomeEnum(decided_outcome)
+            if decided_outcome is not None
+            else None,
+        ),
+        governance=_to_governance_read_dto(schema=schema.governance, team_id=team_id),
+    ).to_dict()
+    return result
+
+
+def _parse_owner_decision_resolve(
+    payload: JsonValue, *, decision_id: UUID
+) -> OrganizationOwnerDecisionResolveResponseDict:
+    schema = OrganizationOwnerDecisionResolveResponse.model_validate(payload)
+    if schema.decision.decision_id != decision_id:
+        raise ValueError("Owner decision resolve answered a different decision")
+    result = OrganizationOwnerDecisionResolveResponseDto(
+        decision=_to_owner_decision_dto(decision=schema.decision),
+        replayed=schema.replayed,
     ).to_dict()
     return result
 
@@ -350,31 +659,6 @@ class OrganizationGovernanceApplication:
         )
         return result
 
-    async def open_successor_election(
-        self,
-        *,
-        organization_id: UUID,
-        team_id: UUID,
-        request: OrganizationSuccessorElectionOpenRequest,
-    ) -> OrchestrationOutcomeDto[OrganizationGovernanceMutationResponseDict]:
-        """Open (or replay) a single-nominee successor election.
-
-        Args:
-            organization_id: Canonical Organization UUID from the public route.
-            team_id: Canonical Team UUID from the public route.
-            request: Strictly validated successor election open command.
-        Return:
-            Original source HTTP status and typed governance command result or backend error.
-        """
-        result = await self._command(
-            organization_id=organization_id,
-            team_id=team_id,
-            motion_id=request.motion_id,
-            suffix="successor-elections/open",
-            body=request.to_inner_dto().to_dict(),
-        )
-        return result
-
     async def record_ballot(
         self,
         *,
@@ -426,5 +710,92 @@ class OrganizationGovernanceApplication:
             motion_id=motion_id,
             suffix=f"motions/{motion_id}/close",
             body=request.to_inner_dto().to_dict(),
+        )
+        return result
+
+    async def fetch_successor_selection(
+        self,
+        *,
+        organization_id: UUID,
+        team_id: UUID,
+        selection_id: UUID,
+    ) -> OrchestrationOutcomeDto[OrganizationSuccessorSelectionReadResponseDict]:
+        """Read one successor selection with its snapshot, statements, judgments and turns.
+
+        Args:
+            organization_id: Canonical Organization UUID from the public route.
+            team_id: Canonical Team UUID from the public route.
+            selection_id: Canonical successor selection UUID from the public route.
+        Return:
+            Original source HTTP status and typed successor selection or backend error.
+        """
+        governance_path = _governance_path(organization_id=organization_id, team_id=team_id)
+        result = await execute_orchestration_operation(
+            calling=self._calling,
+            method="GET",
+            path=f"{governance_path}/successor-selections/{selection_id}",
+            parse_result=partial(
+                _parse_selection_read,
+                organization_id=organization_id,
+                team_id=team_id,
+                selection_id=selection_id,
+            ),
+            result_statuses=(status.HTTP_200_OK,),
+        )
+        return result
+
+    async def advance_successor_selection(
+        self,
+        *,
+        organization_id: UUID,
+        team_id: UUID,
+        request: OrganizationSuccessorAdvanceRequest,
+    ) -> OrchestrationOutcomeDto[OrganizationSuccessorAdvanceResponseDict]:
+        """Run the successor selection steps due for the Team and read its governance after.
+
+        Args:
+            organization_id: Canonical Organization UUID from the public route.
+            team_id: Canonical Team UUID from the public route.
+            request: Strictly validated advance command.
+        Return:
+            Original source HTTP status and typed advance result or backend error.
+        """
+        governance_path = _governance_path(organization_id=organization_id, team_id=team_id)
+        result = await execute_orchestration_operation(
+            calling=self._calling,
+            method="POST",
+            path=f"{governance_path}/successor-selections/advance",
+            parse_result=partial(_parse_advance, team_id=team_id, request_id=request.request_id),
+            body=request.to_inner_dto().to_dict(),
+            result_statuses=(status.HTTP_200_OK,),
+        )
+        return result
+
+    async def resolve_owner_decision(
+        self,
+        *,
+        organization_id: UUID,
+        team_id: UUID,
+        decision_id: UUID,
+        request: OrganizationOwnerDecisionResolveRequest,
+    ) -> OrchestrationOutcomeDto[OrganizationOwnerDecisionResolveResponseDict]:
+        """Resolve (or replay resolving) one OPEN owner decision.
+
+        Args:
+            organization_id: Canonical Organization UUID from the public route.
+            team_id: Canonical Team UUID from the public route.
+            decision_id: Canonical owner decision UUID from the public route.
+            request: Strictly validated resolve command.
+        Return:
+            Original source HTTP status and typed owner decision or backend error.
+        """
+        governance_path = _governance_path(organization_id=organization_id, team_id=team_id)
+        result = await execute_orchestration_operation(
+            calling=self._calling,
+            method="POST",
+            path=f"{governance_path}/owner-decisions/{decision_id}/resolve",
+            parse_result=partial(_parse_owner_decision_resolve, decision_id=decision_id),
+            body=request.to_inner_dto().to_dict(),
+            result_statuses=(status.HTTP_200_OK,),
         )
         return result

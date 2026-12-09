@@ -1,4 +1,4 @@
-"""Read-only native Organization governance MCP tools (organization slice-3 v1.1)."""
+"""Read-only native Organization governance and succession MCP tools."""
 
 import json
 from pathlib import Path
@@ -12,9 +12,11 @@ from tests.shared.gateway_test_builder import GatewayTestClientBuilder, RouteRes
 from tests.shared.organization_governance_test_builder import (
     MOTION_ID,
     ORGANIZATION_ID,
+    SELECTION_ID,
     TEAM_ID,
     governance_wire,
     motion_wire,
+    selection_wire,
 )
 
 _GOVERNANCE = f"/internal/v1/organizations/{ORGANIZATION_ID}/teams/{TEAM_ID}/governance"
@@ -46,9 +48,11 @@ def test_mcp_governance_tools_return_orchestration_json_and_surface_rejections(
     """Governance MCP tools render the strict Orchestration reply; a rejection becomes isError."""
     governance_reply = governance_wire()
     motion_reply: dict[str, JsonValue] = {"motion": motion_wire(closed=True)}
+    selection_reply: dict[str, JsonValue] = {"selection": selection_wire()}
     routes: RouteResponseTable = {
         ("GET", _GOVERNANCE): (200, governance_reply),
         ("GET", f"{_GOVERNANCE}/motions/{MOTION_ID}"): (200, motion_reply),
+        ("GET", f"{_GOVERNANCE}/successor-selections/{SELECTION_ID}"): (200, selection_reply),
         ("GET", f"{_GOVERNANCE}/motions/{_MISSING_MOTION_ID}"): (
             404,
             {"code": "MOTION_NOT_FOUND", "message": "no such motion", "retryable": False},
@@ -75,9 +79,15 @@ def test_mcp_governance_tools_return_orchestration_json_and_surface_rejections(
             client, "heterarchy_get_team_motion", {**scope, "motion_id": _MISSING_MOTION_ID}
         )
         malformed = _call(client, "heterarchy_get_team_motion", {**scope, "motion_id": "m-1"})
+        selection = _call(
+            client,
+            "heterarchy_get_team_successor_selection",
+            {**scope, "selection_id": SELECTION_ID},
+        )
 
     assert governance == (False, json.dumps(governance_reply, indent=2))
     assert found == (False, json.dumps(motion_reply, indent=2))
+    assert selection == (False, json.dumps(selection_reply, indent=2))
     assert missing[0] is True
     assert "404 MOTION_NOT_FOUND" in missing[1]
     assert malformed[0] is True
@@ -85,4 +95,5 @@ def test_mcp_governance_tools_return_orchestration_json_and_surface_rejections(
         _GOVERNANCE,
         f"{_GOVERNANCE}/motions/{MOTION_ID}",
         f"{_GOVERNANCE}/motions/{_MISSING_MOTION_ID}",
+        f"{_GOVERNANCE}/successor-selections/{SELECTION_ID}",
     ]
