@@ -641,6 +641,7 @@ dependencies = [
  "forge-domain",
  "forge-wire",
  "futures-core",
+ "getrandom",
  "heterarchy-contracts",
  "heterarchy-dag-engine",
  "heterarchy-discussion-engine",
