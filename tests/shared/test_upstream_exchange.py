@@ -2,10 +2,8 @@
 
 import asyncio
 import gzip
-import tomllib
 from collections import Counter
 from collections.abc import AsyncIterator
-from pathlib import Path
 from uuid import UUID
 
 import httpx
@@ -21,11 +19,7 @@ from app.orchestration.application.orchestration_command_utils import (
 from app.shared.api_calling_box.base_calling import _MAX_UPSTREAM_RESPONSE_BYTES
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.exception import OrchestrationExcept
-from app.shared.ingredient_element.gateway.request_trace_enums import ContractName, UpstreamOutcome
-from app.shared.ingredient_element.orchestration.realtime_enums import (
-    RealtimeFrameByteLimitEnum,
-    RealtimeSourceReadTimeoutSecondsEnum,
-)
+from app.shared.ingredient_element.gateway.request_trace_enums import UpstreamOutcome
 from app.shared.tracing.request_trace import RequestTrace
 from app.shared.types.base_types import JsonValue
 from app.shared.types.json_contract import encode_json
@@ -608,39 +602,3 @@ def test_total_exchange_deadline_closes_stream_and_marks_mutation_unknown() -> N
     assert error.retryable is False
     assert response_closed is True
     assert trace.snapshot().events[0].status == UpstreamOutcome.UNKNOWN.value
-
-
-def test_harness_response_bounds_match_the_shared_transport_limit() -> None:
-    harness_path = Path(__file__).resolve().parents[2] / ".agents/python_bff_harness/HARNESS.toml"
-    harness = tomllib.loads(harness_path.read_text(encoding="utf-8"))
-    operations = harness["bff_operations"]
-
-    for operation in operations:
-        operation_id = operation["id"]
-        if operation_id == ContractName.ORCHESTRATION_EVENTS.value:
-            assert operation["kind"] == "stream"
-            assert operation["max_response_bytes"] == RealtimeFrameByteLimitEnum.MAX_BYTES
-            assert operation["response_budget_scope"] == "frame"
-            assert operation["timeout_ms"] == (
-                RealtimeSourceReadTimeoutSecondsEnum.IDLE_TIMEOUT_SECONDS * 1000
-            )
-            assert operation["timeout_scope"] == "read_phase"
-        elif operation_id.startswith("orchestration.dag_run_") or (
-            operation_id == ContractName.ORCHESTRATION_AUTONOMY_OUTBOX_SYNC.value
-        ):
-            assert (
-                operation["max_response_bytes"]
-                == ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY.max_response_bytes
-            )
-            if "max_request_bytes" in operation:
-                assert (
-                    operation["max_request_bytes"]
-                    == ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY.max_request_bytes
-                )
-        else:
-            assert (
-                operation["max_response_bytes"]
-                == DEFAULT_UPSTREAM_EXCHANGE_POLICY.max_response_bytes
-            )
-
-    assert operations

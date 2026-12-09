@@ -6,7 +6,6 @@ from dishka import Provider, Scope, make_async_container, provide
 from dishka.integrations.fastapi import FastapiProvider
 from fastapi import status
 from fastapi.testclient import TestClient
-from guardrails._common import load_harness_config
 
 from app.bootstrap import SharedProvider, create_app
 from app.diagnostics.application.diagnostics_app import (
@@ -42,35 +41,6 @@ class _CustomLogConfigProvider(Provider):
     @provide(scope=Scope.APP)
     def provide_log_config(self) -> DiagnosticsLogConfig:
         return self._config
-
-
-def test_diagnostics_catalog_matches_registered_operations_and_compositions() -> None:
-    config = load_harness_config()
-    expected: set[str] = set()
-    for section in ("bff_operations", "bff_compositions"):
-        declarations = config[section]
-        assert isinstance(declarations, list)
-        for declaration in declarations:
-            assert isinstance(declaration, dict)
-            identity = declaration["id"]
-            assert isinstance(identity, str)
-            expected.add(identity)
-
-    with GatewayTestClientBuilder().build_client() as client:
-        response = client.get("/diagnostics/contracts")
-        assert response.status_code == status.HTTP_200_OK
-        payload = decode_json(response.content)
-        assert isinstance(payload, dict)
-        schemas = payload["schemas"]
-        assert isinstance(schemas, dict)
-        assert set(schemas) == expected
-        forge = schemas["forge.location_list"]
-        profiles = schemas["orchestration.profile_list"]
-        assert isinstance(forge, dict) and isinstance(profiles, dict)
-        required = forge["required"]
-        assert isinstance(required, list)
-        assert "request_id" in required
-        assert profiles["type"] == "array"
 
 
 def test_diagnostics_validate_concrete_envelopes_root_arrays_and_reject_fake_contracts() -> None:

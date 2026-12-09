@@ -59,7 +59,7 @@ preset = "strict"
 python-version = "3.14.7"
 project-includes = ["app/**/*.py"]
 project-excludes = [".agents/**", ".venv/**", "node_modules/**"]
-search-path = [".", ".agents/python_bff_harness"]
+search-path = ["."]
 min-severity = "warn"
 
 [tool.pyrefly.errors]
