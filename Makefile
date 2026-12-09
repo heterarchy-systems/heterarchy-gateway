@@ -3,7 +3,7 @@ PYTHON := 3.14.7t
 RUN := $(UV) run --locked --python $(PYTHON)
 BFF_RULES_COMMAND := $(RUN) python .agents/python_bff_harness/guardrails/guardrail_runner.py app
 
-.PHONY: sync runtime bff-rules format lint typecheck guards test run check container-config ci
+.PHONY: sync runtime bff-rules harness-gate format lint typecheck guards test run check container-config ci
 
 sync:
 	$(UV) sync --locked --python $(PYTHON)
@@ -14,12 +14,17 @@ runtime:
 bff-rules:
 	$(BFF_RULES_COMMAND)
 
+harness-gate:
+	$(RUN) python hooks/verify_harness.py
+	$(BFF_RULES_COMMAND)
+	$(RUN) python -m pytest tests/harness -q
+
 format:
-	$(RUN) ruff format app tests
+	$(RUN) ruff format app tests hooks
 
 lint:
-	$(RUN) ruff format --check app tests
-	$(RUN) ruff check app tests
+	$(RUN) ruff format --check app tests hooks
+	$(RUN) ruff check app tests hooks
 
 typecheck:
 	$(RUN) pyrefly check
@@ -32,15 +37,14 @@ test:
 run: runtime
 	$(RUN) uvicorn app.bootstrap:create_app --factory --host 127.0.0.1 --port 7979 --loop asyncio --http h11 --workers 1 --limit-concurrency 100 --timeout-graceful-shutdown 10 --no-proxy-headers
 
-check:
+ci:
 	$(MAKE) runtime
 	$(MAKE) lint
 	$(MAKE) typecheck
-	$(BFF_RULES_COMMAND)
-	$(MAKE) test
+	$(RUN) python -m pytest tests -q --ignore=tests/harness
+
+check: ci harness-gate
 
 container-config:
 	docker compose config --quiet
 	docker build --check .
-
-ci: check
