@@ -1,4 +1,4 @@
-"""Contract tests for native Organization governance and succession BFF routes."""
+"""Contract tests for native Organization governance, recall and succession BFF routes."""
 
 import httpx
 from fastapi import status
@@ -9,9 +9,9 @@ from app.shared.types.json_contract import decode_json
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder, RouteResponseTable
 from tests.shared.organization_governance_test_builder import (
     DECISION_ID,
-    MEMBER_A,
     MOTION_ID,
     ORGANIZATION_ID,
+    REVIEW_DECISION_ID,
     SELECTION_ID,
     SELECTION_OPENED_MS,
     STATEMENT_TURN_A,
@@ -21,6 +21,8 @@ from tests.shared.organization_governance_test_builder import (
     leadership_wire,
     motion_wire,
     owner_decision_wire,
+    recall_review_decision_wire,
+    recall_review_wire,
     selection_wire,
 )
 
@@ -32,6 +34,7 @@ _UPPERCASE_MOTION_ID = "00000000-0000-7000-8000-0000000004AB"
 _INTERNAL = f"/internal/v1/organizations/{ORGANIZATION_ID}/teams/{TEAM_ID}/governance"
 _PUBLIC = f"/orchestrations/organizations/{ORGANIZATION_ID}/teams/{TEAM_ID}/governance"
 _AUTH = "Bearer operator-token"
+_MAX_GROUNDS_CHARS = 1_000
 
 type Captured = list[tuple[str, str, JsonValue | None, str | None]]
 type GovernanceCall = tuple[str, str, dict[str, JsonValue] | None, int, JsonValue]
@@ -59,33 +62,35 @@ def _mutation_reply(*, motion: dict[str, JsonValue], recalled: bool) -> dict[str
     return result
 
 
-def _ballot_body(*, choice: JsonValue = "YES") -> dict[str, JsonValue]:
+def _recall_body(*, grounds: JsonValue = None) -> dict[str, JsonValue]:
     result: dict[str, JsonValue] = {
         "requestId": _REQUEST_ID,
-        "voterParticipationId": MEMBER_A,
-        "choice": choice,
+        "motionId": MOTION_ID,
+        "expectedLeadershipRevision": 2,
+        "grounds": grounds,
     }
     return result
 
 
-def _close_body(*, revision: JsonValue = 2) -> dict[str, JsonValue]:
+def _advance_reply(
+    *,
+    request_id: str = _REQUEST_ID,
+    team_id: str = TEAM_ID,
+    decided: JsonValue = None,
+) -> dict[str, JsonValue]:
+    decided_value: JsonValue = (
+        {"kind": "RECALL", "outcome": "RECALLED"} if decided is None else decided
+    )
     result: dict[str, JsonValue] = {
-        "requestId": _REQUEST_ID,
-        "expectedLeadershipRevision": revision,
-    }
-    return result
-
-
-def _advance_reply(*, request_id: str = _REQUEST_ID, team_id: str = TEAM_ID) -> JsonValue:
-    result: JsonValue = {
         "advance": {
             "requestId": request_id,
-            "openedSelectionId": None,
-            "launchedTurnIds": [],
-            "skippedTurnIds": [STATEMENT_TURN_A],
-            "decidedOutcome": "NOT_SELECTED",
+            "leaderReleased": False,
+            "opened": {"kind": "SUCCESSOR_SELECTION", "id": SELECTION_ID},
+            "launchedTurnIds": [STATEMENT_TURN_A],
+            "skippedTurnIds": [],
+            "decided": decided_value,
         },
-        "governance": governance_wire(team_id=team_id, standing="OWNER_DECISION_OPEN"),
+        "governance": governance_wire(team_id=team_id, standing="SELECTION_OPEN"),
     }
     return result
 
@@ -106,22 +111,30 @@ def _resolve_body(*, resolution: JsonValue = "RETRY") -> dict[str, JsonValue]:
 
 
 def test_governance_routes_forward_exact_requests_and_round_trip_strict_responses() -> None:
-    open_recall = _mutation_reply(motion=motion_wire(closed=False), recalled=False)
-    closed_recall = _mutation_reply(motion=motion_wire(closed=True), recalled=True)
-    motion_path = f"/motions/{MOTION_ID}"
-    resolve_path = f"/owner-decisions/{DECISION_ID}/resolve"
+    padded_grounds = f"  {'g' * _MAX_GROUNDS_CHARS}\n"
+    review_path = f"/owner-decisions/{REVIEW_DECISION_ID}/resolve"
     calls: dict[str, GovernanceCall] = {
-        "governance": ("GET", "", None, 200, governance_wire()),
-        "recall_open": (
+        "governance_recall_review": (
+            "GET",
+            "",
+            None,
+            200,
+            governance_wire(standing="RECALL_REVIEW"),
+        ),
+        "recall_open_with_grounds": (
             "POST",
             "/recalls/open",
-            {"requestId": _REQUEST_ID, "motionId": MOTION_ID, "expectedLeadershipRevision": 2},
+            _recall_body(grounds=padded_grounds),
             201,
-            open_recall,
+            _mutation_reply(motion=motion_wire(closed=False), recalled=False),
         ),
-        "motion": ("GET", motion_path, None, 200, {"motion": motion_wire(closed=True)}),
-        "ballot": ("POST", f"{motion_path}/ballots/record", _ballot_body(), 200, open_recall),
-        "close": ("POST", f"{motion_path}/close", _close_body(), 200, closed_recall),
+        "motion_agent_recall": (
+            "GET",
+            f"/motions/{MOTION_ID}",
+            None,
+            200,
+            {"motion": motion_wire(closed=True)},
+        ),
         "selection": (
             "GET",
             f"/successor-selections/{SELECTION_ID}",
@@ -129,19 +142,26 @@ def test_governance_routes_forward_exact_requests_and_round_trip_strict_response
             200,
             {"selection": selection_wire()},
         ),
-        "advance": (
+        "advance_legacy_recall_invalidated": (
             "POST",
-            "/successor-selections/advance",
+            "/advance",
             {"requestId": _REQUEST_ID},
             200,
-            _advance_reply(),
+            _advance_reply(decided={"kind": "RECALL", "outcome": "INVALIDATED"}),
         ),
-        "resolve": (
+        "resolve_retry": (
             "POST",
-            resolve_path,
+            f"/owner-decisions/{DECISION_ID}/resolve",
             _resolve_body(),
             200,
             {"decision": owner_decision_wire(resolved=True), "replayed": False},
+        ),
+        "resolve_replace": (
+            "POST",
+            review_path,
+            _resolve_body(resolution="REPLACE"),
+            200,
+            {"decision": recall_review_decision_wire(resolution="REPLACE"), "replayed": False},
         ),
     }
     routes: RouteResponseTable = {
@@ -162,6 +182,28 @@ def test_governance_routes_forward_exact_requests_and_round_trip_strict_response
     ]
 
 
+def test_removed_operator_and_successor_advance_routes_are_gone() -> None:
+    motion_path = f"/motions/{MOTION_ID}"
+    removed = (
+        (f"{motion_path}/ballots/record", {"requestId": _REQUEST_ID}),
+        (f"{motion_path}/close", {"requestId": _REQUEST_ID, "expectedLeadershipRevision": 2}),
+        ("/successor-selections/advance", {"requestId": _REQUEST_ID}),
+    )
+    routes: RouteResponseTable = {
+        ("POST", f"{_INTERNAL}{suffix}"): (200, {}) for suffix, _body in removed
+    }
+    captured: Captured = []
+
+    with _build_client(routes, captured) as client:
+        for suffix, body in removed:
+            response = client.post(f"{_PUBLIC}{suffix}", json=body)
+            assert response.status_code in {
+                status.HTTP_404_NOT_FOUND,
+                status.HTTP_405_METHOD_NOT_ALLOWED,
+            }, suffix
+    assert captured == []
+
+
 def test_selection_read_round_trips_a_selection_captured_from_a_live_gateway() -> None:
     selection = captured_selection_wire()
     scope = (
@@ -179,7 +221,13 @@ def test_selection_read_round_trips_a_selection_captured_from_a_live_gateway() -
 
 
 def test_governance_read_round_trips_each_successor_standing_shape() -> None:
-    standings = ("OWNER_DECISION_DUE", "OWNER_DECISION_OPEN", "REOPEN_TIMER", "ORCHESTRATOR_KEPT")
+    standings = (
+        "OWNER_DECISION_DUE",
+        "OWNER_DECISION_OPEN",
+        "REOPEN_TIMER",
+        "ORCHESTRATOR_KEPT",
+        "TEAM_TOO_SMALL",
+    )
     for standing in standings:
         reply = governance_wire(standing=standing)
         captured: Captured = []
@@ -190,36 +238,35 @@ def test_governance_read_round_trips_each_successor_standing_shape() -> None:
 
 
 def test_governance_requests_violating_the_contract_are_rejected_before_transport() -> None:
-    motion_path = f"{_PUBLIC}/motions/{MOTION_ID}"
+    recall_path = f"{_PUBLIC}/recalls/open"
+    grounds_omitted = _recall_body()
+    del grounds_omitted["grounds"]
     invalid_posts: dict[str, tuple[str, dict[str, JsonValue]]] = {
-        "unknown_field": (
-            f"{motion_path}/close",
-            {**_close_body(), "force": True},
+        "grounds_key_omitted": (recall_path, grounds_omitted),
+        "grounds_empty": (recall_path, _recall_body(grounds="")),
+        "grounds_blank_after_trim": (recall_path, _recall_body(grounds=" \n\t ")),
+        "grounds_over_limit_after_trim": (
+            recall_path,
+            _recall_body(grounds=f" {'g' * (_MAX_GROUNDS_CHARS + 1)} "),
         ),
-        "choice_lowercase": (f"{motion_path}/ballots/record", _ballot_body(choice="yes")),
-        "choice_outside_vocabulary": (
-            f"{motion_path}/ballots/record",
-            _ballot_body(choice="ABSENT"),
+        "grounds_not_a_string": (recall_path, _recall_body(grounds=7)),
+        "recall_unknown_field": (recall_path, {**_recall_body(), "force": True}),
+        "leadership_revision_zero": (
+            recall_path,
+            {**_recall_body(), "expectedLeadershipRevision": 0},
         ),
-        "leadership_revision_zero": (f"{motion_path}/close", _close_body(revision=0)),
-        "leadership_revision_string": (f"{motion_path}/close", _close_body(revision="2")),
         "motion_id_not_canonical": (
-            f"{_PUBLIC}/recalls/open",
-            {
-                "requestId": _REQUEST_ID,
-                "motionId": _UPPERCASE_MOTION_ID,
-                "expectedLeadershipRevision": 2,
-            },
+            recall_path,
+            {**_recall_body(), "motionId": _UPPERCASE_MOTION_ID},
         ),
         "resolution_outside_vocabulary": (
             f"{_PUBLIC}/owner-decisions/{DECISION_ID}/resolve",
             _resolve_body(resolution="VETO"),
         ),
         "advance_attestation_field": (
-            f"{_PUBLIC}/successor-selections/advance",
-            {"requestId": _REQUEST_ID, "outcome": "SELECTED"},
+            f"{_PUBLIC}/advance",
+            {"requestId": _REQUEST_ID, "outcome": "RECALLED"},
         ),
-        "path_motion_id_not_a_uuid": (f"{_PUBLIC}/motions/motion-1/close", _close_body()),
     }
     captured: Captured = []
 
@@ -231,28 +278,20 @@ def test_governance_requests_violating_the_contract_are_rejected_before_transpor
 
 
 def test_governance_failure_codes_pass_through_with_status_and_retry_claim() -> None:
-    motion_path = f"/motions/{MOTION_ID}"
     cases: dict[str, tuple[str, str, dict[str, JsonValue] | None, int, dict[str, JsonValue]]] = {
         "motion_not_found": (
             "GET",
-            motion_path,
+            f"/motions/{MOTION_ID}",
             None,
             status.HTTP_404_NOT_FOUND,
             {"code": "MOTION_NOT_FOUND", "message": "no such motion", "retryable": False},
         ),
-        "deadline_not_reached": (
+        "recall_review_open": (
             "POST",
-            f"{motion_path}/close",
-            _close_body(),
+            "/recalls/open",
+            _recall_body(),
             status.HTTP_409_CONFLICT,
-            {"code": "MOTION_DEADLINE_NOT_REACHED", "message": "wait", "retryable": False},
-        ),
-        "voter_not_in_electorate": (
-            "POST",
-            f"{motion_path}/ballots/record",
-            _ballot_body(),
-            status.HTTP_409_CONFLICT,
-            {"code": "VOTER_NOT_IN_ELECTORATE", "message": "frozen at open", "retryable": False},
+            {"code": "RECALL_REVIEW_OPEN", "message": "owner decides", "retryable": False},
         ),
         "selection_not_found": (
             "GET",
@@ -260,13 +299,6 @@ def test_governance_failure_codes_pass_through_with_status_and_retry_claim() -> 
             None,
             status.HTTP_404_NOT_FOUND,
             {"code": "SELECTION_NOT_FOUND", "message": "no such selection", "retryable": False},
-        ),
-        "owner_decision_not_found": (
-            "POST",
-            f"/owner-decisions/{DECISION_ID}/resolve",
-            _resolve_body(),
-            status.HTTP_404_NOT_FOUND,
-            {"code": "OWNER_DECISION_NOT_FOUND", "message": "no such decision", "retryable": False},
         ),
         "owner_decision_not_open": (
             "POST",
@@ -278,7 +310,7 @@ def test_governance_failure_codes_pass_through_with_status_and_retry_claim() -> 
         "owner_decision_not_resolvable": (
             "POST",
             f"/owner-decisions/{DECISION_ID}/resolve",
-            _resolve_body(resolution="REINSTATE_VERIFIER"),
+            _resolve_body(resolution="KEEP"),
             status.HTTP_409_CONFLICT,
             {
                 "code": "OWNER_DECISION_NOT_RESOLVABLE",
@@ -286,17 +318,10 @@ def test_governance_failure_codes_pass_through_with_status_and_retry_claim() -> 
                 "retryable": False,
             },
         ),
-        "owner_decision_invalid_input": (
-            "POST",
-            f"/owner-decisions/{DECISION_ID}/resolve",
-            _resolve_body(),
-            status.HTTP_422_UNPROCESSABLE_CONTENT,
-            {"code": "INVALID_INPUT", "message": "owner decision resolution", "retryable": False},
-        ),
         "committed_but_unconfirmed": (
             "POST",
             "/recalls/open",
-            {"requestId": _REQUEST_ID, "motionId": MOTION_ID, "expectedLeadershipRevision": 2},
+            _recall_body(),
             status.HTTP_409_CONFLICT,
             {
                 "code": "COMMITTED_BUT_UNCONFIRMED",
@@ -315,23 +340,76 @@ def test_governance_failure_codes_pass_through_with_status_and_retry_claim() -> 
         assert len(captured) == 1, label
 
 
-def test_governance_replies_violating_the_strict_schema_or_identity_are_bad_gateway() -> None:
-    missing_tally = motion_wire(closed=True)
-    del missing_tally["tally"]
-    unknown_outcome = motion_wire(closed=True)
-    unknown_outcome["outcome"] = "PASSED"
-    revision_three = motion_wire(closed=True)
-    revision_three["revision"] = 3
-    unknown_standing = _governance_with(
-        standing="SELECTION_OPEN", successorStanding="ELECTION_OPEN"
-    )
+def _motion_with(**changes: JsonValue) -> dict[str, JsonValue]:
+    motion = motion_wire(closed=True)
+    motion.update(changes)
+    result: dict[str, JsonValue] = {"motion": motion}
+    return result
+
+
+def _broken_motion_replies() -> dict[str, dict[str, JsonValue]]:
+    """Motion reads that break the closed key set, a closed vocabulary or a pairing."""
+    invalid_count_omitted = motion_wire(closed=True)
+    del invalid_count_omitted["invalidCount"]
+    unknown_act = motion_wire(closed=True)
+    acts = unknown_act["ballotActs"]
+    assert isinstance(acts, list) and isinstance(acts[0], dict)
+    acts[0]["kind"] = "MAYBE"
+    signal_without_origin = motion_wire(closed=False)
+    proceedings = signal_without_origin["proceedings"]
+    assert isinstance(proceedings, dict)
+    signal_origin_only = {**proceedings, "origin": "SIGNAL"}
+    unknown_turn_kind = motion_wire(closed=True)
+    turns = unknown_turn_kind["turns"]
+    assert isinstance(turns, list) and isinstance(turns[0], dict)
+    turns[0]["subjectKind"] = "RECALL_VERDICT"
+    result: dict[str, dict[str, JsonValue]] = {
+        "motion_invalid_count_omitted": {"motion": invalid_count_omitted},
+        "motion_act_kind_outside_vocabulary": {"motion": unknown_act},
+        "motion_turn_kind_outside_vocabulary": {"motion": unknown_turn_kind},
+        "motion_signal_origin_without_signal": _motion_with(proceedings=signal_origin_only),
+        "motion_void_cause_outside_vocabulary": _motion_with(
+            proceedings={**proceedings, "voidCause": "TIMEOUT"}
+        ),
+        "motion_of_another_team": {"motion": motion_wire(closed=True, team_id=_OTHER_TEAM_ID)},
+        "motion_read_answers_another_motion": {
+            "motion": motion_wire(closed=True, motion_id=_OTHER_MOTION_ID)
+        },
+    }
+    return result
+
+
+def _broken_governance_replies() -> dict[str, dict[str, JsonValue]]:
+    """Governance reads that break the closed key set, a closed vocabulary or a pairing."""
+    pending_omitted = governance_wire()
+    omitted_state = pending_omitted["governance"]
+    assert isinstance(omitted_state, dict)
+    del omitted_state["pendingSignals"]
     policy_omitted = governance_wire()
-    omitted_governance = policy_omitted["governance"]
-    assert isinstance(omitted_governance, dict)
-    del omitted_governance["successorPolicy"]
-    pairing_violations: dict[str, dict[str, JsonValue]] = {
-        "owner_decision_without_open_standing": _governance_with(
-            standing="OWNER_DECISION_DUE", ownerDecision=owner_decision_wire(resolved=False)
+    policy_state = policy_omitted["governance"]
+    assert isinstance(policy_state, dict)
+    policy = policy_state["successorPolicy"]
+    assert isinstance(policy, dict)
+    policy_state["successorPolicy"] = {
+        key: value for key, value in policy.items() if key != "minMembersForLeader"
+    }
+    review_decision = recall_review_decision_wire()
+    result: dict[str, dict[str, JsonValue]] = {
+        "governance_pending_signals_omitted": pending_omitted,
+        "governance_min_members_for_leader_omitted": policy_omitted,
+        "governance_answers_another_team": governance_wire(team_id=_OTHER_TEAM_ID),
+        "governance_standing_outside_vocabulary": _governance_with(
+            standing="SELECTION_OPEN", successorStanding="ELECTION_OPEN"
+        ),
+        "decision_kind_outside_vocabulary": _governance_with(
+            standing="RECALL_REVIEW",
+            ownerDecision={**review_decision, "kind": "RECALL_APPEAL"},
+        ),
+        "recall_review_without_owner_review": _governance_with(
+            standing="RECALL_REVIEW", ownerReview=None
+        ),
+        "owner_review_without_recall_review": _governance_with(
+            standing="OWNER_DECISION_OPEN", ownerReview=recall_review_wire()
         ),
         "open_standing_without_owner_decision": _governance_with(
             standing="OWNER_DECISION_OPEN", ownerDecision=None
@@ -352,42 +430,29 @@ def test_governance_replies_violating_the_strict_schema_or_identity_are_bad_gate
             successorWaiting={"reason": "ORCHESTRATOR_KEPT", "reopenAtMs": SELECTION_OPENED_MS},
         ),
     }
+    return result
+
+
+def test_governance_replies_violating_the_strict_schema_or_identity_are_bad_gateway() -> None:
     unknown_criterion = selection_wire()
     statements = unknown_criterion["statements"]
     assert isinstance(statements, list) and isinstance(statements[0], dict)
     judgments = statements[0]["judgments"]
     assert isinstance(judgments, list) and isinstance(judgments[0], dict)
     judgments[0]["criterion"] = "VISION"
-    close = f"/motions/{MOTION_ID}/close"
+    motion = f"/motions/{MOTION_ID}"
     selection_path = f"/successor-selections/{SELECTION_ID}"
-    advance = "/successor-selections/advance"
     resolve = f"/owner-decisions/{DECISION_ID}/resolve"
     broken: dict[str, tuple[str, str, JsonValue]] = {
-        "tally_key_omitted": ("POST", close, _mutation_reply(motion=missing_tally, recalled=True)),
-        "outcome_outside_vocabulary": (
+        **{label: ("GET", motion, reply) for label, reply in _broken_motion_replies().items()},
+        **{label: ("GET", "", reply) for label, reply in _broken_governance_replies().items()},
+        "recall_open_reply_of_another_motion": (
             "POST",
-            close,
-            _mutation_reply(motion=unknown_outcome, recalled=True),
+            "/recalls/open",
+            _mutation_reply(
+                motion=motion_wire(closed=False, motion_id=_OTHER_MOTION_ID), recalled=False
+            ),
         ),
-        "revision_outside_contract": (
-            "POST",
-            close,
-            _mutation_reply(motion=revision_three, recalled=True),
-        ),
-        "motion_of_another_team": (
-            "POST",
-            close,
-            _mutation_reply(motion=motion_wire(closed=True, team_id=_OTHER_TEAM_ID), recalled=True),
-        ),
-        "read_answers_another_motion": (
-            "GET",
-            f"/motions/{MOTION_ID}",
-            {"motion": motion_wire(closed=True, motion_id=_OTHER_MOTION_ID)},
-        ),
-        "governance_answers_another_team": ("GET", "", governance_wire(team_id=_OTHER_TEAM_ID)),
-        "governance_standing_outside_vocabulary": ("GET", "", unknown_standing),
-        "governance_policy_omitted": ("GET", "", policy_omitted),
-        **{label: ("GET", "", reply) for label, reply in pairing_violations.items()},
         "selection_of_another_team": (
             "GET",
             selection_path,
@@ -405,13 +470,28 @@ def test_governance_replies_violating_the_strict_schema_or_identity_are_bad_gate
         ),
         "advance_answers_another_request": (
             "POST",
-            advance,
+            "/advance",
             _advance_reply(request_id=_OTHER_REQUEST_ID),
         ),
         "advance_governance_of_another_team": (
             "POST",
-            advance,
+            "/advance",
             _advance_reply(team_id=_OTHER_TEAM_ID),
+        ),
+        "advance_outcome_of_another_kind": (
+            "POST",
+            "/advance",
+            _advance_reply(decided={"kind": "RECALL", "outcome": "SELECTED"}),
+        ),
+        "advance_invalidated_for_a_selection": (
+            "POST",
+            "/advance",
+            _advance_reply(decided={"kind": "SUCCESSOR_SELECTION", "outcome": "INVALIDATED"}),
+        ),
+        "advance_decided_kind_outside_vocabulary": (
+            "POST",
+            "/advance",
+            _advance_reply(decided={"kind": "OWNER_DECISION", "outcome": "VOIDED"}),
         ),
         "resolve_answers_another_decision": (
             "POST",
@@ -423,8 +503,8 @@ def test_governance_replies_violating_the_strict_schema_or_identity_are_bad_gate
         ),
     }
     bodies: dict[str, dict[str, JsonValue]] = {
-        close: _close_body(),
-        advance: {"requestId": _REQUEST_ID},
+        "/recalls/open": _recall_body(),
+        "/advance": {"requestId": _REQUEST_ID},
         resolve: _resolve_body(),
     }
     for label, (method, suffix, reply) in broken.items():

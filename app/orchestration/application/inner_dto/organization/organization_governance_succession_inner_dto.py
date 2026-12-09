@@ -1,20 +1,18 @@
-"""Immutable DTOs for the system-run successor selection reads and operator commands."""
+"""Immutable DTOs for the system-run successor selection reads and the owner decision resolve."""
 
 from dataclasses import dataclass
 from uuid import UUID
 
 from app.orchestration.application.inner_dto.organization.organization_governance_inner_dto import (
     OrganizationOwnerDecisionDto,
-    OrganizationTeamGovernanceReadResponseDto,
+)
+from app.orchestration.application.inner_dto.organization.organization_governance_recall_inner_dto import (
+    OrganizationGovernanceActorDto,
+    OrganizationGovernanceTurnDto,
     optional_label,
-    optional_uuid,
 )
 from app.orchestration.application.inner_dto.types.organization.organization_native_governance_succession_types import (
-    OrganizationGovernanceActorDict,
-    OrganizationGovernanceTurnDict,
     OrganizationOwnerDecisionResolveResponseDict,
-    OrganizationSuccessorAdvanceDict,
-    OrganizationSuccessorAdvanceResponseDict,
     OrganizationSuccessorJudgmentDict,
     OrganizationSuccessorSelectionDict,
     OrganizationSuccessorSelectionMemberDict,
@@ -24,15 +22,11 @@ from app.orchestration.application.inner_dto.types.organization.organization_nat
 )
 from app.orchestration.schema.types.orchestration_types import TimestampMs
 from app.orchestration.schema.types.organization_governance_types import (
-    GovernanceTurnAttempt,
-    GovernanceTurnReleaseCount,
     SelectionRound,
     SuccessorWorkCount,
 )
 from app.orchestration.schema.types.organization_types import PositiveOrganizationRevision
 from app.shared.ingredient_element.orchestration.organization_enums import (
-    OrganizationGovernanceTurnStateEnum,
-    OrganizationGovernanceTurnSubjectKindEnum,
     OrganizationSuccessorCriterionEnum,
     OrganizationSuccessorDisqualifiedReasonEnum,
     OrganizationSuccessorJudgmentEnum,
@@ -45,28 +39,6 @@ from app.shared.ingredient_element.orchestration.organization_enums import (
     OrganizationSuccessorStatementInvalidReasonEnum,
     OrganizationSuccessorStatementStateEnum,
 )
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class OrganizationGovernanceActorDto:
-    """Immutable participant of a governance record."""
-
-    participation_id: UUID
-    profile_id: UUID
-
-    def to_dict(self) -> OrganizationGovernanceActorDict:
-        """Serialize the actor using source camelCase keys.
-
-        Args:
-            None.
-        Return:
-            Complete camelCase governance actor dictionary.
-        """
-        result = OrganizationGovernanceActorDict(
-            participationId=str(self.participation_id),
-            profileId=str(self.profile_id),
-        )
-        return result
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -196,52 +168,6 @@ class OrganizationSuccessorStatementDto:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class OrganizationGovernanceTurnDto:
-    """Immutable backend-driven governance turn."""
-
-    turn_id: UUID
-    subject_kind: OrganizationGovernanceTurnSubjectKindEnum
-    subject_id: UUID
-    actor: OrganizationGovernanceActorDto
-    attempt: GovernanceTurnAttempt
-    state: OrganizationGovernanceTurnStateEnum
-    engine: str | None
-    model: str | None
-    run_id: UUID | None
-    failure_code: str | None
-    release_count: GovernanceTurnReleaseCount
-    last_release_code: str | None
-    created_at_ms: TimestampMs
-    finished_at_ms: TimestampMs | None
-
-    def to_dict(self) -> OrganizationGovernanceTurnDict:
-        """Serialize the turn using source camelCase keys.
-
-        Args:
-            None.
-        Return:
-            Complete camelCase governance turn dictionary.
-        """
-        result = OrganizationGovernanceTurnDict(
-            turnId=str(self.turn_id),
-            subjectKind=self.subject_kind.value,
-            subjectId=str(self.subject_id),
-            actor=self.actor.to_dict(),
-            attempt=self.attempt,
-            state=self.state.value,
-            engine=self.engine,
-            model=self.model,
-            runId=optional_uuid(value=self.run_id),
-            failureCode=self.failure_code,
-            releaseCount=self.release_count,
-            lastReleaseCode=self.last_release_code,
-            createdAtMs=self.created_at_ms,
-            finishedAtMs=self.finished_at_ms,
-        )
-        return result
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
 class OrganizationSuccessorSelectionDto:
     """Immutable successor selection in full."""
 
@@ -318,56 +244,6 @@ class OrganizationSuccessorSelectionReadResponseDto:
             Complete camelCase successor selection read response dictionary.
         """
         result = OrganizationSuccessorSelectionReadResponseDict(selection=self.selection.to_dict())
-        return result
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class OrganizationSuccessorAdvanceDto:
-    """Immutable record of the steps one advance ran."""
-
-    request_id: UUID
-    opened_selection_id: UUID | None
-    launched_turn_ids: tuple[UUID, ...]
-    skipped_turn_ids: tuple[UUID, ...]
-    decided_outcome: OrganizationSuccessorSelectionOutcomeEnum | None
-
-    def to_dict(self) -> OrganizationSuccessorAdvanceDict:
-        """Serialize the advance result using source camelCase keys.
-
-        Args:
-            None.
-        Return:
-            Complete camelCase advance result dictionary.
-        """
-        result = OrganizationSuccessorAdvanceDict(
-            requestId=str(self.request_id),
-            openedSelectionId=optional_uuid(value=self.opened_selection_id),
-            launchedTurnIds=[str(item) for item in self.launched_turn_ids],
-            skippedTurnIds=[str(item) for item in self.skipped_turn_ids],
-            decidedOutcome=optional_label(value=self.decided_outcome),
-        )
-        return result
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class OrganizationSuccessorAdvanceResponseDto:
-    """Immutable advance result with the Team governance read after the steps."""
-
-    advance: OrganizationSuccessorAdvanceDto
-    governance: OrganizationTeamGovernanceReadResponseDto
-
-    def to_dict(self) -> OrganizationSuccessorAdvanceResponseDict:
-        """Serialize the advance response using source camelCase keys.
-
-        Args:
-            None.
-        Return:
-            Complete camelCase advance response dictionary.
-        """
-        result = OrganizationSuccessorAdvanceResponseDict(
-            advance=self.advance.to_dict(),
-            governance=self.governance.to_dict(),
-        )
         return result
 
 

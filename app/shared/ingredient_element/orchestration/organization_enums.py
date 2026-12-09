@@ -258,6 +258,7 @@ class OrganizationMotionVoidReasonEnum(StrEnum):
     LEADERSHIP_CHANGED = "LEADERSHIP_CHANGED"
     NOMINEE_LEFT = "NOMINEE_LEFT"
     TEAM_RETIRED = "TEAM_RETIRED"
+    NOT_RUN = "NOT_RUN"
 
 
 class OrganizationMotionPositionEnum(StrEnum):
@@ -278,7 +279,7 @@ class OrganizationMotionEligibilityEnum(StrEnum):
 
 
 class OrganizationBallotChoiceEnum(StrEnum):
-    """Choice recorded by one immutable governance ballot."""
+    """Choice of one counted ballot row shown by a motion read."""
 
     YES = "YES"
     NO = "NO"
@@ -286,7 +287,7 @@ class OrganizationBallotChoiceEnum(StrEnum):
 
 
 class OrganizationGovernanceLimitEnum(IntEnum):
-    """Native Organization governance wire bounds mirrored from the slice-3 and slice-4 contracts."""
+    """Native Organization governance wire bounds mirrored from the slice-3 to slice-5 contracts."""
 
     MIN_REGISTERED_MEMBERS = 1
     MIN_ELECTORATE = 2
@@ -297,6 +298,7 @@ class OrganizationGovernanceLimitEnum(IntEnum):
     CLOSED_MOTION_REVISION = 2
     MAX_MOTION_SUMMARIES = 32
     MIN_SELECTION_ROUND = 1
+    MAX_OWNER_GROUNDS_CHARS = 1_000
 
 
 class OrganizationSuccessorStandingEnum(StrEnum):
@@ -309,6 +311,7 @@ class OrganizationSuccessorStandingEnum(StrEnum):
     WAITING_REOPEN = "WAITING_REOPEN"
     OWNER_DECISION_DUE = "OWNER_DECISION_DUE"
     OWNER_DECISION_OPEN = "OWNER_DECISION_OPEN"
+    TEAM_TOO_SMALL = "TEAM_TOO_SMALL"
 
 
 class OrganizationSuccessorWaitingReasonEnum(StrEnum):
@@ -352,6 +355,7 @@ class OrganizationSuccessorSelectionVoidReasonEnum(StrEnum):
 
     LEADERSHIP_CHANGED = "LEADERSHIP_CHANGED"
     TEAM_RETIRED = "TEAM_RETIRED"
+    TEAM_TOO_SMALL = "TEAM_TOO_SMALL"
 
 
 class OrganizationSuccessorDisqualifiedReasonEnum(StrEnum):
@@ -416,6 +420,8 @@ class OrganizationGovernanceTurnSubjectKindEnum(StrEnum):
 
     SUCCESSOR_STATEMENT = "SUCCESSOR_STATEMENT"
     SUCCESSOR_VERDICT = "SUCCESSOR_VERDICT"
+    RECALL_OPINION = "RECALL_OPINION"
+    RECALL_BALLOT = "RECALL_BALLOT"
 
 
 class OrganizationGovernanceTurnStateEnum(StrEnum):
@@ -436,6 +442,7 @@ class OrganizationOwnerDecisionKindEnum(StrEnum):
 
     SUCCESSOR_SELECTION_STALLED = "SUCCESSOR_SELECTION_STALLED"
     VERIFIER_UNAVAILABLE = "VERIFIER_UNAVAILABLE"
+    RECALL_REVIEW = "RECALL_REVIEW"
 
 
 class OrganizationOwnerDecisionStateEnum(StrEnum):
@@ -452,3 +459,113 @@ class OrganizationOwnerResolutionEnum(StrEnum):
     RETRY = "RETRY"
     KEEP_ORCHESTRATOR = "KEEP_ORCHESTRATOR"
     REINSTATE_VERIFIER = "REINSTATE_VERIFIER"
+    KEEP = "KEEP"
+    REPLACE = "REPLACE"
+
+
+class OrganizationRecallOriginEnum(StrEnum):
+    """What opened an agent-driven recall."""
+
+    SIGNAL = "SIGNAL"
+    OWNER_REQUEST = "OWNER_REQUEST"
+
+
+class OrganizationRecallPhaseEnum(StrEnum):
+    """Current phase of an agent-driven recall."""
+
+    OPINIONS = "OPINIONS"
+    BALLOTS = "BALLOTS"
+
+
+class OrganizationRecallVoidCauseEnum(StrEnum):
+    """Real cause of a VOIDED agent-driven recall that the motion void reason cannot hold."""
+
+    NOT_RUN = "NOT_RUN"
+
+
+class OrganizationRecallActKindEnum(StrEnum):
+    """Kind of one recorded recall ballot act."""
+
+    YES = "YES"
+    NO = "NO"
+    ABSTAIN = "ABSTAIN"
+    INVALID = "INVALID"
+
+
+class OrganizationRecallInvalidCodeEnum(StrEnum):
+    """Why a recall ballot act was recorded INVALID."""
+
+    MALFORMED_REPLY = "MALFORMED_REPLY"
+    NO_REPLY = "NO_REPLY"
+    ACTOR_SKIPPED = "ACTOR_SKIPPED"
+
+
+class OrganizationRecallExclusionReasonEnum(StrEnum):
+    """Why a member was left out of a recall electorate."""
+
+    UNRESPONSIVE = "UNRESPONSIVE"
+
+
+class OrganizationRecallSignalKindEnum(StrEnum):
+    """Fact pattern that raised a recall signal."""
+
+    POOR_MISSION_RESULT = "POOR_MISSION_RESULT"
+
+
+class OrganizationRecallSignalStateEnum(StrEnum):
+    """Lifecycle state of one recall signal."""
+
+    PENDING = "PENDING"
+    OPENED = "OPENED"
+    ESCALATED = "ESCALATED"
+    COVERED = "COVERED"
+    DISMISSED = "DISMISSED"
+
+
+class OrganizationRecallSignalCloseReasonEnum(StrEnum):
+    """Why a recall signal closed."""
+
+    RECALLED = "RECALLED"
+    RETAINED = "RETAINED"
+    KEPT = "KEPT"
+    REPLACED = "REPLACED"
+    COVERED_BY_OPEN_RECALL = "COVERED_BY_OPEN_RECALL"
+    COVERED_BY_RETENTION = "COVERED_BY_RETENTION"
+    LEADERSHIP_CHANGED = "LEADERSHIP_CHANGED"
+    TEAM_RETIRED = "TEAM_RETIRED"
+
+
+class OrganizationRecallReviewCauseEnum(StrEnum):
+    """Why a recall signal was escalated to the owner as a RECALL_REVIEW decision."""
+
+    RETAINED_BEFORE = "RETAINED_BEFORE"
+    TEAM_TOO_SMALL = "TEAM_TOO_SMALL"
+
+
+class OrganizationGovernanceOpenedKindEnum(StrEnum):
+    """Kind of governance subject one advance opened."""
+
+    RECALL = "RECALL"
+    SUCCESSOR_SELECTION = "SUCCESSOR_SELECTION"
+    OWNER_DECISION = "OWNER_DECISION"
+
+
+class OrganizationGovernanceDecidedKindEnum(StrEnum):
+    """Kind of governance subject one advance decided."""
+
+    RECALL = "RECALL"
+    SUCCESSOR_SELECTION = "SUCCESSOR_SELECTION"
+
+
+class OrganizationGovernanceDecidedOutcomeEnum(StrEnum):
+    """Outcome one advance decided: RECALLED/RETAINED/INVALIDATED/VOIDED or SELECTED/NOT_SELECTED/VOIDED.
+
+    INVALIDATED is only a legacy operator motion closed at its deadline.
+    """
+
+    RECALLED = "RECALLED"
+    RETAINED = "RETAINED"
+    INVALIDATED = "INVALIDATED"
+    SELECTED = "SELECTED"
+    NOT_SELECTED = "NOT_SELECTED"
+    VOIDED = "VOIDED"

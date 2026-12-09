@@ -2,25 +2,19 @@
 
 from typing_extensions import TypedDict
 
+from app.orchestration.application.inner_dto.types.organization.organization_native_governance_recall_types import (
+    OrganizationGovernanceActorDict,
+    OrganizationGovernanceTurnDict,
+)
 from app.orchestration.application.inner_dto.types.organization.organization_native_governance_types import (
     OrganizationOwnerDecisionDict,
-    OrganizationTeamGovernanceReadResponseDict,
 )
 from app.orchestration.schema.types.orchestration_types import TimestampMs
 from app.orchestration.schema.types.organization_governance_types import (
-    GovernanceTurnAttempt,
-    GovernanceTurnReleaseCount,
     SelectionRound,
     SuccessorWorkCount,
 )
 from app.orchestration.schema.types.organization_types import PositiveOrganizationRevision
-
-
-class OrganizationGovernanceActorDict(TypedDict, total=True, closed=True):
-    """Complete camelCase governance actor dictionary."""
-
-    participationId: str
-    profileId: str
 
 
 class OrganizationSuccessorSelectionMemberDict(TypedDict, total=True, closed=True):
@@ -70,25 +64,6 @@ class OrganizationSuccessorStatementDict(TypedDict, total=True, closed=True):
     judgments: list[OrganizationSuccessorJudgmentDict]
 
 
-class OrganizationGovernanceTurnDict(TypedDict, total=True, closed=True):
-    """Complete camelCase governance turn dictionary."""
-
-    turnId: str
-    subjectKind: str
-    subjectId: str
-    actor: OrganizationGovernanceActorDict
-    attempt: GovernanceTurnAttempt
-    state: str
-    engine: str | None
-    model: str | None
-    runId: str | None
-    failureCode: str | None
-    releaseCount: GovernanceTurnReleaseCount
-    lastReleaseCode: str | None
-    createdAtMs: TimestampMs
-    finishedAtMs: TimestampMs | None
-
-
 class OrganizationSuccessorSelectionDict(TypedDict, total=True, closed=True):
     """Complete camelCase successor selection dictionary."""
 
@@ -120,23 +95,6 @@ class OrganizationSuccessorSelectionReadResponseDict(TypedDict, total=True, clos
     """Complete camelCase successor selection read response dictionary."""
 
     selection: OrganizationSuccessorSelectionDict
-
-
-class OrganizationSuccessorAdvanceDict(TypedDict, total=True, closed=True):
-    """Complete camelCase advance result dictionary."""
-
-    requestId: str
-    openedSelectionId: str | None
-    launchedTurnIds: list[str]
-    skippedTurnIds: list[str]
-    decidedOutcome: str | None
-
-
-class OrganizationSuccessorAdvanceResponseDict(TypedDict, total=True, closed=True):
-    """Complete camelCase advance response dictionary."""
-
-    advance: OrganizationSuccessorAdvanceDict
-    governance: OrganizationTeamGovernanceReadResponseDict
 
 
 class OrganizationOwnerDecisionResolveResponseDict(TypedDict, total=True, closed=True):

@@ -4,17 +4,15 @@ from typing import Annotated
 
 from pydantic import Field
 
+from app.orchestration.schema.organization.orchestration_organization_governance_recall_schema import (
+    OrganizationGovernanceActorSchema,
+    OrganizationGovernanceTurnSchema,
+)
 from app.orchestration.schema.organization.orchestration_organization_governance_schema import (
     OrganizationOwnerDecisionSchema,
-    OrganizationTeamGovernanceReadResponse,
 )
 from app.orchestration.schema.types.orchestration_types import TimestampMs
 from app.orchestration.schema.types.organization_governance_types import (
-    GovernanceTurnAttempt,
-    GovernanceTurnLabel,
-    GovernanceTurnReleaseCount,
-    GovernanceTurnState,
-    GovernanceTurnSubjectKind,
     SelectionNotSelectedReason,
     SelectionOutcome,
     SelectionPhase,
@@ -35,19 +33,6 @@ from app.orchestration.schema.types.organization_types import (
     PositiveOrganizationRevision,
 )
 from app.shared.base_schema import StrictSchemaModel
-
-
-class OrganizationGovernanceActorSchema(StrictSchemaModel):
-    """A Team member taking part in a governance record."""
-
-    participation_id: Annotated[
-        NonNilCanonicalOrganizationUUID,
-        Field(alias="participationId", description="Member participation UUID."),
-    ]
-    profile_id: Annotated[
-        NonNilCanonicalOrganizationUUID,
-        Field(alias="profileId", description="Member Agent Profile UUID."),
-    ]
 
 
 class OrganizationSuccessorSelectionMemberSchema(StrictSchemaModel):
@@ -157,77 +142,6 @@ class OrganizationSuccessorStatementSchema(StrictSchemaModel):
     ]
 
 
-class OrganizationGovernanceTurnSchema(StrictSchemaModel):
-    """One backend-driven agent turn of a successor selection."""
-
-    turn_id: Annotated[
-        NonNilCanonicalOrganizationUUID,
-        Field(alias="turnId", description="Governance turn UUID."),
-    ]
-    subject_kind: Annotated[
-        GovernanceTurnSubjectKind,
-        Field(alias="subjectKind", description="SUCCESSOR_STATEMENT or SUCCESSOR_VERDICT."),
-    ]
-    subject_id: Annotated[
-        NonNilCanonicalOrganizationUUID,
-        Field(
-            alias="subjectId",
-            description="The selection for a statement turn, the statement turn for a verdict.",
-        ),
-    ]
-    actor: Annotated[
-        OrganizationGovernanceActorSchema,
-        Field(description="Member whose agent runs the turn."),
-    ]
-    attempt: Annotated[GovernanceTurnAttempt, Field(description="Attempt number (1-based).")]
-    state: Annotated[
-        GovernanceTurnState,
-        Field(
-            description=(
-                "PENDING, DISPATCHED, COMPLETED, MALFORMED, FAILED, SKIPPED, LOST or CANCELLED."
-            ),
-        ),
-    ]
-    engine: Annotated[
-        GovernanceTurnLabel | None,
-        Field(description="Engine that ran the turn, null before dispatch."),
-    ]
-    model: Annotated[
-        GovernanceTurnLabel | None,
-        Field(description="Model that ran the turn, if one was chosen."),
-    ]
-    run_id: Annotated[
-        NonNilCanonicalOrganizationUUID | None,
-        Field(alias="runId", description="Runner run UUID, null before dispatch."),
-    ]
-    failure_code: Annotated[
-        GovernanceTurnLabel | None,
-        Field(
-            alias="failureCode",
-            description="Failure code of a MALFORMED, FAILED or SKIPPED turn, else null.",
-        ),
-    ]
-    release_count: Annotated[
-        GovernanceTurnReleaseCount,
-        Field(
-            alias="releaseCount",
-            description="Times the turn went back to PENDING because it could not start.",
-        ),
-    ]
-    last_release_code: Annotated[
-        GovernanceTurnLabel | None,
-        Field(alias="lastReleaseCode", description="Code of the latest release, else null."),
-    ]
-    created_at_ms: Annotated[
-        TimestampMs,
-        Field(alias="createdAtMs", description="Plan time in Unix milliseconds."),
-    ]
-    finished_at_ms: Annotated[
-        TimestampMs | None,
-        Field(alias="finishedAtMs", description="Finish time, null while PENDING or DISPATCHED."),
-    ]
-
-
 class OrganizationSuccessorSelectionSchema(StrictSchemaModel):
     """One successor selection with its snapshot, statements, judgments and turns."""
 
@@ -327,44 +241,6 @@ class OrganizationSuccessorSelectionReadResponse(StrictSchemaModel):
     selection: Annotated[
         OrganizationSuccessorSelectionSchema,
         Field(description="Successor selection record."),
-    ]
-
-
-class OrganizationSuccessorAdvanceSchema(StrictSchemaModel):
-    """What one advance of the successor selection driver did."""
-
-    request_id: Annotated[
-        NonNilCanonicalOrganizationUUID,
-        Field(alias="requestId", description="Request UUID echoed from the advance request."),
-    ]
-    opened_selection_id: Annotated[
-        NonNilCanonicalOrganizationUUID | None,
-        Field(alias="openedSelectionId", description="Selection opened by this advance, if any."),
-    ]
-    launched_turn_ids: Annotated[
-        list[NonNilCanonicalOrganizationUUID],
-        Field(alias="launchedTurnIds", description="Turns launched; they run asynchronously."),
-    ]
-    skipped_turn_ids: Annotated[
-        list[NonNilCanonicalOrganizationUUID],
-        Field(alias="skippedTurnIds", description="Turns recorded SKIPPED by this advance."),
-    ]
-    decided_outcome: Annotated[
-        SelectionOutcome | None,
-        Field(alias="decidedOutcome", description="Outcome decided by this advance, if any."),
-    ]
-
-
-class OrganizationSuccessorAdvanceResponse(StrictSchemaModel):
-    """Advance result with the Team governance read taken after the steps."""
-
-    advance: Annotated[
-        OrganizationSuccessorAdvanceSchema,
-        Field(description="Steps this advance ran."),
-    ]
-    governance: Annotated[
-        OrganizationTeamGovernanceReadResponse,
-        Field(description="Team governance read after the steps."),
     ]
 
 

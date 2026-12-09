@@ -122,18 +122,10 @@ class ContractName(StrEnum):
     ORCHESTRATION_ORGANIZATION_GOVERNANCE_MOTION_READ = (
         "orchestration.organization_governance_motion_read"
     )
-    ORCHESTRATION_ORGANIZATION_GOVERNANCE_MOTION_BALLOT_RECORD = (
-        "orchestration.organization_governance_motion_ballot_record"
-    )
-    ORCHESTRATION_ORGANIZATION_GOVERNANCE_MOTION_CLOSE = (
-        "orchestration.organization_governance_motion_close"
-    )
     ORCHESTRATION_ORGANIZATION_GOVERNANCE_SUCCESSOR_SELECTION_READ = (
         "orchestration.organization_governance_successor_selection_read"
     )
-    ORCHESTRATION_ORGANIZATION_GOVERNANCE_SUCCESSOR_SELECTION_ADVANCE = (
-        "orchestration.organization_governance_successor_selection_advance"
-    )
+    ORCHESTRATION_ORGANIZATION_GOVERNANCE_ADVANCE = "orchestration.organization_governance_advance"
     ORCHESTRATION_ORGANIZATION_GOVERNANCE_OWNER_DECISION_RESOLVE = (
         "orchestration.organization_governance_owner_decision_resolve"
     )

@@ -2,6 +2,15 @@
 
 from typing_extensions import TypedDict
 
+from app.orchestration.application.inner_dto.types.organization.organization_native_governance_recall_types import (
+    OrganizationGovernanceTurnDict,
+    OrganizationRecallBallotActDict,
+    OrganizationRecallExclusionDict,
+    OrganizationRecallOpinionDict,
+    OrganizationRecallProceedingsDict,
+    OrganizationRecallReviewDict,
+    OrganizationRecallSignalDict,
+)
 from app.orchestration.application.inner_dto.types.organization.organization_native_types import (
     OrganizationTeamLeadershipDict,
 )
@@ -27,25 +36,11 @@ class OrganizationRecallOpenRequestDict(TypedDict, total=True, closed=True):
     requestId: str
     motionId: str
     expectedLeadershipRevision: PositiveOrganizationRevision
+    grounds: str | None
 
 
-class OrganizationMotionBallotRecordRequestDict(TypedDict, total=True, closed=True):
-    """Complete camelCase ballot record command."""
-
-    requestId: str
-    voterParticipationId: str
-    choice: str
-
-
-class OrganizationMotionCloseRequestDict(TypedDict, total=True, closed=True):
-    """Complete camelCase motion close command."""
-
-    requestId: str
-    expectedLeadershipRevision: PositiveOrganizationRevision
-
-
-class OrganizationSuccessorAdvanceRequestDict(TypedDict, total=True, closed=True):
-    """Complete camelCase successor advance command."""
+class OrganizationGovernanceAdvanceRequestDict(TypedDict, total=True, closed=True):
+    """Complete camelCase governance advance command."""
 
     requestId: str
 
@@ -119,6 +114,12 @@ class OrganizationMotionDict(TypedDict, total=True, closed=True):
     tally: OrganizationMotionTallyDict | None
     roster: list[OrganizationMotionRosterEntryDict]
     ballots: list[OrganizationMotionBallotDict]
+    proceedings: OrganizationRecallProceedingsDict | None
+    opinions: list[OrganizationRecallOpinionDict]
+    ballotActs: list[OrganizationRecallBallotActDict]
+    exclusions: list[OrganizationRecallExclusionDict]
+    turns: list[OrganizationGovernanceTurnDict]
+    invalidCount: MotionVoteCount
 
 
 class OrganizationMotionSummaryDict(TypedDict, total=True, closed=True):
@@ -180,6 +181,7 @@ class OrganizationSuccessorPolicyDict(TypedDict, total=True, closed=True):
     highDifficultyStars: SuccessorPolicyThreshold
     minRatePercent: SuccessorPolicyThreshold
     maxStars: SuccessorPolicyThreshold
+    minMembersForLeader: SuccessorPolicyThreshold
 
 
 class OrganizationTeamGovernanceDict(TypedDict, total=True, closed=True):
@@ -189,6 +191,8 @@ class OrganizationTeamGovernanceDict(TypedDict, total=True, closed=True):
     recallLockedUntilMs: TimestampMs | None
     openSelection: OrganizationSuccessorSelectionSummaryDict | None
     ownerDecision: OrganizationOwnerDecisionDict | None
+    ownerReview: OrganizationRecallReviewDict | None
+    pendingSignals: list[OrganizationRecallSignalDict]
     successorStanding: str
     successorWaiting: OrganizationSuccessorWaitingDict | None
     successorPolicy: OrganizationSuccessorPolicyDict
@@ -216,3 +220,35 @@ class OrganizationMotionReadResponseDict(TypedDict, total=True, closed=True):
     """Complete camelCase single motion read response dictionary."""
 
     motion: OrganizationMotionDict
+
+
+class OrganizationGovernanceOpenedDict(TypedDict, total=True, closed=True):
+    """Complete camelCase opened governance subject dictionary."""
+
+    kind: str
+    id: str
+
+
+class OrganizationGovernanceDecidedDict(TypedDict, total=True, closed=True):
+    """Complete camelCase decided governance subject dictionary."""
+
+    kind: str
+    outcome: str
+
+
+class OrganizationGovernanceAdvanceDict(TypedDict, total=True, closed=True):
+    """Complete camelCase advance result dictionary."""
+
+    requestId: str
+    leaderReleased: bool
+    opened: OrganizationGovernanceOpenedDict | None
+    launchedTurnIds: list[str]
+    skippedTurnIds: list[str]
+    decided: OrganizationGovernanceDecidedDict | None
+
+
+class OrganizationGovernanceAdvanceResponseDict(TypedDict, total=True, closed=True):
+    """Complete camelCase advance response dictionary."""
+
+    advance: OrganizationGovernanceAdvanceDict
+    governance: OrganizationTeamGovernanceReadResponseDict

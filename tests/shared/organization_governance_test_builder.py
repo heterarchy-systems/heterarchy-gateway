@@ -37,6 +37,16 @@ MEMBER_E = "00000000-0000-7000-8000-000000000428"
 MEMBER_E_PROFILE = "00000000-0000-7000-8000-000000000429"
 STATEMENT_TURN_E = "00000000-0000-7000-8000-000000000430"
 VERDICT_TURN_E = "00000000-0000-7000-8000-000000000431"
+SIGNAL_ID = "00000000-0000-7000-8000-000000000432"
+PENDING_SIGNAL_ID = "00000000-0000-7000-8000-000000000433"
+SIGNAL_MISSION_ID = "00000000-0000-7000-8000-000000000434"
+SIGNAL_PLAN_ID = "00000000-0000-7000-8000-000000000435"
+REVIEW_DECISION_ID = "00000000-0000-7000-8000-000000000436"
+OPINION_TURN_A = "00000000-0000-7000-8000-000000000437"
+OPINION_TURN_B = "00000000-0000-7000-8000-000000000438"
+BALLOT_TURN_A = "00000000-0000-7000-8000-000000000439"
+BALLOT_TURN_B = "00000000-0000-7000-8000-000000000440"
+BALLOT_TURN_D = "00000000-0000-7000-8000-000000000441"
 RUN_ID_BASE = "00000000-0000-7000-8000-0000000005"
 _CAPTURED_SELECTION = (
     Path(__file__).parent / "fixtures" / "organization" / ("successor_selection_selected.json")
@@ -96,24 +106,172 @@ def _ballot(*, voter: str, profile: str, sequence: int, choice: str) -> dict[str
     return result
 
 
+def _named(*, participation_id: str, profile_id: str, name: str | None) -> dict[str, JsonValue]:
+    result: dict[str, JsonValue] = {
+        "participationId": participation_id,
+        "profileId": profile_id,
+        "displayName": name,
+    }
+    return result
+
+
+def signal_wire(*, signal_id: str = SIGNAL_ID, state: str = "OPENED") -> dict[str, JsonValue]:
+    """Build a POOR_MISSION_RESULT recall signal against the current leader (revision 2).
+
+    OPENED links the recall it opened, ESCALATED the RECALL_REVIEW decision, PENDING neither.
+    """
+    result: dict[str, JsonValue] = {
+        "signalId": signal_id,
+        "kind": "POOR_MISSION_RESULT",
+        "groundsKey": SIGNAL_MISSION_ID,
+        "leaderParticipationId": LEADER_PARTICIPATION,
+        "leadershipRevision": 2,
+        "facts": {
+            "missionId": SIGNAL_MISSION_ID,
+            "dispositionId": DISPOSITION_ID,
+            "planId": SIGNAL_PLAN_ID,
+            "planRevision": 1,
+            "acceptedStars": 3,
+            "totalStars": 11,
+            "obligations": 4,
+            "planStartedAtMs": OPENED_MS - 3_600_000,
+            "decidedAtMs": OPENED_MS - 120_000,
+        },
+        "detectedAtMs": OPENED_MS - 60_000,
+        "state": state,
+        "motionId": MOTION_ID if state == "OPENED" else None,
+        "decisionId": REVIEW_DECISION_ID if state == "ESCALATED" else None,
+        "closeReason": None,
+        "retryAfterMs": None,
+        "closedAtMs": None,
+    }
+    return result
+
+
+def _recall_turn(
+    *, turn_id: str, kind: str, actor: dict[str, JsonValue], run_suffix: str | None
+) -> dict[str, JsonValue]:
+    dispatched = run_suffix is not None
+    result: dict[str, JsonValue] = {
+        "turnId": turn_id,
+        "subjectKind": kind,
+        "subjectId": MOTION_ID,
+        "actor": actor,
+        "attempt": 1,
+        "state": "COMPLETED" if dispatched else "FAILED",
+        "engine": "codex" if dispatched else None,
+        "model": "gpt-5.2" if dispatched else None,
+        "runId": f"{RUN_ID_BASE}{run_suffix}" if dispatched else None,
+        "failureCode": None if dispatched else "NO_REPLY",
+        "releaseCount": 0,
+        "lastReleaseCode": None,
+        "createdAtMs": OPENED_MS + 1_000,
+        "finishedAtMs": OPENED_MS + 60_000,
+    }
+    return result
+
+
+def _recall_records(*, closed: bool) -> dict[str, JsonValue]:
+    """Agent-driven recall records: SIGNAL recall decided RECALLED, or an OWNER_REQUEST in OPINIONS.
+
+    The closed recall has opinions from A and B, YES acts from A (no reason) and B (with one),
+    a system-recorded INVALID for D, and C left out as UNRESPONSIVE.
+    """
+    member_a = _named(participation_id=MEMBER_A, profile_id=MEMBER_A_PROFILE, name="Ada")
+    member_b = _named(participation_id=MEMBER_B, profile_id=MEMBER_B_PROFILE, name="Bo")
+    member_c = _named(participation_id=MEMBER_C, profile_id=MEMBER_C_PROFILE, name=None)
+    member_d = _named(participation_id=MEMBER_D, profile_id=MEMBER_D_PROFILE, name="Dee")
+    actor_a = _actor(participation_id=MEMBER_A, profile_id=MEMBER_A_PROFILE)
+    actor_b = _actor(participation_id=MEMBER_B, profile_id=MEMBER_B_PROFILE)
+    actor_d = _actor(participation_id=MEMBER_D, profile_id=MEMBER_D_PROFILE)
+    opinions_deadline = OPENED_MS + 480_000
+    proceedings: dict[str, JsonValue] = {
+        "origin": "SIGNAL" if closed else "OWNER_REQUEST",
+        "signal": signal_wire() if closed else None,
+        "ownerGrounds": None if closed else "The last two missions missed their goals.",
+        "phase": "BALLOTS" if closed else "OPINIONS",
+        "opinionsDeadlineMs": opinions_deadline,
+        "ballotsDeadlineMs": DEADLINE_MS,
+        "ballotsStartedAtMs": opinions_deadline - 60_000 if closed else None,
+        "voidCause": None,
+    }
+    opinions: list[JsonValue] = [
+        {
+            "author": member_a,
+            "turnId": OPINION_TURN_A,
+            "opinion": "Two of four obligations were rejected.",
+            "recordedAtMs": OPENED_MS + 60_000,
+        },
+        {
+            "author": member_b,
+            "turnId": OPINION_TURN_B,
+            "opinion": "The plan was too broad for the team.",
+            "recordedAtMs": OPENED_MS + 61_000,
+        },
+    ]
+    acts: list[JsonValue] = [
+        {
+            "voter": member_a,
+            "turnId": BALLOT_TURN_A,
+            "kind": "YES",
+            "reason": None,
+            "invalidCode": None,
+            "recordedAtMs": OPENED_MS + 1_000,
+        },
+        {
+            "voter": member_b,
+            "turnId": BALLOT_TURN_B,
+            "kind": "YES",
+            "reason": "Results stayed below half for the mission.",
+            "invalidCode": None,
+            "recordedAtMs": OPENED_MS + 2_000,
+        },
+        {
+            "voter": member_d,
+            "turnId": None,
+            "kind": "INVALID",
+            "reason": None,
+            "invalidCode": "NO_REPLY",
+            "recordedAtMs": DEADLINE_MS,
+        },
+    ]
+    turns: list[JsonValue] = [
+        _recall_turn(turn_id=OPINION_TURN_A, kind="RECALL_OPINION", actor=actor_a, run_suffix="11"),
+        _recall_turn(turn_id=OPINION_TURN_B, kind="RECALL_OPINION", actor=actor_b, run_suffix="12"),
+        _recall_turn(turn_id=BALLOT_TURN_A, kind="RECALL_BALLOT", actor=actor_a, run_suffix="13"),
+        _recall_turn(turn_id=BALLOT_TURN_B, kind="RECALL_BALLOT", actor=actor_b, run_suffix="14"),
+        _recall_turn(turn_id=BALLOT_TURN_D, kind="RECALL_BALLOT", actor=actor_d, run_suffix=None),
+    ]
+    result: dict[str, JsonValue] = {
+        "proceedings": proceedings,
+        "opinions": opinions if closed else [],
+        "ballotActs": acts if closed else [],
+        "exclusions": [{"member": member_c, "reason": "UNRESPONSIVE"}],
+        "turns": turns if closed else [],
+        "invalidCount": 1 if closed else 0,
+    }
+    return result
+
+
 def motion_wire(
     *,
     closed: bool,
     team_id: str = TEAM_ID,
     motion_id: str = MOTION_ID,
 ) -> dict[str, JsonValue]:
-    """Build an N=4 RECALL with the incumbent included, OPEN or CLOSED as RECALLED.
+    """Build an agent-driven N=5 RECALL, OPEN in OPINIONS or CLOSED as RECALLED.
 
-    The roster exercises every position/eligibility shape and each nullable key; one member
-    is INELIGIBLE, so E=3, Q=2 and minimum YES=2.
+    The incumbent is EXCLUDED_INCUMBENT and C is INELIGIBLE as UNRESPONSIVE, so E=3 (A, B, D),
+    Q=2 and minimum YES=2. The roster exercises every position/eligibility shape.
     """
-    ballots: list[JsonValue] = [
-        _ballot(voter=MEMBER_A, profile=MEMBER_A_PROFILE, sequence=1, choice="YES"),
-    ]
-    if closed:
-        ballots.append(
+    ballots: list[JsonValue] = (
+        [
+            _ballot(voter=MEMBER_A, profile=MEMBER_A_PROFILE, sequence=1, choice="YES"),
             _ballot(voter=MEMBER_B, profile=MEMBER_B_PROFILE, sequence=2, choice="YES"),
-        )
+        ]
+        if closed
+        else []
+    )
     tally: JsonValue = (
         {"yesCount": 2, "noCount": 0, "abstainCount": 0, "absentCount": 1} if closed else None
     )
@@ -130,8 +288,8 @@ def motion_wire(
         "incumbentProfileId": LEADER_PROFILE,
         "nomineeParticipationId": None,
         "nomineeProfileId": None,
-        "registeredMemberCount": 4,
-        "incumbentIncluded": True,
+        "registeredMemberCount": 5,
+        "incumbentIncluded": False,
         "electorateCount": 3,
         "requiredQuorum": 2,
         "minimumYesVotes": 2,
@@ -147,7 +305,7 @@ def motion_wire(
                 participation_id=LEADER_PARTICIPATION,
                 profile_id=LEADER_PROFILE,
                 position="INCUMBENT",
-                eligibility="TENURE",
+                eligibility="EXCLUDED_INCUMBENT",
             ),
             _roster_entry(
                 participation_id=MEMBER_A,
@@ -169,10 +327,17 @@ def motion_wire(
                 profile_id=MEMBER_C_PROFILE,
                 position="MEMBER",
                 eligibility="INELIGIBLE",
+            ),
+            _roster_entry(
+                participation_id=MEMBER_D,
+                profile_id=MEMBER_D_PROFILE,
+                position="MEMBER",
+                eligibility="TENURE",
                 joined=False,
             ),
         ],
         "ballots": ballots,
+        **_recall_records(closed=closed),
     }
     return result
 
@@ -211,29 +376,74 @@ def owner_decision_wire(*, resolved: bool, decision_id: str = DECISION_ID) -> di
     return result
 
 
+def recall_review_decision_wire(*, resolution: str | None = None) -> dict[str, JsonValue]:
+    """Build a RECALL_REVIEW owner decision, OPEN or RESOLVED with KEEP or REPLACE."""
+    result: dict[str, JsonValue] = {
+        "decisionId": REVIEW_DECISION_ID,
+        "kind": "RECALL_REVIEW",
+        "state": "OPEN" if resolution is None else "RESOLVED",
+        "leadershipRevisionAtOpen": 2,
+        "openingSelectionId": None,
+        "openedAtMs": OPENED_MS,
+        "resolution": resolution,
+        "closedAtMs": None if resolution is None else OPENED_MS + 600_000,
+    }
+    return result
+
+
+def recall_review_wire() -> dict[str, JsonValue]:
+    """Build the RETAINED_BEFORE cause of the RECALL_REVIEW decision with its escalated signal."""
+    result: dict[str, JsonValue] = {
+        "decisionId": REVIEW_DECISION_ID,
+        "cause": "RETAINED_BEFORE",
+        "leaderParticipationId": LEADER_PARTICIPATION,
+        "leadershipRevision": 2,
+        "signal": signal_wire(state="ESCALATED"),
+        "priorMotionId": PRIOR_RECALL_ID,
+        "priorDecisionId": None,
+    }
+    return result
+
+
 SUCCESSOR_POLICY: dict[str, JsonValue] = {
     "minAccepted": 5,
     "minHighDifficultyAccepted": 2,
     "highDifficultyStars": 4,
     "minRatePercent": 30,
     "maxStars": 5,
+    "minMembersForLeader": 3,
 }
 _REOPEN_AT_MS = SELECTION_OPENED_MS + 3_600_000 + 3_600_000
 
 
 def _successor_state(standing: str) -> dict[str, JsonValue]:
-    """Pair a successor standing with its open selection, owner decision and waiting state."""
+    """Pair a successor standing with its open selection, owner decision and waiting state.
+
+    RECALL_REVIEW builds a led Team whose OPEN owner decision is a RECALL_REVIEW, with one more
+    PENDING signal, under standing NOT_APPLICABLE.
+    """
     waiting: dict[str, JsonValue | None] = {
         "REOPEN_TIMER": {"reason": "REOPEN_TIMER", "reopenAtMs": _REOPEN_AT_MS},
         "ORCHESTRATOR_KEPT": {"reason": "ORCHESTRATOR_KEPT", "reopenAtMs": None},
     }
-    selection_open = standing == "SELECTION_OPEN"
+    review = standing == "RECALL_REVIEW"
+    decision: JsonValue = None
+    wire_standing = "WAITING_REOPEN" if standing in waiting else standing
+    if standing == "OWNER_DECISION_OPEN":
+        decision = owner_decision_wire(resolved=False)
+    if review:
+        decision = recall_review_decision_wire()
+        wire_standing = "NOT_APPLICABLE"
     result: dict[str, JsonValue] = {
-        "openSelection": selection_summary_wire(is_open=True) if selection_open else None,
-        "ownerDecision": owner_decision_wire(resolved=False)
-        if standing == "OWNER_DECISION_OPEN"
+        "openSelection": selection_summary_wire(is_open=True)
+        if standing == "SELECTION_OPEN"
         else None,
-        "successorStanding": "WAITING_REOPEN" if standing in waiting else standing,
+        "ownerDecision": decision,
+        "ownerReview": recall_review_wire() if review else None,
+        "pendingSignals": [signal_wire(signal_id=PENDING_SIGNAL_ID, state="PENDING")]
+        if review
+        else [],
+        "successorStanding": wire_standing,
         "successorWaiting": waiting.get(standing),
     }
     return result
@@ -246,7 +456,8 @@ def governance_wire(
 
     The history keeps a legacy closed SUCCESSOR_ELECTION, a moot and an invalidated recall. With
     standing SELECTION_OPEN the round-1 selection is OPEN; otherwise it closed NOT_SELECTED.
-    REOPEN_TIMER and ORCHESTRATOR_KEPT build a WAITING_REOPEN standing with that reason.
+    REOPEN_TIMER and ORCHESTRATOR_KEPT build a WAITING_REOPEN standing with that reason;
+    RECALL_REVIEW builds a led Team awaiting the owner's KEEP or REPLACE.
     """
     legacy_election: dict[str, JsonValue] = {
         "motionId": LEGACY_ELECTION_ID,
@@ -262,7 +473,7 @@ def governance_wire(
     successor = _successor_state(standing=standing)
     result: dict[str, JsonValue] = {
         "teamId": team_id,
-        "leadership": leadership_wire(recalled=True),
+        "leadership": leadership_wire(recalled=standing != "RECALL_REVIEW"),
         "governance": {
             "openMotion": None,
             "recallLockedUntilMs": None,

@@ -11,20 +11,18 @@ from app.orchestration.exceptions.orchestration_exceptions import (
     OrchestrationBackendErrorResponse,
 )
 from app.orchestration.schema.organization.orchestration_organization_governance_request_schema import (
-    OrganizationMotionBallotRecordRequest,
-    OrganizationMotionCloseRequest,
+    OrganizationGovernanceAdvanceRequest,
     OrganizationOwnerDecisionResolveRequest,
     OrganizationRecallOpenRequest,
-    OrganizationSuccessorAdvanceRequest,
 )
 from app.orchestration.schema.organization.orchestration_organization_governance_schema import (
+    OrganizationGovernanceAdvanceResponse,
     OrganizationGovernanceMutationResponse,
     OrganizationMotionReadResponse,
     OrganizationTeamGovernanceReadResponse,
 )
 from app.orchestration.schema.organization.orchestration_organization_governance_succession_schema import (
     OrganizationOwnerDecisionResolveResponse,
-    OrganizationSuccessorAdvanceResponse,
     OrganizationSuccessorSelectionReadResponse,
 )
 from app.orchestration.schema.types.organization_types import NonNilCanonicalOrganizationUUID
@@ -76,7 +74,7 @@ async def open_organization_team_recall_route(
     response: Response,
     calling: FromDishka[OrchestrationCalling],
 ) -> OrganizationGovernanceMutationResponse | OrchestrationBackendErrorResponse:
-    """Open or replay a recall motion against the Team Leader by requestId."""
+    """Open or replay an owner-requested recall the Team's agents decide, by requestId."""
     outcome = await OrganizationGovernanceApplication(calling=calling).open_recall(
         organization_id=organization_id,
         team_id=team_id,
@@ -103,7 +101,7 @@ async def fetch_organization_team_motion_route(
     response: Response,
     calling: FromDishka[OrchestrationCalling],
 ) -> OrganizationMotionReadResponse | OrchestrationBackendErrorResponse:
-    """Read one motion with its frozen roster, ballots and tally."""
+    """Read one motion with its frozen roster, recall records and tally."""
     outcome = await OrganizationGovernanceApplication(calling=calling).fetch_motion(
         organization_id=organization_id,
         team_id=team_id,
@@ -113,64 +111,6 @@ async def fetch_organization_team_motion_route(
         outcome=outcome,
         response=response,
         response_model=OrganizationMotionReadResponse,
-    )
-    return result
-
-
-@router.post(
-    "/motions/{motion_id}/ballots/record",
-    response_model=OrganizationGovernanceMutationResponse | OrchestrationBackendErrorResponse,
-    responses=ORCHESTRATION_ERROR_RESPONSES,
-    status_code=status.HTTP_200_OK,
-)
-async def record_organization_team_motion_ballot_route(
-    organization_id: NonNilCanonicalOrganizationUUID,
-    team_id: NonNilCanonicalOrganizationUUID,
-    motion_id: NonNilCanonicalOrganizationUUID,
-    payload: OrganizationMotionBallotRecordRequest,
-    response: Response,
-    calling: FromDishka[OrchestrationCalling],
-) -> OrganizationGovernanceMutationResponse | OrchestrationBackendErrorResponse:
-    """Record or replay one immutable ballot by requestId."""
-    outcome = await OrganizationGovernanceApplication(calling=calling).record_ballot(
-        organization_id=organization_id,
-        team_id=team_id,
-        motion_id=motion_id,
-        request=payload,
-    )
-    result = orchestration_http_response(
-        outcome=outcome,
-        response=response,
-        response_model=OrganizationGovernanceMutationResponse,
-    )
-    return result
-
-
-@router.post(
-    "/motions/{motion_id}/close",
-    response_model=OrganizationGovernanceMutationResponse | OrchestrationBackendErrorResponse,
-    responses=ORCHESTRATION_ERROR_RESPONSES,
-    status_code=status.HTTP_200_OK,
-)
-async def close_organization_team_motion_route(
-    organization_id: NonNilCanonicalOrganizationUUID,
-    team_id: NonNilCanonicalOrganizationUUID,
-    motion_id: NonNilCanonicalOrganizationUUID,
-    payload: OrganizationMotionCloseRequest,
-    response: Response,
-    calling: FromDishka[OrchestrationCalling],
-) -> OrganizationGovernanceMutationResponse | OrchestrationBackendErrorResponse:
-    """Close or replay closing one motion by requestId."""
-    outcome = await OrganizationGovernanceApplication(calling=calling).close_motion(
-        organization_id=organization_id,
-        team_id=team_id,
-        motion_id=motion_id,
-        request=payload,
-    )
-    result = orchestration_http_response(
-        outcome=outcome,
-        response=response,
-        response_model=OrganizationGovernanceMutationResponse,
     )
     return result
 
@@ -203,20 +143,20 @@ async def fetch_organization_team_successor_selection_route(
 
 
 @router.post(
-    "/successor-selections/advance",
-    response_model=OrganizationSuccessorAdvanceResponse | OrchestrationBackendErrorResponse,
+    "/advance",
+    response_model=OrganizationGovernanceAdvanceResponse | OrchestrationBackendErrorResponse,
     responses=ORCHESTRATION_ERROR_RESPONSES,
     status_code=status.HTTP_200_OK,
 )
-async def advance_organization_team_successor_selection_route(
+async def advance_organization_team_governance_route(
     organization_id: NonNilCanonicalOrganizationUUID,
     team_id: NonNilCanonicalOrganizationUUID,
-    payload: OrganizationSuccessorAdvanceRequest,
+    payload: OrganizationGovernanceAdvanceRequest,
     response: Response,
     calling: FromDishka[OrchestrationCalling],
-) -> OrganizationSuccessorAdvanceResponse | OrchestrationBackendErrorResponse:
-    """Run the successor selection steps that are due for the Team now."""
-    outcome = await OrganizationGovernanceApplication(calling=calling).advance_successor_selection(
+) -> OrganizationGovernanceAdvanceResponse | OrchestrationBackendErrorResponse:
+    """Run the governance steps that are due for the Team now."""
+    outcome = await OrganizationGovernanceApplication(calling=calling).advance_governance(
         organization_id=organization_id,
         team_id=team_id,
         request=payload,
@@ -224,7 +164,7 @@ async def advance_organization_team_successor_selection_route(
     result = orchestration_http_response(
         outcome=outcome,
         response=response,
-        response_model=OrganizationSuccessorAdvanceResponse,
+        response_model=OrganizationGovernanceAdvanceResponse,
     )
     return result
 

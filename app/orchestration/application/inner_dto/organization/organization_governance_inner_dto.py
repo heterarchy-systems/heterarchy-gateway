@@ -1,17 +1,30 @@
 """Immutable DTOs for native Organization Team governance commands and projections."""
 
 from dataclasses import dataclass
-from enum import StrEnum
 from uuid import UUID
 
+from app.orchestration.application.inner_dto.organization.organization_governance_recall_inner_dto import (
+    OrganizationGovernanceTurnDto,
+    OrganizationRecallBallotActDto,
+    OrganizationRecallExclusionDto,
+    OrganizationRecallOpinionDto,
+    OrganizationRecallProceedingsDto,
+    OrganizationRecallReviewDto,
+    OrganizationRecallSignalDto,
+    optional_label,
+    optional_uuid,
+)
 from app.orchestration.application.inner_dto.organization.organization_native_inner_dto import (
     OrganizationTeamLeadershipDto,
 )
 from app.orchestration.application.inner_dto.types.organization.organization_native_governance_types import (
+    OrganizationGovernanceAdvanceDict,
+    OrganizationGovernanceAdvanceRequestDict,
+    OrganizationGovernanceAdvanceResponseDict,
+    OrganizationGovernanceDecidedDict,
     OrganizationGovernanceMutationResponseDict,
+    OrganizationGovernanceOpenedDict,
     OrganizationMotionBallotDict,
-    OrganizationMotionBallotRecordRequestDict,
-    OrganizationMotionCloseRequestDict,
     OrganizationMotionDict,
     OrganizationMotionReadResponseDict,
     OrganizationMotionRosterEntryDict,
@@ -20,7 +33,6 @@ from app.orchestration.application.inner_dto.types.organization.organization_nat
     OrganizationOwnerDecisionDict,
     OrganizationOwnerDecisionResolveRequestDict,
     OrganizationRecallOpenRequestDict,
-    OrganizationSuccessorAdvanceRequestDict,
     OrganizationSuccessorPolicyDict,
     OrganizationSuccessorSelectionSummaryDict,
     OrganizationSuccessorWaitingDict,
@@ -43,6 +55,9 @@ from app.orchestration.schema.types.organization_governance_types import (
 from app.orchestration.schema.types.organization_types import PositiveOrganizationRevision
 from app.shared.ingredient_element.orchestration.organization_enums import (
     OrganizationBallotChoiceEnum,
+    OrganizationGovernanceDecidedKindEnum,
+    OrganizationGovernanceDecidedOutcomeEnum,
+    OrganizationGovernanceOpenedKindEnum,
     OrganizationMotionEligibilityEnum,
     OrganizationMotionKindEnum,
     OrganizationMotionOutcomeEnum,
@@ -62,16 +77,6 @@ from app.shared.ingredient_element.orchestration.organization_enums import (
 )
 
 
-def optional_uuid(value: UUID | None) -> str | None:
-    result = str(value) if value is not None else None
-    return result
-
-
-def optional_label(value: StrEnum | None) -> str | None:
-    result = value.value if value is not None else None
-    return result
-
-
 @dataclass(frozen=True, slots=True, kw_only=True)
 class OrganizationRecallOpenCommandDto:
     """Immutable recall open command."""
@@ -79,6 +84,7 @@ class OrganizationRecallOpenCommandDto:
     request_id: UUID
     motion_id: UUID
     expected_leadership_revision: PositiveOrganizationRevision
+    grounds: str | None
 
     def to_dict(self) -> OrganizationRecallOpenRequestDict:
         """Serialize the recall open command using source camelCase keys.
@@ -92,71 +98,26 @@ class OrganizationRecallOpenCommandDto:
             requestId=str(self.request_id),
             motionId=str(self.motion_id),
             expectedLeadershipRevision=self.expected_leadership_revision,
+            grounds=self.grounds,
         )
         return result
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class OrganizationMotionBallotRecordCommandDto:
-    """Immutable ballot record command."""
-
-    request_id: UUID
-    voter_participation_id: UUID
-    choice: OrganizationBallotChoiceEnum
-
-    def to_dict(self) -> OrganizationMotionBallotRecordRequestDict:
-        """Serialize the ballot command using source camelCase keys.
-
-        Args:
-            None.
-        Return:
-            Complete camelCase ballot record request dictionary.
-        """
-        result = OrganizationMotionBallotRecordRequestDict(
-            requestId=str(self.request_id),
-            voterParticipationId=str(self.voter_participation_id),
-            choice=self.choice.value,
-        )
-        return result
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class OrganizationMotionCloseCommandDto:
-    """Immutable motion close command."""
-
-    request_id: UUID
-    expected_leadership_revision: PositiveOrganizationRevision
-
-    def to_dict(self) -> OrganizationMotionCloseRequestDict:
-        """Serialize the close command using source camelCase keys.
-
-        Args:
-            None.
-        Return:
-            Complete camelCase motion close request dictionary.
-        """
-        result = OrganizationMotionCloseRequestDict(
-            requestId=str(self.request_id),
-            expectedLeadershipRevision=self.expected_leadership_revision,
-        )
-        return result
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class OrganizationSuccessorAdvanceCommandDto:
-    """Immutable successor advance command."""
+class OrganizationGovernanceAdvanceCommandDto:
+    """Immutable governance advance command."""
 
     request_id: UUID
 
-    def to_dict(self) -> OrganizationSuccessorAdvanceRequestDict:
+    def to_dict(self) -> OrganizationGovernanceAdvanceRequestDict:
         """Serialize the advance command using source camelCase keys.
 
         Args:
             None.
         Return:
-            Complete camelCase successor advance request dictionary.
+            Complete camelCase governance advance request dictionary.
         """
-        result = OrganizationSuccessorAdvanceRequestDict(requestId=str(self.request_id))
+        result = OrganizationGovernanceAdvanceRequestDict(requestId=str(self.request_id))
         return result
 
 
@@ -302,6 +263,12 @@ class OrganizationMotionDto:
     tally: OrganizationMotionTallyDto | None
     roster: tuple[OrganizationMotionRosterEntryDto, ...]
     ballots: tuple[OrganizationMotionBallotDto, ...]
+    proceedings: OrganizationRecallProceedingsDto | None
+    opinions: tuple[OrganizationRecallOpinionDto, ...]
+    ballot_acts: tuple[OrganizationRecallBallotActDto, ...]
+    exclusions: tuple[OrganizationRecallExclusionDto, ...]
+    turns: tuple[OrganizationGovernanceTurnDto, ...]
+    invalid_count: MotionVoteCount
 
     def to_dict(self) -> OrganizationMotionDict:
         """Serialize the motion using source camelCase keys.
@@ -338,6 +305,12 @@ class OrganizationMotionDto:
             tally=self.tally.to_dict() if self.tally is not None else None,
             roster=[item.to_dict() for item in self.roster],
             ballots=[item.to_dict() for item in self.ballots],
+            proceedings=self.proceedings.to_dict() if self.proceedings is not None else None,
+            opinions=[item.to_dict() for item in self.opinions],
+            ballotActs=[item.to_dict() for item in self.ballot_acts],
+            exclusions=[item.to_dict() for item in self.exclusions],
+            turns=[item.to_dict() for item in self.turns],
+            invalidCount=self.invalid_count,
         )
         return result
 
@@ -485,6 +458,7 @@ class OrganizationSuccessorPolicyDto:
     high_difficulty_stars: SuccessorPolicyThreshold
     min_rate_percent: SuccessorPolicyThreshold
     max_stars: SuccessorPolicyThreshold
+    min_members_for_leader: SuccessorPolicyThreshold
 
     def to_dict(self) -> OrganizationSuccessorPolicyDict:
         """Serialize the thresholds using source camelCase keys.
@@ -500,6 +474,7 @@ class OrganizationSuccessorPolicyDto:
             highDifficultyStars=self.high_difficulty_stars,
             minRatePercent=self.min_rate_percent,
             maxStars=self.max_stars,
+            minMembersForLeader=self.min_members_for_leader,
         )
         return result
 
@@ -512,6 +487,8 @@ class OrganizationTeamGovernanceDto:
     recall_locked_until_ms: TimestampMs | None
     open_selection: OrganizationSuccessorSelectionSummaryDto | None
     owner_decision: OrganizationOwnerDecisionDto | None
+    owner_review: OrganizationRecallReviewDto | None
+    pending_signals: tuple[OrganizationRecallSignalDto, ...]
     successor_standing: OrganizationSuccessorStandingEnum
     successor_waiting: OrganizationSuccessorWaitingDto | None
     successor_policy: OrganizationSuccessorPolicyDto
@@ -533,6 +510,8 @@ class OrganizationTeamGovernanceDto:
             ownerDecision=self.owner_decision.to_dict()
             if self.owner_decision is not None
             else None,
+            ownerReview=self.owner_review.to_dict() if self.owner_review is not None else None,
+            pendingSignals=[item.to_dict() for item in self.pending_signals],
             successorStanding=self.successor_standing.value,
             successorWaiting=self.successor_waiting.to_dict()
             if self.successor_waiting is not None
@@ -609,4 +588,97 @@ class OrganizationMotionReadResponseDto:
             Complete camelCase motion read response dictionary.
         """
         result = OrganizationMotionReadResponseDict(motion=self.motion.to_dict())
+        return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class OrganizationGovernanceOpenedDto:
+    """Immutable governance subject one advance opened."""
+
+    kind: OrganizationGovernanceOpenedKindEnum
+    id: UUID
+
+    def to_dict(self) -> OrganizationGovernanceOpenedDict:
+        """Serialize the opened subject using source camelCase keys.
+
+        Args:
+            None.
+        Return:
+            Complete camelCase opened subject dictionary.
+        """
+        result = OrganizationGovernanceOpenedDict(kind=self.kind.value, id=str(self.id))
+        return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class OrganizationGovernanceDecidedDto:
+    """Immutable governance subject one advance decided."""
+
+    kind: OrganizationGovernanceDecidedKindEnum
+    outcome: OrganizationGovernanceDecidedOutcomeEnum
+
+    def to_dict(self) -> OrganizationGovernanceDecidedDict:
+        """Serialize the decided subject using source camelCase keys.
+
+        Args:
+            None.
+        Return:
+            Complete camelCase decided subject dictionary.
+        """
+        result = OrganizationGovernanceDecidedDict(
+            kind=self.kind.value,
+            outcome=self.outcome.value,
+        )
+        return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class OrganizationGovernanceAdvanceDto:
+    """Immutable record of the steps one governance advance ran."""
+
+    request_id: UUID
+    leader_released: bool
+    opened: OrganizationGovernanceOpenedDto | None
+    launched_turn_ids: tuple[UUID, ...]
+    skipped_turn_ids: tuple[UUID, ...]
+    decided: OrganizationGovernanceDecidedDto | None
+
+    def to_dict(self) -> OrganizationGovernanceAdvanceDict:
+        """Serialize the advance result using source camelCase keys.
+
+        Args:
+            None.
+        Return:
+            Complete camelCase advance result dictionary.
+        """
+        result = OrganizationGovernanceAdvanceDict(
+            requestId=str(self.request_id),
+            leaderReleased=self.leader_released,
+            opened=self.opened.to_dict() if self.opened is not None else None,
+            launchedTurnIds=[str(item) for item in self.launched_turn_ids],
+            skippedTurnIds=[str(item) for item in self.skipped_turn_ids],
+            decided=self.decided.to_dict() if self.decided is not None else None,
+        )
+        return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class OrganizationGovernanceAdvanceResponseDto:
+    """Immutable advance result with the Team governance read after the steps."""
+
+    advance: OrganizationGovernanceAdvanceDto
+    governance: OrganizationTeamGovernanceReadResponseDto
+
+    def to_dict(self) -> OrganizationGovernanceAdvanceResponseDict:
+        """Serialize the advance response using source camelCase keys.
+
+        Args:
+            None.
+        Return:
+            Complete camelCase advance response dictionary.
+        """
+        result = OrganizationGovernanceAdvanceResponseDict(
+            advance=self.advance.to_dict(),
+            governance=self.governance.to_dict(),
+        )
         return result

@@ -1,4 +1,4 @@
-"""Strict response contracts for native Organization Team governance reads and motion commands."""
+"""Strict response contracts for native Organization Team governance reads and commands."""
 
 from typing import Annotated, Self
 
@@ -7,9 +7,21 @@ from pydantic import Field, model_validator
 from app.orchestration.schema.organization.orchestration_native_organization_schema import (
     OrganizationTeamLeadershipSchema,
 )
+from app.orchestration.schema.organization.orchestration_organization_governance_recall_schema import (
+    OrganizationGovernanceTurnSchema,
+    OrganizationRecallBallotActSchema,
+    OrganizationRecallExclusionSchema,
+    OrganizationRecallOpinionSchema,
+    OrganizationRecallProceedingsSchema,
+    OrganizationRecallReviewSchema,
+    OrganizationRecallSignalSchema,
+)
 from app.orchestration.schema.types.orchestration_types import TimestampMs
 from app.orchestration.schema.types.organization_governance_types import (
     BallotChoice,
+    GovernanceDecidedKind,
+    GovernanceDecidedOutcome,
+    GovernanceOpenedKind,
     MotionBallotSequence,
     MotionElectorateCount,
     MotionEligibility,
@@ -43,10 +55,29 @@ from app.orchestration.schema.types.organization_types import (
 )
 from app.shared.base_schema import StrictSchemaModel
 from app.shared.ingredient_element.orchestration.organization_enums import (
+    OrganizationGovernanceDecidedKindEnum,
+    OrganizationGovernanceDecidedOutcomeEnum,
     OrganizationGovernanceLimitEnum,
+    OrganizationOwnerDecisionKindEnum,
     OrganizationSuccessorStandingEnum,
     OrganizationSuccessorWaitingReasonEnum,
 )
+
+_DECIDED_OUTCOMES: dict[
+    OrganizationGovernanceDecidedKindEnum, tuple[OrganizationGovernanceDecidedOutcomeEnum, ...]
+] = {
+    OrganizationGovernanceDecidedKindEnum.RECALL: (
+        OrganizationGovernanceDecidedOutcomeEnum.RECALLED,
+        OrganizationGovernanceDecidedOutcomeEnum.RETAINED,
+        OrganizationGovernanceDecidedOutcomeEnum.INVALIDATED,
+        OrganizationGovernanceDecidedOutcomeEnum.VOIDED,
+    ),
+    OrganizationGovernanceDecidedKindEnum.SUCCESSOR_SELECTION: (
+        OrganizationGovernanceDecidedOutcomeEnum.SELECTED,
+        OrganizationGovernanceDecidedOutcomeEnum.NOT_SELECTED,
+        OrganizationGovernanceDecidedOutcomeEnum.VOIDED,
+    ),
+}
 
 
 class OrganizationMotionTallySchema(StrictSchemaModel):
@@ -103,7 +134,7 @@ class OrganizationMotionRosterEntrySchema(StrictSchemaModel):
 
 
 class OrganizationMotionBallotSchema(StrictSchemaModel):
-    """One immutable ballot of a frozen electorate member."""
+    """One counted ballot of a frozen electorate member (YES, NO or ABSTAIN)."""
 
     voter_participation_id: Annotated[
         NonNilCanonicalOrganizationUUID,
@@ -195,7 +226,10 @@ class OrganizationMotionSchema(StrictSchemaModel):
     ]
     deadline_at_ms: Annotated[
         TimestampMs,
-        Field(alias="deadlineAtMs", description="Decision deadline in Unix milliseconds."),
+        Field(
+            alias="deadlineAtMs",
+            description="Decision deadline; the real ballots deadline of an agent-driven recall.",
+        ),
     ]
     closed_at_ms: Annotated[
         TimestampMs | None,
@@ -225,8 +259,32 @@ class OrganizationMotionSchema(StrictSchemaModel):
         list[OrganizationMotionBallotSchema],
         Field(
             max_length=int(OrganizationGovernanceLimitEnum.MAX_ELECTORATE),
-            description="Ballots in sequence order.",
+            description="Counted ballots in sequence order.",
         ),
+    ]
+    proceedings: Annotated[
+        OrganizationRecallProceedingsSchema | None,
+        Field(description="How an agent-driven recall runs; null for a legacy operator motion."),
+    ]
+    opinions: Annotated[
+        list[OrganizationRecallOpinionSchema],
+        Field(description="Elector opinions in recording order."),
+    ]
+    ballot_acts: Annotated[
+        list[OrganizationRecallBallotActSchema],
+        Field(alias="ballotActs", description="Recorded ballot acts, valid or INVALID."),
+    ]
+    exclusions: Annotated[
+        list[OrganizationRecallExclusionSchema],
+        Field(description="Members left out of the electorate as UNRESPONSIVE."),
+    ]
+    turns: Annotated[
+        list[OrganizationGovernanceTurnSchema],
+        Field(description="Recall opinion and ballot turns in plan order."),
+    ]
+    invalid_count: Annotated[
+        MotionVoteCount,
+        Field(alias="invalidCount", description="INVALID ballot acts."),
     ]
 
 
@@ -318,7 +376,7 @@ class OrganizationOwnerDecisionSchema(StrictSchemaModel):
     ]
     kind: Annotated[
         OwnerDecisionKind,
-        Field(description="SUCCESSOR_SELECTION_STALLED or VERIFIER_UNAVAILABLE."),
+        Field(description="SUCCESSOR_SELECTION_STALLED, VERIFIER_UNAVAILABLE or RECALL_REVIEW."),
     ]
     state: Annotated[OwnerDecisionState, Field(description="OPEN, RESOLVED or SUPERSEDED.")]
     leadership_revision_at_open: Annotated[
@@ -335,7 +393,11 @@ class OrganizationOwnerDecisionSchema(StrictSchemaModel):
     ]
     resolution: Annotated[
         OwnerResolution | None,
-        Field(description="RETRY, KEEP_ORCHESTRATOR or REINSTATE_VERIFIER once RESOLVED."),
+        Field(
+            description=(
+                "RETRY, KEEP_ORCHESTRATOR, REINSTATE_VERIFIER, KEEP or REPLACE once RESOLVED."
+            ),
+        ),
     ]
     closed_at_ms: Annotated[
         TimestampMs | None,
@@ -403,6 +465,13 @@ class OrganizationSuccessorPolicySchema(StrictSchemaModel):
         SuccessorPolicyThreshold,
         Field(alias="maxStars", description="Highest obligation difficulty in stars."),
     ]
+    min_members_for_leader: Annotated[
+        SuccessorPolicyThreshold,
+        Field(
+            alias="minMembersForLeader",
+            description="JOINED members a Team needs to have a leader, the leader included.",
+        ),
+    ]
 
 
 class OrganizationTeamGovernanceSchema(StrictSchemaModel):
@@ -425,7 +494,18 @@ class OrganizationTeamGovernanceSchema(StrictSchemaModel):
     ]
     owner_decision: Annotated[
         OrganizationOwnerDecisionSchema | None,
-        Field(alias="ownerDecision", description="The OPEN owner decision, if any."),
+        Field(alias="ownerDecision", description="The OPEN owner decision of any kind, if any."),
+    ]
+    owner_review: Annotated[
+        OrganizationRecallReviewSchema | None,
+        Field(
+            alias="ownerReview",
+            description="Cause and facts, set exactly when ownerDecision is a RECALL_REVIEW.",
+        ),
+    ]
+    pending_signals: Annotated[
+        list[OrganizationRecallSignalSchema],
+        Field(alias="pendingSignals", description="PENDING recall signals, oldest first."),
     ]
     successor_standing: Annotated[
         SuccessorStanding,
@@ -433,7 +513,7 @@ class OrganizationTeamGovernanceSchema(StrictSchemaModel):
             alias="successorStanding",
             description=(
                 "NOT_APPLICABLE, NO_QUALIFIED_MEMBER, SELECTION_DUE, SELECTION_OPEN, "
-                "WAITING_REOPEN, OWNER_DECISION_DUE or OWNER_DECISION_OPEN."
+                "WAITING_REOPEN, OWNER_DECISION_DUE, OWNER_DECISION_OPEN or TEAM_TOO_SMALL."
             ),
         ),
     ]
@@ -450,19 +530,42 @@ class OrganizationTeamGovernanceSchema(StrictSchemaModel):
     ]
 
     @model_validator(mode="after")
-    def validate_standing_pairing(self) -> Self:
-        """Pair ownerDecision and successorWaiting with the successor standing they explain.
+    def validate_owner_decision_pairing(self) -> Self:
+        """Pair ownerDecision with the standing and ownerReview that explain it.
+
+        ownerDecision is any OPEN decision, so a RECALL_REVIEW can be open under any standing;
+        OWNER_DECISION_OPEN still requires one.
 
         Args:
             None.
         Return:
             Validated Team governance state.
         """
-        standing = self.successor_standing
-        decision_open = standing == OrganizationSuccessorStandingEnum.OWNER_DECISION_OPEN
-        if decision_open != (self.owner_decision is not None):
-            raise ValueError("ownerDecision is set if and only if standing is OWNER_DECISION_OPEN")
-        waiting = standing == OrganizationSuccessorStandingEnum.WAITING_REOPEN
+        decision = self.owner_decision
+        decision_open = (
+            self.successor_standing == OrganizationSuccessorStandingEnum.OWNER_DECISION_OPEN
+        )
+        if decision_open and decision is None:
+            raise ValueError("standing OWNER_DECISION_OPEN requires an ownerDecision")
+        review_open = (
+            decision is not None
+            and decision.kind == OrganizationOwnerDecisionKindEnum.RECALL_REVIEW
+        )
+        if review_open != (self.owner_review is not None):
+            raise ValueError("ownerReview is set if and only if ownerDecision is a RECALL_REVIEW")
+        result = self
+        return result
+
+    @model_validator(mode="after")
+    def validate_waiting_pairing(self) -> Self:
+        """Pair successorWaiting with the WAITING_REOPEN standing it explains.
+
+        Args:
+            None.
+        Return:
+            Validated Team governance state.
+        """
+        waiting = self.successor_standing == OrganizationSuccessorStandingEnum.WAITING_REOPEN
         if waiting != (self.successor_waiting is not None):
             raise ValueError("successorWaiting is set if and only if standing is WAITING_REOPEN")
         result = self
@@ -509,6 +612,93 @@ class OrganizationTeamGovernanceReadResponse(StrictSchemaModel):
 
 
 class OrganizationMotionReadResponse(StrictSchemaModel):
-    """One motion with its frozen roster, ballots and tally."""
+    """One motion with its frozen roster, recall records and tally."""
 
     motion: Annotated[OrganizationMotionSchema, Field(description="Motion record.")]
+
+
+class OrganizationGovernanceOpenedSchema(StrictSchemaModel):
+    """The governance subject one advance opened."""
+
+    kind: Annotated[
+        GovernanceOpenedKind,
+        Field(description="RECALL, SUCCESSOR_SELECTION or OWNER_DECISION."),
+    ]
+    id: Annotated[
+        NonNilCanonicalOrganizationUUID,
+        Field(description="Motion, selection or owner decision UUID of that kind."),
+    ]
+
+
+class OrganizationGovernanceDecidedSchema(StrictSchemaModel):
+    """The governance subject one advance decided, with its outcome."""
+
+    kind: Annotated[GovernanceDecidedKind, Field(description="RECALL or SUCCESSOR_SELECTION.")]
+    outcome: Annotated[
+        GovernanceDecidedOutcome,
+        Field(
+            description=(
+                "RECALLED, RETAINED, INVALIDATED (legacy operator motion) or VOIDED for RECALL; "
+                "SELECTED, NOT_SELECTED or VOIDED for SUCCESSOR_SELECTION."
+            ),
+        ),
+    ]
+
+    @model_validator(mode="after")
+    def validate_outcome_kind(self) -> Self:
+        """Require an outcome that the decided kind can have.
+
+        Args:
+            None.
+        Return:
+            Validated decided subject.
+        """
+        if self.outcome not in _DECIDED_OUTCOMES[self.kind]:
+            raise ValueError("outcome does not belong to the decided kind")
+        result = self
+        return result
+
+
+class OrganizationGovernanceAdvanceSchema(StrictSchemaModel):
+    """What one advance of the Team governance driver did."""
+
+    request_id: Annotated[
+        NonNilCanonicalOrganizationUUID,
+        Field(alias="requestId", description="Request UUID echoed from the advance request."),
+    ]
+    leader_released: Annotated[
+        bool,
+        Field(
+            alias="leaderReleased",
+            description="Whether the small-team rule released the leader in this call.",
+        ),
+    ]
+    opened: Annotated[
+        OrganizationGovernanceOpenedSchema | None,
+        Field(description="Subject opened by this advance, if any."),
+    ]
+    launched_turn_ids: Annotated[
+        list[NonNilCanonicalOrganizationUUID],
+        Field(alias="launchedTurnIds", description="Turns launched; they run asynchronously."),
+    ]
+    skipped_turn_ids: Annotated[
+        list[NonNilCanonicalOrganizationUUID],
+        Field(alias="skippedTurnIds", description="Turns recorded SKIPPED by this advance."),
+    ]
+    decided: Annotated[
+        OrganizationGovernanceDecidedSchema | None,
+        Field(description="Subject decided by this advance, if any."),
+    ]
+
+
+class OrganizationGovernanceAdvanceResponse(StrictSchemaModel):
+    """Advance result with the Team governance read taken after the steps."""
+
+    advance: Annotated[
+        OrganizationGovernanceAdvanceSchema,
+        Field(description="Steps this advance ran."),
+    ]
+    governance: Annotated[
+        OrganizationTeamGovernanceReadResponse,
+        Field(description="Team governance read after the steps."),
+    ]
