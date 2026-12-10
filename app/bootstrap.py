@@ -709,6 +709,9 @@ def _forwarded_authorization(
             authorization = request.headers.get(mixed_header_name) or request.headers.get(
                 "authorization"
             )
+    elif path.startswith("/orchestrations/") and mixed_header_name == "x-forge-authorization":
+        # Authorization on these paths is the Orchestration bearer; Forge rejects it.
+        authorization = request.headers.get("x-forge-authorization")
     else:
         authorization = request.headers.get("authorization")
     if authorization is not None and authorization.strip():

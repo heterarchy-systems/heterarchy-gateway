@@ -5,10 +5,11 @@ from uuid import NAMESPACE_URL, uuid5
 
 import httpx
 import pytest
-from fastapi import status
+from fastapi import Request, status
 from fastapi.testclient import TestClient
 from pydantic import JsonValue
 
+from app.bootstrap import _forwarded_authorization
 from app.shared.types.json_contract import decode_json
 from tests.console.test_console_project_scope import _b64_nopad, _setup_operator_auth
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
@@ -387,3 +388,36 @@ def test_project_organization_create_refuses_a_workspace_shared_with_another_pro
         assert refused.status_code == status.HTTP_409_CONFLICT, refused.text
         assert refused.json()["code"] == "PROJECT_WORKSPACE_SHARED"
         assert created == []
+
+
+def test_forge_credential_on_orchestrations_paths_is_never_the_orchestration_bearer(
+    tmp_path: Path,
+) -> None:
+    """G2 calls Forge from an /orchestrations/ path, where Authorization is the operator bearer."""
+    (tmp_path / "forge-api.token").write_text("forge-token", encoding="utf-8")
+
+    def forge_credential(extra: list[tuple[bytes, bytes]]) -> str | None:
+        request = Request(
+            scope={
+                "type": "http",
+                "method": "POST",
+                "path": f"/orchestrations/projects/{_PROJECT_ID}/organization/create",
+                "headers": [
+                    (b"host", b"127.0.0.1"),
+                    (b"authorization", b"Bearer operator-token"),
+                    *extra,
+                ],
+                "client": ("127.0.0.1", 50000),
+                "server": ("127.0.0.1", 7979),
+                "scheme": "http",
+                "query_string": b"",
+            }
+        )
+        return _forwarded_authorization(
+            request=request,
+            mixed_header_name="x-forge-authorization",
+            local_auth_fallback_dir=tmp_path,
+        )
+
+    assert forge_credential([]) == "Bearer forge-token"
+    assert forge_credential([(b"x-forge-authorization", b"Bearer caller")]) == "Bearer caller"
