@@ -37,6 +37,7 @@ from app.shared.ingredient_element.gateway.console_chat_enums import (
 from app.shared.types.base_types import JsonObject, JsonValue
 from tests.console.test_discussion_v02_contracts import _minimal_session_response
 from tests.orchestration.test_dag_run_routes import member_payload, run_payload
+from tests.shared.gateway_test_builder import GatewayTestClientBuilder
 from tests.shared.scheduled_test_builder import ScheduledTestBuilder
 
 _SCHEDULES = "/diagnostics/console/schedules"
@@ -267,7 +268,7 @@ def test_differential_autonomy_gate_approval_toggle_and_update_lifecycle(tmp_pat
     """Verify immediate autonomous activation vs CEO approval gate, 409 toggle block, and PUT update."""
     builder = ScheduledTestBuilder(root=tmp_path)
     ws_id, loc_id = str(uuid4()), str(uuid4())
-    team_id = str(uuid4())
+    team_id, native_org_id = str(uuid4()), str(uuid4())
     now_ms = now_epoch_ms()
     future_ms = now_ms + 3_600_000
 
@@ -363,7 +364,7 @@ def test_differential_autonomy_gate_approval_toggle_and_update_lifecycle(tmp_pat
                 "workspace_name": "General",
                 "skill_package_id": None,
                 "created_by_kind": "agent_mcp",
-                "trigger": {"kind": "once", "run_at_ms": now_ms + 1_500, "timezone": "Asia/Seoul"},
+                # "trigger" is stamped right before this case's POST in the loop below.
                 "action": {
                     "kind": "chat",
                     "request": {
@@ -385,7 +386,7 @@ def test_differential_autonomy_gate_approval_toggle_and_update_lifecycle(tmp_pat
                 "workspace_name": "Core Workspace",
                 "skill_package_id": None,
                 "team_id": team_id,
-                "organization_id": str(uuid4()),
+                "organization_id": native_org_id,
                 "created_by_kind": "agent_mcp",
                 "trigger": {
                     "kind": "cron",
@@ -405,10 +406,33 @@ def test_differential_autonomy_gate_approval_toggle_and_update_lifecycle(tmp_pat
     }
 
     created_by_case: dict[str, ScheduledJobItem] = {}
-    with builder.client() as client:
+    organization_route = ("GET", f"/internal/v1/workspaces/{ws_id}/organization")
+    organization_reply = _workspace_organization_reply(
+        workspace_id=ws_id, organization_id=native_org_id
+    )
+    with (
+        GatewayTestClientBuilder()
+        .with_database_url(value=builder.database_url)
+        .with_route_table({organization_route: organization_reply})
+        .build_client() as client
+    ):
         known: set[str] = set()
         for case_id, (payload, expected_state, expected_enabled) in cases.items():
-            resp = client.post(_SCHEDULES, json=payload)
+            # The app rejects run_at_ms <= now, so the one-shot time must be taken at send time;
+            # it still elapses before the approval below (time.sleep(1.6)).
+            body = (
+                {
+                    **payload,
+                    "trigger": {
+                        "kind": "once",
+                        "run_at_ms": now_epoch_ms() + 1_500,
+                        "timezone": "Asia/Seoul",
+                    },
+                }
+                if case_id == "agent_full_access_chat_escalates"
+                else payload
+            )
+            resp = client.post(_SCHEDULES, json=body)
             assert resp.status_code == status.HTTP_200_OK, (case_id, resp.text)
             parsed = SchedulesResponse.model_validate_json(resp.content)
             created = next(item for item in parsed.schedules if item.schedule_id not in known)
@@ -1025,9 +1049,40 @@ def test_team_roster_resolution_prior_summary_continuity_and_fail_closed_blockin
         assert dag_done.result_summary == "Settled 3 verification nodes cleanly."
 
 
+def _workspace_organization_reply(
+    *, workspace_id: str, organization_id: str
+) -> tuple[int, JsonObject]:
+    """Build the B2 read naming the one ACTIVE Organization of a project workspace."""
+    return status.HTTP_200_OK, {
+        "workspaceId": workspace_id,
+        "organization": {
+            "organizationId": organization_id,
+            "displayName": "Project Org",
+            "purpose": "",
+            "state": "ACTIVE",
+            "revision": 1,
+            "orchestrator": {
+                "profileId": str(uuid4()),
+                "participationId": str(uuid4()),
+                "displayName": None,
+            },
+            "createdAtMs": 1_700_000_000_000,
+            "updatedAtMs": 1_700_000_000_000,
+            "workspaceId": workspace_id,
+        },
+        "activity": {
+            "runningRuns": 0,
+            "openMissions": 0,
+            "openGovernance": 0,
+            "dispatchedTurns": 0,
+        },
+    }
+
+
 def _native_ledger_payload(
     *,
     organization_id: str,
+    workspace_id: str,
     orchestrator_profile_id: str,
     team_id: str,
     team_state: str,
@@ -1051,6 +1106,7 @@ def _native_ledger_payload(
             },
             "createdAtMs": 1_700_000_000_000,
             "updatedAtMs": 1_700_000_000_000,
+            "workspaceId": workspace_id,
         },
         "capacity": {
             "teamsUsed": 1,
@@ -1139,6 +1195,11 @@ def test_native_organization_team_schedules_resolve_from_ledger_without_fallback
         now_ms = now_epoch_ms()
         path = request.url.path
         seen_paths.append(path)
+        if request.method == "GET" and path == f"/internal/v1/workspaces/{ws_id}/organization":
+            reply_status, reply = _workspace_organization_reply(
+                workspace_id=ws_id, organization_id=org_id
+            )
+            return httpx.Response(reply_status, json=reply)
         if request.method == "GET" and path == f"/internal/v1/organizations/{org_id}/ledger":
             if ledger_state["status"] != "ok":
                 return httpx.Response(
@@ -1153,6 +1214,7 @@ def test_native_organization_team_schedules_resolve_from_ledger_without_fallback
                 status.HTTP_200_OK,
                 json=_native_ledger_payload(
                     organization_id=org_id,
+                    workspace_id=ws_id,
                     orchestrator_profile_id=orchestrator_prof,
                     team_id=team_id,
                     team_state=ledger_state["team"],
@@ -1182,6 +1244,7 @@ def test_native_organization_team_schedules_resolve_from_ledger_without_fallback
             if request.method == "POST":
                 disc_creates.append(json.loads(request.content.decode("utf-8")))
             doc = _minimal_session_response(session_id=f"disc-native-{len(disc_creates)}")
+            doc["workspaceId"] = ws_id
             doc["status"] = "completed"
             doc["createdAtMs"] = now_ms
             doc["updatedAtMs"] = now_ms
@@ -1296,7 +1359,7 @@ def test_native_organization_team_schedules_resolve_from_ledger_without_fallback
 
     disc_payload: dict[str, JsonValue] = {
         "title": "Native Team Research Council",
-        "workspace_id": None,
+        "workspace_id": ws_id,
         "workspace_name": "General",
         "skill_package_id": None,
         "team_id": team_id,
@@ -1305,7 +1368,7 @@ def test_native_organization_team_schedules_resolve_from_ledger_without_fallback
         "created_by_kind": "agent_mcp",
         "inject_prior_summary": False,
         "trigger": {"kind": "cron", "cron_expression": "0 9 * * 1", "timezone": "Asia/Seoul"},
-        "action": _discussion_action_payload(workspace_id=None, goal="Rank research bets"),
+        "action": _discussion_action_payload(workspace_id=ws_id, goal="Rank research bets"),
     }
     with builder.daemon_client(handler=handler) as client:
         invalid_targets: dict[str, dict[str, JsonValue]] = {
@@ -1315,6 +1378,19 @@ def test_native_organization_team_schedules_resolve_from_ledger_without_fallback
         for case_id, payload in invalid_targets.items():
             rejected = client.post(_SCHEDULES, json=payload)
             assert rejected.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, case_id
+        foreign_targets: dict[str, dict[str, JsonValue]] = {
+            "organization_of_another_project": {**disc_payload, "organization_id": str(uuid4())},
+            "organization_without_project": {
+                **disc_payload,
+                "workspace_id": None,
+                "action": _discussion_action_payload(workspace_id=None, goal="Rank research bets"),
+            },
+        }
+        for case_id, payload in foreign_targets.items():
+            refused = client.post(_SCHEDULES, json=payload)
+            assert refused.status_code == status.HTTP_409_CONFLICT, (case_id, refused.text)
+            assert refused.json()["code"] == "SCHEDULE_ORGANIZATION_NOT_IN_PROJECT", case_id
+        assert client.get(_SCHEDULES).json()["schedules"] == []
 
         created = client.post(_SCHEDULES, json=disc_payload)
         assert created.status_code == status.HTTP_200_OK, created.text
@@ -1353,7 +1429,12 @@ def test_native_organization_team_schedules_resolve_from_ledger_without_fallback
         assert unreadable.error is not None and "blocked_org_ledger" in unreadable.error
         assert "ORGANIZATION_NOT_FOUND" in unreadable.error
         assert len(disc_creates) == 2
-        assert not [p for p in seen_paths if p.startswith("/internal/v1/workspaces/")]
+        # Runs resolve the team from the Organization ledger only, never a workspace roster.
+        assert not [
+            p
+            for p in seen_paths
+            if p.startswith("/internal/v1/workspaces/") and not p.endswith("/organization")
+        ]
         ledger_state["status"] = "ok"
 
         update_body = {
@@ -1365,6 +1446,12 @@ def test_native_organization_team_schedules_resolve_from_ledger_without_fallback
             json={**update_body, "title": "Orphaned", "team_id": None, "organization_id": org_id},
         )
         assert orphan_update.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+        foreign_update = client.put(
+            f"{_SCHEDULES}/{disc_sched.schedule_id}",
+            json={**update_body, "title": "Moved", "organization_id": str(uuid4())},
+        )
+        assert foreign_update.status_code == status.HTTP_409_CONFLICT, foreign_update.text
+        assert foreign_update.json()["code"] == "SCHEDULE_ORGANIZATION_NOT_IN_PROJECT"
         kept_update = client.put(
             f"{_SCHEDULES}/{disc_sched.schedule_id}",
             json={**update_body, "title": "Renamed Council", "organization_id": org_id},
@@ -1776,6 +1863,7 @@ def test_discussion_schedule_handoff_route_and_mcp_schedule_tools(tmp_path: Path
     """Verify POST /discussions/{id}/schedule-handoff proxy and all 5 MCP schedule tools."""
     builder = ScheduledTestBuilder(root=tmp_path)
     ws_id, loc_id, team_id = str(uuid4()), str(uuid4()), str(uuid4())
+    native_org_id, native_team_id = str(uuid4()), str(uuid4())
     scope_dict = {
         "workspace_id": ws_id,
         "workspace_revision": 1,
@@ -1791,6 +1879,11 @@ def test_discussion_schedule_handoff_route_and_mcp_schedule_tools(tmp_path: Path
     def handler(request: httpx.Request) -> httpx.Response:
         now_ms = now_epoch_ms()
         path = request.url.path
+        if request.method == "GET" and path == f"/internal/v1/workspaces/{ws_id}/organization":
+            reply_status, reply = _workspace_organization_reply(
+                workspace_id=ws_id, organization_id=native_org_id
+            )
+            return httpx.Response(reply_status, json=reply)
         if request.method == "POST" and path == "/v1/discussions/disc-handoff-99/schedule-handoff":
             body: JsonObject = (
                 json.loads(request.content.decode("utf-8")) if request.content else {}
@@ -2029,9 +2122,9 @@ def test_discussion_schedule_handoff_route_and_mcp_schedule_tools(tmp_path: Path
         assert listed[0]["organization_id"] is None
 
         # Native Organization team target: accepted, returned, filtered, and paired with team_id
-        native_org_id, native_team_id = str(uuid4()), str(uuid4())
         native_args: JsonObject = {
             "title": "MCP Native Team Full Access Chat",
+            "workspace_id": ws_id,
             "action_kind": "chat",
             "prompt": "Inspect research sandboxes",
             "offset_minutes": 30,
@@ -2074,6 +2167,13 @@ def test_discussion_schedule_handoff_route_and_mcp_schedule_tools(tmp_path: Path
             arguments={"schedule_id": mcp_native.schedule_id, "team_id": ""},
         )
         assert is_err_clear_team
+        is_err_foreign, foreign_text = _call_mcp_tool(
+            client=client,
+            headers=mcp_headers,
+            name="heterarchy_update_schedule",
+            arguments={"schedule_id": mcp_native.schedule_id, "organization_id": str(uuid4())},
+        )
+        assert is_err_foreign and "SCHEDULE_ORGANIZATION_NOT_IN_PROJECT" in foreign_text
         is_err_clear_org, clear_org_json = _call_mcp_tool(
             client=client,
             headers=mcp_headers,

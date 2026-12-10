@@ -561,6 +561,7 @@ def test_mcp_native_organization_tools_read_orchestration_and_surface_rejections
         },
         "createdAtMs": 1_700_000_000_000,
         "updatedAtMs": 1_700_000_000_000,
+        "workspaceId": "00000000-0000-7000-8000-000000000204",
     }
     ledger: dict[str, JsonValue] = {
         "organization": organization,

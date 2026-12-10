@@ -1042,6 +1042,17 @@ def test_delete_race_by_adopted_workspace_id_fences_and_tombstones_both_ids(
                     },
                 },
             )
+        workspace_id = request.url.path.removeprefix("/internal/v1/workspaces/")
+        if request.url.path.endswith("/organization") and workspace_id != request.url.path:
+            # Project delete reads each workspace's Organization first; none exists here.
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={
+                    "workspaceId": workspace_id.removesuffix("/organization"),
+                    "organization": None,
+                    "activity": None,
+                },
+            )
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
 
     async def exercise() -> None:
@@ -1129,6 +1140,190 @@ def test_delete_race_by_adopted_workspace_id_fences_and_tombstones_both_ids(
             assert items
             assert all(item["delete_requested"] is True for item in items)
             assert all(item["project_exists"] is False for item in items)
+
+    with pg_schema:
+        asyncio.run(exercise())
+
+
+def test_adopted_project_owns_its_organization_through_the_adopted_workspace_id(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A re-registered folder adopts a tombstoned workspace id; its Organization lives there."""
+    _setup_operator_auth(tmp_path, monkeypatch)
+    project_dir = tmp_path / "re-registered-repo"
+    project_dir.mkdir()
+    resolved_dir = project_dir.resolve(strict=True)
+    location_id = str(uuid5(NAMESPACE_URL, f"heterarchy-console-location:{resolved_dir.parent}"))
+    locator = f"hf1:{location_id}:1:{_b64_nopad(resolved_dir.name)}"
+    fingerprint = "cccc3333dddd4444eeee5555ffff6666"
+    organization_id = "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b"
+    profile_id = "6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c"
+    scope: JsonObject = {
+        "workspaceId": _ADOPTED_WORKSPACE_UUID,
+        "locationId": location_id,
+        "locationRevision": 1,
+        "workspaceRevision": 2,
+        "locator": locator,
+        "active": True,
+        "revision": 1,
+        "generation": 1,
+        "updatedAtMs": 1_700_000_000_200,
+        "replayed": False,
+    }
+    create_bodies: list[JsonValue] = []
+    pg_schema = IsolatedPostgresSchema()
+
+    async def handle(request: httpx.Request) -> httpx.Response:
+        body: JsonValue = json.loads(request.content.decode("utf-8")) if request.content else None
+        path = request.url.path
+        if path == "/api/v1/commands/location.list":
+            assert isinstance(body, dict)
+            entry: JsonObject = {
+                "location_id": location_id,
+                "display_name": "Root",
+                "revision": 1,
+                "state": "enabled",
+            }
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={
+                    "forge_api": 1,
+                    "request_id": body["request_id"],
+                    "ok": True,
+                    "result": {"entries": [entry]},
+                },
+            )
+        if path == "/api/v1/commands/workspace.registration_probe":
+            assert isinstance(body, dict)
+            workspace: JsonObject = {
+                "workspace_id": _ADOPTED_WORKSPACE_UUID,
+                "workspace_revision": 2,
+                "location_id": location_id,
+                "root_path_base64": _b64_nopad(str(resolved_dir)),
+                "root_fingerprint": fingerprint,
+                "created_at_ms": 1_700_000_000_000,
+                "updated_at_ms": 1_700_000_000_000,
+            }
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={
+                    "forge_api": 1,
+                    "request_id": body["request_id"],
+                    "ok": True,
+                    "result": {
+                        "locator": locator,
+                        "root_fingerprint": fingerprint,
+                        "workspace": workspace,
+                        "observation": "current_state_not_historical_receipt",
+                    },
+                },
+            )
+        if path == "/internal/v1/workspaces/scopes":
+            reply: JsonValue = [] if request.method == "GET" else scope
+            return httpx.Response(status.HTTP_200_OK, json=reply)
+        if path == f"/internal/v1/workspaces/{_ADOPTED_WORKSPACE_UUID}/scopes":
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={"workspaceId": _ADOPTED_WORKSPACE_UUID, "scope": scope},
+            )
+        if path == f"/internal/v1/workspaces/{_ADOPTED_WORKSPACE_UUID}/organization":
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={
+                    "workspaceId": _ADOPTED_WORKSPACE_UUID,
+                    "organization": None,
+                    "activity": None,
+                },
+            )
+        if path == "/internal/v1/organizations/create":
+            create_bodies.append(body)
+            organization: JsonObject = {
+                "organizationId": organization_id,
+                "displayName": "Repo Org",
+                "purpose": "",
+                "state": "ACTIVE",
+                "revision": 1,
+                "orchestrator": {
+                    "profileId": profile_id,
+                    "participationId": "7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d",
+                    "displayName": None,
+                },
+                "createdAtMs": 1_700_000_000_300,
+                "updatedAtMs": 1_700_000_000_300,
+                "workspaceId": _ADOPTED_WORKSPACE_UUID,
+            }
+            return httpx.Response(
+                status.HTTP_201_CREATED,
+                json={"organization": organization, "replayed": False},
+            )
+        return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
+
+    async def exercise() -> None:
+        app = _build_async_app(
+            database_url=pg_schema.database_url,
+            handler=handle,
+            local_auth_fallback_dir=tmp_path / "gateway-auth",
+        )
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://testserver",
+            ) as client,
+        ):
+            # A deleted project that had adopted W left W tombstoned.
+            hidden = await client.post(
+                "/diagnostics/console/item-metadata",
+                json={
+                    "item_kind": "workspace",
+                    "item_id": _ADOPTED_WORKSPACE_UUID,
+                    "is_deleted": True,
+                },
+            )
+            assert hidden.status_code == status.HTTP_200_OK
+            registered = await client.post(
+                "/diagnostics/console/projects",
+                json={
+                    "project_id": _PROJECT_UUID,
+                    "display_name": "Re-registered Repo",
+                    "host_path": str(project_dir),
+                },
+            )
+            assert registered.status_code == status.HTTP_200_OK
+            [project] = (await client.get("/diagnostics/console/projects")).json()["projects"]
+            assert (project["project_id"], project["workspace_id"]) == (
+                _PROJECT_UUID,
+                _ADOPTED_WORKSPACE_UUID,
+            )
+
+            read = await client.get(f"/orchestrations/projects/{_PROJECT_UUID}/organization")
+            assert read.status_code == status.HTTP_200_OK, read.text
+            assert read.json() == {
+                "projectId": _PROJECT_UUID,
+                "workspaceId": _ADOPTED_WORKSPACE_UUID,
+                "organization": None,
+                "activity": None,
+            }
+            unknown = await client.get(
+                f"/orchestrations/projects/{_ADOPTED_WORKSPACE_UUID}/organization"
+            )
+            assert unknown.status_code == status.HTTP_404_NOT_FOUND
+            assert unknown.json()["code"] == "PROJECT_NOT_FOUND"
+
+            request: JsonObject = {
+                "requestId": "8b9c0d1e-2f3a-4b4c-9d5e-6f7a8b9c0d1e",
+                "organizationId": organization_id,
+                "displayName": "Repo Org",
+                "purpose": "",
+                "orchestratorProfileId": profile_id,
+            }
+            created = await client.post(
+                f"/orchestrations/projects/{_PROJECT_UUID}/organization/create", json=request
+            )
+            assert created.status_code == status.HTTP_201_CREATED, created.text
+            assert created.json()["organization"]["workspaceId"] == _ADOPTED_WORKSPACE_UUID
+            assert create_bodies == [{**request, "workspaceId": _ADOPTED_WORKSPACE_UUID}]
 
     with pg_schema:
         asyncio.run(exercise())
@@ -1562,7 +1757,13 @@ def test_authenticated_scope_intents_diagnostics_after_delete_and_pagination(
     project_dir = tmp_path / "diag-repo"
     project_dir.mkdir()
 
-    def handle(_request: httpx.Request) -> httpx.Response:
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == f"/internal/v1/workspaces/{_PROJECT_UUID}/organization":
+            # Project delete reads the project's Organization first; none exists here.
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={"workspaceId": _PROJECT_UUID, "organization": None, "activity": None},
+            )
         return httpx.Response(status.HTTP_503_SERVICE_UNAVAILABLE, json={"detail": "down"})
 
     with (

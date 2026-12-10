@@ -15,12 +15,14 @@ _OTHER_TEAM_ID = "00000000-0000-7000-8000-000000000198"
 _REQUEST_ID = "00000000-0000-7000-8000-000000000103"
 _ORCHESTRATOR_PROFILE_ID = "00000000-0000-7000-8000-000000000104"
 _ORCHESTRATOR_PARTICIPATION_ID = "00000000-0000-7000-8000-000000000105"
+_WORKSPACE_ID = "00000000-0000-7000-8000-00000000010a"
 _PROFILE_A = "00000000-0000-7000-8000-000000000106"
 _PROFILE_B = "00000000-0000-7000-8000-000000000107"
 _PARTICIPATION_A = "00000000-0000-7000-8000-000000000108"
 _PARTICIPATION_B = "00000000-0000-7000-8000-000000000109"
 _INTERNAL = "/internal/v1/organizations"
 _PUBLIC = "/orchestrations/organizations"
+_PROJECT_CREATE = f"/orchestrations/projects/{_WORKSPACE_ID}/organization/create"
 _TEAM_PUBLIC = f"{_PUBLIC}/{_ORGANIZATION_ID}/teams/{_TEAM_ID}"
 _TEAM_INTERNAL = f"{_INTERNAL}/{_ORGANIZATION_ID}/teams/{_TEAM_ID}"
 
@@ -54,6 +56,7 @@ def _organization(*, organization_id: str = _ORGANIZATION_ID) -> dict[str, JsonV
         },
         "createdAtMs": 1_700_000_000_000,
         "updatedAtMs": 1_700_000_000_000,
+        "workspaceId": _WORKSPACE_ID,
     }
     return result
 
@@ -176,17 +179,6 @@ def _team_create_body() -> dict[str, JsonValue]:
 
 
 def test_native_organization_routes_forward_exact_requests_and_preserve_responses() -> None:
-    create_body: dict[str, JsonValue] = {
-        "requestId": _REQUEST_ID,
-        "organizationId": _ORGANIZATION_ID,
-        "displayName": "Research Org",
-        "purpose": "",
-        "orchestratorProfileId": _ORCHESTRATOR_PROFILE_ID,
-    }
-    list_reply: dict[str, JsonValue] = {
-        "organizations": [_organization(), {**_organization(), "state": "ARCHIVED"}],
-    }
-    create_reply: dict[str, JsonValue] = {"organization": _organization(), "replayed": True}
     ledger_reply: dict[str, JsonValue] = {
         "organization": _organization(),
         "capacity": _capacity(),
@@ -219,8 +211,6 @@ def test_native_organization_routes_forward_exact_requests_and_preserve_response
     mutation_reply = _team_mutation()
     retired_reply = _team_mutation(team_state="retired")
     routes: RouteResponseTable = {
-        ("GET", _INTERNAL): (200, list_reply),
-        ("POST", f"{_INTERNAL}/create"): (201, create_reply),
         ("GET", f"{_INTERNAL}/{_ORGANIZATION_ID}/ledger"): (200, ledger_reply),
         ("POST", f"{_INTERNAL}/{_ORGANIZATION_ID}/teams/create"): (200, mutation_reply),
         ("POST", f"{_TEAM_INTERNAL}/members/add"): (200, mutation_reply),
@@ -228,8 +218,6 @@ def test_native_organization_routes_forward_exact_requests_and_preserve_response
         ("POST", f"{_TEAM_INTERNAL}/retire"): (200, retired_reply),
     }
     calls: dict[str, tuple[str, str, dict[str, JsonValue] | None, int, JsonValue]] = {
-        "list": ("GET", _PUBLIC, None, 200, list_reply),
-        "create": ("POST", _PUBLIC, create_body, 201, create_reply),
         "ledger": ("GET", f"{_PUBLIC}/{_ORGANIZATION_ID}/ledger", None, 200, ledger_reply),
         "team_create": (
             "POST",
@@ -257,8 +245,6 @@ def test_native_organization_routes_forward_exact_requests_and_preserve_response
             assert response.json() == expected_body, label
 
     assert captured == [
-        ("GET", _INTERNAL, None, "Bearer operator-token"),
-        ("POST", f"{_INTERNAL}/create", create_body, "Bearer operator-token"),
         ("GET", f"{_INTERNAL}/{_ORGANIZATION_ID}/ledger", None, "Bearer operator-token"),
         (
             "POST",
@@ -277,8 +263,8 @@ def test_native_organization_routes_reject_invalid_inputs_before_transport() -> 
     members = base_team["members"]
     assert isinstance(members, list)
     invalid_posts: dict[str, tuple[str, dict[str, JsonValue]]] = {
-        "create_unknown_field": (
-            _PUBLIC,
+        "create_client_workspace_id": (
+            _PROJECT_CREATE,
             {
                 "requestId": _REQUEST_ID,
                 "organizationId": _ORGANIZATION_ID,
@@ -289,7 +275,7 @@ def test_native_organization_routes_reject_invalid_inputs_before_transport() -> 
             },
         ),
         "create_multi_line_display_name": (
-            _PUBLIC,
+            _PROJECT_CREATE,
             {
                 "requestId": _REQUEST_ID,
                 "organizationId": _ORGANIZATION_ID,
@@ -299,7 +285,7 @@ def test_native_organization_routes_reject_invalid_inputs_before_transport() -> 
             },
         ),
         "create_uppercase_uuid": (
-            _PUBLIC,
+            _PROJECT_CREATE,
             {
                 "requestId": _REQUEST_ID,
                 "organizationId": "00000000-0000-7000-8000-0000000001AA",
@@ -374,19 +360,6 @@ def test_native_organization_failure_codes_pass_through_unchanged() -> None:
             _team_create_body(),
             status.HTTP_409_CONFLICT,
             {"code": "ORG_TEAM_CAP_REACHED", "message": "4 teams", "retryable": False},
-        ),
-        "request_id_reused": (
-            f"{_INTERNAL}/create",
-            _PUBLIC,
-            {
-                "requestId": _REQUEST_ID,
-                "organizationId": _ORGANIZATION_ID,
-                "displayName": "Org",
-                "purpose": "",
-                "orchestratorProfileId": _ORCHESTRATOR_PROFILE_ID,
-            },
-            status.HTTP_409_CONFLICT,
-            {"code": "REQUEST_ID_REUSED", "message": "different payload", "retryable": False},
         ),
     }
     for label, (internal, public, body, error_status, error_body) in cases.items():

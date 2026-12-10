@@ -8,6 +8,7 @@ from app.orchestration.application.inner_dto.organization.organization_team_inne
     TeamRecordDto,
 )
 from app.orchestration.application.inner_dto.types.organization.organization_native_types import (
+    OrganizationActivityDict,
     OrganizationCapacityDict,
     OrganizationCreateRequestDict,
     OrganizationCreateResponseDict,
@@ -23,6 +24,7 @@ from app.orchestration.application.inner_dto.types.organization.organization_nat
     OrganizationTeamMemberRemoveRequestDict,
     OrganizationTeamMutationResponseDict,
     OrganizationTeamRetireRequestDict,
+    WorkspaceOrganizationResponseDict,
 )
 from app.orchestration.schema.types.orchestration_types import TimestampMs
 from app.orchestration.schema.types.organization_types import (
@@ -52,6 +54,7 @@ class OrganizationCreateCommandDto:
     display_name: str
     purpose: str
     orchestrator_profile_id: UUID
+    workspace_id: UUID
 
     def to_dict(self) -> OrganizationCreateRequestDict:
         """Serialize the create command using source camelCase keys.
@@ -67,6 +70,7 @@ class OrganizationCreateCommandDto:
             displayName=self.display_name,
             purpose=self.purpose,
             orchestratorProfileId=str(self.orchestrator_profile_id),
+            workspaceId=str(self.workspace_id),
         )
         return result
 
@@ -228,6 +232,7 @@ class OrganizationDto:
     orchestrator: OrganizationOrchestratorDto
     created_at_ms: TimestampMs
     updated_at_ms: TimestampMs
+    workspace_id: UUID | None
 
     def to_dict(self) -> OrganizationDict:
         """Serialize the Organization using source camelCase keys.
@@ -246,6 +251,7 @@ class OrganizationDto:
             orchestrator=self.orchestrator.to_dict(),
             createdAtMs=self.created_at_ms,
             updatedAtMs=self.updated_at_ms,
+            workspaceId=_optional_uuid(value=self.workspace_id),
         )
         return result
 
@@ -420,5 +426,55 @@ class OrganizationTeamMutationResponseDto:
             team=self.team.to_dict(),
             capacity=self.capacity.to_dict(),
             replayed=self.replayed,
+        )
+        return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class OrganizationActivityDto:
+    """Immutable counts of an Organization's running work and open governance."""
+
+    running_runs: NonNegativeOrganizationCount
+    open_missions: NonNegativeOrganizationCount
+    open_governance: NonNegativeOrganizationCount
+    dispatched_turns: NonNegativeOrganizationCount
+
+    def to_dict(self) -> OrganizationActivityDict:
+        """Serialize the activity counts using source camelCase keys.
+
+        Args:
+            None.
+        Return:
+            Complete camelCase activity dictionary.
+        """
+        result = OrganizationActivityDict(
+            runningRuns=self.running_runs,
+            openMissions=self.open_missions,
+            openGovernance=self.open_governance,
+            dispatchedTurns=self.dispatched_turns,
+        )
+        return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WorkspaceOrganizationDto:
+    """Immutable ACTIVE Organization of one workspace with its activity, or none."""
+
+    workspace_id: UUID
+    organization: OrganizationDto | None
+    activity: OrganizationActivityDto | None
+
+    def to_dict(self) -> WorkspaceOrganizationResponseDict:
+        """Serialize the workspace read using source camelCase keys.
+
+        Args:
+            None.
+        Return:
+            Complete camelCase workspace Organization dictionary.
+        """
+        result = WorkspaceOrganizationResponseDict(
+            workspaceId=str(self.workspace_id),
+            organization=self.organization.to_dict() if self.organization is not None else None,
+            activity=self.activity.to_dict() if self.activity is not None else None,
         )
         return result

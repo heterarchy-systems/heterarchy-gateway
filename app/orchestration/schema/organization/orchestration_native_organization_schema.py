@@ -1,6 +1,7 @@
 """Strict response contracts for native Organization routes (frozen slice-1 contract)."""
 
 from typing import Annotated, Self
+from uuid import UUID
 
 from pydantic import Field, model_validator
 
@@ -20,6 +21,7 @@ from app.orchestration.schema.types.organization_types import (
 )
 from app.shared.base_schema import StrictSchemaModel
 from app.shared.ingredient_element.orchestration.organization_enums import (
+    OrganizationStateEnum,
     OrganizationTeamLeadershipStateEnum,
 )
 
@@ -66,6 +68,13 @@ class OrganizationSchema(StrictSchemaModel):
     updated_at_ms: Annotated[
         TimestampMs,
         Field(alias="updatedAtMs", description="Update time in Unix milliseconds."),
+    ]
+    workspace_id: Annotated[
+        NonNilCanonicalOrganizationUUID | None,
+        Field(
+            alias="workspaceId",
+            description="Workspace the Organization lives in; null only before project-first.",
+        ),
     ]
 
 
@@ -193,3 +202,124 @@ class OrganizationTeamMutationResponse(StrictSchemaModel):
         Field(description="Post-mutation Organization capacity usage."),
     ]
     replayed: Annotated[bool, Field(description="Whether a prior request was replayed.")]
+
+
+class OrganizationArchiveResponse(StrictSchemaModel):
+    """Native Organization archive result or idempotent replay."""
+
+    organization: Annotated[OrganizationSchema, Field(description="Archived Organization.")]
+    replayed: Annotated[bool, Field(description="Whether a prior request was replayed.")]
+
+
+class OrganizationActivitySchema(StrictSchemaModel):
+    """Running work and open governance that keep an Organization busy."""
+
+    running_runs: Annotated[
+        NonNegativeOrganizationCount,
+        Field(alias="runningRuns", description="Staffed runs that are not terminal."),
+    ]
+    open_missions: Annotated[
+        NonNegativeOrganizationCount,
+        Field(alias="openMissions", description="OPEN missions."),
+    ]
+    open_governance: Annotated[
+        NonNegativeOrganizationCount,
+        Field(
+            alias="openGovernance", description="OPEN governance records and PENDING replacements."
+        ),
+    ]
+    dispatched_turns: Annotated[
+        NonNegativeOrganizationCount,
+        Field(alias="dispatchedTurns", description="DISPATCHED governance turns."),
+    ]
+
+
+def _require_workspace_link(
+    *,
+    workspace_id: UUID,
+    organization: OrganizationSchema | None,
+    activity: OrganizationActivitySchema | None,
+) -> None:
+    """Require activity exactly with an Organization that is ACTIVE in this workspace."""
+    if (organization is None) != (activity is None):
+        raise ValueError("activity must be present exactly when organization is present")
+    if organization is not None and (
+        organization.workspace_id != workspace_id
+        or organization.state != OrganizationStateEnum.ACTIVE
+    ):
+        raise ValueError("A workspace Organization must be ACTIVE and linked to that workspace")
+
+
+class WorkspaceOrganizationResponse(StrictSchemaModel):
+    """The ACTIVE Organization linked to one workspace with its activity, or none."""
+
+    workspace_id: Annotated[
+        NonNilCanonicalOrganizationUUID,
+        Field(alias="workspaceId", description="Orchestration workspace UUID."),
+    ]
+    organization: Annotated[
+        OrganizationSchema | None,
+        Field(description="ACTIVE Organization linked to the workspace, or null."),
+    ]
+    activity: Annotated[
+        OrganizationActivitySchema | None,
+        Field(description="Activity of the Organization; null exactly when it is null."),
+    ]
+
+    @model_validator(mode="after")
+    def validate_workspace_link(self) -> Self:
+        """Apply the single-response Organization link rules.
+
+        Args:
+            None.
+        Return:
+            Validated workspace Organization read.
+        """
+        _require_workspace_link(
+            workspace_id=self.workspace_id,
+            organization=self.organization,
+            activity=self.activity,
+        )
+        result = self
+        return result
+
+
+class ProjectOrganizationResponse(StrictSchemaModel):
+    """The ACTIVE Organization of one Console project with its activity, or none."""
+
+    project_id: Annotated[
+        str,
+        Field(alias="projectId", description="Console project identifier as requested."),
+    ]
+    workspace_id: Annotated[
+        NonNilCanonicalOrganizationUUID,
+        Field(
+            alias="workspaceId",
+            description="Orchestration workspace of the project: adopted id, else project id.",
+        ),
+    ]
+    organization: Annotated[
+        OrganizationSchema | None,
+        Field(description="ACTIVE Organization of the project, or null."),
+    ]
+    activity: Annotated[
+        OrganizationActivitySchema | None,
+        Field(description="Activity of the Organization; null exactly when it is null."),
+    ]
+
+    @model_validator(mode="after")
+    def validate_workspace_link(self) -> Self:
+        """Apply the single-response Organization link rules.
+
+        Args:
+            None.
+        Return:
+            Validated project Organization read.
+        """
+        _require_workspace_link(
+            workspace_id=self.workspace_id,
+            organization=self.organization,
+            activity=self.activity,
+        )
+        result = self
+        return result

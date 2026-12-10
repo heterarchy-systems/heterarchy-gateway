@@ -7,9 +7,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
 
+from fastapi import status
 from pydantic import TypeAdapter
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.console.application.oauth_mcp.console_mcp_organization_tools_app import (
+    raise_on_orchestration_rejection,
+)
 from app.console.database.console_hub_orm import ScheduleORM, SkillPackageORM
 from app.console.exceptions.console_exceptions import console_invalid_error
 from app.console.schema.hub.console_schedule_schema import (
@@ -22,6 +26,11 @@ from app.console.schema.hub.console_schedule_schema import (
 from app.console.utils.chat_context_utils import resolve_attached_skill_instructions
 from app.console.utils.schedule_time_utils import next_cron_run_at_ms
 from app.console.utils.time_utils import now_epoch_ms
+from app.orchestration.application.organization.organization_native_app import (
+    OrganizationNativeApplication,
+)
+from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
+from app.shared.exception import BaseExcept
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -43,7 +52,7 @@ class ScheduleTeamTarget:
     organization_id: str | None
 
 
-def _is_canonical_non_nil_uuid(*, value: str) -> bool:
+def is_canonical_non_nil_uuid(*, value: str) -> bool:
     """Report whether a value is a canonical lowercase hyphenated non-nil UUID.
 
     Args:
@@ -78,13 +87,50 @@ def resolve_schedule_team_target(
     if cleaned_team is None:
         raise console_invalid_error(message="organization_id requires team_id")
     if not (
-        _is_canonical_non_nil_uuid(value=cleaned_org)
-        and _is_canonical_non_nil_uuid(value=cleaned_team)
+        is_canonical_non_nil_uuid(value=cleaned_org)
+        and is_canonical_non_nil_uuid(value=cleaned_team)
     ):
         raise console_invalid_error(
             message="Native Organization team targets require canonical lowercase UUIDs"
         )
     return ScheduleTeamTarget(team_id=cleaned_team, organization_id=cleaned_org)
+
+
+async def require_schedule_organization_in_project(
+    *,
+    orchestration_calling: OrchestrationCalling,
+    workspace_id: str | None,
+    organization_id: str | None,
+) -> None:
+    """Refuse a schedule naming an Organization that is not its workspace's ACTIVE one.
+
+    Args:
+        orchestration_calling: Request-scoped Orchestration caller.
+        workspace_id: Workspace the written schedule row will carry.
+        organization_id: Normalized Organization the written schedule row will carry.
+    Return:
+        None when the schedule names no Organization or names its project's Organization.
+    """
+    if organization_id is None:
+        return
+    cleaned = workspace_id.strip() if workspace_id is not None else ""
+    if is_canonical_non_nil_uuid(value=cleaned):
+        outcome = await OrganizationNativeApplication(
+            calling=orchestration_calling
+        ).fetch_workspace_organization(workspace_id=UUID(cleaned))
+        raise_on_orchestration_rejection(outcome=outcome)
+        read = outcome.response
+        organization = read["organization"] if "workspaceId" in read else None
+        if organization is not None and organization["organizationId"] == organization_id:
+            return
+    raise BaseExcept(
+        status_code=status.HTTP_409_CONFLICT,
+        code="SCHEDULE_ORGANIZATION_NOT_IN_PROJECT",
+        message=(
+            f"Organization {organization_id} is not the Organization of workspace {workspace_id}"
+        ),
+        retryable=False,
+    )
 
 
 def _prompt_text(*, action: ScheduledAction) -> str:

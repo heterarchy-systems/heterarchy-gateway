@@ -26,6 +26,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.hub.console_project_app import (
+    clear_workspace_tombstones,
     resolve_project_lock_keys,
     resolve_upsert_lock_keys,
     upsert_console_project_db_with_target,
@@ -615,16 +616,26 @@ async def _persist_adopted_workspace_alias(
     project_id: str,
     workspace_id: str,
 ) -> None:
-    """Persist a distinct adopted workspace_id directly on the console_projects row."""
+    """Persist a distinct adopted workspace_id and unhide it in the same transaction.
+
+    A re-registered folder adopts the workspace identity a deleted project left tombstoned;
+    the live project now owns that id, so its tombstone is cleared with the adoption.
+    """
     if workspace_id == project_id:
         return
     session = database.create_session()
     try:
-        await session.execute(
+        adopted = await session.scalar(
             update(ConsoleProjectORM)
-            .where(ConsoleProjectORM.project_id == project_id)
+            .where(
+                ConsoleProjectORM.project_id == project_id,
+                ConsoleProjectORM.adopted_workspace_id.is_distinct_from(workspace_id),
+            )
             .values(adopted_workspace_id=workspace_id)
+            .returning(ConsoleProjectORM.project_id)
         )
+        if adopted is not None:
+            await clear_workspace_tombstones(session=session, workspace_ids=(workspace_id,))
         await session.commit()
     except SQLAlchemyError:
         await session.rollback()

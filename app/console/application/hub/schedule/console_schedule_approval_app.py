@@ -13,6 +13,7 @@ from app.console.application.hub.schedule.console_schedule_intent_app import (
     _trigger_values,
     _validate_action_workspace,
     prepare_schedule_intent,
+    require_schedule_organization_in_project,
     resolve_schedule_team_target,
 )
 from app.console.application.hub.schedule.console_schedule_projection_app import (
@@ -35,6 +36,7 @@ from app.console.schema.hub.console_schedule_schema import (
 )
 from app.console.utils.schedule_time_utils import next_cron_run_at_ms
 from app.console.utils.time_utils import now_epoch_ms
+from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleChatApprovalModeEnum
 from app.shared.ingredient_element.gateway.console_hub_enums import (
     ScheduleApprovalDecisionEnum,
@@ -253,6 +255,7 @@ def _approved_next_run_at_ms(*, trigger: ScheduleTrigger, now_ms: int) -> int:
 async def update_schedule_entry(
     *,
     session: AsyncSession,
+    orchestration_calling: OrchestrationCalling,
     schedule_id: str,
     payload: UpdateScheduleRequest,
 ) -> SchedulesResponse:
@@ -260,6 +263,7 @@ async def update_schedule_entry(
 
     Args:
         session: Open async console database session.
+        orchestration_calling: Request-scoped Orchestration caller for the Organization check.
         schedule_id: Target schedule identifier.
         payload: Validated UpdateScheduleRequest payload.
     Return:
@@ -272,6 +276,11 @@ async def update_schedule_entry(
     _validate_action_workspace(action=payload.action, workspace_id=payload.workspace_id)
     team_target = resolve_schedule_team_target(
         team_id=payload.team_id, organization_id=payload.organization_id
+    )
+    await require_schedule_organization_in_project(
+        orchestration_calling=orchestration_calling,
+        workspace_id=payload.workspace_id,
+        organization_id=team_target.organization_id,
     )
     _, cron_expression, _, _, default_label = _trigger_values(trigger=payload.trigger)
     prepared = await prepare_schedule_intent(

@@ -221,6 +221,15 @@ class ConsoleProjectItem(StrictSchemaModel):
     """One persisted user-registered local project folder."""
 
     project_id: Annotated[str, Field(description="Stable non-nil UUID identifier for the project.")]
+    workspace_id: Annotated[
+        str,
+        Field(
+            description=(
+                "Orchestration workspace of the project: its adopted workspace id, else project_id."
+            ),
+            min_length=1,
+        ),
+    ]
     display_name: Annotated[str, Field(description="Human-readable project name.")]
     host_path: Annotated[str, Field(description="Normalized absolute local project folder path.")]
     created_at_ms: Annotated[int, Field(description="Creation epoch milliseconds.", ge=0)]

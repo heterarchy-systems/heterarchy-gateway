@@ -23,6 +23,13 @@ class OrganizationCreateRequestDict(TypedDict, total=True, closed=True):
     displayName: str
     purpose: str
     orchestratorProfileId: str
+    workspaceId: str
+
+
+class OrganizationArchiveRequestDict(TypedDict, total=True, closed=True):
+    """Complete camelCase native Organization archive command."""
+
+    requestId: str
 
 
 class OrganizationTeamMemberInputDict(TypedDict, total=True, closed=True):
@@ -86,6 +93,7 @@ class OrganizationDict(TypedDict, total=True, closed=True):
     orchestrator: OrganizationOrchestratorDict
     createdAtMs: TimestampMs
     updatedAtMs: TimestampMs
+    workspaceId: str | None
 
 
 class OrganizationCapacityDict(TypedDict, total=True, closed=True):
@@ -145,3 +153,29 @@ class OrganizationTeamMutationResponseDict(TypedDict, total=True, closed=True):
     team: OrganizationTeamDict
     capacity: OrganizationCapacityDict
     replayed: bool
+
+
+class OrganizationActivityDict(TypedDict, total=True, closed=True):
+    """Complete camelCase Organization activity counts dictionary."""
+
+    runningRuns: NonNegativeOrganizationCount
+    openMissions: NonNegativeOrganizationCount
+    openGovernance: NonNegativeOrganizationCount
+    dispatchedTurns: NonNegativeOrganizationCount
+
+
+class WorkspaceOrganizationResponseDict(TypedDict, total=True, closed=True):
+    """Complete camelCase workspace Organization read dictionary."""
+
+    workspaceId: str
+    organization: OrganizationDict | None
+    activity: OrganizationActivityDict | None
+
+
+class ProjectOrganizationResponseDict(TypedDict, total=True, closed=True):
+    """Complete camelCase project Organization read dictionary."""
+
+    projectId: str
+    workspaceId: str
+    organization: OrganizationDict | None
+    activity: OrganizationActivityDict | None

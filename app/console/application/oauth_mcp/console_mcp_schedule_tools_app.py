@@ -25,6 +25,7 @@ from app.console.application.hub.schedule.console_schedule_intent_app import (
     _trigger_values,
     _validate_action_workspace,
     prepare_schedule_intent,
+    require_schedule_organization_in_project,
     resolve_schedule_team_target,
 )
 from app.console.application.oauth_mcp.console_mcp_schedule_helpers_app import (
@@ -264,6 +265,7 @@ async def create_schedule_mcp_tool(
     known_ids = {item.schedule_id for item in await load_schedules(session=session)}
     response = await create_schedule_entry(
         session=session,
+        orchestration_calling=orchestration_calling,
         payload=CreateScheduleRequest(
             title=title,
             workspace_id=ws_id,
@@ -303,6 +305,7 @@ async def update_schedule_mcp_tool(
     *,
     arguments: ToolArguments,
     session: AsyncSession,
+    orchestration_calling: OrchestrationCalling,
     schedule_runner: ConsoleScheduleRunner | None,
 ) -> str:
     """Update an existing schedule via MCP while re-enforcing ScheduleApprovalPolicy.
@@ -310,6 +313,7 @@ async def update_schedule_mcp_tool(
     Args:
         arguments: Parsed MCP tool arguments for heterarchy_update_schedule.
         session: Open async console database session.
+        orchestration_calling: Request-scoped Orchestration caller for the Organization check.
         schedule_runner: Optional daemon runner woken when updated schedule remains enabled.
     Return:
         Formatted JSON representation of the updated ScheduledJobItem.
@@ -393,6 +397,11 @@ async def update_schedule_mcp_tool(
             if "organization_id" in arguments
             else row.organization_id
         ),
+    )
+    await require_schedule_organization_in_project(
+        orchestration_calling=orchestration_calling,
+        workspace_id=row.workspace_id,
+        organization_id=team_target.organization_id,
     )
     new_team_name = (
         optional_non_empty_str(value=arguments.get("team_name"))

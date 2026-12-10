@@ -39,6 +39,9 @@ from app.orchestration.routers.organization.orchestration_organization_orchestra
 from app.orchestration.routers.organization.orchestration_organization_routers import (
     router as organization_router,
 )
+from app.orchestration.routers.organization.orchestration_project_organization_routers import (
+    router as project_organization_router,
+)
 from app.orchestration.routers.profile.orchestration_profile_routers import router as profile_router
 from app.orchestration.routers.realtime.orchestration_realtime_routers import (
     router as realtime_router,
@@ -53,6 +56,7 @@ router.include_router(profile_router)
 router.include_router(autonomy_router)
 router.include_router(organization_router)
 router.include_router(native_organization_router)
+router.include_router(project_organization_router)
 router.include_router(organization_mission_router)
 router.include_router(organization_governance_router)
 router.include_router(organization_orchestrator_governance_router)

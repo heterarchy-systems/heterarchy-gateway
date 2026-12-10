@@ -80,7 +80,17 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClie
     """Gateway client whose console ORM persistence lives in an isolated database."""
     monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
-    with GatewayTestClientBuilder().build_client() as test_client:
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        # Project delete first reads the project's Organization; these projects have none.
+        path = request.url.path
+        if path.startswith("/internal/v1/workspaces/") and path.endswith("/organization"):
+            workspace_id = path.split("/")[4]
+            empty = {"workspaceId": workspace_id, "organization": None, "activity": None}
+            return httpx.Response(200, json=empty)
+        return httpx.Response(404, json={"detail": "not found"})
+
+    with GatewayTestClientBuilder().with_handler(handler).build_client() as test_client:
         yield test_client
 
 

@@ -18,6 +18,7 @@ from app.console.application.hub.schedule.console_schedule_intent_app import (
     _trigger_values,
     _validate_action_workspace,
     prepare_schedule_intent,
+    require_schedule_organization_in_project,
     resolve_schedule_team_target,
 )
 from app.console.application.hub.schedule.console_schedule_projection_app import (
@@ -46,6 +47,7 @@ from app.console.schema.hub.console_schedule_schema import (
 )
 from app.console.utils.schedule_time_utils import next_cron_run_at_ms
 from app.console.utils.time_utils import next_monotonic_epoch_ms, now_epoch_ms
+from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.ingredient_element.gateway.console_hub_enums import (
     ConsoleExecutionModeEnum,
     ConsoleHubBudgetEnum,
@@ -70,25 +72,32 @@ async def load_schedules(*, session: AsyncSession) -> list[ScheduledJobItem]:
 async def create_schedule_entry(
     *,
     session: AsyncSession,
+    orchestration_calling: OrchestrationCalling,
     payload: CreateScheduleRequest,
 ) -> SchedulesResponse:
     """Persist one explicit trigger/action schedule intent.
 
     Args:
         session: Open async console database session.
+        orchestration_calling: Request-scoped Orchestration caller for the Organization check.
         payload: Validated schedule creation request.
     Return:
         SchedulesResponse containing refreshed schedules.
     """
+    _validate_action_workspace(action=payload.action, workspace_id=payload.workspace_id)
+    team_target = resolve_schedule_team_target(
+        team_id=payload.team_id, organization_id=payload.organization_id
+    )
+    await require_schedule_organization_in_project(
+        orchestration_calling=orchestration_calling,
+        workspace_id=payload.workspace_id,
+        organization_id=team_target.organization_id,
+    )
     now_ms = now_epoch_ms()
     existing = await load_schedules(session=session)
     created_at_ms = next_monotonic_epoch_ms(
         base_ms=now_ms,
         existing_timestamps=[item.created_at_ms for item in existing],
-    )
-    _validate_action_workspace(action=payload.action, workspace_id=payload.workspace_id)
-    team_target = resolve_schedule_team_target(
-        team_id=payload.team_id, organization_id=payload.organization_id
     )
     _, cron_expression, _, _, default_frequency_label = _trigger_values(trigger=payload.trigger)
     frequency_label = (
@@ -496,26 +505,38 @@ class ConsoleScheduleApplication:
         result = SchedulesResponse(schedules=schedules)
         return result
 
-    async def create_schedule(self, *, payload: CreateScheduleRequest) -> SchedulesResponse:
+    async def create_schedule(
+        self,
+        *,
+        orchestration_calling: OrchestrationCalling,
+        payload: CreateScheduleRequest,
+    ) -> SchedulesResponse:
         """Create and persist a new schedule entry.
 
         Args:
+            orchestration_calling: Request-scoped Orchestration caller for the Organization check.
             payload: Validated schedule creation request.
         Return:
             Updated SchedulesResponse.
         """
-        result = await create_schedule_entry(session=self._session, payload=payload)
+        result = await create_schedule_entry(
+            session=self._session,
+            orchestration_calling=orchestration_calling,
+            payload=payload,
+        )
         return result
 
     async def update_schedule(
         self,
         *,
+        orchestration_calling: OrchestrationCalling,
         schedule_id: str,
         payload: UpdateScheduleRequest,
     ) -> SchedulesResponse:
         """Replace mutable schedule settings on an existing schedule entry.
 
         Args:
+            orchestration_calling: Request-scoped Orchestration caller for the Organization check.
             schedule_id: Target schedule identifier.
             payload: Validated schedule update request.
         Return:
@@ -523,6 +544,7 @@ class ConsoleScheduleApplication:
         """
         result = await update_schedule_entry(
             session=self._session,
+            orchestration_calling=orchestration_calling,
             schedule_id=schedule_id,
             payload=payload,
         )

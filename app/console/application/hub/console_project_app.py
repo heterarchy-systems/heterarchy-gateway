@@ -3,8 +3,9 @@
 import asyncio
 from collections.abc import Sequence
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
+from fastapi import status
 from pydantic import ValidationError
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
@@ -15,6 +16,12 @@ from app.console.application.hub.console_project_lock_registry import (
     canonical_id_lock_key,
     canonical_ordered_lock_keys,
     canonical_path_lock_keys,
+)
+from app.console.application.hub.schedule.console_schedule_intent_app import (
+    is_canonical_non_nil_uuid,
+)
+from app.console.application.oauth_mcp.console_mcp_organization_tools_app import (
+    raise_on_orchestration_rejection,
 )
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.database.console_hub_orm import (
@@ -33,13 +40,26 @@ from app.console.schema.hub.console_project_scope_intent_schema import (
     ScopeProvisionIntentRecord,
 )
 from app.console.utils.time_utils import next_monotonic_epoch_ms, now_epoch_ms
+from app.orchestration.application.inner_dto.types.organization.organization_native_types import (
+    OrganizationActivityDict,
+)
+from app.orchestration.application.organization.organization_native_app import (
+    OrganizationNativeApplication,
+)
+from app.orchestration.exceptions.orchestration_exceptions import (
+    OrchestrationBackendErrorResponse,
+)
+from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
+from app.shared.exception import BaseExcept
 from app.shared.ingredient_element.gateway.console_hub_enums import ConsoleItemKindEnum
+from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
 from app.shared.types.json_contract import decode_json
 
 __all__ = [
     "ConsoleProjectApplication",
     "batch_delete_console_projects_db",
     "batch_delete_console_projects_locked",
+    "clear_workspace_tombstones",
     "delete_console_project_db",
     "delete_console_project_locked",
     "find_console_project_host_path",
@@ -62,6 +82,7 @@ def _orm_to_project_item(*, row: ConsoleProjectORM) -> ConsoleProjectItem:
     """
     result = ConsoleProjectItem(
         project_id=row.project_id,
+        workspace_id=row.adopted_workspace_id or row.project_id,
         display_name=row.display_name,
         host_path=row.host_path,
         created_at_ms=row.created_at_ms,
@@ -358,7 +379,7 @@ async def resolve_upsert_lock_keys(
     return result
 
 
-async def _clear_workspace_tombstones(
+async def clear_workspace_tombstones(
     *,
     session: AsyncSession,
     workspace_ids: Sequence[str],
@@ -577,7 +598,7 @@ async def upsert_console_project_db_with_target(
 
     project_to_ws, _ws_to_project = await load_workspace_alias_maps(session=session)
     clear_ids = [resolved_id, *sorted(project_to_ws.get(resolved_id, ()))]
-    await _clear_workspace_tombstones(session=session, workspace_ids=clear_ids)
+    await clear_workspace_tombstones(session=session, workspace_ids=clear_ids)
     try:
         await session.commit()
     except IntegrityError as error:
@@ -631,6 +652,93 @@ async def _atomic_delete_and_tombstone(
     await session.commit()
 
 
+def _organization_busy_error(*, organization_id: str, detail: str) -> BaseExcept:
+    """Build the refusal that keeps a project while its Organization still has work."""
+    result = BaseExcept(
+        status_code=status.HTTP_409_CONFLICT,
+        code="PROJECT_ORGANIZATION_BUSY",
+        message=f"Organization {organization_id} of this project is busy: {detail}",
+        retryable=False,
+    )
+    return result
+
+
+def _busy_detail(*, activity: OrganizationActivityDict) -> str:
+    """Name the non-zero activity categories, or return an empty string when idle."""
+    result = ", ".join(f"{name}={count}" for name, count in activity.items() if count > 0)
+    return result
+
+
+async def _archive_project_organizations(
+    *,
+    database: ConsoleDatabase,
+    orchestration_calling: OrchestrationCalling,
+    raw_ids: Sequence[str],
+) -> None:
+    """Archive the ACTIVE Organizations of the projects being deleted, refusing while any is busy.
+
+    Every workspace is read before anything changes and a failed read stops the delete:
+    deleting blind could leave an ACTIVE Organization without its project. A workspace that a
+    surviving project still resolves to keeps its Organization: it is archived only with the
+    last project of that workspace.
+
+    Args:
+        database: Application-scoped ConsoleDatabase owner.
+        orchestration_calling: Request-scoped Orchestration caller.
+        raw_ids: Requested project or workspace identifiers.
+    Return:
+        None.
+    """
+    session = database.create_session()
+    try:
+        project_to_ws, ws_to_project = await load_workspace_alias_maps(session=session)
+        project_rows = (
+            await session.execute(
+                select(ConsoleProjectORM.project_id, ConsoleProjectORM.adopted_workspace_id)
+            )
+        ).all()
+    finally:
+        await session.close()
+    deleted_projects, related_ids = _expand_alias_closure(
+        seed_ids={item.strip() for item in raw_ids if item.strip()},
+        project_to_workspaces=project_to_ws,
+        workspace_to_projects=ws_to_project,
+    )
+    surviving_workspaces = {
+        adopted or project_id
+        for project_id, adopted in project_rows
+        if project_id not in deleted_projects
+    }
+    organizations = OrganizationNativeApplication(calling=orchestration_calling)
+    active: dict[str, OrganizationActivityDict] = {}
+    for workspace_id in sorted(related_ids - surviving_workspaces):
+        if not is_canonical_non_nil_uuid(value=workspace_id):
+            continue
+        outcome = await organizations.fetch_workspace_organization(workspace_id=UUID(workspace_id))
+        raise_on_orchestration_rejection(outcome=outcome)
+        read = outcome.response
+        if "workspaceId" not in read:
+            continue
+        organization, activity = read["organization"], read["activity"]
+        if organization is not None and activity is not None:
+            active[organization["organizationId"]] = activity
+    for organization_id, activity in active.items():
+        detail = _busy_detail(activity=activity)
+        if detail:
+            raise _organization_busy_error(organization_id=organization_id, detail=detail)
+    for organization_id in sorted(active):
+        outcome = await organizations.archive_organization(organization_id=UUID(organization_id))
+        if outcome.body_kind is UpstreamReplyKind.ERROR:
+            code = OrchestrationBackendErrorResponse.model_validate(outcome.response).code
+            if code == "ORGANIZATION_ARCHIVED":
+                continue
+            if code == "ORGANIZATION_BUSY":
+                raise _organization_busy_error(
+                    organization_id=organization_id, detail="work started after the check"
+                )
+            raise_on_orchestration_rejection(outcome=outcome)
+
+
 async def delete_console_project_db(
     *,
     session: AsyncSession,
@@ -678,13 +786,15 @@ async def delete_console_project_locked(
     *,
     database: ConsoleDatabase,
     lock_registry: KeyedProjectLockRegistry,
+    orchestration_calling: OrchestrationCalling,
     project_id: str,
 ) -> ConsoleProjectsResponse:
-    """Acquire canonical identity locks before atomically deleting a project and tombstoning IDs.
+    """Under the canonical identity locks, archive the project's Organization, then delete it.
 
     Args:
         database: Application-scoped ConsoleDatabase owner.
         lock_registry: Application-scoped canonical identity lock registry.
+        orchestration_calling: Request-scoped Orchestration caller.
         project_id: Target project or adopted workspace identifier.
     Return:
         Updated ConsoleProjectsResponse.
@@ -704,6 +814,11 @@ async def delete_console_project_locked(
         return keys
 
     async with lock_registry.acquire_stable(resolve_keys=_resolve):
+        await _archive_project_organizations(
+            database=database,
+            orchestration_calling=orchestration_calling,
+            raw_ids=(cleaned,),
+        )
         session = database.create_session()
         try:
             projects = await delete_console_project_db(session=session, project_id=cleaned)
@@ -717,13 +832,15 @@ async def batch_delete_console_projects_locked(
     *,
     database: ConsoleDatabase,
     lock_registry: KeyedProjectLockRegistry,
+    orchestration_calling: OrchestrationCalling,
     project_ids: list[str],
 ) -> BatchDeleteConsoleProjectsResponse:
-    """Acquire canonical locks in sorted(set(ids)) order and atomically batch-delete projects.
+    """Under canonical locks, archive every project's Organization, then batch-delete projects.
 
     Args:
         database: Application-scoped ConsoleDatabase owner.
         lock_registry: Application-scoped canonical identity lock registry.
+        orchestration_calling: Request-scoped Orchestration caller.
         project_ids: Validated list of project or workspace IDs.
     Return:
         BatchDeleteConsoleProjectsResponse containing remaining projects and hidden IDs.
@@ -736,6 +853,11 @@ async def batch_delete_console_projects_locked(
         return keys
 
     async with lock_registry.acquire_stable(resolve_keys=_resolve):
+        await _archive_project_organizations(
+            database=database,
+            orchestration_calling=orchestration_calling,
+            raw_ids=ordered_ids,
+        )
         session = database.create_session()
         try:
             result = await batch_delete_console_projects_db(

@@ -74,7 +74,7 @@ from app.orchestration.schema.organization.orchestration_leadership_schema impor
 from app.orchestration.schema.organization.orchestration_team_schema import TeamPageResponse
 from app.shared.api_calling_box.forge_calling import ForgeCalling
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
-from app.shared.exception import OrchestrationExcept
+from app.shared.exception import BaseExcept, OrchestrationExcept
 from app.shared.filter_module.organization_filter import LeadershipViewFilter, TeamListFilter
 from app.shared.ingredient_element.gateway.oauth_mcp_enums import HeterarchyMcpToolNameEnum
 from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
@@ -527,6 +527,7 @@ async def call_mcp_tool(
             text = await update_schedule_mcp_tool(
                 arguments=arguments,
                 session=session,
+                orchestration_calling=orchestration_calling,
                 schedule_runner=schedule_runner,
             )
         elif tool_enum is HeterarchyMcpToolNameEnum.DELETE_SCHEDULE:
@@ -563,6 +564,20 @@ async def call_mcp_tool(
             is_error=True,
         )
         return rejected
+    except BaseExcept as gateway_error:
+        await session.rollback()
+        return McpToolCallResult(
+            content=[
+                McpTextContent(
+                    type="text",
+                    text=(
+                        f"{name} rejected ({gateway_error.status_code} {gateway_error.code}): "
+                        f"{gateway_error.message[:500]}"
+                    ),
+                )
+            ],
+            is_error=True,
+        )
     except (HTTPException, ValidationError, ValueError) as validation_error:
         await session.rollback()
         detail = (

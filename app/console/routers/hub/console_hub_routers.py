@@ -192,11 +192,15 @@ async def create_schedule_route(
     request: Request,
     payload: CreateScheduleRequest,
     session: FromDishka[AsyncSession],
+    orchestration_calling: FromDishka[OrchestrationCalling],
     schedule_runner: FromDishka[ConsoleScheduleRunner],
 ) -> SchedulesResponse:
     """Create a local-only explicit schedule intent and notify the daemon runner."""
     ensure_local_cli_chat_request(request=request)
-    result = await ConsoleScheduleApplication(session=session).create_schedule(payload=payload)
+    result = await ConsoleScheduleApplication(session=session).create_schedule(
+        orchestration_calling=orchestration_calling,
+        payload=payload,
+    )
     schedule_runner.wake()
     return result
 
@@ -212,11 +216,13 @@ async def update_schedule_route(
     request: Request,
     payload: UpdateScheduleRequest,
     session: FromDishka[AsyncSession],
+    orchestration_calling: FromDishka[OrchestrationCalling],
     schedule_runner: FromDishka[ConsoleScheduleRunner],
 ) -> SchedulesResponse:
     """Update a schedule entry via REST UI and notify the daemon runner."""
     ensure_local_cli_chat_request(request=request)
     result = await ConsoleScheduleApplication(session=session).update_schedule(
+        orchestration_calling=orchestration_calling,
         schedule_id=schedule_id,
         payload=payload,
     )
@@ -532,11 +538,13 @@ async def delete_console_project_route(
     project_id: str,
     database: FromDishka[ConsoleDatabase],
     lock_registry: FromDishka[KeyedProjectLockRegistry],
+    orchestration_calling: FromDishka[OrchestrationCalling],
 ) -> ConsoleProjectsResponse:
-    """Delete a persisted local Console project registration by identifier."""
+    """Archive the project's idle Organization, then delete its local registration."""
     result = await delete_console_project_locked(
         database=database,
         lock_registry=lock_registry,
+        orchestration_calling=orchestration_calling,
         project_id=project_id,
     )
     return result
@@ -552,11 +560,13 @@ async def batch_delete_console_projects_route(
     payload: BatchDeleteConsoleProjectsRequest,
     database: FromDishka[ConsoleDatabase],
     lock_registry: FromDishka[KeyedProjectLockRegistry],
+    orchestration_calling: FromDishka[OrchestrationCalling],
 ) -> BatchDeleteConsoleProjectsResponse:
-    """Batch-delete persisted local projects and tombstone workspace IDs atomically."""
+    """Archive the projects' idle Organizations, then batch-delete and tombstone atomically."""
     result = await batch_delete_console_projects_locked(
         database=database,
         lock_registry=lock_registry,
+        orchestration_calling=orchestration_calling,
         project_ids=payload.project_ids,
     )
     return result

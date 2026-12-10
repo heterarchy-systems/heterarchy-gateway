@@ -537,6 +537,7 @@ class OrganizationRecallSignalCloseReasonEnum(StrEnum):
     COVERED_BY_RETENTION = "COVERED_BY_RETENTION"
     LEADERSHIP_CHANGED = "LEADERSHIP_CHANGED"
     TEAM_RETIRED = "TEAM_RETIRED"
+    ORGANIZATION_ARCHIVED = "ORGANIZATION_ARCHIVED"
 
 
 class OrganizationRecallReviewCauseEnum(StrEnum):

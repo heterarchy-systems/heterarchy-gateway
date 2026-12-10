@@ -1,4 +1,4 @@
-"""Typed HTTP entrypoints for native Organizations that need no project or Workspace."""
+"""Typed HTTP entrypoints for one native Organization; creation lives under its project."""
 
 from dishka.integrations.fastapi import DishkaRoute, FromDishka
 from fastapi import APIRouter, Response, status
@@ -11,16 +11,13 @@ from app.orchestration.exceptions.orchestration_exceptions import (
     OrchestrationBackendErrorResponse,
 )
 from app.orchestration.schema.organization.orchestration_native_organization_request_schema import (
-    OrganizationCreateRequest,
     OrganizationTeamCreateRequest,
     OrganizationTeamMemberAddRequest,
     OrganizationTeamMemberRemoveRequest,
     OrganizationTeamRetireRequest,
 )
 from app.orchestration.schema.organization.orchestration_native_organization_schema import (
-    OrganizationCreateResponse,
     OrganizationLedgerResponse,
-    OrganizationListResponse,
     OrganizationTeamMutationResponse,
 )
 from app.orchestration.schema.types.organization_types import NonNilCanonicalOrganizationUUID
@@ -32,49 +29,6 @@ router = APIRouter(
     tags=["orchestration-native-organization"],
     route_class=DishkaRoute,
 )
-
-
-@router.get(
-    "",
-    response_model=OrganizationListResponse | OrchestrationBackendErrorResponse,
-    responses=ORCHESTRATION_ERROR_RESPONSES,
-    status_code=status.HTTP_200_OK,
-)
-async def list_organizations_route(
-    response: Response,
-    calling: FromDishka[OrchestrationCalling],
-) -> OrganizationListResponse | OrchestrationBackendErrorResponse:
-    """List native Organizations from Orchestration."""
-    outcome = await OrganizationNativeApplication(calling=calling).list_organizations()
-    result = orchestration_http_response(
-        outcome=outcome,
-        response=response,
-        response_model=OrganizationListResponse,
-    )
-    return result
-
-
-@router.post(
-    "",
-    response_model=OrganizationCreateResponse | OrchestrationBackendErrorResponse,
-    responses=ORCHESTRATION_ERROR_RESPONSES,
-    status_code=status.HTTP_200_OK,
-)
-async def create_organization_route(
-    payload: OrganizationCreateRequest,
-    response: Response,
-    calling: FromDishka[OrchestrationCalling],
-) -> OrganizationCreateResponse | OrchestrationBackendErrorResponse:
-    """Create or replay one native Organization by requestId."""
-    outcome = await OrganizationNativeApplication(calling=calling).create_organization(
-        request=payload,
-    )
-    result = orchestration_http_response(
-        outcome=outcome,
-        response=response,
-        response_model=OrganizationCreateResponse,
-    )
-    return result
 
 
 @router.get(

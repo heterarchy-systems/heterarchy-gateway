@@ -1,6 +1,7 @@
 """Strict request contracts for native Organization mutations (frozen slice-1 contract)."""
 
 from typing import Annotated
+from uuid import UUID
 
 from pydantic import Field
 
@@ -49,11 +50,11 @@ class OrganizationCreateRequest(StrictSchemaModel):
         ),
     ]
 
-    def to_inner_dto(self) -> OrganizationCreateCommandDto:
+    def to_inner_dto(self, *, workspace_id: UUID) -> OrganizationCreateCommandDto:
         """Convert the validated request into an immutable command DTO.
 
         Args:
-            None.
+            workspace_id: Workspace the Gateway resolved from the project; never client input.
         Return:
             Immutable Organization create command.
         """
@@ -63,6 +64,7 @@ class OrganizationCreateRequest(StrictSchemaModel):
             display_name=self.display_name,
             purpose=self.purpose,
             orchestrator_profile_id=self.orchestrator_profile_id,
+            workspace_id=workspace_id,
         )
         return result
 

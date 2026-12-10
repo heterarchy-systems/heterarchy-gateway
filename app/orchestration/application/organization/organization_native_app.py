@@ -1,7 +1,7 @@
 """Source-preserving application for native Organization contracts (frozen slice 1)."""
 
 from functools import partial
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import status
 from pydantic import JsonValue
@@ -10,7 +10,9 @@ from app.orchestration.application.inner_dto.orchestration_outcome_dto import (
     OrchestrationOutcomeDto,
 )
 from app.orchestration.application.inner_dto.organization.organization_native_inner_dto import (
+    OrganizationActivityDto,
     OrganizationCapacityDto,
+    OrganizationCreateCommandDto,
     OrganizationCreateResponseDto,
     OrganizationDto,
     OrganizationLedgerResponseDto,
@@ -19,12 +21,16 @@ from app.orchestration.application.inner_dto.organization.organization_native_in
     OrganizationTeamDto,
     OrganizationTeamLeadershipDto,
     OrganizationTeamMutationResponseDto,
+    WorkspaceOrganizationDto,
 )
 from app.orchestration.application.inner_dto.types.organization.organization_native_types import (
+    OrganizationArchiveRequestDict,
     OrganizationCreateResponseDict,
+    OrganizationDict,
     OrganizationLedgerResponseDict,
     OrganizationListResponseDict,
     OrganizationTeamMutationResponseDict,
+    WorkspaceOrganizationResponseDict,
 )
 from app.orchestration.application.orchestration_command_utils import (
     execute_orchestration_operation,
@@ -41,6 +47,7 @@ from app.orchestration.schema.organization.orchestration_native_organization_req
     OrganizationTeamRetireRequest,
 )
 from app.orchestration.schema.organization.orchestration_native_organization_schema import (
+    OrganizationArchiveResponse,
     OrganizationCapacitySchema,
     OrganizationCreateResponse,
     OrganizationLedgerResponse,
@@ -48,6 +55,7 @@ from app.orchestration.schema.organization.orchestration_native_organization_sch
     OrganizationSchema,
     OrganizationTeamMutationResponse,
     OrganizationTeamSchema,
+    WorkspaceOrganizationResponse,
 )
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.ingredient_element.orchestration.organization_enums import (
@@ -58,6 +66,7 @@ from app.shared.ingredient_element.orchestration.organization_enums import (
 )
 
 _ORGANIZATIONS_PATH = "/internal/v1/organizations"
+_WORKSPACES_PATH = "/internal/v1/workspaces"
 _MUTATION_RESULT_STATUSES = (status.HTTP_200_OK, status.HTTP_201_CREATED)
 
 
@@ -76,6 +85,7 @@ def _to_organization_dto(organization: OrganizationSchema) -> OrganizationDto:
         orchestrator=orchestrator,
         created_at_ms=organization.created_at_ms,
         updated_at_ms=organization.updated_at_ms,
+        workspace_id=organization.workspace_id,
     )
     return result
 
@@ -142,15 +152,67 @@ def _parse_organization_list(payload: JsonValue) -> OrganizationListResponseDict
 def _parse_organization_create(
     payload: JsonValue,
     *,
-    expected_request: OrganizationCreateRequest,
+    command: OrganizationCreateCommandDto,
 ) -> OrganizationCreateResponseDict:
     schema = OrganizationCreateResponse.model_validate(payload)
-    if schema.organization.organization_id != expected_request.organization_id:
+    organization = schema.organization
+    if organization.organization_id != command.organization_id:
         raise ValueError("Organization create answered a different Organization")
+    if organization.workspace_id != command.workspace_id:
+        raise ValueError("Organization create answered a different workspace")
+    # A replay returns the current row, which may since have been archived.
+    created = (organization.state, organization.revision, organization.orchestrator.profile_id)
+    if not schema.replayed and created != (
+        OrganizationStateEnum.ACTIVE,
+        1,
+        command.orchestrator_profile_id,
+    ):
+        raise ValueError("A fresh Organization must be ACTIVE at revision 1 with its Orchestrator")
     result = OrganizationCreateResponseDto(
         organization=_to_organization_dto(organization=schema.organization),
         replayed=schema.replayed,
     ).to_dict()
+    return result
+
+
+def _parse_workspace_read(
+    payload: JsonValue,
+    *,
+    workspace_id: UUID,
+) -> WorkspaceOrganizationResponseDict:
+    schema = WorkspaceOrganizationResponse.model_validate(payload)
+    if schema.workspace_id != workspace_id:
+        raise ValueError("Workspace Organization read answered a different workspace")
+    activity = schema.activity
+    result = WorkspaceOrganizationDto(
+        workspace_id=schema.workspace_id,
+        organization=(
+            _to_organization_dto(organization=schema.organization)
+            if schema.organization is not None
+            else None
+        ),
+        activity=(
+            OrganizationActivityDto(
+                running_runs=activity.running_runs,
+                open_missions=activity.open_missions,
+                open_governance=activity.open_governance,
+                dispatched_turns=activity.dispatched_turns,
+            )
+            if activity is not None
+            else None
+        ),
+    ).to_dict()
+    return result
+
+
+def _parse_organization_archive(payload: JsonValue, *, organization_id: UUID) -> OrganizationDict:
+    schema = OrganizationArchiveResponse.model_validate(payload)
+    organization = schema.organization
+    if organization.organization_id != organization_id:
+        raise ValueError("Organization archive answered a different Organization")
+    if organization.state != OrganizationStateEnum.ARCHIVED:
+        raise ValueError("Organization archive answered an Organization that is not ARCHIVED")
+    result = _to_organization_dto(organization=organization).to_dict()
     return result
 
 
@@ -226,21 +288,67 @@ class OrganizationNativeApplication:
         self,
         *,
         request: OrganizationCreateRequest,
+        workspace_id: UUID,
     ) -> OrchestrationOutcomeDto[OrganizationCreateResponseDict]:
-        """Create (or replay) one native Organization.
+        """Create (or replay) one native Organization inside a workspace.
 
         Args:
             request: Strictly validated Organization create command.
+            workspace_id: Workspace the Gateway resolved and provisioned for the project.
         Return:
             Original source HTTP status and typed create result or backend error.
         """
+        command = request.to_inner_dto(workspace_id=workspace_id)
         result = await execute_orchestration_operation(
             calling=self._calling,
             method="POST",
             path=f"{_ORGANIZATIONS_PATH}/create",
-            parse_result=partial(_parse_organization_create, expected_request=request),
-            body=request.to_inner_dto().to_dict(),
+            parse_result=partial(_parse_organization_create, command=command),
+            body=command.to_dict(),
             result_statuses=_MUTATION_RESULT_STATUSES,
+        )
+        return result
+
+    async def fetch_workspace_organization(
+        self,
+        *,
+        workspace_id: UUID,
+    ) -> OrchestrationOutcomeDto[WorkspaceOrganizationResponseDict]:
+        """Read the ACTIVE Organization of one workspace with its activity.
+
+        Args:
+            workspace_id: Orchestration workspace UUID.
+        Return:
+            Original source HTTP status and typed workspace read or backend error.
+        """
+        result = await execute_orchestration_operation(
+            calling=self._calling,
+            method="GET",
+            path=f"{_WORKSPACES_PATH}/{workspace_id}/organization",
+            parse_result=partial(_parse_workspace_read, workspace_id=workspace_id),
+            result_statuses=(status.HTTP_200_OK,),
+        )
+        return result
+
+    async def archive_organization(
+        self,
+        *,
+        organization_id: UUID,
+    ) -> OrchestrationOutcomeDto[OrganizationDict]:
+        """Archive one idle native Organization under a fresh request id.
+
+        Args:
+            organization_id: Canonical Organization UUID.
+        Return:
+            Original source HTTP status and the archived Organization or backend error.
+        """
+        result = await execute_orchestration_operation(
+            calling=self._calling,
+            method="POST",
+            path=f"{_ORGANIZATIONS_PATH}/{organization_id}/archive",
+            parse_result=partial(_parse_organization_archive, organization_id=organization_id),
+            body=OrganizationArchiveRequestDict(requestId=str(uuid4())),
+            result_statuses=(status.HTTP_200_OK,),
         )
         return result
 

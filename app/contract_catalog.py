@@ -95,10 +95,13 @@ from app.orchestration.schema.organization.orchestration_leadership_schema impor
     OperatorLeadershipMutationResponse,
 )
 from app.orchestration.schema.organization.orchestration_native_organization_schema import (
+    OrganizationArchiveResponse,
     OrganizationCreateResponse,
     OrganizationLedgerResponse,
     OrganizationListResponse,
     OrganizationTeamMutationResponse,
+    ProjectOrganizationResponse,
+    WorkspaceOrganizationResponse,
 )
 from app.orchestration.schema.organization.orchestration_organization_governance_schema import (
     OrganizationGovernanceAdvanceResponse,
@@ -203,6 +206,9 @@ def create_contract_catalog() -> dict[ContractName, type[BaseModel]]:
         ContractName.ORCHESTRATION_WORK_CREDIT_TEAM_SCORES: WorkCreditScoreSnapshotResponse,
         ContractName.ORCHESTRATION_ORGANIZATION_LIST: OrganizationListResponse,
         ContractName.ORCHESTRATION_ORGANIZATION_CREATE: OrganizationCreateResponse,
+        ContractName.ORCHESTRATION_ORGANIZATION_ARCHIVE: OrganizationArchiveResponse,
+        ContractName.ORCHESTRATION_WORKSPACE_ORGANIZATION_READ: WorkspaceOrganizationResponse,
+        ContractName.ORCHESTRATION_PROJECT_ORGANIZATION_READ: ProjectOrganizationResponse,
         ContractName.ORCHESTRATION_ORGANIZATION_LEDGER: OrganizationLedgerResponse,
         ContractName.ORCHESTRATION_ORGANIZATION_TEAM_CREATE: OrganizationTeamMutationResponse,
         ContractName.ORCHESTRATION_ORGANIZATION_TEAM_MEMBER_ADD: OrganizationTeamMutationResponse,
