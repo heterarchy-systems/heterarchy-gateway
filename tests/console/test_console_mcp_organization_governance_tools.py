@@ -46,7 +46,7 @@ def test_mcp_governance_tools_return_orchestration_json_and_surface_rejections(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Governance MCP tools render the strict Orchestration reply; a rejection becomes isError."""
-    governance_reply = governance_wire()
+    governance_reply = governance_wire(standing="RECALL_REVIEW")
     motion_reply: dict[str, JsonValue] = {"motion": motion_wire(closed=True)}
     selection_reply: dict[str, JsonValue] = {"selection": selection_wire()}
     routes: RouteResponseTable = {

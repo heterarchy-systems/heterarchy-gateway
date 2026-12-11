@@ -164,6 +164,7 @@ class OrganizationOwnerDecisionDict(TypedDict, total=True, closed=True):
     openedAtMs: TimestampMs
     resolution: str | None
     closedAtMs: TimestampMs | None
+    allowedResolutions: list[str]
 
 
 class OrganizationSuccessorWaitingDict(TypedDict, total=True, closed=True):

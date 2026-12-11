@@ -132,6 +132,8 @@ class ContractName(StrEnum):
     ORCHESTRATION_ORGANIZATION_GOVERNANCE_OWNER_DECISION_RESOLVE = (
         "orchestration.organization_governance_owner_decision_resolve"
     )
+    ORCHESTRATION_OPEN_OWNER_DECISIONS_READ = "orchestration.open_owner_decisions_read"
+    ORCHESTRATION_OWNER_DECISION_INBOX_READ = "orchestration.owner_decision_inbox_read"
     ORCHESTRATION_ORGANIZATION_ORCHESTRATOR_GOVERNANCE_READ = (
         "orchestration.organization_orchestrator_governance_read"
     )

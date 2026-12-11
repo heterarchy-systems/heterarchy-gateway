@@ -353,9 +353,16 @@ def _to_selection_summary_dto(
     return result
 
 
-def _to_owner_decision_dto(
+def to_owner_decision_dto(
     decision: OrganizationOwnerDecisionSchema,
 ) -> OrganizationOwnerDecisionDto:
+    """Convert one validated Team owner decision into its immutable DTO.
+
+    Args:
+        decision: Strictly validated Team owner decision.
+    Return:
+        Immutable Team owner decision DTO.
+    """
     resolution = decision.resolution
     result = OrganizationOwnerDecisionDto(
         decision_id=decision.decision_id,
@@ -366,6 +373,9 @@ def _to_owner_decision_dto(
         opened_at_ms=decision.opened_at_ms,
         resolution=OrganizationOwnerResolutionEnum(resolution) if resolution is not None else None,
         closed_at_ms=decision.closed_at_ms,
+        allowed_resolutions=tuple(
+            OrganizationOwnerResolutionEnum(item) for item in decision.allowed_resolutions
+        ),
     )
     return result
 
@@ -391,7 +401,7 @@ def _to_governance_read_dto(
             open_selection=_to_selection_summary_dto(summary=open_selection)
             if open_selection is not None
             else None,
-            owner_decision=_to_owner_decision_dto(decision=owner_decision)
+            owner_decision=to_owner_decision_dto(decision=owner_decision)
             if owner_decision is not None
             else None,
             owner_review=to_review_dto(review=owner_review) if owner_review is not None else None,
@@ -570,7 +580,7 @@ def _parse_owner_decision_resolve(
     if schema.decision.decision_id != decision_id:
         raise ValueError("Owner decision resolve answered a different decision")
     result = OrganizationOwnerDecisionResolveResponseDto(
-        decision=_to_owner_decision_dto(decision=schema.decision),
+        decision=to_owner_decision_dto(decision=schema.decision),
         replayed=schema.replayed,
     ).to_dict()
     return result

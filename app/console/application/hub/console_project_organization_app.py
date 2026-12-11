@@ -1,12 +1,14 @@
 """The one native Organization of a Console project: read it, or provision the scope and create it."""
 
 from collections.abc import Awaitable
+from dataclasses import dataclass
 from uuid import UUID
 
 import httpx
 from fastapi import HTTPException, status
 from pydantic import ValidationError
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.hub.console_project_app import resolve_project_lock_keys
 from app.console.application.hub.console_project_lock_registry import KeyedProjectLockRegistry
@@ -16,7 +18,11 @@ from app.console.application.hub.console_project_scope_app import (
     _ProvisionPhaseOneResult,
 )
 from app.console.database.console_db_engine import ConsoleDatabase
-from app.console.database.console_hub_orm import ConsoleProjectORM
+from app.console.database.console_hub_orm import (
+    ConsoleProjectORM,
+    ScheduledOccurrenceORM,
+    ScheduleORM,
+)
 from app.orchestration.application.inner_dto.orchestration_outcome_dto import (
     OrchestrationOutcomeDto,
 )
@@ -36,6 +42,10 @@ from app.orchestration.schema.organization.orchestration_native_organization_req
 from app.shared.api_calling_box.forge_calling import ForgeCalling
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.exception import BaseExcept
+from app.shared.ingredient_element.gateway.console_hub_enums import (
+    ScheduleApprovalStateEnum,
+    ScheduleOccurrenceStatusEnum,
+)
 
 _PROVISIONING_ERRORS = (
     BaseExcept,
@@ -45,6 +55,126 @@ _PROVISIONING_ERRORS = (
     ValueError,
     ValidationError,
 )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ConsoleProjectInboxEntryDto:
+    """Immutable Console project snapshot row with its resolved workspace and schedule attention."""
+
+    project_id: str
+    display_name: str
+    workspace_id: str
+    created_at_ms: int
+    schedule_attention_count: int
+
+
+def resolve_project_workspace_uuid(row: ConsoleProjectORM) -> UUID:
+    """Resolve one project's Orchestration workspace UUID (adopted id, else project id).
+
+    Args:
+        row: Persisted ConsoleProjectORM row.
+    Return:
+        Canonical workspace UUID for the project.
+    """
+    result = UUID(row.adopted_workspace_id or row.project_id)
+    return result
+
+
+async def _load_schedule_attention_by_key(
+    *,
+    session: AsyncSession,
+    keys: set[str],
+) -> dict[str, int]:
+    """Count pending CEO approvals and dispatch_unknown occurrences by ScheduleORM.workspace_id.
+
+    Args:
+        session: Open async console database session.
+        keys: Set of live project workspace/project keys to match.
+    Return:
+        Mapping from ScheduleORM.workspace_id string to attention item count.
+    """
+    if not keys:
+        return {}
+    counts: dict[str, int] = {}
+    pending_rows = (
+        await session.execute(
+            select(ScheduleORM.workspace_id, func.count())
+            .where(
+                ScheduleORM.workspace_id.in_(keys),
+                ScheduleORM.approval_state == ScheduleApprovalStateEnum.PENDING_CEO_APPROVAL.value,
+            )
+            .group_by(ScheduleORM.workspace_id)
+        )
+    ).all()
+    for workspace_id, count in pending_rows:
+        if workspace_id is not None:
+            counts[workspace_id] = counts.get(workspace_id, 0) + count
+    unknown_rows = (
+        await session.execute(
+            select(ScheduleORM.workspace_id, func.count())
+            .select_from(ScheduledOccurrenceORM)
+            .join(ScheduleORM, ScheduledOccurrenceORM.schedule_id == ScheduleORM.schedule_id)
+            .where(
+                ScheduleORM.workspace_id.in_(keys),
+                ScheduledOccurrenceORM.status
+                == ScheduleOccurrenceStatusEnum.DISPATCH_UNKNOWN.value,
+            )
+            .group_by(ScheduleORM.workspace_id)
+        )
+    ).all()
+    for workspace_id, count in unknown_rows:
+        if workspace_id is not None:
+            counts[workspace_id] = counts.get(workspace_id, 0) + count
+    return counts
+
+
+async def load_project_inbox_entries(
+    *,
+    database: ConsoleDatabase,
+) -> tuple[ConsoleProjectInboxEntryDto, ...]:
+    """Load all live Console projects with resolved workspace UUIDs and schedule attention counts.
+
+    Args:
+        database: Application-scoped ConsoleDatabase owner.
+    Return:
+        Immutable tuple ordered by updated_at_ms DESC, project_id ASC.
+    """
+    await database.ensure_schema()
+    session = database.create_session()
+    try:
+        rows = list(
+            await session.scalars(
+                select(ConsoleProjectORM).order_by(
+                    ConsoleProjectORM.updated_at_ms.desc(),
+                    ConsoleProjectORM.project_id.asc(),
+                )
+            )
+        )
+        project_keys = [
+            (
+                row,
+                str(resolve_project_workspace_uuid(row=row)),
+                {row.adopted_workspace_id or row.project_id, row.project_id},
+            )
+            for row in rows
+        ]
+        all_keys: set[str] = set()
+        for _row, _workspace_id, keys in project_keys:
+            all_keys.update(keys)
+        attention_by_key = await _load_schedule_attention_by_key(session=session, keys=all_keys)
+    finally:
+        await session.close()
+    result = tuple(
+        ConsoleProjectInboxEntryDto(
+            project_id=row.project_id,
+            display_name=row.display_name,
+            workspace_id=workspace_id,
+            created_at_ms=row.created_at_ms,
+            schedule_attention_count=sum(attention_by_key.get(key, 0) for key in keys),
+        )
+        for row, workspace_id, keys in project_keys
+    )
+    return result
 
 
 async def _require_project_workspace_id(*, database: ConsoleDatabase, project_id: str) -> UUID:
@@ -62,7 +192,7 @@ async def _require_project_workspace_id(*, database: ConsoleDatabase, project_id
             message=f"Console project '{project_id}' was not found",
             retryable=False,
         )
-    result = UUID(row.adopted_workspace_id or row.project_id)
+    result = resolve_project_workspace_uuid(row=row)
     return result
 
 

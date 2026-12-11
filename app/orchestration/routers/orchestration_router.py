@@ -39,6 +39,9 @@ from app.orchestration.routers.organization.orchestration_organization_orchestra
 from app.orchestration.routers.organization.orchestration_organization_routers import (
     router as organization_router,
 )
+from app.orchestration.routers.organization.orchestration_owner_decision_inbox_routers import (
+    router as owner_decision_inbox_router,
+)
 from app.orchestration.routers.organization.orchestration_project_organization_routers import (
     router as project_organization_router,
 )
@@ -60,6 +63,7 @@ router.include_router(project_organization_router)
 router.include_router(organization_mission_router)
 router.include_router(organization_governance_router)
 router.include_router(organization_orchestrator_governance_router)
+router.include_router(owner_decision_inbox_router)
 router.include_router(dag_run_router)
 router.include_router(dag_run_driver_router)
 router.include_router(dag_run_turn_router)

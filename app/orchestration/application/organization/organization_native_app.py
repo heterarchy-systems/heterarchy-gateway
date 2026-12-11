@@ -70,7 +70,14 @@ _WORKSPACES_PATH = "/internal/v1/workspaces"
 _MUTATION_RESULT_STATUSES = (status.HTTP_200_OK, status.HTTP_201_CREATED)
 
 
-def _to_organization_dto(organization: OrganizationSchema) -> OrganizationDto:
+def to_organization_dto(organization: OrganizationSchema) -> OrganizationDto:
+    """Convert one validated native Organization schema into its immutable DTO.
+
+    Args:
+        organization: Strictly validated native Organization record.
+    Return:
+        Immutable native Organization DTO.
+    """
     orchestrator = OrganizationOrchestratorDto(
         profile_id=organization.orchestrator.profile_id,
         participation_id=organization.orchestrator.participation_id,
@@ -142,9 +149,7 @@ def _to_team_dto(
 def _parse_organization_list(payload: JsonValue) -> OrganizationListResponseDict:
     schema = OrganizationListResponse.model_validate(payload)
     result = OrganizationListResponseDto(
-        organizations=tuple(
-            _to_organization_dto(organization=item) for item in schema.organizations
-        )
+        organizations=tuple(to_organization_dto(organization=item) for item in schema.organizations)
     ).to_dict()
     return result
 
@@ -169,7 +174,7 @@ def _parse_organization_create(
     ):
         raise ValueError("A fresh Organization must be ACTIVE at revision 1 with its Orchestrator")
     result = OrganizationCreateResponseDto(
-        organization=_to_organization_dto(organization=schema.organization),
+        organization=to_organization_dto(organization=schema.organization),
         replayed=schema.replayed,
     ).to_dict()
     return result
@@ -187,7 +192,7 @@ def _parse_workspace_read(
     result = WorkspaceOrganizationDto(
         workspace_id=schema.workspace_id,
         organization=(
-            _to_organization_dto(organization=schema.organization)
+            to_organization_dto(organization=schema.organization)
             if schema.organization is not None
             else None
         ),
@@ -212,7 +217,7 @@ def _parse_organization_archive(payload: JsonValue, *, organization_id: UUID) ->
         raise ValueError("Organization archive answered a different Organization")
     if organization.state != OrganizationStateEnum.ARCHIVED:
         raise ValueError("Organization archive answered an Organization that is not ARCHIVED")
-    result = _to_organization_dto(organization=organization).to_dict()
+    result = to_organization_dto(organization=organization).to_dict()
     return result
 
 
@@ -225,7 +230,7 @@ def _parse_organization_ledger(
     if schema.organization.organization_id != organization_id:
         raise ValueError("Organization ledger answered a different Organization")
     result = OrganizationLedgerResponseDto(
-        organization=_to_organization_dto(organization=schema.organization),
+        organization=to_organization_dto(organization=schema.organization),
         capacity=_to_capacity_dto(capacity=schema.capacity),
         teams=tuple(
             _to_team_dto(team=team, organization_id=organization_id, expected_team_id=None)

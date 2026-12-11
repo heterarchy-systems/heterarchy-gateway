@@ -405,6 +405,7 @@ class OrganizationOwnerDecisionDto:
     opened_at_ms: TimestampMs
     resolution: OrganizationOwnerResolutionEnum | None
     closed_at_ms: TimestampMs | None
+    allowed_resolutions: tuple[OrganizationOwnerResolutionEnum, ...]
 
     def to_dict(self) -> OrganizationOwnerDecisionDict:
         """Serialize the owner decision using source camelCase keys.
@@ -423,6 +424,7 @@ class OrganizationOwnerDecisionDto:
             openedAtMs=self.opened_at_ms,
             resolution=optional_label(value=self.resolution),
             closedAtMs=self.closed_at_ms,
+            allowedResolutions=[item.value for item in self.allowed_resolutions],
         )
         return result
 

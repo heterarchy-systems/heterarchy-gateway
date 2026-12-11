@@ -405,6 +405,25 @@ def _broken_governance_replies() -> dict[str, dict[str, JsonValue]]:
             standing="RECALL_REVIEW",
             ownerDecision={**review_decision, "kind": "RECALL_APPEAL"},
         ),
+        "decision_allowed_resolutions_of_another_kind": _governance_with(
+            standing="RECALL_REVIEW",
+            ownerDecision={**review_decision, "allowedResolutions": ["RETRY", "KEEP_ORCHESTRATOR"]},
+        ),
+        "decision_open_with_closed_at": _governance_with(
+            standing="OWNER_DECISION_OPEN",
+            ownerDecision={
+                **owner_decision_wire(resolved=False),
+                "closedAtMs": SELECTION_OPENED_MS,
+            },
+        ),
+        "decision_resolved_without_resolution": _governance_with(
+            standing="OWNER_DECISION_OPEN",
+            ownerDecision={**owner_decision_wire(resolved=True), "resolution": None},
+        ),
+        "decision_stalled_without_opening_selection": _governance_with(
+            standing="OWNER_DECISION_OPEN",
+            ownerDecision={**owner_decision_wire(resolved=False), "openingSelectionId": None},
+        ),
         "recall_review_without_owner_review": _governance_with(
             standing="RECALL_REVIEW", ownerReview=None
         ),

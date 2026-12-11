@@ -372,6 +372,7 @@ def owner_decision_wire(*, resolved: bool, decision_id: str = DECISION_ID) -> di
         "openedAtMs": SELECTION_OPENED_MS + 2_400_000,
         "resolution": "RETRY" if resolved else None,
         "closedAtMs": SELECTION_OPENED_MS + 2_500_000 if resolved else None,
+        "allowedResolutions": ["RETRY", "KEEP_ORCHESTRATOR"],
     }
     return result
 
@@ -387,6 +388,7 @@ def recall_review_decision_wire(*, resolution: str | None = None) -> dict[str, J
         "openedAtMs": OPENED_MS,
         "resolution": resolution,
         "closedAtMs": None if resolution is None else OPENED_MS + 600_000,
+        "allowedResolutions": ["KEEP", "REPLACE"],
     }
     return result
 

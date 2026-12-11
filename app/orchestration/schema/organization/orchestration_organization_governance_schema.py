@@ -59,6 +59,8 @@ from app.shared.ingredient_element.orchestration.organization_enums import (
     OrganizationGovernanceDecidedOutcomeEnum,
     OrganizationGovernanceLimitEnum,
     OrganizationOwnerDecisionKindEnum,
+    OrganizationOwnerDecisionStateEnum,
+    OrganizationOwnerResolutionEnum,
     OrganizationSuccessorStandingEnum,
     OrganizationSuccessorWaitingReasonEnum,
 )
@@ -76,6 +78,22 @@ _DECIDED_OUTCOMES: dict[
         OrganizationGovernanceDecidedOutcomeEnum.SELECTED,
         OrganizationGovernanceDecidedOutcomeEnum.NOT_SELECTED,
         OrganizationGovernanceDecidedOutcomeEnum.VOIDED,
+    ),
+}
+_ALLOWED_OWNER_RESOLUTIONS: dict[
+    OrganizationOwnerDecisionKindEnum, tuple[OrganizationOwnerResolutionEnum, ...]
+] = {
+    OrganizationOwnerDecisionKindEnum.SUCCESSOR_SELECTION_STALLED: (
+        OrganizationOwnerResolutionEnum.RETRY,
+        OrganizationOwnerResolutionEnum.KEEP_ORCHESTRATOR,
+    ),
+    OrganizationOwnerDecisionKindEnum.VERIFIER_UNAVAILABLE: (
+        OrganizationOwnerResolutionEnum.REINSTATE_VERIFIER,
+        OrganizationOwnerResolutionEnum.KEEP_ORCHESTRATOR,
+    ),
+    OrganizationOwnerDecisionKindEnum.RECALL_REVIEW: (
+        OrganizationOwnerResolutionEnum.KEEP,
+        OrganizationOwnerResolutionEnum.REPLACE,
     ),
 }
 
@@ -367,6 +385,32 @@ class OrganizationSuccessorSelectionSummarySchema(StrictSchemaModel):
     ]
 
 
+def _validate_owner_decision_rules(*, decision: OrganizationOwnerDecisionSchema) -> None:
+    """Enforce the per-kind allowedResolutions table and state/openingSelectionId pairings.
+
+    Args:
+        decision: Validated owner decision model under check.
+    Return:
+        None.
+    """
+    expected_allowed = _ALLOWED_OWNER_RESOLUTIONS[decision.kind]
+    if tuple(decision.allowed_resolutions) != expected_allowed:
+        raise ValueError("allowedResolutions does not match the owner decision kind table")
+    is_open = decision.state == OrganizationOwnerDecisionStateEnum.OPEN
+    if is_open != (decision.closed_at_ms is None):
+        raise ValueError("closedAtMs must be null if and only if state is OPEN")
+    is_resolved = decision.state == OrganizationOwnerDecisionStateEnum.RESOLVED
+    if is_resolved != (decision.resolution is not None):
+        raise ValueError("resolution must be set if and only if state is RESOLVED")
+    if decision.resolution is not None and decision.resolution not in expected_allowed:
+        raise ValueError("resolution is not allowed for this owner decision kind")
+    is_stalled = decision.kind == OrganizationOwnerDecisionKindEnum.SUCCESSOR_SELECTION_STALLED
+    if is_stalled != (decision.opening_selection_id is not None):
+        raise ValueError(
+            "openingSelectionId must be set if and only if kind is SUCCESSOR_SELECTION_STALLED"
+        )
+
+
 class OrganizationOwnerDecisionSchema(StrictSchemaModel):
     """One decision the Organization owner is asked to take for a Team."""
 
@@ -403,6 +447,26 @@ class OrganizationOwnerDecisionSchema(StrictSchemaModel):
         TimestampMs | None,
         Field(alias="closedAtMs", description="Resolve or supersede time, null while OPEN."),
     ]
+    allowed_resolutions: Annotated[
+        list[OwnerResolution],
+        Field(
+            alias="allowedResolutions",
+            description="Answers the owner may give for this decision kind.",
+        ),
+    ]
+
+    @model_validator(mode="after")
+    def validate_kind_table(self) -> Self:
+        """Keep allowedResolutions, resolution, and pairings within the decision kind row.
+
+        Args:
+            None.
+        Return:
+            Validated owner decision.
+        """
+        _validate_owner_decision_rules(decision=self)
+        result = self
+        return result
 
 
 class OrganizationSuccessorWaitingSchema(StrictSchemaModel):
