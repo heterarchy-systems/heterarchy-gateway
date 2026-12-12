@@ -40,9 +40,6 @@ _UNRESOLVED_STATUSES = (
     ScheduleOccurrenceStatusEnum.DISPATCHING.value,
     ScheduleOccurrenceStatusEnum.RUN_CREATED.value,
     ScheduleOccurrenceStatusEnum.RUNNING.value,
-)
-_MANUAL_UNRESOLVED_STATUSES = (
-    *_UNRESOLVED_STATUSES,
     ScheduleOccurrenceStatusEnum.DISPATCH_UNKNOWN.value,
 )
 
@@ -125,7 +122,7 @@ async def admit_due_schedule_occurrences(
     now_ms: int,
     limit: int,
 ) -> int:
-    """Atomically coalesce due schedules into at most one occurrence per observed tick.
+    """Coalesce due schedules and skip ticks while an earlier occurrence is unresolved.
 
     Args:
         session: Open async console database session.
@@ -296,7 +293,7 @@ async def create_manual_occurrence(
     request_id: UUID,
     now_ms: int,
 ) -> ScheduledOccurrenceItem:
-    """Atomically admit one explicit manual run with a stable request identity.
+    """Replay a matching request or admit a run only without an unresolved predecessor.
 
     Args:
         session: Open async console database session.
@@ -349,7 +346,7 @@ async def create_manual_occurrence(
         select(ScheduledOccurrenceORM.occurrence_id)
         .where(
             ScheduledOccurrenceORM.schedule_id == schedule_id,
-            ScheduledOccurrenceORM.status.in_(_MANUAL_UNRESOLVED_STATUSES),
+            ScheduledOccurrenceORM.status.in_(_UNRESOLVED_STATUSES),
         )
         .limit(1)
     )

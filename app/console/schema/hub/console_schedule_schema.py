@@ -362,11 +362,17 @@ class ScheduledJobItem(StrictSchemaModel):
     ]
     next_run_at_ms: Annotated[int | None, Field(description="Next due UTC epoch milliseconds.")]
     last_occurrence: Annotated[
-        ScheduledOccurrenceItem | None, Field(description="Latest durable occurrence receipt.")
+        ScheduledOccurrenceItem | None,
+        Field(description="Latest active or unresolved receipt, or latest receipt otherwise."),
     ]
     recent_occurrences: Annotated[
         list[ScheduledOccurrenceItem],
-        Field(description="Up to 10 most recent durable occurrences newest first."),
+        Field(
+            description=(
+                "Up to 10 most recent durable occurrences newest first; an older active or "
+                "unresolved receipt remains available as last_occurrence."
+            )
+        ),
     ]
 
 

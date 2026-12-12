@@ -177,7 +177,7 @@ async def delete_skill_package_route(
     responses=CONSOLE_ERROR_RESPONSES,
 )
 async def list_schedules_route(session: FromDishka[AsyncSession]) -> SchedulesResponse:
-    """List persisted schedule intent and occurrence receipts."""
+    """List schedules, retaining an active or unresolved occurrence in last_occurrence."""
     result = await ConsoleScheduleApplication(session=session).list_schedules()
     return result
 
@@ -292,7 +292,7 @@ async def run_schedule_now_route(
     session: FromDishka[AsyncSession],
     schedule_runner: FromDishka[ConsoleScheduleRunner],
 ) -> SchedulesResponse:
-    """Admit one durable manual occurrence and immediately wake the backend daemon."""
+    """Replay a matching request or admit a run only without an unresolved predecessor."""
     ensure_local_cli_chat_request(request=request)
     result = await ConsoleScheduleApplication(session=session).run_schedule_now(
         schedule_id=schedule_id,

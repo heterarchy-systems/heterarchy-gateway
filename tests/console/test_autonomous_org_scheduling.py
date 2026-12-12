@@ -13,7 +13,7 @@ from uuid import uuid4
 import httpx
 from fastapi import status
 from fastapi.testclient import TestClient
-from sqlalchemy import update
+from sqlalchemy import select, update
 
 from app.console.application.hub.schedule.console_schedule_dag_scope_app import (
     expected_forge_locator,
@@ -1746,11 +1746,28 @@ def test_concurrent_non_blocking_runner_startup_reattach_and_unknown_resolution(
         assert str(settled_dag.status) == "completed"
         assert settled_dag.result_summary == "Re-attached DAG settled cleanly."
 
-    # Verify dispatch_unknown does NOT skip next cron admission, and /resolve clears manual 409
+    # Verify dispatch_unknown blocks this schedule until explicitly resolved.
     unk_dir = tmp_path / "unknown"
     unk_dir.mkdir()
     u_builder = ScheduledTestBuilder(root=unk_dir)
     with u_builder.client() as client:
+
+        async def read_occurrences(*, schedule_id: str) -> list[ScheduledOccurrenceORM]:
+            database = u_builder.database()
+            try:
+                await database.ensure_schema()
+                async with database.create_session() as session:
+                    rows = list(
+                        await session.scalars(
+                            select(ScheduledOccurrenceORM).where(
+                                ScheduledOccurrenceORM.schedule_id == schedule_id
+                            )
+                        )
+                    )
+                return rows
+            finally:
+                await database.dispose()
+
         cron_req = u_builder.request(due_ms=due_later, thread_id="cron-unk")
         cron_req["trigger"] = {
             "kind": "cron",
@@ -1807,56 +1824,98 @@ def test_concurrent_non_blocking_runner_startup_reattach_and_unknown_resolution(
             ).status_code
             == status.HTTP_404_NOT_FOUND
         )
-        resolved = client.post(
-            f"{_RUNS}/{occ_first.occurrence_id}/resolve",
-            json={"resolution": "mark_failed", "note": "Verified runner never applied change"},
+        second_due = first_due + 3_600_000
+        isolated_request = u_builder.request(due_ms=second_due, thread_id="isolated-cron")
+        isolated_request["title"] = "Independent schedule"
+        isolated_response = client.post(_SCHEDULES, json=isolated_request)
+        assert isolated_response.status_code == status.HTTP_200_OK, isolated_response.text
+        isolated_schedule = next(
+            schedule
+            for schedule in SchedulesResponse.model_validate_json(
+                isolated_response.content
+            ).schedules
+            if schedule.title == "Independent schedule"
         )
-        assert resolved.status_code == status.HTTP_200_OK, resolved.text
-        resolved_sched = next(
-            s
-            for s in SchedulesResponse.model_validate_json(resolved.content).schedules
-            if s.schedule_id == c_sched.schedule_id
-        )
-        assert (
-            resolved_sched.last_occurrence is not None
-            and str(resolved_sched.last_occurrence.status) == "failed"
+
+        skipped_tick_count = 11
+        for tick_index in range(1, skipped_tick_count + 1):
+            tick_due = first_due + tick_index * 3_600_000
+            expected_admitted = 2 if tick_index == 1 else 1
+            assert asyncio.run(u_builder.admit(now_ms=tick_due)) == expected_admitted
+            assert asyncio.run(u_builder.admit(now_ms=tick_due)) == 0
+
+            schedule_view = _find_schedule(client=client, schedule_id=c_sched.schedule_id)
+            latest_skipped = schedule_view.recent_occurrences[0]
+            assert str(latest_skipped.status) == "skipped"
+            assert latest_skipped.due_at_ms == tick_due
+            if tick_index == 1:
+                isolated_view = _find_schedule(
+                    client=client, schedule_id=isolated_schedule.schedule_id
+                )
+                assert isolated_view.last_occurrence is not None
+                assert str(isolated_view.last_occurrence.status) == "waiting_executor"
+
+        history = _find_schedule(client=client, schedule_id=c_sched.schedule_id)
+        assert history.last_occurrence is not None
+        assert history.last_occurrence.occurrence_id == occ_first.occurrence_id
+        assert str(history.last_occurrence.status) == "dispatch_unknown"
+        assert len(history.recent_occurrences) == 10
+        assert all(
+            occurrence.occurrence_id != occ_first.occurrence_id
+            for occurrence in history.recent_occurrences
         )
         assert (
             client.post(
-                f"{_RUNS}/{occ_first.occurrence_id}/resolve",
-                json={"resolution": "mark_completed"},
+                f"{_SCHEDULES}/{c_sched.schedule_id}/run-now",
+                json={"request_id": str(uuid4())},
             ).status_code
             == status.HTTP_409_CONFLICT
         )
 
-        # Also verify that even if an earlier occurrence IS dispatch_unknown, next due cron tick
-        # admits waiting_executor instead of skipped!
-        second_due = first_due + 3_600_000
-        assert asyncio.run(u_builder.admit(now_ms=second_due)) == 1
-        occ_second = _find_schedule(client=client, schedule_id=c_sched.schedule_id).last_occurrence
-        assert occ_second is not None and str(occ_second.status) == "waiting_executor"
-        claim2 = ClaimScheduleOccurrenceResponse.model_validate_json(
+        rows_after_ticks = asyncio.run(read_occurrences(schedule_id=c_sched.schedule_id))
+        skipped_rows = [row for row in rows_after_ticks if row.status == "skipped"]
+        due_rows = [row for row in rows_after_ticks if row.trigger_key.startswith("due:")]
+        assert len(skipped_rows) == skipped_tick_count
+        assert len(due_rows) == skipped_tick_count + 1
+        assert len({row.trigger_key for row in due_rows}) == len(due_rows)
+
+        # The old unresolved receipt stays addressable from last_occurrence and can be resolved.
+        unresolved_id = history.last_occurrence.occurrence_id
+        resolved = client.post(
+            f"{_RUNS}/{unresolved_id}/resolve",
+            json={"resolution": "mark_failed", "note": "Verified runner never applied change"},
+        )
+        assert resolved.status_code == status.HTTP_200_OK, resolved.text
+        assert (
             client.post(
-                f"{_RUNS}/{occ_second.occurrence_id}/claim",
-                json={"executor_id": str(uuid4())},
-            ).content
+                f"{_RUNS}/{unresolved_id}/resolve",
+                json={"resolution": "mark_completed"},
+            ).status_code
+            == status.HTTP_409_CONFLICT
         )
-        assert claim2.claim_token is not None
-        client.post(
-            f"{_RUNS}/{occ_second.occurrence_id}/report",
-            json={
-                "claim_token": claim2.claim_token,
-                "status": "dispatch_unknown",
-                "execution_id": uncertain_turn,
-                "error": "Second ambiguous timeout",
-            },
+        rows_after_resolution = asyncio.run(read_occurrences(schedule_id=c_sched.schedule_id))
+        resolved_row = next(
+            row for row in rows_after_resolution if row.occurrence_id == unresolved_id
         )
-        third_due = second_due + 3_600_000
-        assert asyncio.run(u_builder.admit(now_ms=third_due)) == 1
-        occ_third = _find_schedule(client=client, schedule_id=c_sched.schedule_id).last_occurrence
-        assert occ_third is not None
-        assert occ_third.occurrence_id != occ_second.occurrence_id
-        assert str(occ_third.status) == "waiting_executor"
+        assert resolved_row.status == "failed"
+        assert sum(row.status == "skipped" for row in rows_after_resolution) == skipped_tick_count
+
+        # Only the next scheduled tick is admitted after resolution; skipped ticks stay skipped.
+        resolved_view = _find_schedule(client=client, schedule_id=c_sched.schedule_id)
+        next_due = resolved_view.next_run_at_ms
+        assert next_due is not None
+        assert next_due == first_due + (skipped_tick_count + 1) * 3_600_000
+        assert asyncio.run(u_builder.admit(now_ms=next_due)) == 1
+        assert asyncio.run(u_builder.admit(now_ms=next_due)) == 0
+        next_occurrence = _find_schedule(
+            client=client, schedule_id=c_sched.schedule_id
+        ).last_occurrence
+        assert next_occurrence is not None
+        assert str(next_occurrence.status) == "waiting_executor"
+        assert next_occurrence.due_at_ms == next_due
+        rows_after_next_tick = asyncio.run(read_occurrences(schedule_id=c_sched.schedule_id))
+        assert sum(row.status == "skipped" for row in rows_after_next_tick) == skipped_tick_count
+        assert sum(row.status == "waiting_executor" for row in rows_after_next_tick) == 1
 
 
 def test_discussion_schedule_handoff_route_and_mcp_schedule_tools(tmp_path: Path) -> None:

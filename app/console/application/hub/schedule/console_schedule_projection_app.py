@@ -6,7 +6,10 @@ from pydantic import TypeAdapter
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.console.application.hub.console_scheduled_run_app import _occurrence_item
+from app.console.application.hub.console_scheduled_run_app import (
+    _UNRESOLVED_STATUSES,
+    _occurrence_item,
+)
 from app.console.application.hub.schedule.console_schedule_source_app import _action_from_json
 from app.console.database.console_hub_orm import (
     ScheduledOccurrenceORM,
@@ -21,7 +24,6 @@ from app.shared.ingredient_element.gateway.console_hub_enums import (
     ScheduleApprovalStateEnum,
     ScheduleBudgetEnum,
     ScheduleCreatorKindEnum,
-    ScheduleOccurrenceStatusEnum,
 )
 
 
@@ -52,14 +54,7 @@ async def load_schedules_for_response(*, session: AsyncSession) -> list[Schedule
             order_by=(
                 case(
                     (
-                        ScheduledOccurrenceORM.status.in_(
-                            (
-                                ScheduleOccurrenceStatusEnum.WAITING_EXECUTOR.value,
-                                ScheduleOccurrenceStatusEnum.DISPATCHING.value,
-                                ScheduleOccurrenceStatusEnum.RUN_CREATED.value,
-                                ScheduleOccurrenceStatusEnum.RUNNING.value,
-                            )
-                        ),
+                        ScheduledOccurrenceORM.status.in_(_UNRESOLVED_STATUSES),
                         0,
                     ),
                     else_=1,
