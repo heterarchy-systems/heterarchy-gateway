@@ -1,0 +1,93 @@
+"""Closed wire vocabularies and read budgets for Situation Board surfaces (B7 and G7)."""
+
+from enum import IntEnum, StrEnum
+
+
+class SituationBoardBucketEnum(StrEnum):
+    """Canonical Situation Board buckets ordered 0..4."""
+
+    NEEDS_OWNER = "NEEDS_OWNER"
+    READY_FOR_REVIEW = "READY_FOR_REVIEW"
+    IN_PROGRESS = "IN_PROGRESS"
+    BLOCKED = "BLOCKED"
+    COMPLETED = "COMPLETED"
+
+
+class BackendSituationBoardItemKindEnum(StrEnum):
+    """Situation Board item kinds emitted by Orchestration B7 (SCHEDULE forbidden)."""
+
+    DAG_RUN = "DAG_RUN"
+    MISSION = "MISSION"
+    GOVERNANCE_DECISION = "GOVERNANCE_DECISION"
+    GOVERNANCE_PROCEDURE = "GOVERNANCE_PROCEDURE"
+    DISCUSSION = "DISCUSSION"
+
+
+class GatewaySituationBoardItemKindEnum(StrEnum):
+    """Situation Board item kinds emitted by Gateway G7 (includes SCHEDULE)."""
+
+    DAG_RUN = "DAG_RUN"
+    MISSION = "MISSION"
+    GOVERNANCE_DECISION = "GOVERNANCE_DECISION"
+    GOVERNANCE_PROCEDURE = "GOVERNANCE_PROCEDURE"
+    DISCUSSION = "DISCUSSION"
+    SCHEDULE = "SCHEDULE"
+
+
+class SituationBoardWaitReasonEnum(StrEnum):
+    """Backend-classified wait reasons explaining why an item is in its bucket."""
+
+    NONE = "NONE"
+    OWNER_DECISION = "OWNER_DECISION"
+    OWNER_SETTLEMENT = "OWNER_SETTLEMENT"
+    DISPATCH_UNKNOWN = "DISPATCH_UNKNOWN"
+    PROVIDER_RATE_LIMIT = "PROVIDER_RATE_LIMIT"
+    BUDGET_LIMIT = "BUDGET_LIMIT"
+    AGENT_RESPONSE = "AGENT_RESPONSE"
+    UPSTREAM_DEPENDENCY = "UPSTREAM_DEPENDENCY"
+    PLAN_DRAFT = "PLAN_DRAFT"
+    WAITING_EXECUTOR = "WAITING_EXECUTOR"
+    NO_ACTIVE_WORKER = "NO_ACTIVE_WORKER"
+    SCHEDULE_BLOCKED = "SCHEDULE_BLOCKED"
+    DISCUSSION_PAUSED = "DISCUSSION_PAUSED"
+    DISCUSSION_UNAVAILABLE = "DISCUSSION_UNAVAILABLE"
+
+
+class BackendSituationBoardUpcomingKindEnum(StrEnum):
+    """Upcoming deadline kinds emitted by Orchestration B7 (SCHEDULE_NEXT_RUN forbidden)."""
+
+    GOVERNANCE_OPINIONS_DEADLINE = "GOVERNANCE_OPINIONS_DEADLINE"
+    GOVERNANCE_BALLOTS_DEADLINE = "GOVERNANCE_BALLOTS_DEADLINE"
+    GOVERNANCE_STATEMENTS_DEADLINE = "GOVERNANCE_STATEMENTS_DEADLINE"
+    GOVERNANCE_VERIFICATION_DEADLINE = "GOVERNANCE_VERIFICATION_DEADLINE"
+    MISSION_SUBMISSION_CUTOFF = "MISSION_SUBMISSION_CUTOFF"
+    MISSION_CHECKPOINT = "MISSION_CHECKPOINT"
+
+
+class GatewaySituationBoardUpcomingKindEnum(StrEnum):
+    """Upcoming event kinds emitted by Gateway G7 (includes SCHEDULE_NEXT_RUN)."""
+
+    GOVERNANCE_OPINIONS_DEADLINE = "GOVERNANCE_OPINIONS_DEADLINE"
+    GOVERNANCE_BALLOTS_DEADLINE = "GOVERNANCE_BALLOTS_DEADLINE"
+    GOVERNANCE_STATEMENTS_DEADLINE = "GOVERNANCE_STATEMENTS_DEADLINE"
+    GOVERNANCE_VERIFICATION_DEADLINE = "GOVERNANCE_VERIFICATION_DEADLINE"
+    MISSION_SUBMISSION_CUTOFF = "MISSION_SUBMISSION_CUTOFF"
+    MISSION_CHECKPOINT = "MISSION_CHECKPOINT"
+    SCHEDULE_NEXT_RUN = "SCHEDULE_NEXT_RUN"
+
+
+class SituationBoardDrillDownTargetEnum(StrEnum):
+    """Closed drill-down navigation targets for Situation Board items."""
+
+    DAG_RUN = "DAG_RUN"
+    GOVERNANCE = "GOVERNANCE"
+    DECISION_INBOX = "DECISION_INBOX"
+    MISSION = "MISSION"
+    DISCUSSION = "DISCUSSION"
+    SCHEDULE = "SCHEDULE"
+
+
+class SituationBoardBudgetEnum(IntEnum):
+    """Bounded item ceilings mirrored from the P3 Situation Board wire contract."""
+
+    MAX_UPCOMING_ITEMS = 64

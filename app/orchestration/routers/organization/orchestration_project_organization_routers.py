@@ -9,6 +9,9 @@ from app.console.application.hub.console_project_organization_app import (
     read_project_organization,
 )
 from app.console.database.console_db_engine import ConsoleDatabase
+from app.orchestration.application.organization.organization_situation_board_app import (
+    read_project_situation_board,
+)
 from app.orchestration.exceptions.orchestration_exceptions import (
     ORCHESTRATION_ERROR_RESPONSES,
     OrchestrationBackendErrorResponse,
@@ -19,6 +22,9 @@ from app.orchestration.schema.organization.orchestration_native_organization_req
 from app.orchestration.schema.organization.orchestration_native_organization_schema import (
     OrganizationCreateResponse,
     ProjectOrganizationResponse,
+)
+from app.orchestration.schema.organization.orchestration_situation_board_schema import (
+    ProjectSituationBoardResponse,
 )
 from app.orchestration.utils.orchestration_route_utils import orchestration_http_response
 from app.shared.api_calling_box.forge_calling import ForgeCalling
@@ -85,5 +91,31 @@ async def create_project_organization_route(
         outcome=outcome,
         response=response,
         response_model=OrganizationCreateResponse,
+    )
+    return result
+
+
+@router.get(
+    "/{project_id}/situation-board",
+    response_model=ProjectSituationBoardResponse | OrchestrationBackendErrorResponse,
+    responses=ORCHESTRATION_ERROR_RESPONSES,
+    status_code=status.HTTP_200_OK,
+)
+async def fetch_project_situation_board_route(
+    project_id: str,
+    response: Response,
+    database: FromDishka[ConsoleDatabase],
+    orchestration_calling: FromDishka[OrchestrationCalling],
+) -> ProjectSituationBoardResponse | OrchestrationBackendErrorResponse:
+    """Read the project's Situation Board merging Orchestration B7 and Console schedules."""
+    outcome = await read_project_situation_board(
+        database=database,
+        orchestration_calling=orchestration_calling,
+        project_id=project_id,
+    )
+    result = orchestration_http_response(
+        outcome=outcome,
+        response=response,
+        response_model=ProjectSituationBoardResponse,
     )
     return result

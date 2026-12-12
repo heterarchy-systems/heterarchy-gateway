@@ -134,6 +134,10 @@ from app.orchestration.schema.organization.orchestration_owner_decision_inbox_sc
     OpenOwnerDecisionsResponse,
     OwnerDecisionInboxResponse,
 )
+from app.orchestration.schema.organization.orchestration_situation_board_schema import (
+    ProjectSituationBoardResponse,
+    WorkspaceSituationBoardResponse,
+)
 from app.orchestration.schema.organization.orchestration_team_schema import (
     TeamMemberPageResponse,
     TeamMutationResponse,
@@ -246,6 +250,8 @@ def create_contract_catalog() -> dict[ContractName, type[BaseModel]]:
         ContractName.ORCHESTRATION_ORGANIZATION_ORCHESTRATOR_GOVERNANCE_DECISION_RESOLVE: OrchestratorDecisionResolveResponse,
         ContractName.ORCHESTRATION_OPEN_OWNER_DECISIONS_READ: OpenOwnerDecisionsResponse,
         ContractName.ORCHESTRATION_OWNER_DECISION_INBOX_READ: OwnerDecisionInboxResponse,
+        ContractName.ORCHESTRATION_WORKSPACE_SITUATION_BOARD_READ: WorkspaceSituationBoardResponse,
+        ContractName.ORCHESTRATION_PROJECT_SITUATION_BOARD_READ: ProjectSituationBoardResponse,
         ContractName.ORCHESTRATION_DAG_RUN_CREATE: CreateDagRunResponse,
         ContractName.ORCHESTRATION_DAG_RUN_FORGE_CREATE: ForgeCreateDagRunResponse,
         ContractName.ORCHESTRATION_DAG_RUN_LAUNCH: LaunchAutonomousDagRunResponse,
