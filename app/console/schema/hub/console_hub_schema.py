@@ -3,10 +3,11 @@
 from pathlib import Path
 from typing import Annotated
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from app.console.schema.common.console_input_schema import ConsoleInputModel
 from app.shared.base_schema import StrictSchemaModel
+from app.shared.types.base_types import JsonValue
 from app.shared.types.wire_scalar_types import (
     parse_wire_uuid,
     reject_control_chars,
@@ -320,6 +321,52 @@ class UpsertConsoleProjectRequest(ConsoleInputModel):
         return result
 
 
+class ExpectedConsoleProjectDeleteTarget(StrictSchemaModel):
+    """Exact persisted Console project identity required by guarded batch deletion."""
+
+    project_id: Annotated[
+        str,
+        Field(
+            description="Exact registered Console project identifier.", min_length=1, max_length=128
+        ),
+    ]
+    workspace_id: Annotated[
+        str,
+        Field(
+            description="Exact currently resolved workspace identifier.",
+            min_length=1,
+            max_length=128,
+        ),
+    ]
+    display_name: Annotated[
+        str,
+        Field(description="Exact registered project display name.", min_length=1, max_length=255),
+    ]
+    host_path: Annotated[
+        str,
+        Field(description="Exact registered project host path.", min_length=1, max_length=1024),
+    ]
+
+    @field_validator("project_id", "workspace_id", "display_name", "host_path")
+    @classmethod
+    def validate_snapshot_value(cls, value: str) -> str:
+        """Reject blank, padded, or control-containing snapshot values without normalization.
+
+        Args:
+            value: One exact field from the expected project snapshot.
+        Return:
+            The unchanged validated snapshot value.
+        """
+        if not value or value != value.strip():
+            raise ValueError("expected_project values must be non-blank and exactly trimmed")
+        result = reject_control_chars(
+            value=value,
+            allow_newlines=False,
+            label="expected_project value",
+        )
+        return result
+
+
 class BatchDeleteConsoleProjectsRequest(ConsoleInputModel):
     """Batch-delete local Console projects and tombstone workspace IDs."""
 
@@ -331,6 +378,40 @@ class BatchDeleteConsoleProjectsRequest(ConsoleInputModel):
             max_length=256,
         ),
     ]
+    expected_project: ExpectedConsoleProjectDeleteTarget | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def validate_guarded_variant_shape(cls, value: JsonValue) -> JsonValue:
+        """Validate a present guard without changing the legacy payload shape.
+
+        Args:
+            value: Raw JSON-compatible batch-delete request.
+        Return:
+            The unchanged validated request value.
+        """
+        if not isinstance(value, dict) or "expected_project" not in value:
+            result = value
+            return result
+        project_ids = value.get("project_ids")
+        expected_project = value.get("expected_project")
+        expected_project_id = (
+            expected_project.get("project_id") if isinstance(expected_project, dict) else None
+        )
+        if (
+            set(value) != {"project_ids", "expected_project"}
+            or not isinstance(project_ids, list)
+            or len(project_ids) != 1
+            or not isinstance(expected_project, dict)
+            or not isinstance(expected_project_id, str)
+            or not isinstance(project_ids[0], str)
+            or project_ids[0] != expected_project_id
+        ):
+            raise ValueError(
+                "Guarded batch deletion requires one exact project id and expected_project object"
+            )
+        result = value
+        return result
 
     @field_validator("project_ids")
     @classmethod

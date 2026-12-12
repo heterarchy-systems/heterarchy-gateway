@@ -34,6 +34,7 @@ from app.console.schema.hub.console_hub_schema import (
     BatchDeleteConsoleProjectsResponse,
     ConsoleProjectItem,
     ConsoleProjectsResponse,
+    ExpectedConsoleProjectDeleteTarget,
     UpsertConsoleProjectRequest,
 )
 from app.console.schema.hub.console_project_scope_intent_schema import (
@@ -782,6 +783,60 @@ async def batch_delete_console_projects_db(
     return result
 
 
+async def _verify_guarded_project_delete_target(
+    *,
+    database: ConsoleDatabase,
+    expected_project: ExpectedConsoleProjectDeleteTarget,
+) -> None:
+    """Verify an exact live project snapshot and reject aliases shared with another listing."""
+    session = database.create_session()
+    try:
+        project = await session.get(ConsoleProjectORM, expected_project.project_id)
+        if (
+            project is None
+            or project.project_id != expected_project.project_id
+            or (project.adopted_workspace_id or project.project_id) != expected_project.workspace_id
+            or project.display_name != expected_project.display_name
+            or project.host_path != expected_project.host_path
+        ):
+            raise BaseExcept(
+                status_code=status.HTTP_409_CONFLICT,
+                code="PROJECT_DELETE_TARGET_CHANGED",
+                message="The guarded project target changed; refresh the project and retry.",
+                retryable=False,
+            )
+
+        project_to_workspaces, workspace_to_projects = await load_workspace_alias_maps(
+            session=session
+        )
+        project_rows = (
+            await session.execute(
+                select(ConsoleProjectORM.project_id, ConsoleProjectORM.adopted_workspace_id)
+            )
+        ).all()
+        _canonical_project_ids, related_ids = _expand_alias_closure(
+            seed_ids={expected_project.project_id},
+            project_to_workspaces=project_to_workspaces,
+            workspace_to_projects=workspace_to_projects,
+        )
+    finally:
+        await session.close()
+
+    other_project_ids = {
+        project_id
+        for project_id, adopted_workspace_id in project_rows
+        if project_id != expected_project.project_id
+        and (project_id in related_ids or (adopted_workspace_id or project_id) in related_ids)
+    }
+    if other_project_ids:
+        raise BaseExcept(
+            status_code=status.HTTP_409_CONFLICT,
+            code="PROJECT_DELETE_SHARED_WORKSPACE",
+            message="The guarded project shares a workspace alias with another registered project.",
+            retryable=False,
+        )
+
+
 async def delete_console_project_locked(
     *,
     database: ConsoleDatabase,
@@ -834,6 +889,7 @@ async def batch_delete_console_projects_locked(
     lock_registry: KeyedProjectLockRegistry,
     orchestration_calling: OrchestrationCalling,
     project_ids: list[str],
+    expected_project: ExpectedConsoleProjectDeleteTarget | None = None,
 ) -> BatchDeleteConsoleProjectsResponse:
     """Under canonical locks, archive every project's Organization, then batch-delete projects.
 
@@ -842,6 +898,7 @@ async def batch_delete_console_projects_locked(
         lock_registry: Application-scoped canonical identity lock registry.
         orchestration_calling: Request-scoped Orchestration caller.
         project_ids: Validated list of project or workspace IDs.
+        expected_project: Optional exact project snapshot for guarded deletion.
     Return:
         BatchDeleteConsoleProjectsResponse containing remaining projects and hidden IDs.
     """
@@ -853,6 +910,11 @@ async def batch_delete_console_projects_locked(
         return keys
 
     async with lock_registry.acquire_stable(resolve_keys=_resolve):
+        if expected_project is not None:
+            await _verify_guarded_project_delete_target(
+                database=database,
+                expected_project=expected_project,
+            )
         await _archive_project_organizations(
             database=database,
             orchestration_calling=orchestration_calling,

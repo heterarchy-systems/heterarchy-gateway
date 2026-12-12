@@ -1,5 +1,6 @@
 """Contract tests for the Organization that lives inside a Console project (project-first P1)."""
 
+import json
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
 
@@ -13,12 +14,13 @@ from app.bootstrap import _forwarded_authorization
 from app.shared.types.json_contract import decode_json
 from tests.console.test_console_project_scope import _b64_nopad, _setup_operator_auth
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
-from tests.shared.postgres_test_schema import IsolatedPostgresSchema
+from tests.shared.postgres_test_schema import IsolatedPostgresSchema, SqlScalar
 
 _PROJECT_ID = "5b1c3f0e-2a4d-4e6f-8a9b-0c1d2e3f4a5b"
 _OTHER_WORKSPACE_ID = "6c2d4a1f-3b5e-4f7a-9b0c-1d2e3f4a5b6c"
 _ORGANIZATION_ID = "7d3e5b2a-4c6f-4a8b-8c1d-2e3f4a5b6c7d"
 _OTHER_ORGANIZATION_ID = "8e4f6c3b-5d7a-4b9c-9d2e-3f4a5b6c7d8f"
+_OTHER_ADOPTED_WORKSPACE_ID = "9f5a7d4c-6e8b-4c0d-8e3f-4a5b6c7d8e9f"
 _B2_PATH = f"/internal/v1/workspaces/{_PROJECT_ID}/organization"
 _ARCHIVE_PATH = f"/internal/v1/organizations/{_ORGANIZATION_ID}/archive"
 _PROJECTS = "/diagnostics/console/projects"
@@ -66,6 +68,53 @@ def _register_project(client: TestClient, host_path: Path, project_id: str = _PR
 
 def _listed_ids(client: TestClient) -> list[str]:
     return sorted(item["project_id"] for item in client.get(_PROJECTS).json()["projects"])
+
+
+def _project_delete_state(
+    pg_schema: IsolatedPostgresSchema,
+) -> dict[str, list[tuple[SqlScalar, ...]]]:
+    """Capture project, workspace tombstone, and intent state around guarded refusals."""
+    result = {
+        "projects": pg_schema.fetch_rows_sync(
+            sql=(
+                "SELECT project_id, adopted_workspace_id, display_name, host_path "
+                "FROM console_projects ORDER BY project_id"
+            )
+        ),
+        "workspace_metadata": pg_schema.fetch_rows_sync(
+            sql=(
+                "SELECT item_id, is_deleted FROM console_item_metadata "
+                "WHERE item_kind = 'workspace' ORDER BY item_id"
+            )
+        ),
+        "intents": pg_schema.fetch_rows_sync(
+            sql=(
+                "SELECT project_id, attempt_id, status, payload_json "
+                "FROM console_scope_intents ORDER BY project_id, attempt_id"
+            )
+        ),
+    }
+    return result
+
+
+def _guarded_delete_payload(
+    *,
+    project_id: str,
+    workspace_id: str,
+    display_name: str,
+    host_path: Path,
+) -> dict[str, JsonValue]:
+    """Build the exact typed request consumed by new guarded-delete clients."""
+    result: dict[str, JsonValue] = {
+        "project_ids": [project_id],
+        "expected_project": {
+            "project_id": project_id,
+            "workspace_id": workspace_id,
+            "display_name": display_name,
+            "host_path": str(host_path),
+        },
+    }
+    return result
 
 
 def _workspace_read(workspace_id: str, organization_id: str) -> dict[str, JsonValue]:
@@ -230,6 +279,233 @@ def test_batch_delete_with_one_busy_project_archives_and_deletes_nothing(
         assert refused.json()["code"] == "PROJECT_ORGANIZATION_BUSY"
         assert not [path for method, path in calls if method == "POST"]
         assert _listed_ids(client) == sorted([_PROJECT_ID, _OTHER_WORKSPACE_ID])
+
+
+def test_guarded_batch_delete_rejects_stale_snapshot_before_any_side_effect(
+    tmp_path: Path,
+) -> None:
+    calls: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path))
+        return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
+
+    repo = tmp_path / "repo"
+    stale_host_path = tmp_path / "old-repo"
+    with IsolatedPostgresSchema() as pg_schema:
+        builder = GatewayTestClientBuilder().with_database_url(pg_schema.database_url)
+        with builder.with_handler(handler).build_client() as client:
+            _register_project(client, repo)
+            calls.clear()
+            state_before = _project_delete_state(pg_schema)
+            stale_requests = [
+                _guarded_delete_payload(
+                    project_id=_OTHER_WORKSPACE_ID,
+                    workspace_id=_PROJECT_ID,
+                    display_name="Repo",
+                    host_path=repo,
+                ),
+                _guarded_delete_payload(
+                    project_id=_PROJECT_ID,
+                    workspace_id=_OTHER_WORKSPACE_ID,
+                    display_name="Repo",
+                    host_path=repo,
+                ),
+                _guarded_delete_payload(
+                    project_id=_PROJECT_ID,
+                    workspace_id=_PROJECT_ID,
+                    display_name="Renamed Repo",
+                    host_path=repo,
+                ),
+                _guarded_delete_payload(
+                    project_id=_PROJECT_ID,
+                    workspace_id=_PROJECT_ID,
+                    display_name="Repo",
+                    host_path=stale_host_path,
+                ),
+            ]
+            for payload in stale_requests:
+                refused = client.post(f"{_PROJECTS}/batch-delete", json=payload)
+                assert refused.status_code == status.HTTP_409_CONFLICT, refused.text
+                assert refused.json()["code"] == "PROJECT_DELETE_TARGET_CHANGED"
+                assert _project_delete_state(pg_schema) == state_before
+                assert _listed_ids(client) == [_PROJECT_ID]
+            assert calls == []
+            assert repo.is_dir()
+
+
+def test_guarded_batch_delete_malformed_guard_never_falls_back_to_legacy(
+    tmp_path: Path,
+) -> None:
+    calls: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path))
+        return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
+
+    repo = tmp_path / "repo"
+    expected = {
+        "project_id": _PROJECT_ID,
+        "workspace_id": _PROJECT_ID,
+        "display_name": "Repo",
+        "host_path": str(repo),
+    }
+    malformed_requests: list[dict[str, JsonValue]] = [
+        {"project_ids": [_PROJECT_ID], "expected_project": None},
+        {
+            "project_ids": [_PROJECT_ID],
+            "expected_project": {
+                key: value for key, value in expected.items() if key != "host_path"
+            },
+        },
+        {
+            "project_ids": [_PROJECT_ID],
+            "expected_project": {**expected, "unexpected": "field"},
+        },
+        {
+            "project_ids": [_PROJECT_ID, _OTHER_WORKSPACE_ID],
+            "expected_project": expected,
+        },
+        {
+            "project_ids": [_PROJECT_ID],
+            "expected_project": expected,
+            "unexpected": "field",
+        },
+    ]
+    with IsolatedPostgresSchema() as pg_schema:
+        builder = GatewayTestClientBuilder().with_database_url(pg_schema.database_url)
+        with builder.with_handler(handler).build_client() as client:
+            _register_project(client, repo)
+            calls.clear()
+            state_before = _project_delete_state(pg_schema)
+            for payload in malformed_requests:
+                refused = client.post(f"{_PROJECTS}/batch-delete", json=payload)
+                assert refused.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, refused.text
+                assert _project_delete_state(pg_schema) == state_before
+                assert _listed_ids(client) == [_PROJECT_ID]
+            assert calls == []
+            assert repo.is_dir()
+
+
+def test_guarded_batch_delete_rejects_historical_alias_to_another_listed_workspace(
+    tmp_path: Path,
+) -> None:
+    calls: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path))
+        return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
+
+    repo = tmp_path / "repo"
+    other_repo = tmp_path / "other-repo"
+    with IsolatedPostgresSchema() as pg_schema:
+        builder = GatewayTestClientBuilder().with_database_url(pg_schema.database_url)
+        with builder.with_handler(handler).build_client() as client:
+            _register_project(client, repo)
+            _register_project(client, other_repo, _OTHER_WORKSPACE_ID)
+            pg_schema.execute_sync(
+                sql="UPDATE console_projects SET adopted_workspace_id = $1 WHERE project_id = $2",
+                args=(_OTHER_ADOPTED_WORKSPACE_ID, _OTHER_WORKSPACE_ID),
+            )
+            prior_intent = {
+                "schema_version": 1,
+                "project_id": _PROJECT_ID,
+                "attempt_id": "prior-workspace-alias",
+                "status": "UNCERTAIN",
+                "stage": "forge_workspace",
+                "host_path": str(repo),
+                "input_digest": "a" * 64,
+                "location_id": None,
+                "location_revision": None,
+                "workspace_id": _OTHER_ADOPTED_WORKSPACE_ID,
+                "workspace_revision": 1,
+                "locator": None,
+                "orchestration_request_id": None,
+                "expected_scope_revision": None,
+                "scope_revision": None,
+                "generation": None,
+                "delete_requested": False,
+                "uncertain_reason": "forge_timeout",
+                "created_at_ms": 1_700_000_000_000,
+                "updated_at_ms": 1_700_000_000_000,
+            }
+            pg_schema.execute_sync(
+                sql=(
+                    "INSERT INTO console_scope_intents "
+                    "(project_id, attempt_id, status, updated_at_ms, payload_json) "
+                    "VALUES ($1, $2, $3, $4, $5)"
+                ),
+                args=(
+                    _PROJECT_ID,
+                    "prior-workspace-alias",
+                    "UNCERTAIN",
+                    1_700_000_000_000,
+                    json.dumps(prior_intent),
+                ),
+            )
+            calls.clear()
+            state_before = _project_delete_state(pg_schema)
+            refused = client.post(
+                f"{_PROJECTS}/batch-delete",
+                json=_guarded_delete_payload(
+                    project_id=_PROJECT_ID,
+                    workspace_id=_PROJECT_ID,
+                    display_name="Repo",
+                    host_path=repo,
+                ),
+            )
+            assert refused.status_code == status.HTTP_409_CONFLICT, refused.text
+            assert refused.json()["code"] == "PROJECT_DELETE_SHARED_WORKSPACE"
+            assert calls == []
+            assert _project_delete_state(pg_schema) == state_before
+            assert _listed_ids(client) == sorted([_PROJECT_ID, _OTHER_WORKSPACE_ID])
+            assert repo.is_dir() and other_repo.is_dir()
+
+
+def test_guarded_batch_delete_archives_and_removes_only_the_exact_project(
+    tmp_path: Path,
+) -> None:
+    calls: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        calls.append((request.method, path))
+        if path == _B2_PATH:
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json=_workspace_read(_PROJECT_ID, _ORGANIZATION_ID),
+            )
+        if path == _ARCHIVE_PATH:
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={"organization": _organization(state="ARCHIVED"), "replayed": False},
+            )
+        return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
+
+    repo = tmp_path / "repo"
+    other_repo = tmp_path / "other-repo"
+    with IsolatedPostgresSchema() as pg_schema:
+        builder = GatewayTestClientBuilder().with_database_url(pg_schema.database_url)
+        with builder.with_handler(handler).build_client() as client:
+            _register_project(client, repo)
+            _register_project(client, other_repo, _OTHER_WORKSPACE_ID)
+            calls.clear()
+            deleted = client.post(
+                f"{_PROJECTS}/batch-delete",
+                json=_guarded_delete_payload(
+                    project_id=_PROJECT_ID,
+                    workspace_id=_PROJECT_ID,
+                    display_name="Repo",
+                    host_path=repo,
+                ),
+            )
+            assert deleted.status_code == status.HTTP_200_OK, deleted.text
+            body = deleted.json()
+            assert [item["project_id"] for item in body["projects"]] == [_OTHER_WORKSPACE_ID]
+            assert body["hidden_workspace_ids"] == [_PROJECT_ID]
+            assert calls == [("GET", _B2_PATH), ("POST", _ARCHIVE_PATH)]
+            assert _listed_ids(client) == [_OTHER_WORKSPACE_ID]
+            assert repo.is_dir() and other_repo.is_dir()
 
 
 @pytest.mark.parametrize(

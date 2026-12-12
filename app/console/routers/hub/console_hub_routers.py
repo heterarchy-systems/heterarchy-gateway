@@ -568,5 +568,6 @@ async def batch_delete_console_projects_route(
         lock_registry=lock_registry,
         orchestration_calling=orchestration_calling,
         project_ids=payload.project_ids,
+        expected_project=payload.expected_project,
     )
     return result
