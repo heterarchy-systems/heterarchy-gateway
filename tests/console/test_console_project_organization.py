@@ -461,6 +461,132 @@ def test_guarded_batch_delete_rejects_historical_alias_to_another_listed_workspa
             assert _listed_ids(client) == sorted([_PROJECT_ID, _OTHER_WORKSPACE_ID])
             assert repo.is_dir() and other_repo.is_dir()
 
+            # The old association stays outside the user's confirmation even after
+            # the other project moves away. No earlier workspace may be touched.
+            pg_schema.execute_sync(
+                sql="UPDATE console_projects SET adopted_workspace_id = NULL WHERE project_id = $1",
+                args=(_OTHER_WORKSPACE_ID,),
+            )
+            after_move = _project_delete_state(pg_schema)
+            refused = client.post(
+                f"{_PROJECTS}/batch-delete",
+                json=_guarded_delete_payload(
+                    project_id=_PROJECT_ID,
+                    workspace_id=_PROJECT_ID,
+                    display_name="Repo",
+                    host_path=repo,
+                ),
+            )
+            assert refused.status_code == status.HTTP_409_CONFLICT, refused.text
+            assert refused.json()["code"] == "PROJECT_DELETE_TARGET_CHANGED"
+            assert calls == []
+            assert _project_delete_state(pg_schema) == after_move
+
+
+def test_guarded_delete_does_not_archive_an_org_on_a_former_project_root(tmp_path: Path) -> None:
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path.endswith("/organization"):
+            workspace_id = request.url.path.split("/")[4]
+            return httpx.Response(
+                status.HTTP_200_OK, json=_workspace_read(workspace_id, _ORGANIZATION_ID)
+            )
+        calls.append(request.method)
+        return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "unexpected"})
+
+    repo = tmp_path / "repo"
+    with IsolatedPostgresSchema() as pg_schema:
+        builder = GatewayTestClientBuilder().with_database_url(pg_schema.database_url)
+        with builder.with_handler(handler).build_client() as client:
+            _register_project(client, repo)
+            pg_schema.execute_sync(
+                sql="UPDATE console_projects SET adopted_workspace_id = $1 WHERE project_id = $2",
+                args=(_OTHER_ADOPTED_WORKSPACE_ID, _PROJECT_ID),
+            )
+            calls.clear()
+            before = _project_delete_state(pg_schema)
+            refused = client.post(
+                f"{_PROJECTS}/batch-delete",
+                json=_guarded_delete_payload(
+                    project_id=_PROJECT_ID,
+                    workspace_id=_OTHER_ADOPTED_WORKSPACE_ID,
+                    display_name="Repo",
+                    host_path=repo,
+                ),
+            )
+            assert refused.status_code == status.HTTP_409_CONFLICT, refused.text
+            assert refused.json()["code"] == "PROJECT_DELETE_TARGET_CHANGED"
+            assert not calls
+            assert _project_delete_state(pg_schema) == before
+
+
+def test_guarded_delete_archives_adopted_workspace_org_when_former_root_has_none(
+    tmp_path: Path,
+) -> None:
+    calls: list[tuple[str, str]] = []
+    adopted_read_path = f"/internal/v1/workspaces/{_OTHER_ADOPTED_WORKSPACE_ID}/organization"
+    adopted_archive_path = f"/internal/v1/organizations/{_OTHER_ORGANIZATION_ID}/archive"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        calls.append((request.method, path))
+        if request.method == "GET" and path == _B2_PATH:
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={"workspaceId": _PROJECT_ID, "organization": None, "activity": None},
+            )
+        if request.method == "GET" and path == adopted_read_path:
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json=_workspace_read(_OTHER_ADOPTED_WORKSPACE_ID, _OTHER_ORGANIZATION_ID),
+            )
+        if request.method == "POST" and path == adopted_archive_path:
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={
+                    "organization": _organization(
+                        state="ARCHIVED",
+                        workspace_id=_OTHER_ADOPTED_WORKSPACE_ID,
+                        organization_id=_OTHER_ORGANIZATION_ID,
+                    ),
+                    "replayed": False,
+                },
+            )
+        return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
+
+    repo = tmp_path / "repo"
+    with IsolatedPostgresSchema() as pg_schema:
+        builder = GatewayTestClientBuilder().with_database_url(pg_schema.database_url)
+        with builder.with_handler(handler).build_client() as client:
+            _register_project(client, repo)
+            pg_schema.execute_sync(
+                sql="UPDATE console_projects SET adopted_workspace_id = $1 WHERE project_id = $2",
+                args=(_OTHER_ADOPTED_WORKSPACE_ID, _PROJECT_ID),
+            )
+            calls.clear()
+            deleted = client.post(
+                f"{_PROJECTS}/batch-delete",
+                json=_guarded_delete_payload(
+                    project_id=_PROJECT_ID,
+                    workspace_id=_OTHER_ADOPTED_WORKSPACE_ID,
+                    display_name="Repo",
+                    host_path=repo,
+                ),
+            )
+            assert deleted.status_code == status.HTTP_200_OK, deleted.text
+            body = deleted.json()
+            assert body["projects"] == []
+            assert sorted(body["hidden_workspace_ids"]) == sorted(
+                [_PROJECT_ID, _OTHER_ADOPTED_WORKSPACE_ID]
+            )
+            assert calls == [
+                ("GET", _B2_PATH),
+                ("GET", adopted_read_path),
+                ("POST", adopted_archive_path),
+            ]
+            assert repo.is_dir()
+
 
 def test_guarded_batch_delete_archives_and_removes_only_the_exact_project(
     tmp_path: Path,

@@ -675,18 +675,21 @@ async def _archive_project_organizations(
     database: ConsoleDatabase,
     orchestration_calling: OrchestrationCalling,
     raw_ids: Sequence[str],
+    expected_project: ExpectedConsoleProjectDeleteTarget | None = None,
 ) -> None:
     """Archive the ACTIVE Organizations of the projects being deleted, refusing while any is busy.
 
     Every workspace is read before anything changes and a failed read stops the delete:
     deleting blind could leave an ACTIVE Organization without its project. A workspace that a
     surviving project still resolves to keeps its Organization: it is archived only with the
-    last project of that workspace.
+    last project of that workspace. Under guarded deletion, an ACTIVE Organization on a
+    historical alias distinct from ``expected_project.workspace_id`` is rejected before archiving.
 
     Args:
         database: Application-scoped ConsoleDatabase owner.
         orchestration_calling: Request-scoped Orchestration caller.
         raw_ids: Requested project or workspace identifiers.
+        expected_project: Optional exact project snapshot for guarded deletion.
     Return:
         None.
     """
@@ -721,7 +724,19 @@ async def _archive_project_organizations(
         if "workspaceId" not in read:
             continue
         organization, activity = read["organization"], read["activity"]
-        if organization is not None and activity is not None:
+        if organization is None:
+            continue
+        if expected_project is not None and workspace_id != expected_project.workspace_id:
+            raise BaseExcept(
+                status_code=status.HTTP_409_CONFLICT,
+                code="PROJECT_DELETE_TARGET_CHANGED",
+                message=(
+                    "The guarded project has an active organization on a historical workspace "
+                    "outside the confirmed target."
+                ),
+                retryable=False,
+            )
+        if activity is not None:
             active[organization["organizationId"]] = activity
     for organization_id, activity in active.items():
         detail = _busy_detail(activity=activity)
@@ -788,7 +803,14 @@ async def _verify_guarded_project_delete_target(
     database: ConsoleDatabase,
     expected_project: ExpectedConsoleProjectDeleteTarget,
 ) -> None:
-    """Verify an exact live project snapshot and reject aliases shared with another listing."""
+    """Verify an exact live project snapshot and reject aliases outside the confirmed target.
+
+    Args:
+        database: Application-scoped ConsoleDatabase owner.
+        expected_project: Exact project snapshot confirmed by the caller.
+    Return:
+        None.
+    """
     session = database.create_session()
     try:
         project = await session.get(ConsoleProjectORM, expected_project.project_id)
@@ -814,7 +836,7 @@ async def _verify_guarded_project_delete_target(
                 select(ConsoleProjectORM.project_id, ConsoleProjectORM.adopted_workspace_id)
             )
         ).all()
-        _canonical_project_ids, related_ids = _expand_alias_closure(
+        canonical_project_ids, related_ids = _expand_alias_closure(
             seed_ids={expected_project.project_id},
             project_to_workspaces=project_to_workspaces,
             workspace_to_projects=workspace_to_projects,
@@ -833,6 +855,20 @@ async def _verify_guarded_project_delete_target(
             status_code=status.HTTP_409_CONFLICT,
             code="PROJECT_DELETE_SHARED_WORKSPACE",
             message="The guarded project shares a workspace alias with another registered project.",
+            retryable=False,
+        )
+
+    confirmed_ids = {expected_project.project_id, expected_project.workspace_id}
+    if canonical_project_ids != {expected_project.project_id} or not related_ids.issubset(
+        confirmed_ids
+    ):
+        raise BaseExcept(
+            status_code=status.HTTP_409_CONFLICT,
+            code="PROJECT_DELETE_TARGET_CHANGED",
+            message=(
+                "The guarded project is linked to historical workspace aliases outside "
+                "the confirmed target."
+            ),
             retryable=False,
         )
 
@@ -919,6 +955,7 @@ async def batch_delete_console_projects_locked(
             database=database,
             orchestration_calling=orchestration_calling,
             raw_ids=ordered_ids,
+            expected_project=expected_project,
         )
         session = database.create_session()
         try:
