@@ -1147,6 +1147,23 @@ async def _ensure_forge_location(
     """Ensure the parent directory is registered as an enabled Forge Location."""
     target_location_id = _derive_location_id(parent_path=parent_path)
     locations = await _list_forge_locations(forge_calling=forge_calling)
+    disabled_parent = any(
+        entry["location_id"] == target_location_id and entry["state"] != LocationStateEnum.ENABLED
+        for entry in locations
+    )
+    if disabled_parent:
+        existing_ws = await _find_registered_workspace_by_root(
+            forge_calling=forge_calling,
+            locations=locations,
+            resolved_dir=resolved_dir,
+        )
+        if existing_ws is not None:
+            return (
+                existing_ws.location_id,
+                existing_ws.location_revision,
+                existing_ws,
+                intent,
+            )
     matched = _match_location_entry(locations=locations, target_location_id=target_location_id)
     if matched is not None:
         return (matched[0], matched[1], None, intent)

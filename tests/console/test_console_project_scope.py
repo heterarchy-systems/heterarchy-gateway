@@ -2452,3 +2452,163 @@ def test_forge_5_field_mismatch_fails_closed_and_timeout_readback_recovers_uncer
         recovered = client.post(f"/diagnostics/console/projects/{_PROJECT_UUID}/ensure-scope")
         assert recovered.status_code == status.HTTP_200_OK
         assert orch_register_calls == 1
+
+
+def test_disabled_parent_location_reuses_verified_enabled_location_or_fails_closed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When parent location is disabled, adopt a verified enabled-location workspace or 409."""
+    _setup_operator_auth(tmp_path, monkeypatch)
+    project_dir = tmp_path / "workspace-root"
+    project_dir.mkdir()
+    resolved_dir = project_dir.resolve(strict=True)
+    parent_location_id = str(
+        uuid5(NAMESPACE_URL, f"heterarchy-console-location:{resolved_dir.parent}")
+    )
+    self_location_id = str(uuid5(NAMESPACE_URL, f"heterarchy-console-location:{resolved_dir}"))
+    existing_locator = f"hf1:{self_location_id}:1:{_b64_nopad('.')}"
+    fingerprint = "1234abcd5678ef001234abcd5678ef00"
+    inventory_entries: list[JsonObject] = [
+        {
+            "status": "registered",
+            "locator": existing_locator,
+            "display_name": "workspace-root",
+            "workspace": {
+                "workspace_id": _PROJECT_UUID,
+                "workspace_revision": 1,
+                "location_id": self_location_id,
+                "root_path_base64": _b64_nopad(str(resolved_dir)),
+                "root_fingerprint": fingerprint,
+                "created_at_ms": 1_700_000_000_000,
+                "updated_at_ms": 1_700_000_000_000,
+            },
+        }
+    ]
+    location_register_calls = 0
+    orch_scope: JsonObject = {
+        "workspaceId": _PROJECT_UUID,
+        "locationId": self_location_id,
+        "locationRevision": 1,
+        "workspaceRevision": 1,
+        "locator": existing_locator,
+        "active": True,
+        "revision": 1,
+        "generation": 1,
+        "updatedAtMs": 1_700_000_000_100,
+        "replayed": False,
+    }
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        nonlocal location_register_calls
+        body: JsonValue = json.loads(request.content.decode("utf-8")) if request.content else None
+        if request.url.path == "/api/v1/commands/location.list":
+            assert isinstance(body, dict)
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={
+                    "forge_api": 1,
+                    "request_id": body["request_id"],
+                    "ok": True,
+                    "result": {
+                        "entries": [
+                            {
+                                "location_id": parent_location_id,
+                                "display_name": "Disabled Parent",
+                                "revision": 2,
+                                "state": "disabled",
+                            },
+                            {
+                                "location_id": self_location_id,
+                                "display_name": "Self Root",
+                                "revision": 1,
+                                "state": "enabled",
+                            },
+                        ]
+                    },
+                },
+            )
+        if request.url.path == "/api/v1/commands/location.register":
+            location_register_calls += 1
+            return httpx.Response(status.HTTP_500_INTERNAL_SERVER_ERROR, json={"detail": "unused"})
+        if request.url.path == "/api/v1/commands/workspace.inventory":
+            assert isinstance(body, dict)
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={
+                    "forge_api": 1,
+                    "request_id": body["request_id"],
+                    "ok": True,
+                    "result": {
+                        "location_id": self_location_id,
+                        "location_revision": 1,
+                        "entries": inventory_entries,
+                    },
+                },
+            )
+        if request.url.path == "/api/v1/commands/workspace.registration_probe":
+            assert isinstance(body, dict)
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={
+                    "forge_api": 1,
+                    "request_id": body["request_id"],
+                    "ok": True,
+                    "result": {
+                        "locator": existing_locator,
+                        "root_fingerprint": fingerprint,
+                        "workspace": {
+                            "workspace_id": _PROJECT_UUID,
+                            "workspace_revision": 1,
+                            "location_id": self_location_id,
+                            "root_path_base64": _b64_nopad(str(resolved_dir)),
+                            "root_fingerprint": fingerprint,
+                            "created_at_ms": 1_700_000_000_000,
+                            "updated_at_ms": 1_700_000_000_000,
+                        },
+                        "observation": "current_state_not_historical_receipt",
+                    },
+                },
+            )
+        if request.method == "GET" and request.url.path == "/internal/v1/workspaces/scopes":
+            return httpx.Response(status.HTTP_200_OK, json=[orch_scope])
+        if (
+            request.method == "GET"
+            and request.url.path == f"/internal/v1/workspaces/{_PROJECT_UUID}/scopes"
+        ):
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={"workspaceId": _PROJECT_UUID, "scope": orch_scope},
+            )
+        return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
+
+    with (
+        GatewayTestClientBuilder()
+        .with_local_auth_fallback_dir(path=tmp_path / "gateway-auth")
+        .with_handler(handle)
+        .build_client()
+    ) as client:
+        assert (
+            client.post(
+                "/diagnostics/console/projects",
+                json={
+                    "project_id": _PROJECT_UUID,
+                    "display_name": "Root Project",
+                    "host_path": str(project_dir),
+                },
+            ).status_code
+            == status.HTTP_200_OK
+        )
+        ensured = client.post(f"/diagnostics/console/projects/{_PROJECT_UUID}/ensure-scope")
+        assert ensured.status_code == status.HTTP_200_OK, ensured.text
+        ensured_body = ensured.json()
+        assert ensured_body["locationId"] == self_location_id
+        assert ensured_body["locator"] == existing_locator
+        assert location_register_calls == 0
+
+        # Without a verified registration under an enabled location, disabled parent fails closed.
+        inventory_entries.clear()
+        refused = client.post(f"/diagnostics/console/projects/{_PROJECT_UUID}/ensure-scope")
+        assert refused.status_code == status.HTTP_409_CONFLICT, refused.text
+        assert "disabled" in refused.json()["detail"].lower()
+        assert location_register_calls == 0
