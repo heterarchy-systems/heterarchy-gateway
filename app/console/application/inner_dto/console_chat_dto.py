@@ -2,6 +2,10 @@
 
 from dataclasses import dataclass
 
+from app.console.application.inner_dto.types.console_wire_types import (
+    RunnerCliConfigWireDict,
+    RunnerRunRequestWireDict,
+)
 from app.console.schema.chat.console_chat_schema import ConsoleChatEvent
 from app.shared.ingredient_element.gateway.console_chat_enums import (
     ConsoleChatErrorCodeEnum,
@@ -37,3 +41,11 @@ class RunnerChatResult:
     events: tuple[ConsoleChatEvent, ...]
     diagnostic: str | None
     latency_ms: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RunnerTurnDispatchContext:
+    """Assembled Runner run payload paired with optional pre-dispatch MCP sync body."""
+
+    run_payload: RunnerRunRequestWireDict
+    runner_sync_body: RunnerCliConfigWireDict | None

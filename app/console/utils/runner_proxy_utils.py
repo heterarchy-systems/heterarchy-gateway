@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from uuid import UUID
+
 import httpx
 from fastapi import status
 
 from app.console.application.inner_dto.console_chat_dto import RunnerChatResult
 from app.console.application.inner_dto.types.console_wire_types import (
     RunnerMcpMountPolicyWireDict,
+    RunnerRunEnvContextWireDict,
     RunnerRunRequestWireDict,
 )
 from app.console.schema.chat.console_chat_schema import ConsoleChatEvent, ConsoleChatRequest
@@ -56,6 +59,29 @@ _CLI_ERROR_LABELS: dict[ConsoleCliProviderEnum, str] = {
 _DEFAULT_BLOCKING_HTTP_TIMEOUT_SECONDS = 2700.0
 
 
+def parse_optional_workspace_uuid_str(*, workspace_id: str | None) -> str | None:
+    """Parse an optional Console workspace_id into canonical lowercase non-nil UUID or None.
+
+    Args:
+        workspace_id: Raw workspace identifier from ConsoleChatRequest.
+    Return:
+        Canonical lowercase non-nil UUID string when valid, else None.
+    """
+    if workspace_id is None:
+        return None
+    cleaned = workspace_id.strip()
+    if not cleaned:
+        return None
+    try:
+        parsed = UUID(cleaned)
+    except ValueError:
+        return None
+    if parsed.int == 0:
+        return None
+    canonical = str(parsed)
+    return canonical
+
+
 def build_runner_run_payload(
     *,
     run_id: str,
@@ -87,6 +113,7 @@ def build_runner_run_payload(
     timeout_ms = max(1, int(timeout_seconds * 1000)) if timeout_seconds is not None else None
     image_paths_wire: list[JsonValue] = list(request.image_paths)
     effective_runner_effect = runner_effect if runner_effect is not None else request.effect
+    canonical_workspace_id = parse_optional_workspace_uuid_str(workspace_id=request.workspace_id)
     result = RunnerRunRequestWireDict(
         run_id=run_id,
         provider=request.provider.value,
@@ -100,6 +127,8 @@ def build_runner_run_payload(
         timeout_ms=timeout_ms,
         image_paths=image_paths_wire,
     )
+    if canonical_workspace_id is not None:
+        result["env_context"] = RunnerRunEnvContextWireDict(workspace_id=canonical_workspace_id)
     if mcp_profile_hash is not None:
         result["mcp_profile_hash"] = mcp_profile_hash
     if mcp_mount_policy is not None:

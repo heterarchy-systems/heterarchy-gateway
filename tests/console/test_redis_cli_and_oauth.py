@@ -598,7 +598,16 @@ async def test_cli_settings_caches_clean_sync_only_and_invalidates_on_path_and_r
             after_rt = await client.get("/diagnostics/console/cli", headers=_LOOPBACK_HEADERS)
             assert after_rt.status_code == status.HTTP_200_OK
             assert runner_settings_calls == 6
-            assert runner_put_calls == 3
+            assert runner_put_calls == 4
+            assert orchestration_put_calls == 4
+
+            # Cached follow-up probe hits Redis with zero additional Runner or Orchestration PUTs.
+            after_rt_cached = await client.get(
+                "/diagnostics/console/cli", headers=_LOOPBACK_HEADERS
+            )
+            assert after_rt_cached.status_code == status.HTTP_200_OK
+            assert runner_settings_calls == 6
+            assert runner_put_calls == 4
             assert orchestration_put_calls == 4
 
 

@@ -10,7 +10,10 @@ import httpx
 import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.console.application.hub.console_schedule_runner import ConsoleScheduleRunner
+from app.console.database.console_db_engine import ConsoleDatabase
 from app.shared.types.base_types import JsonObject, JsonValue
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
 
@@ -939,11 +942,16 @@ def test_r2_mcp_runner_live_sync_preserves_servers_and_chat_forwards_scoped_moun
         last_sync = recorder.cli_config_puts[-1]
         synced_servers = last_sync.get("mcp_servers")
         assert isinstance(synced_servers, list)
-        assert [item["server_id"] for item in synced_servers if isinstance(item, dict)] == [
-            "alexandria",
-            "sky-cli",
-            "writer-http",
-        ]
+        synced_by_id = {
+            str(item["server_id"]): item for item in synced_servers if isinstance(item, dict)
+        }
+        assert list(synced_by_id) == ["alexandria", "sky-cli", "writer-http"]
+        assert synced_by_id["alexandria"]["scope"] == "global"
+        assert synced_by_id["alexandria"]["workspace_ids"] == []
+        assert synced_by_id["sky-cli"]["scope"] == "workspace"
+        assert synced_by_id["sky-cli"]["workspace_ids"] == [ws_sky]
+        assert synced_by_id["writer-http"]["scope"] == "global"
+        assert synced_by_id["writer-http"]["workspace_ids"] == []
 
         # Runtime settings / CLI config sync preserves persisted mcp_servers.
         puts_before_settings = len(recorder.cli_config_puts)
@@ -1098,3 +1106,204 @@ def test_r2_mcp_runner_sync_and_chat_mount_enforce_identical_32_server_cap(
             "server_ids": expected_ids,
             "require_read_only_mcp": False,
         }
+
+
+def test_r2_mcp_runner_reconciles_on_cli_read_probe_and_chat_dispatch_with_zero_db_sessions(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reconcile Runner PUT /v1/cli/config (with scope/workspace_ids) on CLI probe and before Chat runs."""
+
+    async def _noop_schedule_tick(self: ConsoleScheduleRunner) -> None:
+        _ = self
+
+    monkeypatch.setattr(ConsoleScheduleRunner, "_run_tick", _noop_schedule_tick)
+    state_dir = tmp_path / "state"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    (state_dir / "operator.token").write_text("Bearer test-operator-token\n", encoding="utf-8")
+    monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(state_dir))
+    monkeypatch.setenv("GATEWAY_CONSOLE_MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
+    monkeypatch.delenv("HETERARCHY_EXCLUDED_BUILD_ROOT", raising=False)
+    monkeypatch.delenv("HETERARCHY_RUST_BUILD_ROOT", raising=False)
+
+    open_sessions = 0
+    original_create_session = ConsoleDatabase.create_session
+
+    def tracked_create_session(self: ConsoleDatabase) -> AsyncSession:
+        nonlocal open_sessions
+        session = original_create_session(self)
+        open_sessions += 1
+        original_close = session.close
+        closed_once = False
+
+        async def wrapped_close() -> None:
+            nonlocal open_sessions, closed_once
+            try:
+                await original_close()
+            finally:
+                if not closed_once:
+                    closed_once = True
+                    open_sessions -= 1
+
+        monkeypatch.setattr(session, "close", wrapped_close)
+        return session
+
+    monkeypatch.setattr(ConsoleDatabase, "create_session", tracked_create_session)
+
+    sky_mcp_bin = _write_executable(directory=tmp_path / "mcp_bin", name="sky-mcp")
+    base_recorder = _McpSyncRunnerRecorder()
+    runner_events: list[tuple[str, str, int, JsonObject]] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        raw: JsonValue = json.loads(request.content.decode("utf-8")) if request.content else None
+        body: JsonObject = raw if isinstance(raw, dict) else {}
+        if request.url.path in (
+            "/v1/cli/config",
+            "/v1/cli/settings",
+            "/v1/runs",
+            "/v1/runs/stream",
+        ):
+            runner_events.append((request.method, request.url.path, open_sessions, body))
+        if request.method == "GET" and request.url.path == "/internal/v1/cli-config":
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={
+                    "codexBinary": "codex",
+                    "agyBinary": "agy",
+                    "claudeBinary": "claude",
+                    "jsonStream": True,
+                },
+            )
+        if request.method == "PUT" and request.url.path == "/internal/v1/cli-config":
+            return httpx.Response(status.HTTP_200_OK, json=body)
+        return base_recorder.handle(request)
+
+    ws_sky = "2d89ddca-c911-4263-bd0a-b3322ee6d9ef"
+    ws_other = "33333333-3333-4333-8333-333333333333"
+    expected_scope_wire: dict[str, tuple[str, list[str]]] = {
+        "alexandria": ("global", []),
+        "sky-backcraft": ("workspace", [ws_sky]),
+        "sky-stdio": ("workspace", [ws_sky]),
+    }
+
+    def _assert_synced_scopes(payload: JsonObject) -> None:
+        synced = payload.get("mcp_servers")
+        assert isinstance(synced, list)
+        observed = {
+            str(entry["server_id"]): (entry["scope"], entry["workspace_ids"])
+            for entry in synced
+            if isinstance(entry, dict)
+        }
+        assert observed == expected_scope_wire
+
+    with (
+        GatewayTestClientBuilder()
+        .with_local_auth_fallback_dir(path=state_dir)
+        .with_handler(handle)
+        .build_client() as client
+    ):
+        for slug, body in (
+            (
+                "alexandria",
+                {
+                    "serverId": "alexandria",
+                    "transport": "streamable_http",
+                    "url": "http://127.0.0.1:8787/mcp",
+                    "accessClass": "read_only",
+                    "scope": "global",
+                    "enabled": True,
+                },
+            ),
+            (
+                "sky-backcraft",
+                {
+                    "serverId": "sky-backcraft",
+                    "transport": "streamable_http",
+                    "url": "https://skybackcraft.store/mcp",
+                    "accessClass": "read_only",
+                    "scope": "workspace",
+                    "workspaceIds": [ws_sky],
+                    "enabled": True,
+                },
+            ),
+            (
+                "sky-stdio",
+                {
+                    "serverId": "sky-stdio",
+                    "transport": "stdio",
+                    "command": str(sky_mcp_bin),
+                    "args": ["--serve"],
+                    "accessClass": "read_only",
+                    "scope": "workspace",
+                    "workspaceIds": [ws_sky],
+                    "enabled": True,
+                },
+            ),
+        ):
+            reg = client.put(f"/diagnostics/console/mcp-registry/{slug}", json=body)
+            assert reg.status_code == status.HTTP_200_OK, reg.text
+
+        # 1) After simulated Runner restart, GET /diagnostics/console/cli reconciles PUT /v1/cli/config.
+        runner_events.clear()
+        cli_probe = client.get("/diagnostics/console/cli")
+        assert cli_probe.status_code == status.HTTP_200_OK
+        assert [(method, path) for method, path, _sessions, _body in runner_events] == [
+            ("PUT", "/v1/cli/config"),
+            ("GET", "/v1/cli/settings"),
+        ]
+        _assert_synced_scopes(runner_events[0][3])
+
+        # 2) Non-streaming Chat reconciles PUT /v1/cli/config with 0 open DB sessions before POST /v1/runs.
+        runner_events.clear()
+        sync_chat = client.post(
+            "/diagnostics/console/chat",
+            json={
+                "thread_id": "reconcile-sync-chat",
+                "workspace_id": ws_sky,
+                "approval_mode": "read-only",
+                "message": "List available MCP tools",
+                "provider": "codex",
+                "model_id": "gpt-6.2-sol",
+                "effect": "high",
+            },
+        )
+        assert sync_chat.status_code == status.HTTP_200_OK
+        assert [(method, path, sessions) for method, path, sessions, _body in runner_events] == [
+            ("PUT", "/v1/cli/config", 0),
+            ("POST", "/v1/runs", 0),
+        ]
+        _assert_synced_scopes(runner_events[0][3])
+        assert runner_events[1][3]["env_context"] == {"workspace_id": ws_sky}
+        assert runner_events[1][3]["mcp_mount_policy"] == {
+            "server_ids": ["alexandria", "sky-backcraft", "sky-stdio"],
+            "require_read_only_mcp": True,
+        }
+
+        # 3) Streaming Chat reconciles PUT /v1/cli/config with 0 open DB sessions before POST /v1/runs/stream.
+        runner_events.clear()
+        stream_chat = client.post(
+            "/diagnostics/console/chat/stream",
+            json={
+                "thread_id": "reconcile-stream-chat",
+                "workspace_id": ws_other,
+                "approval_mode": "read-only",
+                "message": "List available MCP tools in other workspace",
+                "provider": "codex",
+                "model_id": "gpt-6.2-sol",
+                "effect": "high",
+            },
+        )
+        assert stream_chat.status_code == status.HTTP_200_OK
+        assert [(method, path, sessions) for method, path, sessions, _body in runner_events] == [
+            ("PUT", "/v1/cli/config", 0),
+            ("POST", "/v1/runs/stream", 0),
+        ]
+        _assert_synced_scopes(runner_events[0][3])
+        assert runner_events[1][3]["env_context"] == {"workspace_id": ws_other}
+        assert runner_events[1][3]["mcp_mount_policy"] == {
+            "server_ids": ["alexandria"],
+            "require_read_only_mcp": True,
+        }
+
+    assert open_sessions == 0

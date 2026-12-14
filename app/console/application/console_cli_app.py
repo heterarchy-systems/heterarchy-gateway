@@ -585,6 +585,9 @@ async def read_and_sync_cli_settings(
         excluded_build_root=excluded_build_root,
     )
     await session.rollback()
+    push_config = (
+        force_sync or bool(mcp_servers) or bool(configured) or (excluded_build_root is not None)
+    )
 
     async def _compute_settings() -> tuple[CliSettingsResponse, bool]:
         detected, runner_clean = await _fetch_runner_cli_settings(
@@ -592,7 +595,7 @@ async def read_and_sync_cli_settings(
             enabled_map=enabled_map,
             excluded_build_root=excluded_build_root,
             runner_calling=runner_calling,
-            push_config=force_sync,
+            push_config=push_config,
             mcp_servers=mcp_servers,
         )
         synced, orch_clean = await _sync_orchestration_cli_config_checked(

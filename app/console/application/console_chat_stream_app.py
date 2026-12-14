@@ -15,11 +15,13 @@ from pydantic import ValidationError
 
 from app.console.application.console_chat_app import (
     active_chat_timeout_seconds,
-    build_runner_turn_context,
+    build_runner_turn_dispatch_context,
     persist_chat_failure,
     persist_runner_outcome,
+    reconcile_runner_mcp_config_if_needed,
 )
 from app.console.application.console_model_catalog_app import resolve_runner_effect
+from app.console.application.inner_dto.console_chat_dto import RunnerTurnDispatchContext
 from app.console.application.inner_dto.types.console_wire_types import RunnerRunRequestWireDict
 from app.console.application.runtime.console_runtime_settings_app import (
     assert_cli_providers_enabled,
@@ -118,8 +120,8 @@ async def _prepare_stream_payload(
     workspace_cwd: Path | None,
     timeout_seconds: float | None,
     runner_effect: str | None = None,
-) -> RunnerRunRequestWireDict:
-    """Prepare one RunRequest payload using a short-lived DB session.
+) -> RunnerTurnDispatchContext:
+    """Prepare one RunRequest payload and optional MCP sync body using a short-lived DB session.
 
     Args:
         database: Application-scoped ConsoleDatabase owner.
@@ -129,11 +131,11 @@ async def _prepare_stream_payload(
         timeout_seconds: Optional configured turn timeout in seconds.
         runner_effect: Optional translated native CLI runner effort token.
     Return:
-        RunnerRunRequestWireDict ready for POST /v1/runs/stream.
+        RunnerTurnDispatchContext ready for Runner reconciliation and POST /v1/runs/stream.
     """
     await database.ensure_schema()
     async with database.create_session() as session:
-        result = await build_runner_turn_context(
+        result = await build_runner_turn_dispatch_context(
             session=session,
             request=request,
             run_id=run_id,
@@ -738,7 +740,7 @@ async def stream_chat_turn_sse(
     )
     run_id = f"run-{uuid4().hex}"
     timeout_seconds = active_chat_timeout_seconds()
-    payload = await _prepare_stream_payload(
+    dispatch_context = await _prepare_stream_payload(
         database=database,
         request=request,
         run_id=run_id,
@@ -749,12 +751,17 @@ async def stream_chat_turn_sse(
 
     response: httpx.Response | None = None
     reached_final = False
-    should_cancel_remote = True
+    should_cancel_remote = False
     try:
+        await reconcile_runner_mcp_config_if_needed(
+            runner_calling=runner_calling,
+            runner_sync_body=dispatch_context.runner_sync_body,
+        )
+        should_cancel_remote = True
         response, failure_frame, open_requires_cancel = await _open_runner_stream_or_failure(
             runner_stream_calling=runner_stream_calling,
             runner_url=runner_url,
-            payload=payload,
+            payload=dispatch_context.run_payload,
             database=database,
             request=request,
             started=started,

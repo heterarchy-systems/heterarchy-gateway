@@ -2,19 +2,21 @@
 
 import hashlib
 import json
-from uuid import UUID
 
 from fastapi import status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.inner_dto.types.console_wire_types import (
+    RunnerCliConfigWireDict,
     RunnerMcpMountPolicyWireDict,
 )
 from app.console.application.mcp_registry.console_mcp_runner_sync_app import (
+    build_runner_mcp_servers_payload,
     is_runner_sync_eligible_server,
     load_ordered_mcp_servers,
 )
 from app.console.application.runtime.console_runtime_settings_app import (
+    build_runner_cli_config_body,
     load_stored_excluded_build_root,
 )
 from app.console.exceptions.console_exceptions import console_bad_request_error
@@ -25,6 +27,7 @@ from app.console.schema.mcp_registry.console_mcp_registry_schema import (
 from app.console.schema.mcp_registry.console_mcp_registry_validators import (
     validate_mcp_server_id,
 )
+from app.console.utils.runner_proxy_utils import parse_optional_workspace_uuid_str
 from app.shared.exception import BaseExcept
 from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleChatApprovalModeEnum
 from app.shared.ingredient_element.gateway.console_mcp_registry_enums import (
@@ -242,42 +245,23 @@ def resolve_role_mcp_mount(
     return result
 
 
-def _parse_optional_workspace_uuid_str(*, workspace_id: str | None) -> str | None:
-    """Parse an optional Console chat workspace_id into canonical lowercase UUID or None.
-
-    Args:
-        workspace_id: Raw workspace identifier from ConsoleChatRequest.
-    Return:
-        Canonical lowercase non-nil UUID string when valid, else None.
-    """
-    if workspace_id is None:
-        return None
-    cleaned = workspace_id.strip()
-    if not cleaned:
-        return None
-    try:
-        parsed = UUID(cleaned)
-    except ValueError:
-        return None
-    if parsed.int == 0:
-        return None
-    return str(parsed)
-
-
 async def resolve_chat_runner_mcp_mount(
     *,
     session: AsyncSession,
     workspace_id: str | None,
     approval_mode: ConsoleChatApprovalModeEnum,
-) -> tuple[str | None, RunnerMcpMountPolicyWireDict | None]:
-    """Resolve workspace- and approval-scoped MCP mount policy for a Console chat turn.
+    configured_cli_paths: dict[str, str] | None = None,
+) -> tuple[str | None, RunnerMcpMountPolicyWireDict | None, RunnerCliConfigWireDict | None]:
+    """Resolve workspace- and approval-scoped MCP mount policy and Runner sync payload for chat.
 
     Args:
         session: Open async console database session.
         workspace_id: Optional target workspace identifier from ConsoleChatRequest.
         approval_mode: Chat execution approval mode governing read-only MCP confinement.
+        configured_cli_paths: Optional persisted CLI binary overrides loaded during DB read phase.
     Return:
-        Tuple ``(mcp_profile_hash, mcp_mount_policy)``, or ``(None, None)`` when none active.
+        Tuple ``(mcp_profile_hash, mcp_mount_policy, runner_sync_body)``, or all ``None`` when
+        no enabled sync-eligible MCP servers are registered.
     """
     excluded_build_root = await load_stored_excluded_build_root(session=session)
     servers = await load_ordered_mcp_servers(session=session)
@@ -287,8 +271,13 @@ async def resolve_chat_runner_mcp_mount(
         if is_runner_sync_eligible_server(server=item, excluded_build_root=excluded_build_root)
     ][: int(ConsoleMcpRegistryBudgetEnum.RUNNER_MAX_MCP_SERVERS)]
     if not any(item.enabled for item in sync_eligible):
-        return (None, None)
-    ws_str = _parse_optional_workspace_uuid_str(workspace_id=workspace_id)
+        empty_result: tuple[
+            str | None,
+            RunnerMcpMountPolicyWireDict | None,
+            RunnerCliConfigWireDict | None,
+        ] = (None, None, None)
+        return empty_result
+    ws_str = parse_optional_workspace_uuid_str(workspace_id=workspace_id)
     require_read_only = approval_mode == ConsoleChatApprovalModeEnum.READ_ONLY
     resolved = resolve_role_mcp_mount(
         role=McpRoleScopeTargetEnum.CHAT,
@@ -302,4 +291,18 @@ async def resolve_chat_runner_mcp_mount(
         server_ids=server_ids_wire,
         require_read_only_mcp=require_read_only,
     )
-    return (resolved.mcp_profile_hash, policy)
+    runner_mcp_payload = build_runner_mcp_servers_payload(
+        servers=sync_eligible,
+        excluded_build_root=excluded_build_root,
+    )
+    runner_sync_body: RunnerCliConfigWireDict | None = (
+        build_runner_cli_config_body(
+            configured=configured_cli_paths if configured_cli_paths is not None else {},
+            excluded_build_root=excluded_build_root,
+            mcp_servers=runner_mcp_payload,
+        )
+        if runner_mcp_payload
+        else None
+    )
+    result = (resolved.mcp_profile_hash, policy, runner_sync_body)
+    return result

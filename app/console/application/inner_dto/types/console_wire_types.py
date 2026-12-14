@@ -74,6 +74,8 @@ class RunnerMcpStdioServerWireDict(TypedDict, total=True, closed=True):
     command: str
     args: list[JsonValue]
     access_class: str
+    scope: str
+    workspace_ids: list[JsonValue]
     enabled: bool
 
 
@@ -84,10 +86,18 @@ class RunnerMcpHttpServerWireDict(TypedDict, total=True, closed=True):
     transport: Literal["streamable_http"]
     url: str
     access_class: str
+    scope: str
+    workspace_ids: list[JsonValue]
     enabled: bool
 
 
 type RunnerMcpServerWireDict = RunnerMcpStdioServerWireDict | RunnerMcpHttpServerWireDict
+
+
+class RunnerRunEnvContextWireDict(TypedDict, total=True, closed=True):
+    """Non-secret workspace context forwarded to heterarchy-runner /v1/runs and /v1/runs/stream."""
+
+    workspace_id: str
 
 
 class RunnerRunRequestWireDict(TypedDict, total=True, closed=True):
@@ -104,6 +114,7 @@ class RunnerRunRequestWireDict(TypedDict, total=True, closed=True):
     prompt: str
     timeout_ms: int | None
     image_paths: list[JsonValue]
+    env_context: NotRequired[RunnerRunEnvContextWireDict]
     mcp_profile_hash: NotRequired[str]
     mcp_mount_policy: NotRequired[RunnerMcpMountPolicyWireDict]
 

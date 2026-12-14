@@ -10,8 +10,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.console_cli_app import load_cli_paths
 from app.console.application.console_model_catalog_app import resolve_runner_effect
-from app.console.application.inner_dto.console_chat_dto import RunnerChatResult
-from app.console.application.inner_dto.types.console_wire_types import RunnerRunRequestWireDict
+from app.console.application.inner_dto.console_chat_dto import (
+    RunnerChatResult,
+    RunnerTurnDispatchContext,
+)
+from app.console.application.inner_dto.types.console_wire_types import (
+    RunnerCliConfigWireDict,
+    RunnerRunRequestWireDict,
+)
 from app.console.application.mcp_registry.console_mcp_role_mount_app import (
     resolve_chat_runner_mcp_mount,
 )
@@ -63,11 +69,13 @@ __all__ = [
     "ConsoleChatApplication",
     "active_chat_timeout_seconds",
     "build_runner_turn_context",
+    "build_runner_turn_dispatch_context",
     "delete_chat_history",
     "load_chat_history",
     "persist_chat_failure",
     "persist_chat_result",
     "persist_runner_outcome",
+    "reconcile_runner_mcp_config_if_needed",
     "run_chat_turn",
     "run_chat_turn_with_database",
 ]
@@ -324,6 +332,68 @@ async def persist_runner_outcome(
     return failure
 
 
+async def build_runner_turn_dispatch_context(
+    *,
+    session: AsyncSession,
+    request: ConsoleChatRequest,
+    run_id: str,
+    workspace_cwd: Path | None,
+    timeout_seconds: float | None,
+    runner_effect: str | None = None,
+) -> RunnerTurnDispatchContext:
+    """Assemble Runner run payload plus optional pre-dispatch MCP reconciliation payload.
+
+    Args:
+        session: Open async console database session.
+        request: Validated console chat request.
+        run_id: Gateway-assigned run identifier.
+        workspace_cwd: Pre-validated local project directory or None.
+        timeout_seconds: Optional turn timeout in seconds.
+        runner_effect: Optional translated native CLI runner effort token.
+    Return:
+        RunnerTurnDispatchContext carrying the run payload and optional CLI/MCP sync body.
+    """
+    await assert_cli_providers_enabled(
+        session=session,
+        providers=(request.provider.value,),
+    )
+    try:
+        configured = await load_cli_paths(session=session)
+    except OSError, SQLAlchemyError:
+        configured: dict[str, str] = {}
+    binary_override = configured.get(request.provider.value)
+    prior = await load_chat_history(session=session, thread_id=request.thread_id)
+    base_prompt = build_cli_prompt(prior=prior, request=request)
+    skill_prompt = prepend_skill_context(
+        prompt=base_prompt,
+        attached_skills=request.attached_skills,
+        workspace_root=workspace_cwd,
+    )
+    prompt = bound_cli_prompt_budget(prompt=skill_prompt)
+    mcp_profile_hash, mcp_mount_policy, runner_sync_body = await resolve_chat_runner_mcp_mount(
+        session=session,
+        workspace_id=request.workspace_id,
+        approval_mode=request.approval_mode,
+        configured_cli_paths=configured,
+    )
+    run_payload = build_runner_run_payload(
+        run_id=run_id,
+        request=request,
+        binary_override=binary_override,
+        prompt=prompt,
+        workspace_path=str(workspace_cwd) if workspace_cwd is not None else None,
+        timeout_seconds=timeout_seconds,
+        runner_effect=runner_effect,
+        mcp_profile_hash=mcp_profile_hash,
+        mcp_mount_policy=mcp_mount_policy,
+    )
+    result = RunnerTurnDispatchContext(
+        run_payload=run_payload,
+        runner_sync_body=runner_sync_body,
+    )
+    return result
+
+
 async def build_runner_turn_context(
     *,
     session: AsyncSession,
@@ -345,40 +415,37 @@ async def build_runner_turn_context(
     Return:
         Closed RunnerRunRequestWireDict ready for POST /v1/runs or /v1/runs/stream.
     """
-    await assert_cli_providers_enabled(
+    dispatch_context = await build_runner_turn_dispatch_context(
         session=session,
-        providers=(request.provider.value,),
-    )
-    try:
-        configured = await load_cli_paths(session=session)
-    except OSError, SQLAlchemyError:
-        configured: dict[str, str] = {}
-    binary_override = configured.get(request.provider.value)
-    prior = await load_chat_history(session=session, thread_id=request.thread_id)
-    base_prompt = build_cli_prompt(prior=prior, request=request)
-    skill_prompt = prepend_skill_context(
-        prompt=base_prompt,
-        attached_skills=request.attached_skills,
-        workspace_root=workspace_cwd,
-    )
-    prompt = bound_cli_prompt_budget(prompt=skill_prompt)
-    mcp_profile_hash, mcp_mount_policy = await resolve_chat_runner_mcp_mount(
-        session=session,
-        workspace_id=request.workspace_id,
-        approval_mode=request.approval_mode,
-    )
-    result = build_runner_run_payload(
-        run_id=run_id,
         request=request,
-        binary_override=binary_override,
-        prompt=prompt,
-        workspace_path=str(workspace_cwd) if workspace_cwd is not None else None,
+        run_id=run_id,
+        workspace_cwd=workspace_cwd,
         timeout_seconds=timeout_seconds,
         runner_effect=runner_effect,
-        mcp_profile_hash=mcp_profile_hash,
-        mcp_mount_policy=mcp_mount_policy,
     )
+    result = dispatch_context.run_payload
     return result
+
+
+async def reconcile_runner_mcp_config_if_needed(
+    *,
+    runner_calling: RunnerCalling,
+    runner_sync_body: RunnerCliConfigWireDict | None,
+) -> None:
+    """Best-effort sync persisted MCP servers to Runner PUT /v1/cli/config before run dispatch.
+
+    Args:
+        runner_calling: Shared heterarchy-runner JSON caller.
+        runner_sync_body: Pre-built CLI/MCP config body when active MCP servers exist, else None.
+    Return:
+        None.
+    """
+    if runner_sync_body is None:
+        return
+    try:
+        await runner_calling.update_cli_config(body=validate_json_object(value=runner_sync_body))
+    except BaseExcept:
+        return
 
 
 async def _invoke_runner_run(
@@ -469,7 +536,7 @@ async def run_chat_turn(
     )
     run_id = f"run-{uuid4().hex}"
     timeout_seconds = active_chat_timeout_seconds()
-    payload = await build_runner_turn_context(
+    dispatch_context = await build_runner_turn_dispatch_context(
         session=session,
         request=request,
         run_id=run_id,
@@ -477,10 +544,14 @@ async def run_chat_turn(
         timeout_seconds=timeout_seconds,
         runner_effect=runner_effect,
     )
+    await reconcile_runner_mcp_config_if_needed(
+        runner_calling=runner_calling,
+        runner_sync_body=dispatch_context.runner_sync_body,
+    )
     runner_result, unreachable_url = await _invoke_runner_run(
         runner_calling=runner_calling,
         runner_url=runner_url,
-        payload=payload,
+        payload=dispatch_context.run_payload,
         timeout_seconds=timeout_seconds,
         default_http_timeout_seconds=default_http_timeout_seconds,
         started=started,
@@ -526,7 +597,7 @@ async def run_chat_turn_with_database(
     timeout_seconds = active_chat_timeout_seconds()
     await database.ensure_schema()
     async with database.create_session() as read_session:
-        payload = await build_runner_turn_context(
+        dispatch_context = await build_runner_turn_dispatch_context(
             session=read_session,
             request=request,
             run_id=run_id,
@@ -534,10 +605,14 @@ async def run_chat_turn_with_database(
             timeout_seconds=timeout_seconds,
             runner_effect=runner_effect,
         )
+    await reconcile_runner_mcp_config_if_needed(
+        runner_calling=runner_calling,
+        runner_sync_body=dispatch_context.runner_sync_body,
+    )
     runner_result, unreachable_url = await _invoke_runner_run(
         runner_calling=runner_calling,
         runner_url=runner_url,
-        payload=payload,
+        payload=dispatch_context.run_payload,
         timeout_seconds=timeout_seconds,
         default_http_timeout_seconds=default_http_timeout_seconds,
         started=started,

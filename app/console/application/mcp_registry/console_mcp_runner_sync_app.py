@@ -201,6 +201,9 @@ def build_runner_mcp_servers_payload(
             excluded_build_root=excluded_build_root,
         ):
             continue
+        workspace_ids_wire: list[JsonValue] = (
+            list(item.workspace_ids) if item.scope == McpScopeEnum.WORKSPACE.value else []
+        )
         if (
             item.transport == McpRegistryTransportEnum.STREAMABLE_HTTP.value
             and item.url is not None
@@ -211,6 +214,8 @@ def build_runner_mcp_servers_payload(
                     transport="streamable_http",
                     url=item.url,
                     access_class=str(item.access_class),
+                    scope=str(item.scope),
+                    workspace_ids=workspace_ids_wire,
                     enabled=item.enabled,
                 )
             )
@@ -223,6 +228,8 @@ def build_runner_mcp_servers_payload(
                     command=item.command,
                     args=args_wire,
                     access_class=str(item.access_class),
+                    scope=str(item.scope),
+                    workspace_ids=workspace_ids_wire,
                     enabled=item.enabled,
                 )
             )
