@@ -5,6 +5,9 @@ from typing import Annotated
 from pydantic import Field, JsonValue, Strict, model_validator
 
 from app.console.schema.common.console_input_schema import ConsoleInputModel
+from app.console.schema.discussion.console_discussion_blueprint_schema import (
+    DagBlueprintHandoffSchema,
+)
 from app.console.schema.discussion.console_discussion_multiparty_schema import (
     DiscussionParticipantSpecInputSchema,
     DiscussionReferenceScopeInputSchema,
@@ -24,6 +27,7 @@ from app.console.schema.types.console_discussion_types import (
 )
 from app.shared.base_schema import StrictSchemaModel
 from app.shared.ingredient_element.gateway.console_discussion_enums import DiscussionBudgetEnum
+from app.shared.types.wire_scalar_types import fill_optional_wire_keys
 
 
 class ResumeDiscussionRequest(ConsoleInputModel):
@@ -194,15 +198,26 @@ class ScheduleDiscussionHandoffRequest(ConsoleInputModel):
     ] = None
 
 
+_SCHEDULE_HANDOFF_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
+    ("cronExpression", None),
+    ("offsetMinutes", None),
+    ("escalationReason", None),
+)
+_PLAN_HANDOFF_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
+    ("planId", None),
+    ("dagBlueprint", None),
+)
+
+
 def _normalize_schedule_handoff_response(value: JsonValue) -> JsonValue:
-    """Populate explicit None for omitted nullable fields on schedule-handoff responses."""
-    if not isinstance(value, dict):
-        return value
-    normalized = dict(value)
-    normalized.setdefault("cronExpression", None)
-    normalized.setdefault("offsetMinutes", None)
-    normalized.setdefault("escalationReason", None)
-    result: JsonValue = normalized
+    """Populate explicit None for omitted nullable fields on schedule-handoff responses.
+
+    Args:
+        value: Unvalidated schedule-handoff JSON payload from Orchestration.
+    Return:
+        Normalized JSON payload ready for strict validation.
+    """
+    result = fill_optional_wire_keys(value=value, defaults=_SCHEDULE_HANDOFF_OPTIONAL_KEYS)
     return result
 
 
@@ -374,9 +389,29 @@ class DiscussionPlanHandoffResponse(StrictSchemaModel):
             alias="citedPaths", description="Workspace paths referenced by the synthesized plan."
         ),
     ]
+    dag_blueprint: Annotated[
+        DagBlueprintHandoffSchema | None,
+        Field(
+            alias="dagBlueprint",
+            description="Optional G1 typed DAG blueprint with disjoint parallel writeFiles.",
+        ),
+    ]
     generated_at_ms: Annotated[
         int, Field(alias="generatedAtMs", description="Generation epoch milliseconds.", ge=0)
     ]
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_optional_plan_fields(cls, value: JsonValue) -> JsonValue:
+        """Populate omitted optional planId and dagBlueprint fields with None for legacy compat.
+
+        Args:
+            value: Unvalidated plan-handoff JSON payload from Orchestration.
+        Return:
+            Normalized JSON payload ready for strict validation.
+        """
+        result = fill_optional_wire_keys(value=value, defaults=_PLAN_HANDOFF_OPTIONAL_KEYS)
+        return result
 
 
 class CreateDiscussionAdrDraftRequest(ConsoleInputModel):

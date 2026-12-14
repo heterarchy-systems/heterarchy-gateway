@@ -8,6 +8,9 @@ from fastapi import status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.console_model_catalog_app import ConsoleModelCatalogApplication
+from app.console.application.dag_run.console_dag_context_pack_app import (
+    assemble_optional_launch_turn_context_pack,
+)
 from app.console.application.dag_run.console_dag_run_context_app import (
     assert_no_conflicting_forge_lease,
     expected_forge_locator,
@@ -17,10 +20,13 @@ from app.console.application.dag_run.console_dag_run_context_app import (
 )
 from app.console.application.dag_run.console_dag_run_target_app import (
     ResolvedDagRunRosterPlan,
+    clean_optional_string_list,
     deterministic_sub_request_id,
+    resolve_console_permissions,
     resolve_execution_contract,
     resolve_execution_style,
     resolve_roster_plan,
+    resolve_worktree_path,
     verify_cli_providers_ready,
     verify_console_dag_target,
 )
@@ -45,9 +51,7 @@ from app.orchestration.schema.dag_run.orchestration_dag_run_driver_schema import
     LaunchAutonomousDagRunRequest,
     LaunchAutonomousDagRunResponse,
 )
-from app.orchestration.schema.execution.orchestration_execution_schema import (
-    ExecutionPermissionsSchema,
-)
+from app.shared.api_calling_box.alexandria_calling import AlexandriaCalling
 from app.shared.api_calling_box.forge_calling import ForgeCalling
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.api_calling_box.runner_calling import RunnerCalling
@@ -72,36 +76,6 @@ def _is_console_write_approval_mode(
     """
     result = approval_mode != ConsoleChatApprovalModeEnum.READ_ONLY
     return result
-
-
-def _resolve_console_permissions(
-    *,
-    approval_mode: ConsoleChatApprovalModeEnum | None,
-) -> ExecutionPermissionsSchema:
-    """Map Console launch approval mode to explicit CLI execution permission flags.
-
-    Args:
-        approval_mode: Optional normalized CLI approval mode.
-    Return:
-        Validated ExecutionPermissionsSchema matching composer approval semantics.
-    """
-    if approval_mode == ConsoleChatApprovalModeEnum.FULL_ACCESS:
-        return ExecutionPermissionsSchema(
-            allowWorkspaceWrite=True,
-            allowLocalShell=True,
-            allowNetwork=True,
-        )
-    if approval_mode == ConsoleChatApprovalModeEnum.READ_ONLY:
-        return ExecutionPermissionsSchema(
-            allowWorkspaceWrite=False,
-            allowLocalShell=False,
-            allowNetwork=False,
-        )
-    return ExecutionPermissionsSchema(
-        allowWorkspaceWrite=True,
-        allowLocalShell=True,
-        allowNetwork=False,
-    )
 
 
 def _assert_client_registered_scope_current(
@@ -141,6 +115,7 @@ async def _verify_scope_and_lease(
     orchestration_calling: OrchestrationCalling,
     workspace_id: UUID,
     request: ConsoleLaunchDagRunRequest,
+    read_only_roster: bool,
     now_ms: int,
 ) -> tuple[WorkspaceQueryScopeSchema, UUID | None, UUID, str | None]:
     """Execute Steps 1-3: scope path check, Forge/Orchestration scope verification, and lease check.
@@ -213,7 +188,9 @@ async def _verify_scope_and_lease(
                 request.authority.participant_id,
                 verified_root_path,
             )
-        if _is_console_write_approval_mode(approval_mode=request.approval_mode):
+        if not read_only_roster and _is_console_write_approval_mode(
+            approval_mode=request.approval_mode
+        ):
             await assert_no_conflicting_forge_lease(
                 forge_calling=forge_calling,
                 scope=request.scope,
@@ -237,43 +214,6 @@ async def _verify_scope_and_lease(
         request_id=request.request_id,
     )
     return (query_scope, None, participant_id, verified_root_path)
-
-
-def _resolve_worktree_path(
-    *,
-    request: ConsoleLaunchDagRunRequest,
-    verified_root_path: str | None,
-) -> str:
-    """Resolve the default worktree path forwarded to Orchestration launch.
-
-    Args:
-        request: Validated Console DAG-run launch request.
-        verified_root_path: Authoritative filesystem root decoded from Forge workspace.inventory.
-    Return:
-        Non-empty worktree path string.
-    """
-    host = request.workspace_host_path.strip() if request.workspace_host_path is not None else ""
-    if host:
-        return host
-    verified = verified_root_path.strip() if verified_root_path is not None else ""
-    if verified:
-        return verified
-    relative = request.scope.locator.relative_root.strip()
-    return relative or "."
-
-
-def _clean_optional_string_list(*, values: list[str] | None) -> list[str] | None:
-    """Trim string list entries and drop blanks, returning None when empty.
-
-    Args:
-        values: Optional list of client-supplied strings.
-    Return:
-        Non-empty list of trimmed strings or None.
-    """
-    if values is None:
-        return None
-    cleaned = [item.strip() for item in values if item.strip()]
-    return cleaned if cleaned else None
 
 
 def _collect_explicit_launch_providers(
@@ -340,7 +280,7 @@ async def _enforce_enabled_cli_and_merge_exclusions(
         session=session,
         providers=_collect_explicit_launch_providers(request=request, roster=roster),
     )
-    base_excluded = _clean_optional_string_list(values=request.excluded_model_ids) or []
+    base_excluded = clean_optional_string_list(values=request.excluded_model_ids) or []
     disabled_providers = tuple(
         tool for tool in cli_utils.CLI_BINARY_NAMES if not enabled_map.get(tool, True)
     )
@@ -407,6 +347,9 @@ def _build_orchestration_launch_request(
     cleaned_prior = (
         request.prior_wave_context.strip() if request.prior_wave_context is not None else ""
     ) or None
+    effective_approval_mode = (
+        ConsoleChatApprovalModeEnum.READ_ONLY if roster.read_only_roster else request.approval_mode
+    )
     return LaunchAutonomousDagRunRequest(
         requestId=request.request_id,
         title=cleaned_title,
@@ -423,9 +366,9 @@ def _build_orchestration_launch_request(
         coordinatorEffect=roster.coordinator_effect,
         agentSlots=roster.launch_slots,
         excludedModels=excluded_models,
-        approvalMode=request.approval_mode,
-        permissions=_resolve_console_permissions(approval_mode=request.approval_mode),
-        defaultWorktreePath=_resolve_worktree_path(
+        approvalMode=effective_approval_mode,
+        permissions=resolve_console_permissions(approval_mode=effective_approval_mode),
+        defaultWorktreePath=resolve_worktree_path(
             request=request,
             verified_root_path=verified_root_path,
         ),
@@ -434,11 +377,12 @@ def _build_orchestration_launch_request(
         participantId=participant_id,
         startFromWaveIndex=request.start_from_wave_index,
         priorWaveContext=cleaned_prior,
-        reusedRosterNames=_clean_optional_string_list(values=request.reused_roster_names),
+        reusedRosterNames=clean_optional_string_list(values=request.reused_roster_names),
         teamId=request.team_id,
         organizationId=request.organization_id,
         acceptanceCriteria=request.acceptance_criteria or None,
         captureBaseline=request.capture_baseline,
+        taskLane=request.task_lane,
     )
 
 
@@ -453,6 +397,7 @@ class ConsoleDagRunLaunchApplication:
         runner_calling: RunnerCalling,
         session: AsyncSession,
         cache_store: RedisCacheStore,
+        alexandria_calling: AlexandriaCalling | None = None,
     ) -> None:
         """Bind request-scoped callers, Console DB session, and Redis cache store.
 
@@ -462,6 +407,7 @@ class ConsoleDagRunLaunchApplication:
             runner_calling: Pooled heterarchy-runner caller.
             session: Request-scoped Console database session.
             cache_store: Shared Redis cache store for CLI settings.
+            alexandria_calling: Optional pooled Alexandria caller for G3 context packs.
         Return:
             None.
         """
@@ -470,6 +416,7 @@ class ConsoleDagRunLaunchApplication:
         self._runner_calling = runner_calling
         self._session = session
         self._cache_store = cache_store
+        self._alexandria_calling = alexandria_calling
 
     async def launch_dag_run(
         self,
@@ -485,6 +432,7 @@ class ConsoleDagRunLaunchApplication:
         Return:
             Tuple of ``(status_code, ConsoleLaunchDagRunResponse)``.
         """
+        roster = resolve_roster_plan(request=request)
         (
             query_scope,
             forge_session_id,
@@ -495,6 +443,7 @@ class ConsoleDagRunLaunchApplication:
             orchestration_calling=self._orchestration_calling,
             workspace_id=workspace_id,
             request=request,
+            read_only_roster=roster.read_only_roster,
             now_ms=now_epoch_ms(),
         )
         await verify_console_dag_target(
@@ -503,7 +452,6 @@ class ConsoleDagRunLaunchApplication:
             request_id=request.request_id,
             dag_target=request.dag_target,
         )
-        roster = resolve_roster_plan(request=request)
         effective_excluded_models = await _enforce_enabled_cli_and_merge_exclusions(
             session=self._session,
             orchestration_calling=self._orchestration_calling,
@@ -538,6 +486,12 @@ class ConsoleDagRunLaunchApplication:
                 message=backend_error.message,
                 retryable=backend_error.retryable,
             )
+        turn_context_pack = await assemble_optional_launch_turn_context_pack(
+            workspace_id=workspace_id,
+            request=request,
+            verified_root_path=verified_root_path,
+            alexandria_calling=self._alexandria_calling,
+        )
         launched = LaunchAutonomousDagRunResponse.model_validate(outcome.response)
         response = ConsoleLaunchDagRunResponse(
             run=launched.run,
@@ -545,6 +499,7 @@ class ConsoleDagRunLaunchApplication:
             driverStatus=launched.driver_status,
             replayed=launched.replayed,
             registeredScope=query_scope,
+            turnContextPack=turn_context_pack,
         )
         result = (outcome.status_code, response)
         return result

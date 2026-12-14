@@ -20,9 +20,12 @@ class DagRunRoleKindEnum(StrEnum):
     """Closed roles available to DAG-run members."""
 
     COORDINATOR = "COORDINATOR"
+    RESEARCHER = "RESEARCHER"
     WORKER = "WORKER"
     HELPER = "HELPER"
+    REVIEWER = "REVIEWER"
     VERIFIER = "VERIFIER"
+    SYNTHESIZER = "SYNTHESIZER"
     MONITOR = "MONITOR"
 
 
@@ -102,9 +105,22 @@ class DagRunLaunchSlotRoleEnum(StrEnum):
     """Closed member roles accepted in autonomous DAG-run launch slot overrides."""
 
     COORDINATOR = "COORDINATOR"
+    RESEARCHER = "RESEARCHER"
     WORKER = "WORKER"
+    REVIEWER = "REVIEWER"
     VERIFIER = "VERIFIER"
+    SYNTHESIZER = "SYNTHESIZER"
     HELPER = "HELPER"
+
+
+class DagRunTaskLaneEnum(StrEnum):
+    """Closed task-lane routing hints accepted by autonomous DAG-run launch."""
+
+    DEEP_ARCHITECTURE = "deep_architecture"
+    VISUAL_UI = "visual_ui"
+    QUICK_FIX = "quick_fix"
+    SECURITY_AUDIT = "security_audit"
+    RESEARCH_SYNTHESIS = "research_synthesis"
 
 
 class DagRunLaunchSlotProviderEnum(StrEnum):
@@ -123,6 +139,73 @@ class DagRunAcceptanceCriterionStatusEnum(StrEnum):
     MET = "MET"
     UNMET = "UNMET"
     UNOBSERVED = "UNOBSERVED"
+
+
+class DagRunReviewerVerdictEnum(StrEnum):
+    """Closed Reviewer fast-fail verdict states inside a bounded convergence round."""
+
+    PENDING = "PENDING"
+    APPROVED = "APPROVED"
+    REJECTED = "REJECTED"
+    SKIPPED = "SKIPPED"
+
+
+class DagRunVerifierOutcomeEnum(StrEnum):
+    """Closed Verifier mechanical outcome states inside a bounded convergence round."""
+
+    PENDING = "PENDING"
+    SKIPPED_FAST_FAIL = "SKIPPED_FAST_FAIL"
+    PASSED = "PASSED"
+    FAILED = "FAILED"
+    UNOBSERVED = "UNOBSERVED"
+
+
+class DagRunCircuitTrippedKindEnum(StrEnum):
+    """Closed loop-termination circuit breaker classifications for bounded convergence."""
+
+    NONE = "NONE"
+    MAX_ROUNDS_EXCEEDED = "MAX_ROUNDS_EXCEEDED"
+    OSCILLATION_DETECTED = "OSCILLATION_DETECTED"
+    SPIN_DETECTED = "SPIN_DETECTED"
+    BUDGET_EXHAUSTED = "BUDGET_EXHAUSTED"
+
+
+class DagRunContextPackStatusEnum(StrEnum):
+    """Closed assembly outcomes for G3 turn-start context pack preparation."""
+
+    COMPLETE = "complete"
+    PARTIAL_DEGRADED = "partial_degraded"
+    DEGRADED_EMPTY = "degraded_empty"
+
+
+class DagRunContextPackDegradedSourceEnum(StrEnum):
+    """Auxiliary channels whose timeout or unavailability degrades fail-open during G3."""
+
+    CODEGRAPH = "codegraph"
+    ALEXANDRIA = "alexandria"
+
+
+class DagRunContextPackDeliveryStatusEnum(StrEnum):
+    """Per-entry deduplication classification relative to previouslyDelivered hashes."""
+
+    NEW = "new"
+    CHANGED = "changed"
+    ALREADY_DELIVERED = "already_delivered"
+
+
+class DagRunContextPackBudgetEnum(IntEnum):
+    """Strict UTF-8 byte caps, record bounds, and 1.5s fail-open limits for G3 context packs."""
+
+    MAX_CODEGRAPH_SLICE_BYTES = 12_000
+    MAX_ALEXANDRIA_BRIEF_BYTES = 16_000
+    MAX_ALEXANDRIA_RECORDS = 8
+    UPSTREAM_TIMEOUT_MS = 1_500
+    MAX_ALEXANDRIA_RESPONSE_BYTES = 262_144
+    MAX_PATH_SEEDS = 32
+    MAX_PREVIOUSLY_DELIVERED = 128
+    MAX_SIGNATURES_PER_SEED = 12
+    MAX_HOP_RELATIONS = 24
+    MAX_AFFECTED_TESTS = 32
 
 
 class DagRunBudgetEnum(IntEnum):

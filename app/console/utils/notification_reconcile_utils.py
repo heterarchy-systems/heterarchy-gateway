@@ -29,6 +29,7 @@ from app.shared.ingredient_element.gateway.console_discussion_enums import (
 from app.shared.ingredient_element.gateway.console_notification_enums import (
     ConsoleNotificationBudgetEnum,
     ConsoleNotificationCategoryEnum,
+    ConsoleNotificationTargetModeEnum,
     ConsoleNotificationToneEnum,
 )
 from app.shared.types.base_types import JsonObject
@@ -142,6 +143,7 @@ def _build_completion_publish_request(
     *,
     session_id: str,
     session_title: str,
+    project_id: str | None,
     completion_obj: JsonObject,
     now_ms: int,
     reopenable_turn_seqs: set[int] | None,
@@ -216,6 +218,11 @@ def _build_completion_publish_request(
         category=ConsoleNotificationCategoryEnum.DISCUSSION,
         tone=tone,
         nativeDelivered=is_missed_recovery,
+        targetMode=ConsoleNotificationTargetModeEnum.DISCUSSION,
+        projectId=project_id,
+        entityId=session_id,
+        nodeId=None,
+        eventSeq=conclusion_turn_seq,
         targetSessionId=session_id,
         targetTurnSeq=conclusion_turn_seq,
         epochNumber=epoch_number,
@@ -244,6 +251,9 @@ def _extract_requests_from_session_object(
     if session_id is None:
         return []
     session_title = optional_non_empty_str(value=session_obj.get("title")) or "토론"
+    project_id = optional_non_empty_str(value=session_obj.get("projectId")) or (
+        optional_non_empty_str(value=session_obj.get("workspaceId"))
+    )
     reopenable_turns = _extract_reopenable_turn_seqs(session_obj=session_obj)
     completions = _collect_completion_objects(session_obj=session_obj)
     requests: list[PublishConsoleNotificationRequest] = []
@@ -251,6 +261,7 @@ def _extract_requests_from_session_object(
         candidate = _build_completion_publish_request(
             session_id=session_id,
             session_title=session_title,
+            project_id=project_id,
             completion_obj=comp_obj,
             now_ms=now_ms,
             reopenable_turn_seqs=reopenable_turns,
@@ -421,9 +432,13 @@ async def reconcile_missed_discussion_completions(
                 retention_floor_reached = True
                 break
             session_title = optional_non_empty_str(value=item_obj.get("title")) or "토론"
+            project_id = optional_non_empty_str(value=item_obj.get("projectId")) or (
+                optional_non_empty_str(value=item_obj.get("workspaceId"))
+            )
             candidate = _build_completion_publish_request(
                 session_id=session_id,
                 session_title=session_title,
+                project_id=project_id,
                 completion_obj=completion_obj,
                 now_ms=now_ms,
                 reopenable_turn_seqs=None,

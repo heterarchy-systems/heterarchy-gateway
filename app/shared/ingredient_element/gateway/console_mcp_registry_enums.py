@@ -1,0 +1,66 @@
+"""Closed vocabularies and role-scope policy constants for R2 unified MCP catalog BFF."""
+
+from enum import IntEnum, StrEnum
+
+
+class McpRegistryTransportEnum(StrEnum):
+    """Closed MCP transport modes managed by the Heterarchy Runner MCP hub."""
+
+    STDIO = "stdio"
+    STREAMABLE_HTTP = "streamable_http"
+
+
+class McpAccessClassEnum(StrEnum):
+    """Closed capability risk classifications enforced on registered MCP servers."""
+
+    READ_ONLY = "read_only"
+    WRITE_CAPABLE = "write_capable"
+
+
+class McpRoleScopeTargetEnum(StrEnum):
+    """Target execution surfaces requesting a role-filtered MCP mount set."""
+
+    CHAT = "chat"
+    COORDINATOR = "COORDINATOR"
+    RESEARCHER = "RESEARCHER"
+    WORKER = "WORKER"
+    HELPER = "HELPER"
+    REVIEWER = "REVIEWER"
+    VERIFIER = "VERIFIER"
+    SYNTHESIZER = "SYNTHESIZER"
+
+
+READ_ONLY_MCP_ROLES: tuple[McpRoleScopeTargetEnum, ...] = (
+    McpRoleScopeTargetEnum.COORDINATOR,
+    McpRoleScopeTargetEnum.RESEARCHER,
+    McpRoleScopeTargetEnum.REVIEWER,
+    McpRoleScopeTargetEnum.VERIFIER,
+    McpRoleScopeTargetEnum.SYNTHESIZER,
+)
+
+FORBIDDEN_MCP_ENV_KEYS: tuple[str, ...] = (
+    "DYLD_FORCE_FLAT_NAMESPACE",
+    "DYLD_FRAMEWORK_PATH",
+    "DYLD_INSERT_LIBRARIES",
+    "DYLD_LIBRARY_PATH",
+    "LD_AUDIT",
+    "LD_LIBRARY_PATH",
+    "LD_PRELOAD",
+    "PATH",
+    "TMPDIR",
+)
+
+
+class ConsoleMcpRegistryBudgetEnum(IntEnum):
+    """Bounded payload limits for pre-registered unified MCP catalog operations."""
+
+    MAX_SERVERS = 64
+    MAX_SERVER_ID_CHARS = 64
+    MAX_DISPLAY_NAME_CHARS = 160
+    MAX_COMMAND_CHARS = 512
+    MAX_ARGS = 32
+    MAX_ARG_CHARS = 512
+    MAX_URL_CHARS = 1024
+    MAX_ENV_KEYS = 32
+    MAX_ENV_KEY_CHARS = 128
+    MAX_DESCRIPTION_CHARS = 400

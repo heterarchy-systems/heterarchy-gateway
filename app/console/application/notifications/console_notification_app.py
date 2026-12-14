@@ -33,7 +33,6 @@ from app.console.utils.redis_resp_client import (
 )
 from app.console.utils.time_utils import now_epoch_ms
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
-from app.shared.exception import BaseExcept
 from app.shared.ingredient_element.gateway.console_notification_enums import (
     ConsoleNotificationBudgetEnum,
 )
@@ -42,7 +41,7 @@ from app.shared.redis.redis_pool import RedisConnectionPool
 _LOGGER = logging.getLogger(__name__)
 
 
-def _command_timeout_seconds() -> float:
+def notification_command_timeout_seconds() -> float:
     """Return the bounded Redis command socket timeout in seconds.
 
     Args:
@@ -66,7 +65,7 @@ def _extract_string_list(*, frame: RespValue) -> list[str]:
     return [entry for entry in frame if isinstance(entry, str) and entry]
 
 
-async def _load_active_items(
+async def load_active_notification_items(
     *,
     endpoint: RedisEndpoint,
     namespace: NotificationRecipientNamespace,
@@ -86,7 +85,7 @@ async def _load_active_items(
     cutoff_ms = now_ms - int(ConsoleNotificationBudgetEnum.RETENTION_MS)
     max_index = int(ConsoleNotificationBudgetEnum.MAX_HISTORY_ITEMS) - 1
     index_key = namespace.index_key
-    timeout = _command_timeout_seconds()
+    timeout = notification_command_timeout_seconds()
 
     replies = await execute_redis_pipeline(
         endpoint=endpoint,
@@ -139,7 +138,7 @@ async def _load_active_items(
     return items
 
 
-async def _load_active_items_and_revision(
+async def load_active_notification_items_and_revision(
     *,
     endpoint: RedisEndpoint,
     namespace: NotificationRecipientNamespace,
@@ -160,10 +159,10 @@ async def _load_active_items_and_revision(
         revision_before = await read_notification_revision(
             endpoint=endpoint,
             namespace=namespace,
-            timeout_seconds=_command_timeout_seconds(),
+            timeout_seconds=notification_command_timeout_seconds(),
             redis_pool=redis_pool,
         )
-        items = await _load_active_items(
+        items = await load_active_notification_items(
             endpoint=endpoint,
             namespace=namespace,
             now_ms=now_ms,
@@ -172,7 +171,7 @@ async def _load_active_items_and_revision(
         revision_after = await read_notification_revision(
             endpoint=endpoint,
             namespace=namespace,
-            timeout_seconds=_command_timeout_seconds(),
+            timeout_seconds=notification_command_timeout_seconds(),
             redis_pool=redis_pool,
         )
         if revision_before == revision_after:
@@ -182,7 +181,7 @@ async def _load_active_items_and_revision(
     )
 
 
-async def _count_unread_after_mutation(
+async def count_unread_after_mutation(
     *,
     endpoint: RedisEndpoint,
     namespace: NotificationRecipientNamespace,
@@ -200,17 +199,55 @@ async def _count_unread_after_mutation(
         Non-negative unread count (0 when readback hits a transient error after commit).
     """
     try:
-        items = await _load_active_items(
+        items = await load_active_notification_items(
             endpoint=endpoint,
             namespace=namespace,
             now_ms=now_ms,
             redis_pool=redis_pool,
         )
-    except OSError, TimeoutError, RedisRespError, ValueError, Exception:
+    except Exception:
         _LOGGER.debug("Skipping post-commit unread count readback after transient Redis error")
         return 0
-    unread = sum(0 if entry.read else 1 for entry in items)
+    unread = sum(0 if (entry.read or entry.archived) else 1 for entry in items)
     return unread
+
+
+async def load_reconciled_notification_snapshot(
+    *,
+    endpoint: RedisEndpoint,
+    namespace: NotificationRecipientNamespace,
+    orchestration_calling: OrchestrationCalling | None,
+    redis_pool: RedisConnectionPool | None,
+) -> tuple[list[ConsoleNotificationItem], int, bool]:
+    """Reconcile missed completions when possible and load active notifications plus revision.
+
+    Args:
+        endpoint: Parsed Redis TCP endpoint.
+        namespace: Isolated recipient Redis namespace.
+        orchestration_calling: Optional Orchestration caller for missed-completion backfill.
+        redis_pool: Optional shared RedisConnectionPool for socket reuse.
+    Return:
+        Tuple ``(active_items_including_archived, durable_revision, redis_connected)``.
+    """
+    now_ms = now_epoch_ms()
+    try:
+        if orchestration_calling is not None:
+            await reconcile_missed_discussion_completions(
+                endpoint=endpoint,
+                orchestration_calling=orchestration_calling,
+                now_ms=now_ms,
+                timeout_seconds=notification_command_timeout_seconds(),
+                namespace=namespace,
+            )
+        loaded_items, revision = await load_active_notification_items_and_revision(
+            endpoint=endpoint,
+            namespace=namespace,
+            now_ms=now_ms,
+            redis_pool=redis_pool,
+        )
+        return (loaded_items, revision, True)
+    except Exception:
+        return ([], 0, False)
 
 
 class ConsoleNotificationApplication:
@@ -249,27 +286,13 @@ class ConsoleNotificationApplication:
         Return:
             Tuple ``(ConsoleNotificationListResponse, durable_revision)``.
         """
-        now_ms = now_epoch_ms()
-        items: list[ConsoleNotificationItem] = []
-        revision = 0
-        try:
-            if self._orchestration_calling is not None:
-                await reconcile_missed_discussion_completions(
-                    endpoint=self._endpoint,
-                    orchestration_calling=self._orchestration_calling,
-                    now_ms=now_ms,
-                    timeout_seconds=_command_timeout_seconds(),
-                    namespace=self._namespace,
-                )
-            items, revision = await _load_active_items_and_revision(
-                endpoint=self._endpoint,
-                namespace=self._namespace,
-                now_ms=now_ms,
-                redis_pool=self._redis_pool,
-            )
-            redis_connected = True
-        except BaseExcept, OSError, TimeoutError, RedisRespError, ValueError, Exception:
-            redis_connected = False
+        loaded_items, revision, redis_connected = await load_reconciled_notification_snapshot(
+            endpoint=self._endpoint,
+            namespace=self._namespace,
+            orchestration_calling=self._orchestration_calling,
+            redis_pool=self._redis_pool,
+        )
+        items = [entry for entry in loaded_items if not entry.archived]
         response = ConsoleNotificationListResponse(
             redisConnected=redis_connected,
             channel=self._namespace.pubsub_channel,
@@ -306,7 +329,7 @@ class ConsoleNotificationApplication:
             endpoint=self._endpoint,
             request=request,
             now_ms=now_epoch_ms(),
-            timeout_seconds=_command_timeout_seconds(),
+            timeout_seconds=notification_command_timeout_seconds(),
             namespace=self._namespace,
         )
         return result
@@ -325,10 +348,10 @@ class ConsoleNotificationApplication:
             endpoint=self._endpoint,
             notification_id=cleaned_id,
             now_ms=now_ms,
-            timeout_seconds=_command_timeout_seconds(),
+            timeout_seconds=notification_command_timeout_seconds(),
             namespace=self._namespace,
         )
-        unread = await _count_unread_after_mutation(
+        unread = await count_unread_after_mutation(
             endpoint=self._endpoint,
             namespace=self._namespace,
             now_ms=now_ms,
@@ -351,7 +374,7 @@ class ConsoleNotificationApplication:
         """
         now_ms = now_epoch_ms()
         try:
-            active_items = await _load_active_items(
+            active_items = await load_active_notification_items(
                 endpoint=self._endpoint,
                 namespace=self._namespace,
                 now_ms=now_ms,
@@ -365,7 +388,7 @@ class ConsoleNotificationApplication:
             endpoint=self._endpoint,
             active_ids=[item.id for item in active_items],
             now_ms=now_ms,
-            timeout_seconds=_command_timeout_seconds(),
+            timeout_seconds=notification_command_timeout_seconds(),
             namespace=self._namespace,
         )
         result = ConsoleNotificationMutationResponse(
@@ -393,10 +416,10 @@ class ConsoleNotificationApplication:
             endpoint=self._endpoint,
             cleaned_id=cleaned_id,
             now_ms=now_ms,
-            timeout_seconds=_command_timeout_seconds(),
+            timeout_seconds=notification_command_timeout_seconds(),
             namespace=self._namespace,
         )
-        unread = await _count_unread_after_mutation(
+        unread = await count_unread_after_mutation(
             endpoint=self._endpoint,
             namespace=self._namespace,
             now_ms=now_ms,
@@ -420,7 +443,7 @@ class ConsoleNotificationApplication:
         await clear_all_notifications_with_tombstones(
             endpoint=self._endpoint,
             now_ms=now_epoch_ms(),
-            timeout_seconds=_command_timeout_seconds(),
+            timeout_seconds=notification_command_timeout_seconds(),
             namespace=self._namespace,
         )
         result = ConsoleNotificationMutationResponse(

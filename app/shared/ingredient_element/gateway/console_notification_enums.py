@@ -7,10 +7,34 @@ class ConsoleNotificationCategoryEnum(StrEnum):
     """Supported notification categories surfaced in the Desktop Notification Center."""
 
     DISCUSSION = "discussion"
+    DAG = "dag"
+    SCHEDULE = "schedule"
     ADR = "adr"
     PLAN = "plan"
     TEST = "test"
     SYSTEM = "system"
+
+
+class ConsoleNotificationTargetModeEnum(StrEnum):
+    """Canonical navigation modes targeted by notification deep-links."""
+
+    HOME = "home"
+    DECISION = "decision"
+    NOTIFICATIONS = "notifications"
+    CHAT = "chat"
+    DISCUSSION = "discussion"
+    DAG = "dag"
+    SCHEDULE = "schedule"
+    ORGANIZATION = "organization"
+    SYSTEM = "system"
+
+
+class ConsoleNotificationTriageActionEnum(StrEnum):
+    """Closed batch triage actions supported by the Console notifications BFF."""
+
+    MARK_READ = "mark_read"
+    MARK_UNREAD = "mark_unread"
+    ARCHIVE = "archive"
 
 
 class ConsoleNotificationToneEnum(StrEnum):
@@ -64,3 +88,4 @@ class ConsoleNotificationBudgetEnum(IntEnum):
     MAX_TRACKED_RECIPIENTS = 64
     MAX_PENDING_RETRY_TARGETS = 128
     MAX_DETAIL_FETCHES_PER_RECONCILE = 16
+    MAX_TRIAGE_BATCH_IDS = 100

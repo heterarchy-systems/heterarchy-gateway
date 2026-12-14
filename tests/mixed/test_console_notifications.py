@@ -106,6 +106,7 @@ class _InMemoryRespServer:
         self.fail_before_exec_count: int = 0
         self.drop_after_exec_count: int = 0
         self.fail_publish_count: int = 0
+        self.force_exec_conflict: bool = False
         self.mget_barrier: _MgetBarrier | None = None
 
     def _bump_key(self, key: str) -> None:
@@ -291,7 +292,7 @@ class _InMemoryRespServer:
                         writer.write(b"-ERR injected pre-exec failure\r\n")
                         await writer.drain()
                         continue
-                    conflicted = any(
+                    conflicted = self.force_exec_conflict or any(
                         self.key_versions.get(key, 0) != ver for key, ver in watched.items()
                     )
                     watched.clear()
@@ -1966,3 +1967,213 @@ async def test_redis_handshake_failure_recancel_rethrows_original_after_writer_c
     finally:
         server.close()
         await server.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_u2_deep_link_normalization_legacy_decode_and_query_filtering() -> None:
+    """Verify U2 structured deep-link normalization, legacy Redis blob compat, and category filters."""
+    async with _running_resp_server() as (redis_url, server_state):
+        app = GatewayTestClientBuilder().with_redis_url(redis_url).build_app()
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 51001)),
+                base_url="http://127.0.0.1:7979",
+            ) as client,
+        ):
+            legacy_pub = await client.post(
+                "/diagnostics/console/notifications",
+                json={
+                    "title": "Legacy Discussion",
+                    "body": "Discussion round complete",
+                    "category": "discussion",
+                    "tone": "success",
+                    "targetSessionId": "sess-legacy-1",
+                    "targetTurnSeq": 7,
+                    "dedupeKey": "u2-legacy-disc",
+                },
+            )
+            assert legacy_pub.status_code == status.HTTP_201_CREATED, legacy_pub.text
+            legacy_body = legacy_pub.json()
+            assert legacy_body["targetMode"] == "discussion"
+            assert legacy_body["entityId"] == "sess-legacy-1"
+            assert legacy_body["eventSeq"] == 7
+            assert legacy_body["targetSessionId"] == "sess-legacy-1"
+            assert legacy_body["targetTurnSeq"] == 7
+            assert legacy_body["archived"] is False
+
+            dag_pub = await client.post(
+                "/diagnostics/console/notifications",
+                json={
+                    "title": "DAG Settled",
+                    "body": "Worker node verified",
+                    "category": "dag",
+                    "tone": "success",
+                    "targetMode": "dag",
+                    "projectId": "proj-alpha",
+                    "entityId": "run-42",
+                    "nodeId": "node-7",
+                    "eventSeq": 19,
+                    "dedupeKey": "u2-dag-settled",
+                },
+            )
+            assert dag_pub.status_code == status.HTTP_201_CREATED, dag_pub.text
+            dag_body = dag_pub.json()
+            assert dag_body["targetMode"] == "dag"
+            assert dag_body["projectId"] == "proj-alpha"
+            assert dag_body["entityId"] == "run-42"
+            assert dag_body["nodeId"] == "node-7"
+            assert dag_body["eventSeq"] == 19
+
+            # Inject a pre-U2 raw JSON blob missing U2 fields directly into Redis to prove compat.
+            namespace = build_recipient_namespace(recipient_id=local_notification_recipient_id())
+            now_ms = now_epoch_ms()
+            legacy_id = "notif-pre-u2-raw"
+            server_state.kv[f"{namespace.item_key_prefix}{legacy_id}"] = json.dumps(
+                {
+                    "id": legacy_id,
+                    "title": "Pre-U2 Stored Item",
+                    "body": "Persisted before U2 upgrade",
+                    "category": "discussion",
+                    "tone": "info",
+                    "createdAtMs": now_ms - 500,
+                    "read": False,
+                    "nativeDelivered": False,
+                    "targetSessionId": "sess-old-raw",
+                    "targetTurnSeq": 3,
+                    "epochNumber": 1,
+                    "dedupeKey": None,
+                }
+            )
+            server_state.zsets.setdefault(namespace.index_key, {})[legacy_id] = float(now_ms - 500)
+
+            dag_only = await client.get(
+                "/diagnostics/console/notifications?category=dag&projectId=proj-alpha"
+            )
+            assert dag_only.status_code == status.HTTP_200_OK, dag_only.text
+            assert [item["id"] for item in dag_only.json()["items"]] == [dag_body["id"]]
+
+            all_active = await client.get("/diagnostics/console/notifications")
+            assert all_active.status_code == status.HTTP_200_OK
+            by_id = {item["id"]: item for item in all_active.json()["items"]}
+            assert legacy_id in by_id
+            assert by_id[legacy_id]["targetMode"] == "discussion"
+            assert by_id[legacy_id]["entityId"] == "sess-old-raw"
+            assert by_id[legacy_id]["eventSeq"] == 3
+            assert by_id[legacy_id]["archived"] is False
+
+            unknown_query = await client.get("/diagnostics/console/notifications?unknownFilter=1")
+            assert unknown_query.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
+@pytest.mark.asyncio
+async def test_u2_batch_triage_mark_read_archive_idempotency_and_validation() -> None:
+    """Verify atomic U2 batch mark_read, archive visibility, idempotent replay, and invalid selectors."""
+    async with _running_resp_server() as (redis_url, _server_state):
+        app = GatewayTestClientBuilder().with_redis_url(redis_url).build_app()
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 51002)),
+                base_url="http://127.0.0.1:7979",
+            ) as client,
+        ):
+            first_dag = (
+                await client.post(
+                    "/diagnostics/console/notifications",
+                    json={
+                        "title": "DAG 1",
+                        "body": "First DAG update",
+                        "category": "dag",
+                        "projectId": "proj-1",
+                        "entityId": "run-1",
+                        "dedupeKey": "triage-dag-1",
+                    },
+                )
+            ).json()
+            second_sched = (
+                await client.post(
+                    "/diagnostics/console/notifications",
+                    json={
+                        "title": "Schedule 1",
+                        "body": "Scheduled run finished",
+                        "category": "schedule",
+                        "projectId": "proj-1",
+                        "entityId": "sched-1",
+                        "dedupeKey": "triage-sched-1",
+                    },
+                )
+            ).json()
+
+            invalid_cases: dict[str, JsonObject] = {
+                "missing_selectors": {"action": "archive"},
+                "empty_ids": {"action": "mark_read", "notificationIds": []},
+                "blank_id": {"action": "mark_read", "notificationIds": ["   "]},
+                "invalid_action": {"action": "delete_everything", "category": "dag"},
+            }
+            for case_id, bad_payload in invalid_cases.items():
+                bad_resp = await client.post(
+                    "/diagnostics/console/notifications/triage", json=bad_payload
+                )
+                assert bad_resp.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, (
+                    case_id,
+                    bad_resp.text,
+                )
+
+            mark_dag = await client.post(
+                "/diagnostics/console/notifications/triage",
+                json={"action": "mark_read", "category": "dag"},
+            )
+            assert mark_dag.status_code == status.HTTP_200_OK, mark_dag.text
+            mark_body = mark_dag.json()
+            assert mark_body["ok"] is True
+            assert mark_body["affectedCount"] == 1
+            assert mark_body["affectedIds"] == [first_dag["id"]]
+            assert mark_body["unreadCount"] == 1
+
+            unread_only = await client.get("/diagnostics/console/notifications?unreadOnly=true")
+            assert [item["id"] for item in unread_only.json()["items"]] == [second_sched["id"]]
+
+            archive_resp = await client.post(
+                "/diagnostics/console/notifications/triage",
+                json={"action": "archive", "notificationIds": [second_sched["id"]]},
+            )
+            assert archive_resp.status_code == status.HTTP_200_OK, archive_resp.text
+            archive_body = archive_resp.json()
+            assert archive_body["affectedCount"] == 1
+            assert archive_body["unreadCount"] == 0
+            rev_after_archive = archive_body["revision"]
+
+            # Archived items are excluded by default and visible only when includeArchived=true.
+            default_list = (await client.get("/diagnostics/console/notifications")).json()["items"]
+            assert [item["id"] for item in default_list] == [first_dag["id"]]
+            with_archived = (
+                await client.get("/diagnostics/console/notifications?includeArchived=true")
+            ).json()["items"]
+            assert {item["id"] for item in with_archived} == {
+                first_dag["id"],
+                second_sched["id"],
+            }
+
+            # Re-running the exact same archive action is idempotent (zero changes, stable revision).
+            replay_archive = await client.post(
+                "/diagnostics/console/notifications/triage",
+                json={"action": "archive", "notificationIds": [second_sched["id"]]},
+            )
+            assert replay_archive.status_code == status.HTTP_200_OK
+            assert replay_archive.json()["affectedCount"] == 0
+            assert replay_archive.json()["revision"] == rev_after_archive
+
+            # Sustained WATCH/EXEC CAS conflicts beyond CAS_MAX_RETRIES must fail closed (503).
+            _server_state.force_exec_conflict = True
+            try:
+                conflict_resp = await client.post(
+                    "/diagnostics/console/notifications/triage",
+                    json={"action": "archive", "notificationIds": [first_dag["id"]]},
+                )
+            finally:
+                _server_state.force_exec_conflict = False
+            assert conflict_resp.status_code == status.HTTP_503_SERVICE_UNAVAILABLE, (
+                conflict_resp.text
+            )
+            assert conflict_resp.json()["code"] == "NOTIFICATION_STORE_UNAVAILABLE"

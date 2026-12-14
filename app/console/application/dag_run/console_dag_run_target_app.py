@@ -25,6 +25,9 @@ from app.forge.schema.envelope.forge_envelope_schema import ForgeWorkspaceScope
 from app.orchestration.schema.dag_run.orchestration_dag_run_driver_schema import (
     LaunchDagRunAgentSlotSchema,
 )
+from app.orchestration.schema.execution.orchestration_execution_schema import (
+    ExecutionPermissionsSchema,
+)
 from app.orchestration.schema.types.dag_run_types import (
     parse_canonical_dag_run_uuid,
     parse_non_zero_digest_hex,
@@ -37,6 +40,7 @@ from app.shared.ingredient_element.forge.forge_enums import (
     DagNodeLifecycleEnum,
     ForgeCommandOpEnum,
 )
+from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleChatApprovalModeEnum
 from app.shared.ingredient_element.gateway.console_hub_enums import (
     CliLoginStateEnum,
     ScheduleComposerRoleEnum,
@@ -53,6 +57,18 @@ from app.shared.ingredient_element.orchestration.execution_contract_enums import
 from app.shared.ingredient_element.orchestration.profile_enums import CliEngineEnum
 from app.shared.redis.redis_store import RedisCacheStore
 
+_READ_ONLY_NEW_ROLES: tuple[DagRunLaunchSlotRoleEnum, ...] = (
+    DagRunLaunchSlotRoleEnum.RESEARCHER,
+    DagRunLaunchSlotRoleEnum.REVIEWER,
+    DagRunLaunchSlotRoleEnum.SYNTHESIZER,
+)
+_READ_ONLY_ROSTER_ROLES: tuple[DagRunLaunchSlotRoleEnum, ...] = (
+    DagRunLaunchSlotRoleEnum.COORDINATOR,
+    DagRunLaunchSlotRoleEnum.RESEARCHER,
+    DagRunLaunchSlotRoleEnum.REVIEWER,
+    DagRunLaunchSlotRoleEnum.SYNTHESIZER,
+)
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ResolvedDagRunRosterPlan:
@@ -64,6 +80,7 @@ class ResolvedDagRunRosterPlan:
     coordinator_effect: str
     launch_slots: list[LaunchDagRunAgentSlotSchema] | None
     required_providers: tuple[str, ...]
+    read_only_roster: bool
 
 
 def deterministic_sub_request_id(*, namespace_label: str, request_id: UUID) -> UUID:
@@ -262,6 +279,16 @@ def _map_console_slots(
             else None
         )
         normalized_write_files = cleaned_write_files if cleaned_write_files else None
+        if mapped_role in _READ_ONLY_NEW_ROLES and normalized_write_files is not None:
+            raise BaseExcept(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                code="READ_ONLY_ROLE_WRITE_FORBIDDEN",
+                message=(f"Role '{mapped_role.value}' is read-only and cannot declare writeFiles."),
+                retryable=False,
+            )
+        effective_allow_subagents = (
+            False if mapped_role == DagRunLaunchSlotRoleEnum.SYNTHESIZER else slot.allow_subagents
+        )
         mapped.append(
             LaunchDagRunAgentSlotSchema(
                 role=mapped_role,
@@ -269,7 +296,7 @@ def _map_console_slots(
                 modelId=slot.model_id,
                 effect=slot.effect,
                 objective=cleaned_objective,
-                allowSubagents=slot.allow_subagents,
+                allowSubagents=effective_allow_subagents,
                 writeFiles=normalized_write_files,
             )
         )
@@ -342,6 +369,7 @@ def resolve_roster_plan(*, request: ConsoleLaunchDagRunRequest) -> ResolvedDagRu
             coordinator_effect=request.effect,
             launch_slots=None,
             required_providers=(str(request.provider),),
+            read_only_roster=False,
         )
     is_auto_staffed = staffing_policy is StaffingPolicyKindEnum.AUTO
     mapped_slots = _map_console_slots(slots=slots)
@@ -370,6 +398,11 @@ def resolve_roster_plan(*, request: ConsoleLaunchDagRunRequest) -> ResolvedDagRu
                 and slot_provider not in required
             ):
                 required.append(slot_provider)
+    read_only_roster = (
+        not is_auto_staffed
+        and bool(mapped_slots)
+        and all(slot.role in _READ_ONLY_ROSTER_ROLES for slot in mapped_slots)
+    )
     return ResolvedDagRunRosterPlan(
         effective_count=effective_count,
         coordinator_provider=coordinator_provider,
@@ -377,6 +410,7 @@ def resolve_roster_plan(*, request: ConsoleLaunchDagRunRequest) -> ResolvedDagRu
         coordinator_effect=coordinator_effect,
         launch_slots=mapped_slots,
         required_providers=tuple(required),
+        read_only_roster=read_only_roster,
     )
 
 
@@ -419,3 +453,70 @@ async def verify_cli_providers_ready(
                 message=f"CLI provider '{provider}' is not executable or logged out.",
                 retryable=False,
             )
+
+
+def resolve_console_permissions(
+    *,
+    approval_mode: ConsoleChatApprovalModeEnum | None,
+) -> ExecutionPermissionsSchema:
+    """Map Console launch approval mode to explicit CLI execution permission flags.
+
+    Args:
+        approval_mode: Optional normalized CLI approval mode.
+    Return:
+        Validated ExecutionPermissionsSchema matching composer approval semantics.
+    """
+    if approval_mode == ConsoleChatApprovalModeEnum.FULL_ACCESS:
+        return ExecutionPermissionsSchema(
+            allowWorkspaceWrite=True,
+            allowLocalShell=True,
+            allowNetwork=True,
+        )
+    if approval_mode == ConsoleChatApprovalModeEnum.READ_ONLY:
+        return ExecutionPermissionsSchema(
+            allowWorkspaceWrite=False,
+            allowLocalShell=False,
+            allowNetwork=False,
+        )
+    return ExecutionPermissionsSchema(
+        allowWorkspaceWrite=True,
+        allowLocalShell=True,
+        allowNetwork=False,
+    )
+
+
+def resolve_worktree_path(
+    *,
+    request: ConsoleLaunchDagRunRequest,
+    verified_root_path: str | None,
+) -> str:
+    """Resolve the default worktree path forwarded to Orchestration launch.
+
+    Args:
+        request: Validated Console DAG-run launch request.
+        verified_root_path: Authoritative filesystem root decoded from Forge workspace.inventory.
+    Return:
+        Non-empty worktree path string.
+    """
+    host = request.workspace_host_path.strip() if request.workspace_host_path is not None else ""
+    if host:
+        return host
+    verified = verified_root_path.strip() if verified_root_path is not None else ""
+    if verified:
+        return verified
+    relative = request.scope.locator.relative_root.strip()
+    return relative or "."
+
+
+def clean_optional_string_list(*, values: list[str] | None) -> list[str] | None:
+    """Trim string list entries and drop blanks, returning None when empty.
+
+    Args:
+        values: Optional list of client-supplied strings.
+    Return:
+        Non-empty list of trimmed strings or None.
+    """
+    if values is None:
+        return None
+    cleaned = [item.strip() for item in values if item.strip()]
+    return cleaned if cleaned else None

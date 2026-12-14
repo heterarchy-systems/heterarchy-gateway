@@ -38,6 +38,7 @@ from app.orchestration.schema.types.dag_run_types import (
     DagRunLaunchSlotProvider,
     DagRunLaunchSlotRole,
     DagRunStaffingPolicyKind,
+    DagRunTaskLane,
     NonNilCanonicalDagRunUUID,
 )
 from app.orchestration.schema.types.orchestration_types import UInt32
@@ -48,13 +49,14 @@ from app.shared.ingredient_element.orchestration.dag_run_enums import (
     DagRunExecutionStyleEnum,
     DagRunLaunchSlotProviderEnum,
     DagRunLaunchSlotRoleEnum,
+    DagRunTaskLaneEnum,
 )
 from app.shared.ingredient_element.orchestration.execution_contract_enums import (
     ExecutionPlanKindEnum,
     StaffingPolicyKindEnum,
 )
 from app.shared.ingredient_element.orchestration.profile_enums import CliEngineEnum
-from app.shared.types.wire_scalar_types import require_non_blank_str
+from app.shared.types.wire_scalar_types import fill_optional_wire_keys, require_non_blank_str
 
 type NonBlankDagRunDriverText = Annotated[
     str,
@@ -85,23 +87,30 @@ _LAUNCH_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
     ("organizationId", None),
     ("acceptanceCriteria", None),
     ("captureBaseline", None),
+    ("taskLane", None),
+)
+_READ_ONLY_SLOT_ROLES: tuple[DagRunLaunchSlotRoleEnum, ...] = (
+    DagRunLaunchSlotRoleEnum.RESEARCHER,
+    DagRunLaunchSlotRoleEnum.REVIEWER,
+    DagRunLaunchSlotRoleEnum.SYNTHESIZER,
 )
 
 
-def fill_optional_wire_keys(
+def _enforce_read_only_slot_write_files(
     *,
-    value: JsonValue,
-    defaults: tuple[tuple[str, JsonValue], ...],
-) -> JsonValue:
-    """Populate explicit defaults for omitted optional wire keys before strict validation."""
-    if not isinstance(value, dict):
-        return value
-    normalized = dict(value)
-    for key, fallback in defaults:
-        if key not in normalized:
-            normalized[key] = fallback
-    result: JsonValue = normalized
-    return result
+    role: DagRunLaunchSlotRoleEnum,
+    write_files: list[str] | None,
+) -> None:
+    """Reject declared writeFiles on first-class read-only roles fail-closed.
+
+    Args:
+        role: Validated launch slot role enum.
+        write_files: Optional list of declared write file paths.
+    Return:
+        None when the slot respects read-only role boundaries.
+    """
+    if role in _READ_ONLY_SLOT_ROLES and write_files:
+        raise ValueError(f"Role '{role.value}' is read-only and must not declare writeFiles")
 
 
 def validate_optional_nonblank_list(
@@ -109,7 +118,14 @@ def validate_optional_nonblank_list(
     values: list[str] | None,
     label: str,
 ) -> tuple[str, ...] | None:
-    """Validate optional string lists while rejecting blank entries."""
+    """Validate optional string lists while rejecting blank entries.
+
+    Args:
+        values: Optional list of string entries supplied on the request.
+        label: Field label used in validation errors.
+    Return:
+        Tuple of trimmed non-blank strings or None.
+    """
     if values is None:
         return None
     cleaned: list[str] = []
@@ -122,7 +138,13 @@ def validate_optional_nonblank_list(
 
 
 def deduplicate_optional_models(*, values: list[str] | None) -> tuple[str, ...] | None:
-    """Validate and deduplicate optional excluded model identifiers."""
+    """Validate and deduplicate optional excluded model identifiers.
+
+    Args:
+        values: Optional list of excluded model identifier strings.
+    Return:
+        Order-preserving deduplicated tuple of model identifiers or None.
+    """
     validated = validate_optional_nonblank_list(values=values, label="Excluded model identifier")
     if validated is None:
         return None
@@ -257,6 +279,22 @@ class LaunchDagRunAgentSlotSchema(StrictSchemaModel):
         """
         _ = validate_optional_nonblank_list(values=value, label="Slot write file path")
         result = value
+        return result
+
+    @model_validator(mode="after")
+    def validate_read_only_role_boundaries(self) -> Self:
+        """Reject workspace write declarations on read-only slots fail-closed.
+
+        Args:
+            None.
+        Return:
+            Validated LaunchDagRunAgentSlotSchema instance.
+        """
+        _enforce_read_only_slot_write_files(
+            role=DagRunLaunchSlotRoleEnum(self.role),
+            write_files=self.write_files,
+        )
+        result = self
         return result
 
     def to_inner_dto(self) -> LaunchDagRunAgentSlotDto:
@@ -430,6 +468,13 @@ class LaunchAutonomousDagRunRequest(StrictSchemaModel):
             description="Optional request to capture a pre-run baseline for criterion evaluation.",
         ),
     ]
+    task_lane: Annotated[
+        DagRunTaskLane | None,
+        Field(
+            alias="taskLane",
+            description="Optional G2 task-lane routing hint for role model and effect selection.",
+        ),
+    ]
 
     @model_validator(mode="before")
     @classmethod
@@ -581,6 +626,7 @@ class LaunchAutonomousDagRunRequest(StrictSchemaModel):
                 else None
             ),
             capture_baseline=self.capture_baseline,
+            task_lane=(DagRunTaskLaneEnum(self.task_lane) if self.task_lane is not None else None),
         )
         return result
 

@@ -13,6 +13,8 @@ from alembic import context
 from app.console.database import (  # noqa: F401 - register ORM models on metadata
     console_chat_orm,
     console_hub_orm,
+    console_mcp_registry_orm,
+    console_memory_orm,
     console_oauth_mcp_orm,
 )
 from app.console.database.console_orm_base import ConsoleOrmBase

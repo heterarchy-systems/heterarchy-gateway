@@ -839,9 +839,7 @@ def test_add_member_rejects_invalid_source_client_requests_before_transport() ->
             "00000000-0000-0000-0000-000000000000",
         ),
         "blank_roster_name": request_with_field(add_member_request_payload(), "rosterName", " \t"),
-        "unsupported_role": request_with_field(
-            add_member_request_payload(), "roleKind", "reviewer"
-        ),
+        "unsupported_role": request_with_field(add_member_request_payload(), "roleKind", "auditor"),
         "unsupported_workspace_mode": request_with_field(
             add_member_request_payload(), "workspaceMode", "sandbox"
         ),

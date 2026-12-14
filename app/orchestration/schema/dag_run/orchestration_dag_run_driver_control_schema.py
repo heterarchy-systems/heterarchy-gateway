@@ -11,7 +11,6 @@ from app.orchestration.application.inner_dto.dag_run.dag_run_driver_inner_dto im
 from app.orchestration.schema.dag_run.orchestration_dag_run_driver_schema import (
     NonBlankDagRunDriverText,
     deduplicate_optional_models,
-    fill_optional_wire_keys,
 )
 from app.orchestration.schema.dag_run.orchestration_dag_run_state_schema import (
     DagRunMemberSchema,
@@ -31,6 +30,7 @@ from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleChat
 from app.shared.ingredient_element.orchestration.dag_run_enums import (
     MAX_DAG_RUN_TERMINAL_SUMMARY_CHARS,
 )
+from app.shared.types.wire_scalar_types import fill_optional_wire_keys
 
 _PAUSE_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (("requestId", None),)
 _RESUME_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (

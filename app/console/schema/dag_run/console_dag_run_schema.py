@@ -4,6 +4,10 @@ from typing import Annotated, Self
 
 from pydantic import Field, JsonValue, field_validator, model_validator
 
+from app.console.schema.dag_run.console_dag_context_pack_schema import (
+    ConsoleLaunchContextPackOptionsSchema,
+    TurnContextPackSchema,
+)
 from app.console.schema.types.console_dag_run_types import WireConsoleDagRunSlotRole
 from app.forge.schema.envelope.forge_envelope_schema import ForgeWorkspaceScope
 from app.orchestration.schema.autonomy.orchestration_autonomy_scope_schema import (
@@ -12,7 +16,6 @@ from app.orchestration.schema.autonomy.orchestration_autonomy_scope_schema impor
 from app.orchestration.schema.dag_run.orchestration_dag_run_driver_schema import (
     DagRunAcceptanceCriterionInputSchema,
     NonBlankDagRunDriverText,
-    fill_optional_wire_keys,
     require_team_for_organization,
     require_unique_acceptance_criterion_ids,
 )
@@ -31,6 +34,7 @@ from app.orchestration.schema.types.dag_run_types import (
     DagRunExecutionPlanKind,
     DagRunLaunchSlotProvider,
     DagRunStaffingPolicyKind,
+    DagRunTaskLane,
     NonNilCanonicalDagRunUUID,
 )
 from app.orchestration.schema.types.orchestration_types import UInt32
@@ -38,7 +42,7 @@ from app.shared.base_schema import StrictSchemaModel
 from app.shared.ingredient_element.orchestration.dag_run_enums import (
     MAX_DAG_RUN_ACCEPTANCE_CRITERIA,
 )
-from app.shared.types.wire_scalar_types import WireUUID
+from app.shared.types.wire_scalar_types import WireUUID, fill_optional_wire_keys
 
 _DAG_TARGET_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
     ("nodeId", None),
@@ -70,6 +74,9 @@ _CONSOLE_LAUNCH_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
     ("organizationId", None),
     ("acceptanceCriteria", None),
     ("captureBaseline", None),
+    ("taskLane", None),
+    ("includeTurnContextPack", False),
+    ("turnContextPackOptions", None),
 )
 
 
@@ -165,7 +172,12 @@ class ConsoleLaunchAgentSlotSchema(StrictSchemaModel):
 
     role: Annotated[
         WireConsoleDagRunSlotRole,
-        Field(description="Composer slot role (COORDINATOR, WORKER, VERIFIER, LEADER_CANDIDATE)."),
+        Field(
+            description=(
+                "Composer slot role (COORDINATOR, RESEARCHER, WORKER, REVIEWER, VERIFIER, "
+                "SYNTHESIZER, LEADER_CANDIDATE)."
+            ),
+        ),
     ]
     roster_name: Annotated[
         str | None,
@@ -365,6 +377,27 @@ class ConsoleLaunchDagRunRequest(StrictSchemaModel):
             description="Optional request to capture a pre-run baseline for criterion evaluation.",
         ),
     ]
+    task_lane: Annotated[
+        DagRunTaskLane | None,
+        Field(
+            alias="taskLane",
+            description="Optional G2 task-lane routing hint forwarded to Orchestration.",
+        ),
+    ]
+    include_turn_context_pack: Annotated[
+        bool,
+        Field(
+            alias="includeTurnContextPack",
+            description="Opt-in flag to assemble a non-blocking G3 TurnContextPack during launch.",
+        ),
+    ]
+    turn_context_pack_options: Annotated[
+        ConsoleLaunchContextPackOptionsSchema | None,
+        Field(
+            alias="turnContextPackOptions",
+            description="Optional G3 seed paths, project scope, and previouslyDelivered hashes.",
+        ),
+    ]
 
     @field_validator("acceptance_criteria")
     @classmethod
@@ -433,5 +466,12 @@ class ConsoleLaunchDagRunResponse(StrictSchemaModel):
         Field(
             alias="registeredScope",
             description="Verified active Workspace query scope registered in Orchestration.",
+        ),
+    ]
+    turn_context_pack: Annotated[
+        TurnContextPackSchema | None,
+        Field(
+            alias="turnContextPack",
+            description="Optional fail-open G3 TurnContextPack assembled during preflight.",
         ),
     ]

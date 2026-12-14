@@ -235,6 +235,33 @@ async def _poll_tracked_recipients(
     return synced_scopes
 
 
+def _resolve_reconcile_targets(
+    *,
+    registered_targets: dict[str, _TrackedRecipientTarget],
+    fallback_loader: Callable[[], str | None] | None,
+) -> list[_TrackedRecipientTarget]:
+    """Snapshot tracked recipients or materialize the default local fallback scope.
+
+    Args:
+        registered_targets: Registered recipient targets keyed by scope key.
+        fallback_loader: Optional callback reading the local desktop operator token.
+    Return:
+        Ordered list of recipient targets for one screenless reconciliation pass.
+    """
+    targets = list(registered_targets.values())
+    if not targets and fallback_loader is not None:
+        fallback_auth = fallback_loader()
+        if fallback_auth is not None:
+            targets.append(
+                _TrackedRecipientTarget(
+                    scope_key=_DEFAULT_SCOPE_KEY,
+                    recipient_id=None,
+                    authorization=fallback_auth,
+                )
+            )
+    return targets
+
+
 class ConsoleNotificationReconciler:
     """Application-scoped screenless reconciler for missed completions and failed Redis writes."""
 
@@ -265,6 +292,7 @@ class ConsoleNotificationReconciler:
         self._targets: dict[str, _TrackedRecipientTarget] = {}
         self._pending_retries: dict[tuple[str, str], _PendingSessionRetry] = {}
         self._stop_event = asyncio.Event()
+        self._client: httpx.AsyncClient | None = None
         self._task: asyncio.Task[None] | None = None
 
     def register_recipient(
@@ -392,40 +420,37 @@ class ConsoleNotificationReconciler:
     async def run_once(
         self,
         *,
-        client: httpx.AsyncClient,
+        client: httpx.AsyncClient | None = None,
         now_ms: int | None = None,
     ) -> int:
         """Execute one deterministic screenless pass draining retries and polling tracked scopes.
 
         Args:
-            client: Shared bounded async HTTP client targeting Orchestration.
+            client: Shared bounded async HTTP client targeting Orchestration, or None to reuse lifespan client.
             now_ms: Optional explicit epoch millisecond clock for deterministic tests.
         Return:
             Total count of resolved retries plus scopes with newly persisted completions.
         """
+        active_client = client if client is not None else self._client
+        if active_client is None:
+            empty_total = 0
+            return empty_total
         effective_now = now_ms if now_ms is not None else now_epoch_ms()
-        targets = list(self._targets.values())
-        if not targets and self._fallback_authorization_loader is not None:
-            fallback_auth = self._fallback_authorization_loader()
-            if fallback_auth is not None:
-                targets.append(
-                    _TrackedRecipientTarget(
-                        scope_key=_DEFAULT_SCOPE_KEY,
-                        recipient_id=None,
-                        authorization=fallback_auth,
-                    )
-                )
+        targets = _resolve_reconcile_targets(
+            registered_targets=self._targets,
+            fallback_loader=self._fallback_authorization_loader,
+        )
         resolved_retries = await _drain_pending_session_retries(
             redis_url=self._redis_url,
             orchestration_base_url=self._orchestration_base_url,
-            client=client,
+            client=active_client,
             retries=self._pending_retries,
             now_ms=effective_now,
         )
         synced_scopes = await _poll_tracked_recipients(
             redis_url=self._redis_url,
             orchestration_base_url=self._orchestration_base_url,
-            client=client,
+            client=active_client,
             targets=targets,
             now_ms=effective_now,
         )
@@ -440,6 +465,7 @@ class ConsoleNotificationReconciler:
         Return:
             None.
         """
+        self._client = client
         if self._task is not None:
             return
         self._stop_event.clear()

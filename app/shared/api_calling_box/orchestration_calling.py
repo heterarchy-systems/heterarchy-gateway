@@ -11,6 +11,7 @@ from app.shared.ingredient_element.gateway.request_trace_enums import FailureSce
 from app.shared.ingredient_element.orchestration.realtime_enums import RealtimeHeaderNameEnum
 from app.shared.tracing.request_trace import RequestTrace
 from app.shared.types.base_types import JsonValue
+from app.shared.types.upstream_exchange import UpstreamExchangePolicy, UpstreamJsonExchange
 
 
 class OrchestrationCalling(BaseCalling):
@@ -70,6 +71,32 @@ class OrchestrationCalling(BaseCalling):
             session_id=self._session_id,
         )
         return caller
+
+    async def probe_readiness(
+        self,
+        *,
+        timeout_seconds: float,
+        max_response_bytes: int,
+    ) -> UpstreamJsonExchange:
+        """Probe Orchestration ``GET /ready`` within a bounded timeout.
+
+        Args:
+            timeout_seconds: Bounded readiness probe timeout in seconds.
+            max_response_bytes: Maximum response body size accepted in bytes.
+        Return:
+            Upstream HTTP status code and decoded JSON readiness payload.
+        """
+        result = await self.execute_json_exchange(
+            method="GET",
+            path="/ready",
+            policy=UpstreamExchangePolicy(
+                max_response_bytes=max_response_bytes,
+                max_request_bytes=None,
+                timeout_seconds=timeout_seconds,
+                unbounded_read_timeout=False,
+            ),
+        )
+        return result
 
     @override
     def _build_request_headers(

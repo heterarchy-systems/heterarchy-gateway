@@ -290,6 +290,21 @@ def append_cli_sync_note(
     return result
 
 
+def explicit_orchestration_authorization(*, request: Request) -> str | None:
+    """Extract an optional explicit Orchestration authorization header from a local Console request.
+
+    Args:
+        request: Incoming FastAPI HTTP request.
+    Return:
+        Trimmed Authorization header string when present, else None.
+    """
+    raw = request.headers.get("x-orchestration-authorization") or request.headers.get(
+        "authorization"
+    )
+    cleaned = raw.strip() if raw is not None and raw.strip() else None
+    return cleaned
+
+
 __all__ = [
     "CLI_BINARY_NAMES",
     "CLI_DISPLAY_NAMES",
@@ -300,6 +315,7 @@ __all__ = [
     "apply_cli_enabled_flags",
     "effective_forbidden_build_roots",
     "ensure_local_cli_chat_request",
+    "explicit_orchestration_authorization",
     "is_direct_local_request",
     "is_in_process_test_peer",
     "is_loopback_peer_request",

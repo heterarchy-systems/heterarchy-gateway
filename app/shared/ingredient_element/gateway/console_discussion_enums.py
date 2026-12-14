@@ -299,6 +299,22 @@ class DiscussionContextPresetEnum(StrEnum):
     DEEP = "deep"
 
 
+class AutopilotCoverageAxisEnum(StrEnum):
+    """Three mandatory axes evaluated before launching an autonomous DAG run."""
+
+    MODIFICATION_SCOPE = "modification_scope"
+    PRESERVATION_INVARIANTS = "preservation_invariants"
+    ACCEPTANCE_CRITERIA = "acceptance_criteria"
+
+
+class AutopilotCoverageStatusEnum(StrEnum):
+    """Closed outcome statuses returned by the G1 autopilot coverage preflight gate."""
+
+    COMPLETE = "complete"
+    NEEDS_INTERVIEW = "needs_interview"
+    SKIPPED_BY_EXPERT = "skipped_by_expert"
+
+
 class DiscussionBudgetEnum(IntEnum):
     """Bounded byte, token, and timeout limits for Discussion BFF upstream pass-through."""
 

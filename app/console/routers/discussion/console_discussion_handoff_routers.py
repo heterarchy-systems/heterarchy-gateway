@@ -15,10 +15,17 @@ from app.console.application.console_discussion_handoff_app import (
 from app.console.application.console_discussion_relay import (
     open_discussion_plan_handoff_stream_response,
 )
+from app.console.application.discussion.console_autopilot_preflight_app import (
+    evaluate_autopilot_preflight_coverage,
+)
 from app.console.application.notifications.console_notification_reconciler import (
     ConsoleNotificationReconciler,
 )
 from app.console.exceptions.console_exceptions import CONSOLE_ERROR_RESPONSES
+from app.console.schema.discussion.console_discussion_blueprint_schema import (
+    AutopilotPreflightCoverageRequest,
+    AutopilotPreflightCoverageResponse,
+)
 from app.console.schema.discussion.console_discussion_epoch_schema import (
     DiscussionExtensionDecisionRequest,
 )
@@ -300,4 +307,25 @@ def read_discussion_source_snippet_route(
         start_line=payload.start_line,
         end_line=payload.end_line,
     )
+    return result
+
+
+@router.post(
+    "/autopilot/preflight-coverage",
+    response_model=AutopilotPreflightCoverageResponse,
+    response_model_by_alias=True,
+    status_code=status.HTTP_200_OK,
+    responses=CONSOLE_ERROR_RESPONSES,
+)
+def evaluate_autopilot_preflight_coverage_route(
+    payload: AutopilotPreflightCoverageRequest,
+) -> AutopilotPreflightCoverageResponse:
+    """Evaluate 3-axis goal coverage and compile structured DAG acceptance criteria.
+
+    Args:
+        payload: Operator goal prompt, optional explicit criteria, and interview answers.
+    Return:
+        AutopilotPreflightCoverageResponse indicating readiness, missing questions, and criteria.
+    """
+    result = evaluate_autopilot_preflight_coverage(request=payload)
     return result

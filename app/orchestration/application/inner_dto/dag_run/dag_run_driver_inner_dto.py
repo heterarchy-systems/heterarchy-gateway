@@ -37,6 +37,7 @@ from app.shared.ingredient_element.orchestration.dag_run_enums import (
     DagRunExecutionStyleEnum,
     DagRunLaunchSlotProviderEnum,
     DagRunLaunchSlotRoleEnum,
+    DagRunTaskLaneEnum,
     DagRunTerminalDispositionEnum,
 )
 from app.shared.ingredient_element.orchestration.execution_contract_enums import (
@@ -139,6 +140,7 @@ class LaunchAutonomousDagRunCommandDto:
     organization_id: UUID | None
     acceptance_criteria: tuple[DagRunAcceptanceCriterionInputDto, ...] | None
     capture_baseline: bool | None
+    task_lane: DagRunTaskLaneEnum | None
 
     def to_dict(self) -> LaunchAutonomousDagRunRequestDict:
         """Serialize the launch command while omitting None optional wire keys.
@@ -201,6 +203,7 @@ class LaunchAutonomousDagRunCommandDto:
             organization_id=self.organization_id,
             acceptance_criteria=criteria_payloads,
             capture_baseline=self.capture_baseline,
+            task_lane=self.task_lane,
         ).to_body()
         result = _LAUNCH_DAG_RUN_REQUEST_ADAPTER.validate_python(
             {**base, **optional_fields},

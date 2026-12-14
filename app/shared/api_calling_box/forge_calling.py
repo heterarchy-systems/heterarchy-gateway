@@ -16,7 +16,7 @@ from app.shared.ingredient_element.gateway.request_trace_enums import (
 )
 from app.shared.tracing.request_trace import RequestTrace
 from app.shared.types.base_types import JsonValue
-from app.shared.types.upstream_exchange import UpstreamJsonExchange
+from app.shared.types.upstream_exchange import UpstreamExchangePolicy, UpstreamJsonExchange
 
 
 class ForgeCalling(BaseCalling):
@@ -80,6 +80,40 @@ class ForgeCalling(BaseCalling):
                 retryable=False,
                 request_id=request_id,
             ) from error
+        return result
+
+    async def probe_readiness(
+        self,
+        *,
+        timeout_seconds: float,
+        max_response_bytes: int,
+    ) -> UpstreamJsonExchange:
+        """Probe Forge origin ``GET /readyz`` within a bounded timeout without forwarding auth.
+
+        Args:
+            timeout_seconds: Bounded readiness probe timeout in seconds.
+            max_response_bytes: Maximum response body size accepted in bytes.
+        Return:
+            Upstream HTTP status code and decoded JSON readiness payload.
+        """
+        origin_url = str(httpx.URL(self._base_url).copy_with(raw_path=b"")).rstrip("/")
+        probe_caller = ForgeCalling(
+            client=self._client,
+            base_url=origin_url,
+            trace=self._trace,
+            failure_scenario=self._failure_scenario,
+            authorization=None,
+        )
+        result = await probe_caller.execute_json_exchange(
+            method="GET",
+            path="/readyz",
+            policy=UpstreamExchangePolicy(
+                max_response_bytes=max_response_bytes,
+                max_request_bytes=None,
+                timeout_seconds=timeout_seconds,
+                unbounded_read_timeout=False,
+            ),
+        )
         return result
 
     def record_unknown_outcome(self) -> None:

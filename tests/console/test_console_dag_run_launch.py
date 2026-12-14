@@ -1047,3 +1047,243 @@ def test_console_dag_run_launch_execution_contract_forwarding_lifecycle_and_upst
             )
         assert err_resp.status_code == expected_status, (case_id, err_resp.text)
         assert err_resp.json() == expected_body, (case_id, err_resp.text)
+
+
+def test_console_dag_run_launch_g2_six_roles_task_lane_and_read_only_roster() -> None:
+    """Verify G2 6-role roster mapping, taskLane forwarding, read-only enforcement, and 3-role compat."""
+    six_role_slots: list[JsonValue] = [
+        {
+            "role": "COORDINATOR",
+            "rosterName": "coord",
+            "provider": "codex",
+            "modelId": "gpt-6.2-astra",
+            "effect": "high",
+            "allowSubagents": True,
+        },
+        {
+            "role": "RESEARCHER",
+            "rosterName": "researcher-1",
+            "provider": "agy",
+            "modelId": "gemini-4-carbon",
+            "effect": "high",
+            "allowSubagents": True,
+        },
+        {
+            "role": "WORKER",
+            "rosterName": "worker-1",
+            "provider": "codex",
+            "modelId": "gpt-6-luna",
+            "effect": "max",
+            "writeFiles": ["app/service.py"],
+        },
+        {
+            "role": "REVIEWER",
+            "rosterName": "reviewer-1",
+            "provider": "codex",
+            "modelId": "gpt-6.2-sol",
+            "effect": "xhigh",
+            "allowSubagents": True,
+        },
+        {
+            "role": "VERIFIER",
+            "rosterName": "verifier-1",
+            "provider": "codex",
+            "modelId": "gpt-6.2-sol",
+            "effect": "xhigh",
+        },
+        {
+            "role": "SYNTHESIZER",
+            "rosterName": "synth-1",
+            "provider": "claude",
+            "modelId": "claude-sonnet-5-5",
+            "effect": "high",
+            "allowSubagents": True,
+        },
+    ]
+    mixed_state = _DagRunLaunchMockState()
+    with _build_launch_client(state=mixed_state) as client:
+        mixed_resp = client.post(
+            _LAUNCH_ENDPOINT,
+            json={
+                **_base_launch_payload(),
+                "count": 6,
+                "taskLane": "deep_architecture",
+                "agentSlots": six_role_slots,
+            },
+        )
+    assert mixed_resp.status_code == status.HTTP_201_CREATED, mixed_resp.text
+    forwarded = mixed_state.launch_bodies[0]
+    assert forwarded["taskLane"] == "deep_architecture"
+    assert forwarded["permissions"] == {
+        "allowWorkspaceWrite": True,
+        "allowLocalShell": True,
+        "allowNetwork": False,
+    }
+    forwarded_slots = forwarded["agentSlots"]
+    assert isinstance(forwarded_slots, list)
+    roles = [slot["role"] for slot in forwarded_slots if isinstance(slot, dict)]
+    assert roles == ["COORDINATOR", "RESEARCHER", "WORKER", "REVIEWER", "VERIFIER", "SYNTHESIZER"]
+    synth_slot = forwarded_slots[-1]
+    assert isinstance(synth_slot, dict)
+    assert synth_slot["allowSubagents"] is False
+
+    legacy_state = _DagRunLaunchMockState()
+    with _build_launch_client(state=legacy_state) as client:
+        legacy_resp = client.post(_LAUNCH_ENDPOINT, json=_base_launch_payload())
+    assert legacy_resp.status_code == status.HTTP_201_CREATED, legacy_resp.text
+    assert "taskLane" not in legacy_state.launch_bodies[0]
+
+    read_only_state = _DagRunLaunchMockState(live_foreign_lease=True)
+    with _build_launch_client(state=read_only_state) as client:
+        ro_resp = client.post(
+            _LAUNCH_ENDPOINT,
+            json={
+                **_base_launch_payload(),
+                "count": 3,
+                "taskLane": "research_synthesis",
+                "agentSlots": [
+                    {
+                        "role": "RESEARCHER",
+                        "provider": "codex",
+                        "modelId": "gpt-6.2-sol",
+                        "effect": "high",
+                    },
+                    {
+                        "role": "REVIEWER",
+                        "provider": "codex",
+                        "modelId": "gpt-6.2-sol",
+                        "effect": "xhigh",
+                    },
+                    {
+                        "role": "SYNTHESIZER",
+                        "provider": "claude",
+                        "modelId": "claude-sonnet-5-5",
+                        "effect": "high",
+                    },
+                ],
+            },
+        )
+    assert ro_resp.status_code == status.HTTP_201_CREATED, ro_resp.text
+    assert "activity.list" not in read_only_state.forge_ops
+    assert read_only_state.launch_bodies[0]["approvalMode"] == "read-only"
+    assert read_only_state.launch_bodies[0]["permissions"] == {
+        "allowWorkspaceWrite": False,
+        "allowLocalShell": False,
+        "allowNetwork": False,
+    }
+
+
+def test_console_dag_run_launch_g2_rejects_read_only_write_escalation_and_bad_lane() -> None:
+    """Fail closed before upstream calls when read-only roles declare writeFiles or taskLane is invalid."""
+    write_escalation_cases: dict[str, tuple[JsonObject, int, str | None]] = {
+        "researcher_write_files": (
+            {
+                **_base_launch_payload(),
+                "agentSlots": [
+                    {
+                        "role": "RESEARCHER",
+                        "provider": "codex",
+                        "modelId": "gpt-6.2-sol",
+                        "effect": "high",
+                        "writeFiles": ["app/forbidden.py"],
+                    }
+                ],
+            },
+            status.HTTP_400_BAD_REQUEST,
+            "READ_ONLY_ROLE_WRITE_FORBIDDEN",
+        ),
+        "reviewer_write_files": (
+            {
+                **_base_launch_payload(),
+                "agentSlots": [
+                    {
+                        "role": "REVIEWER",
+                        "provider": "codex",
+                        "modelId": "gpt-6.2-sol",
+                        "effect": "xhigh",
+                        "writeFiles": ["app/forbidden.py"],
+                    }
+                ],
+            },
+            status.HTTP_400_BAD_REQUEST,
+            "READ_ONLY_ROLE_WRITE_FORBIDDEN",
+        ),
+        "synthesizer_write_files": (
+            {
+                **_base_launch_payload(),
+                "agentSlots": [
+                    {
+                        "role": "SYNTHESIZER",
+                        "provider": "claude",
+                        "modelId": "claude-sonnet-5-5",
+                        "effect": "high",
+                        "writeFiles": ["README.md"],
+                    }
+                ],
+            },
+            status.HTTP_400_BAD_REQUEST,
+            "READ_ONLY_ROLE_WRITE_FORBIDDEN",
+        ),
+        "invalid_task_lane": (
+            {
+                **_base_launch_payload(),
+                "taskLane": "nonexistent_lane",
+            },
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            None,
+        ),
+    }
+    for case_id, (payload, expected_status, expected_code) in write_escalation_cases.items():
+        state = _DagRunLaunchMockState()
+        with _build_launch_client(state=state) as client:
+            resp = client.post(_LAUNCH_ENDPOINT, json=payload)
+        assert resp.status_code == expected_status, (case_id, resp.text)
+        if expected_code is not None:
+            assert resp.json()["code"] == expected_code, (case_id, resp.text)
+        assert state.forge_ops == [], case_id
+        assert state.launch_bodies == [], case_id
+
+
+def test_console_dag_run_launch_optional_turn_context_pack_is_fail_open() -> None:
+    """Omitted launch flag leaves turnContextPack=None; opt-in assembles non-blocking fail-open pack."""
+    legacy_state = _DagRunLaunchMockState()
+    with _build_launch_client(state=legacy_state) as client:
+        legacy_resp = client.post(_LAUNCH_ENDPOINT, json=_base_launch_payload())
+    assert legacy_resp.status_code == status.HTTP_201_CREATED, legacy_resp.text
+    assert legacy_resp.json()["turnContextPack"] is None
+
+    opt_in_state = _DagRunLaunchMockState()
+    opt_in_payload: JsonObject = {
+        **_base_launch_payload(),
+        "includeTurnContextPack": True,
+        "turnContextPackOptions": {
+            "writeFiles": ["app/console/application/dag_run/console_dag_run_launch_app.py"],
+            "citedPaths": ["app/console/routers/dag_run/console_dag_run_routers.py"],
+            "project": "heterarchy",
+            "timeoutMs": 500,
+        },
+    }
+    with _build_launch_client(state=opt_in_state) as client:
+        opt_resp = client.post(_LAUNCH_ENDPOINT, json=opt_in_payload)
+    assert opt_resp.status_code == status.HTTP_201_CREATED, opt_resp.text
+    pack = opt_resp.json()["turnContextPack"]
+    assert pack is not None
+    assert pack["status"] in ("partial_degraded", "degraded_empty")
+    assert pack["degradedReasons"]
+    assert opt_in_state.launch_bodies[0]["prompt"] == _base_launch_payload()["prompt"]
+
+    # Launch prompts > 16,000 chars still assemble a bounded non-null turnContextPack when opted in.
+    long_prompt = ("Implement G3 invariants safely. " * 600).strip()
+    assert len(long_prompt) > 16_000
+    long_state = _DagRunLaunchMockState()
+    with _build_launch_client(state=long_state) as client:
+        long_resp = client.post(
+            _LAUNCH_ENDPOINT,
+            json={
+                **_base_launch_payload(),
+                "prompt": long_prompt,
+                "includeTurnContextPack": True,
+            },
+        )
+    assert long_resp.status_code == status.HTTP_201_CREATED, long_resp.text
+    assert long_resp.json()["turnContextPack"] is not None

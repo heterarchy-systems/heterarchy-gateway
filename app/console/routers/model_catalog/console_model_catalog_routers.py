@@ -21,6 +21,7 @@ router = APIRouter(
     "/model-catalog",
     response_model=ModelCatalogResponse,
     response_model_by_alias=True,
+    response_model_exclude_none=True,
     status_code=status.HTTP_200_OK,
     responses=CONSOLE_ERROR_RESPONSES,
 )

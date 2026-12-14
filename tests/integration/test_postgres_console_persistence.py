@@ -28,6 +28,8 @@ from app.console.database.console_hub_orm import (
     ScheduleORM,
     SkillPackageORM,
 )
+from app.console.database.console_mcp_registry_orm import ConsoleMcpServerORM
+from app.console.database.console_memory_orm import DagMemoryAdmissionORM
 from app.console.database.console_oauth_mcp_orm import OAuthClientORM
 from app.console.database.console_orm_base import ConsoleOrmBase
 from app.shared.settings_modules.database_settings import DatabaseSettings
@@ -40,16 +42,15 @@ _EXPECTED_JSONB_COLUMNS: dict[str, tuple[str, ...]] = {
     "schedules": ("skill_ids_json", "package_skill_ids_json"),
     "scheduled_occurrences": ("skill_ids_json",),
     "oauth_clients": ("redirect_uris", "grant_types", "response_types"),
+    "console_mcp_servers": ("args_json", "env_keys_json"),
 }
 
-_DROPPED_TABLES_0004: frozenset[str] = frozenset(
-    {
-        "oauth_codes",
-        "org_teams",
-        "leader_elections",
-        "governance_proposals",
-        "schedule_configs",
-    }
+_DROPPED_TABLES_0004: tuple[str, ...] = (
+    "oauth_codes",
+    "org_teams",
+    "leader_elections",
+    "governance_proposals",
+    "schedule_configs",
 )
 
 _GATEWAY_ROOT = Path(__file__).resolve().parents[2]
@@ -187,8 +188,8 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
 
         expected_tables = set(ConsoleOrmBase.metadata.tables.keys())
         assert tables - {"alembic_version"} == expected_tables
-        assert _DROPPED_TABLES_0004.isdisjoint(tables)
-        assert current_rev == "0006_schedule_native_org"
+        assert set(_DROPPED_TABLES_0004).isdisjoint(tables)
+        assert current_rev == "0007_wave2_memory_and_mcp_registry"
         assert "tls_enabled" not in col_types["broker_settings"]
         assert "probed_at_ms" not in col_types["broker_settings"]
 
@@ -346,6 +347,39 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
                     client_id_issued_at=1_700_000_000,
                 )
             )
+            session.add(
+                ConsoleMcpServerORM(
+                    server_id="alexandria",
+                    display_name="Alexandria",
+                    transport="stdio",
+                    command="uvx",
+                    args_json=["alexandria-mcp"],
+                    url=None,
+                    env_keys_json=["ALEXANDRIA_TOKEN"],
+                    access_class="read_only",
+                    enabled=True,
+                    description="Knowledge vault MCP",
+                    updated_at_ms=1_700_000_000_007,
+                )
+            )
+            session.add(
+                DagMemoryAdmissionORM(
+                    dag_run_id="33333333-3333-4333-8333-333333333333",
+                    candidate_slug="pg-memory-1",
+                    workspace_id="11111111-1111-4111-8111-111111111111",
+                    disposition="ADMITTED_AUTO",
+                    idempotency_key="dag-memory:33333333-3333-4333-8333-333333333333:pg-memory-1",
+                    content_fingerprint_sha256="e" * 64,
+                    deferred_decision_id=None,
+                    deferred_status=None,
+                    rationale="Verified Postgres CRUD parity",
+                    provenance_json="{}",
+                    candidate_json="{}",
+                    alexandria_receipt_json=None,
+                    created_at_ms=1_700_000_000_008,
+                    updated_at_ms=1_700_000_000_008,
+                )
+            )
             await session.commit()
 
         async with session_factory() as verify_session:
@@ -367,6 +401,15 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
             assert meta is not None
             assert meta.parent_item_id == "pg-proj-1"
             assert meta.execution_mode == "chat"
+            mcp_srv = await verify_session.get(ConsoleMcpServerORM, "alexandria")
+            assert mcp_srv is not None
+            assert mcp_srv.args_json == ["alexandria-mcp"]
+            mem_row = await verify_session.get(
+                DagMemoryAdmissionORM,
+                ("33333333-3333-4333-8333-333333333333", "pg-memory-1"),
+            )
+            assert mem_row is not None
+            assert mem_row.disposition == "ADMITTED_AUTO"
 
         # Verify singleton CHECK constraint on broker_settings enforces fail-closed behavior.
         async with session_factory() as bad_session:
@@ -415,7 +458,7 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
                 )
             )
             assert restored_tables - {"alembic_version"} == expected_tables
-            assert restored_rev == "0006_schedule_native_org"
+            assert restored_rev == "0007_wave2_memory_and_mcp_registry"
     finally:
         await isolated_engine.dispose()
         async with admin_engine.begin() as admin_conn:
@@ -571,7 +614,7 @@ async def test_postgres_0003_to_0004_alembic_and_ensure_schema_converge_identica
                         )
                     )
                     assert tables - {"alembic_version"} == expected_tables, mode
-                    assert _DROPPED_TABLES_0004.isdisjoint(tables), mode
+                    assert set(_DROPPED_TABLES_0004).isdisjoint(tables), mode
                     assert "tls_enabled" not in col_types["broker_settings"], mode
                     assert "probed_at_ms" not in col_types["broker_settings"], mode
                     assert (

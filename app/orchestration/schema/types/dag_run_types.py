@@ -12,6 +12,7 @@ from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleChat
 from app.shared.ingredient_element.orchestration.dag_run_enums import (
     MAX_DAG_RUN_ACCEPTANCE_CRITERION_TEXT_CHARS,
     DagRunAcceptanceCriterionStatusEnum,
+    DagRunCircuitTrippedKindEnum,
     DagRunConvergenceTargetEnum,
     DagRunDriverStatusEnum,
     DagRunEventAuthorKindEnum,
@@ -20,10 +21,13 @@ from app.shared.ingredient_element.orchestration.dag_run_enums import (
     DagRunLaunchSlotRoleEnum,
     DagRunMemberStateEnum,
     DagRunPanelSeatKindEnum,
+    DagRunReviewerVerdictEnum,
     DagRunRoleKindEnum,
     DagRunStateEnum,
+    DagRunTaskLaneEnum,
     DagRunTerminalDispositionEnum,
     DagRunVerdictOutcomeEnum,
+    DagRunVerifierOutcomeEnum,
     DagRunWorkspaceModeEnum,
 )
 from app.shared.ingredient_element.orchestration.execution_contract_enums import (
@@ -111,6 +115,22 @@ type DagRunAcceptanceCriterionStatus = Annotated[
     DagRunAcceptanceCriterionStatusEnum,
     BeforeValidator(partial(parse_wire_enum, DagRunAcceptanceCriterionStatusEnum)),
 ]
+type DagRunTaskLane = Annotated[
+    DagRunTaskLaneEnum,
+    BeforeValidator(partial(parse_wire_enum, DagRunTaskLaneEnum)),
+]
+type DagRunReviewerVerdict = Annotated[
+    DagRunReviewerVerdictEnum,
+    BeforeValidator(partial(parse_wire_enum, DagRunReviewerVerdictEnum)),
+]
+type DagRunVerifierOutcome = Annotated[
+    DagRunVerifierOutcomeEnum,
+    BeforeValidator(partial(parse_wire_enum, DagRunVerifierOutcomeEnum)),
+]
+type DagRunCircuitTrippedKind = Annotated[
+    DagRunCircuitTrippedKindEnum,
+    BeforeValidator(partial(parse_wire_enum, DagRunCircuitTrippedKindEnum)),
+]
 
 
 def parse_non_zero_digest_hex(value: str | JsonValue) -> str:
@@ -161,12 +181,18 @@ def _parse_aliased_enum[EnumT: StrEnum](
 _ROLE_KIND_ALIASES: dict[str, DagRunRoleKindEnum] = {
     "coordinator": DagRunRoleKindEnum.COORDINATOR,
     "COORDINATOR": DagRunRoleKindEnum.COORDINATOR,
+    "researcher": DagRunRoleKindEnum.RESEARCHER,
+    "RESEARCHER": DagRunRoleKindEnum.RESEARCHER,
     "worker": DagRunRoleKindEnum.WORKER,
     "WORKER": DagRunRoleKindEnum.WORKER,
     "helper": DagRunRoleKindEnum.HELPER,
     "HELPER": DagRunRoleKindEnum.HELPER,
+    "reviewer": DagRunRoleKindEnum.REVIEWER,
+    "REVIEWER": DagRunRoleKindEnum.REVIEWER,
     "verifier": DagRunRoleKindEnum.VERIFIER,
     "VERIFIER": DagRunRoleKindEnum.VERIFIER,
+    "synthesizer": DagRunRoleKindEnum.SYNTHESIZER,
+    "SYNTHESIZER": DagRunRoleKindEnum.SYNTHESIZER,
     "monitor": DagRunRoleKindEnum.MONITOR,
     "MONITOR": DagRunRoleKindEnum.MONITOR,
 }

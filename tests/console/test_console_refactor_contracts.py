@@ -20,6 +20,7 @@ from app.console.application.console_chat_stream_app import stream_chat_turn_sse
 from app.console.application.console_discussion_relay import (
     open_discussion_plan_handoff_stream_response,
 )
+from app.console.application.hub.console_schedule_runner import ConsoleScheduleRunner
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.exceptions.console_exceptions import CONSOLE_ERROR_RESPONSES
 from app.console.routers.console_router import router as console_router
@@ -1125,6 +1126,11 @@ def test_non_streaming_chat_turn_holds_zero_db_sessions_during_runner_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """POST /diagnostics/console/chat must not hold a DB session open while awaiting Runner."""
+
+    async def _noop_schedule_tick(self: ConsoleScheduleRunner) -> None:
+        _ = self
+
+    monkeypatch.setattr(ConsoleScheduleRunner, "_run_tick", _noop_schedule_tick)
     open_sessions = 0
     sessions_seen_during_runner: list[int] = []
     original_create_session = ConsoleDatabase.create_session

@@ -119,6 +119,29 @@ def require_clean_absolute_path(value: str, *, label: str = "Path") -> str:
     return result
 
 
+def fill_optional_wire_keys(
+    *,
+    value: JsonValue,
+    defaults: tuple[tuple[str, JsonValue], ...],
+) -> JsonValue:
+    """Populate explicit defaults for omitted optional wire keys before strict validation.
+
+    Args:
+        value: Unvalidated JSON value received at a strict schema boundary.
+        defaults: Ordered ``(wire_key, fallback_value)`` pairs to backfill when absent.
+    Return:
+        Shallow-copied JSON object with explicit fallback entries, or unchanged value.
+    """
+    if not isinstance(value, dict):
+        return value
+    normalized = dict(value)
+    for key, fallback in defaults:
+        if key not in normalized:
+            normalized[key] = fallback
+    result: JsonValue = normalized
+    return result
+
+
 type WireUUID = Annotated[UUID, BeforeValidator(parse_wire_uuid)]
 type NonNilWireUUID = Annotated[WireUUID, AfterValidator(require_non_nil_uuid)]
 type UInt8 = Annotated[int, Field(ge=0, le=UINT8_MAX)]

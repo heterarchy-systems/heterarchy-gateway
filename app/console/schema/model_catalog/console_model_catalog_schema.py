@@ -2,222 +2,66 @@
 
 from typing import Annotated, Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, JsonValue, model_validator
 
+from app.console.schema.model_catalog.console_model_catalog_invariants import (
+    MAX_ALLOWED_AUTO_SWITCHES_PER_TURN,
+    MAX_ALLOWED_SWITCH_COOLDOWN_SECONDS,
+    validate_assistant_pool,
+    validate_catalog_failover_policy,
+    validate_catalog_lanes,
+    validate_catalog_model_references,
+    validate_effect_runner_efforts,
+    validate_effect_titles,
+    validate_fallback_chain_entries,
+    validate_model_effect_references,
+    validate_model_effects,
+    validate_model_fallback_graphs,
+    validate_multi_effect_model_id,
+    validate_unique_model_ids,
+)
+from app.console.schema.model_catalog.console_model_catalog_lane_schema import (
+    TaskLaneRoutingSpecSchema,
+)
 from app.console.schema.types.console_model_catalog_types import WireModelCatalogProvider
 from app.shared.base_schema import StrictSchemaModel
 from app.shared.ingredient_element.orchestration.profile_enums import CliEngineEnum
-from app.shared.types.wire_scalar_types import require_non_blank_str
-from app.shared.utils.model_policy import (
-    NATIVE_RUNNER_EFFORTS,
-    is_valid_effect_key,
-    require_active_model,
+from app.shared.types.wire_scalar_types import fill_optional_wire_keys, require_non_blank_str
+from app.shared.utils.model_policy import require_active_model
+
+_OPTIONAL_WAVE1_ROLE_KEYS: tuple[tuple[str, JsonValue], ...] = (
+    ("RESEARCHER", None),
+    ("REVIEWER", None),
+    ("SYNTHESIZER", None),
+)
+_OPTIONAL_MODEL_SPEC_KEYS: tuple[tuple[str, JsonValue], ...] = (
+    ("fallbackChain", None),
+    ("minSwitchCooldownSeconds", None),
+)
+_OPTIONAL_CATALOG_KEYS: tuple[tuple[str, JsonValue], ...] = (
+    ("defaultSwitchCooldownSeconds", None),
+    ("maxSwitchCooldownSeconds", None),
+    ("maxAutoSwitchesPerTurn", None),
+    ("lanes", None),
 )
 
-_BAKED_EFFORT_SUFFIXES: tuple[str, ...] = ("-low", "-medium", "-high", "-xhigh", "-max", "-extra")
-_MULTI_EFFECT_BASE_PROVIDERS: tuple[CliEngineEnum, ...] = (
-    CliEngineEnum.AGY,
-    CliEngineEnum.CLAUDE,
-)
 
-
-def _validate_model_effects(*, model_id: str, effects: list[str]) -> set[str]:
-    """Validate that a model declares unique non-blank reasoning effect slugs.
+def _validate_optional_role_effects(*, effects: ModelRecommendedEffectsSchema) -> None:
+    """Validate optional Wave 1 role recommended effect entries when supplied.
 
     Args:
-        model_id: Catalog model identifier used in error messages.
-        effects: Ordered reasoning effect identifiers supported by the model.
-    Return:
-        Set of validated reasoning effect slugs.
-    """
-    if any(not effect.strip() or len(effect) > 64 for effect in effects):
-        raise ValueError(f"model '{model_id}' contains a blank or oversized effect token")
-    effect_set = set(effects)
-    if len(effect_set) != len(effects):
-        raise ValueError(f"model '{model_id}' contains duplicate effect entries")
-    return effect_set
-
-
-def _validate_model_effect_references(
-    *,
-    model_id: str,
-    effects: set[str],
-    default_effect: str,
-    recommended_effects: ModelRecommendedEffectsSchema,
-) -> None:
-    """Validate that default and per-role recommended effects belong to supported effects.
-
-    Args:
-        model_id: Catalog model identifier used in error messages.
-        effects: Supported reasoning effect slugs declared by the model.
-        default_effect: Default reasoning effect slug for the model.
-        recommended_effects: Per-role recommended effect mapping for the model.
+        effects: ModelRecommendedEffectsSchema containing optional Wave 1 role entries.
     Return:
         None.
     """
-    if default_effect not in effects:
-        raise ValueError(f"model '{model_id}' defaultEffect '{default_effect}' is not in effects")
-    role_pairs: tuple[tuple[str, str], ...] = (
-        ("COORDINATOR", recommended_effects.coordinator),
-        ("LEADER_CANDIDATE", recommended_effects.leader_candidate),
-        ("WORKER", recommended_effects.worker),
-        ("VERIFIER", recommended_effects.verifier),
+    optional_pairs: tuple[tuple[str, str | None], ...] = (
+        ("RESEARCHER", effects.researcher),
+        ("REVIEWER", effects.reviewer),
+        ("SYNTHESIZER", effects.synthesizer),
     )
-    missing_roles = [f"{role}='{effect}'" for role, effect in role_pairs if effect not in effects]
-    if missing_roles:
-        joined = ", ".join(missing_roles)
-        raise ValueError(
-            f"model '{model_id}' recommendedEffects references unsupported effects: {joined}"
-        )
-
-
-def _validate_multi_effect_model_id(
-    *,
-    model_id: str,
-    provider: CliEngineEnum,
-    effect_count: int,
-) -> None:
-    """Reject baked effort suffixes on multi-effect AGY and Claude canonical model IDs.
-
-    Args:
-        model_id: Canonical catalog model identifier.
-        provider: Resolved CLI execution engine for the model.
-        effect_count: Number of reasoning effects supported by the model.
-    Return:
-        None.
-    """
-    if (
-        provider in _MULTI_EFFECT_BASE_PROVIDERS
-        and effect_count > 1
-        and model_id.strip().lower().endswith(_BAKED_EFFORT_SUFFIXES)
-    ):
-        raise ValueError(
-            f"multi-effect {provider.value} model '{model_id}' must not bake an effort suffix"
-        )
-
-
-def _validate_unique_model_ids(*, models: list[BenchmarkModelSpecSchema]) -> set[str]:
-    """Ensure every catalog model entry has a unique canonical identifier.
-
-    Args:
-        models: Ordered benchmark model specifications from the catalog.
-    Return:
-        Set of unique model identifiers present in the catalog.
-    """
-    model_ids = {model.id for model in models}
-    if len(model_ids) != len(models):
-        raise ValueError("Model catalog contains duplicate model IDs")
-    return model_ids
-
-
-def _validate_catalog_model_references(
-    *,
-    model_ids: set[str],
-    default_model_id: str,
-    default_assistant_id: str,
-    assistant_ids: list[str],
-    seat_defaults: DiscussionSeatDefaultsSchema,
-) -> None:
-    """Verify every catalog default and assistant pool reference resolves to a listed model.
-
-    Args:
-        model_ids: Valid model identifiers declared in ``models``.
-        default_model_id: Default primary benchmark model identifier.
-        default_assistant_id: Default Discussion assistant model identifier.
-        assistant_ids: Ordered Discussion assistant pool model identifiers.
-        seat_defaults: Default model identifiers for Discussion seats ``a``, ``moderator``, ``b``.
-    Return:
-        None.
-    """
-    required_refs: tuple[tuple[str, str], ...] = (
-        ("defaultModelId", default_model_id),
-        ("defaultDiscussionAssistantModelId", default_assistant_id),
-        ("discussionSeatDefaults.a", seat_defaults.a),
-        ("discussionSeatDefaults.moderator", seat_defaults.moderator),
-        ("discussionSeatDefaults.b", seat_defaults.b),
-        *(("discussionAssistantModelIds", assistant_id) for assistant_id in assistant_ids),
-    )
-    missing = [f"{label}='{target}'" for label, target in required_refs if target not in model_ids]
-    if missing:
-        joined = ", ".join(missing)
-        raise ValueError(f"Model catalog references unknown model IDs: {joined}")
-
-
-def _validate_assistant_pool(*, default_assistant_id: str, assistant_ids: list[str]) -> None:
-    """Verify Discussion assistant pool uniqueness and default membership.
-
-    Args:
-        default_assistant_id: Default Discussion assistant model identifier.
-        assistant_ids: Ordered Discussion assistant pool model identifiers.
-    Return:
-        None.
-    """
-    if len(set(assistant_ids)) != len(assistant_ids):
-        raise ValueError("discussionAssistantModelIds must not contain duplicate model IDs")
-    if default_assistant_id not in assistant_ids:
-        raise ValueError(
-            "defaultDiscussionAssistantModelId must be included in discussionAssistantModelIds"
-        )
-
-
-def _validate_effect_titles(
-    *,
-    models: list[BenchmarkModelSpecSchema],
-    effect_titles: dict[str, str],
-) -> None:
-    """Ensure every effect title is non-blank and covers all effects referenced by models.
-
-    Args:
-        models: Ordered benchmark model specifications from the catalog.
-        effect_titles: Mapping from reasoning effect slug to display title.
-    Return:
-        None.
-    """
-    if any(
-        not is_valid_effect_key(effect=key) or not title.strip()
-        for key, title in effect_titles.items()
-    ):
-        raise ValueError(
-            "effectTitles keys must match ^[a-z][a-z0-9_]{0,31}$ and values must be non-blank"
-        )
-    missing_effects = sorted(
-        {
-            effect
-            for model in models
-            for effect in model.effects
-            if effect not in effect_titles or not effect_titles[effect].strip()
-        }
-    )
-    if missing_effects:
-        joined = ", ".join(missing_effects)
-        raise ValueError(f"effectTitles missing non-empty entries for effects: {joined}")
-
-
-def _validate_effect_runner_efforts(
-    *,
-    effect_titles: dict[str, str],
-    effect_runner_efforts: dict[str, str],
-) -> None:
-    """Ensure effectRunnerEfforts covers exact effectTitles keys with valid native runner efforts.
-
-    Args:
-        effect_titles: Mapping from catalog effect slug to display title.
-        effect_runner_efforts: Mapping from catalog effect slug to native CLI runner effort.
-    Return:
-        None.
-    """
-    if set(effect_runner_efforts.keys()) != set(effect_titles.keys()):
-        raise ValueError("effectRunnerEfforts keys must match effectTitles keys exactly")
-    invalid = sorted(
-        f"{key}='{runner_effort}'"
-        for key, runner_effort in effect_runner_efforts.items()
-        if runner_effort not in NATIVE_RUNNER_EFFORTS
-    )
-    if invalid:
-        joined = ", ".join(invalid)
-        raise ValueError(
-            f"effectRunnerEfforts contains unsupported native runner efforts: {joined}"
-        )
+    for role_name, value in optional_pairs:
+        if value is not None:
+            require_non_blank_str(value=value, label=f"recommendedEffects.{role_name}")
 
 
 class ModelRoleAffinitySchema(StrictSchemaModel):
@@ -235,6 +79,34 @@ class ModelRoleAffinitySchema(StrictSchemaModel):
     verifier: Annotated[
         int, Field(alias="VERIFIER", ge=0, le=100, description="Verifier role affinity (0..=100).")
     ]
+    researcher: Annotated[
+        int | None,
+        Field(alias="RESEARCHER", ge=0, le=100, description="Researcher affinity (0..=100)."),
+    ]
+    reviewer: Annotated[
+        int | None,
+        Field(alias="REVIEWER", ge=0, le=100, description="Reviewer affinity (0..=100)."),
+    ]
+    synthesizer: Annotated[
+        int | None,
+        Field(alias="SYNTHESIZER", ge=0, le=100, description="Synthesizer affinity (0..=100)."),
+    ]
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_optional_roles(cls, value: JsonValue) -> JsonValue:
+        """Populate omitted Wave 1 role affinity keys with None for 4-role compatibility.
+
+        Args:
+            value: Unvalidated role-affinity JSON object.
+        Return:
+            Normalized role-affinity payload ready for strict validation.
+        """
+        result = fill_optional_wire_keys(
+            value=value,
+            defaults=_OPTIONAL_WAVE1_ROLE_KEYS,
+        )
+        return result
 
 
 class ModelRecommendedEffectsSchema(StrictSchemaModel):
@@ -253,10 +125,38 @@ class ModelRecommendedEffectsSchema(StrictSchemaModel):
     verifier: Annotated[
         str, Field(alias="VERIFIER", min_length=1, max_length=64, description="Verifier effect.")
     ]
+    researcher: Annotated[
+        str | None,
+        Field(alias="RESEARCHER", min_length=1, max_length=64, description="Researcher effect."),
+    ]
+    reviewer: Annotated[
+        str | None,
+        Field(alias="REVIEWER", min_length=1, max_length=64, description="Reviewer effect."),
+    ]
+    synthesizer: Annotated[
+        str | None,
+        Field(alias="SYNTHESIZER", min_length=1, max_length=64, description="Synthesizer effect."),
+    ]
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_optional_roles(cls, value: JsonValue) -> JsonValue:
+        """Populate omitted Wave 1 recommended effect keys with None for 4-role compatibility.
+
+        Args:
+            value: Unvalidated recommended-effects JSON object.
+        Return:
+            Normalized recommended-effects payload ready for strict validation.
+        """
+        result = fill_optional_wire_keys(
+            value=value,
+            defaults=_OPTIONAL_WAVE1_ROLE_KEYS,
+        )
+        return result
 
     @model_validator(mode="after")
     def validate_non_blank_effects(self) -> Self:
-        """Ensure all four recommended role effect strings are non-blank.
+        """Ensure all supplied recommended role effect strings are non-blank.
 
         Args:
             None.
@@ -269,7 +169,27 @@ class ModelRecommendedEffectsSchema(StrictSchemaModel):
         )
         require_non_blank_str(value=self.worker, label="recommendedEffects.WORKER")
         require_non_blank_str(value=self.verifier, label="recommendedEffects.VERIFIER")
+        _validate_optional_role_effects(effects=self)
         result = self
+        return result
+
+    def role_pairs(self) -> tuple[tuple[str, str | None], ...]:
+        """Return ordered ``(SCREAMING_SNAKE_ROLE, optional_effect)`` pairs.
+
+        Args:
+            None.
+        Return:
+            Ordered 7-role tuple of recommended effect pairs.
+        """
+        result: tuple[tuple[str, str | None], ...] = (
+            ("COORDINATOR", self.coordinator),
+            ("LEADER_CANDIDATE", self.leader_candidate),
+            ("WORKER", self.worker),
+            ("VERIFIER", self.verifier),
+            ("RESEARCHER", self.researcher),
+            ("REVIEWER", self.reviewer),
+            ("SYNTHESIZER", self.synthesizer),
+        )
         return result
 
 
@@ -339,6 +259,39 @@ class BenchmarkModelSpecSchema(StrictSchemaModel):
         ModelRecommendedEffectsSchema,
         Field(alias="recommendedEffects", description="Per-role recommended reasoning effects."),
     ]
+    fallback_chain: Annotated[
+        list[str] | None,
+        Field(
+            alias="fallbackChain",
+            max_length=128,
+            description="Optional ordered failover model chain for this model.",
+        ),
+    ]
+    min_switch_cooldown_seconds: Annotated[
+        int | None,
+        Field(
+            alias="minSwitchCooldownSeconds",
+            ge=1,
+            le=MAX_ALLOWED_SWITCH_COOLDOWN_SECONDS,
+            description="Optional minimum switch cooldown override in seconds.",
+        ),
+    ]
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_optional_model_fields(cls, value: JsonValue) -> JsonValue:
+        """Populate omitted optional model failover keys with None for backward compatibility.
+
+        Args:
+            value: Unvalidated benchmark model specification JSON object.
+        Return:
+            Normalized model specification payload.
+        """
+        result = fill_optional_wire_keys(
+            value=value,
+            defaults=_OPTIONAL_MODEL_SPEC_KEYS,
+        )
+        return result
 
     @model_validator(mode="after")
     def validate_model_spec(self) -> Self:
@@ -354,17 +307,21 @@ class BenchmarkModelSpecSchema(StrictSchemaModel):
         require_non_blank_str(value=self.strength_label, label="model.strengthLabel")
         require_non_blank_str(value=self.default_effect, label="model.defaultEffect")
         require_active_model(model=self.id, label="model.id")
-        effect_set = _validate_model_effects(model_id=self.id, effects=self.effects)
-        _validate_model_effect_references(
+        effect_set = validate_model_effects(model_id=self.id, effects=self.effects)
+        validate_model_effect_references(
             model_id=self.id,
             effects=effect_set,
             default_effect=self.default_effect,
-            recommended_effects=self.recommended_effects,
+            role_pairs=self.recommended_effects.role_pairs(),
         )
-        _validate_multi_effect_model_id(
+        validate_multi_effect_model_id(
             model_id=self.id,
             provider=CliEngineEnum(self.provider),
             effect_count=len(self.effects),
+        )
+        validate_fallback_chain_entries(
+            ids=self.fallback_chain,
+            label=f"model '{self.id}' fallbackChain",
         )
         result = self
         return result
@@ -423,10 +380,57 @@ class ModelCatalogResponse(StrictSchemaModel):
             description="Mapping from catalog effect slug to native CLI runner effort token.",
         ),
     ]
+    default_switch_cooldown_seconds: Annotated[
+        int | None,
+        Field(
+            alias="defaultSwitchCooldownSeconds",
+            ge=1,
+            le=MAX_ALLOWED_SWITCH_COOLDOWN_SECONDS,
+            description="Optional baseline failover switch cooldown in seconds.",
+        ),
+    ]
+    max_switch_cooldown_seconds: Annotated[
+        int | None,
+        Field(
+            alias="maxSwitchCooldownSeconds",
+            ge=1,
+            le=MAX_ALLOWED_SWITCH_COOLDOWN_SECONDS,
+            description="Optional upper bound on failover backoff cooldown in seconds.",
+        ),
+    ]
+    max_auto_switches_per_turn: Annotated[
+        int | None,
+        Field(
+            alias="maxAutoSwitchesPerTurn",
+            ge=1,
+            le=MAX_ALLOWED_AUTO_SWITCHES_PER_TURN,
+            description="Optional per-turn automatic switch anti-flapping limit.",
+        ),
+    ]
+    lanes: Annotated[
+        dict[str, TaskLaneRoutingSpecSchema] | None,
+        Field(description="Optional specialist task-lane routing specifications keyed by laneId."),
+    ]
     models: Annotated[
         list[BenchmarkModelSpecSchema],
         Field(min_length=1, max_length=128, description="Ordered active benchmark models."),
     ]
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_optional_catalog_fields(cls, value: JsonValue) -> JsonValue:
+        """Populate omitted Wave 1 catalog failover and lane fields with None.
+
+        Args:
+            value: Unvalidated model catalog JSON payload from Orchestration.
+        Return:
+            Normalized catalog payload ready for strict schema validation.
+        """
+        result = fill_optional_wire_keys(
+            value=value,
+            defaults=_OPTIONAL_CATALOG_KEYS,
+        )
+        return result
 
     @model_validator(mode="after")
     def validate_catalog_invariants(self) -> Self:
@@ -438,22 +442,45 @@ class ModelCatalogResponse(StrictSchemaModel):
             Validated ModelCatalogResponse instance.
         """
         require_non_blank_str(value=self.catalog_version, label="catalogVersion")
-        model_ids = _validate_unique_model_ids(models=self.models)
-        _validate_catalog_model_references(
+        model_ids = validate_unique_model_ids(ordered_ids=[model.id for model in self.models])
+        models_effects_by_id = {model.id: set(model.effects) for model in self.models}
+        validate_catalog_model_references(
             model_ids=model_ids,
             default_model_id=self.default_model_id,
             default_assistant_id=self.default_discussion_assistant_model_id,
             assistant_ids=self.discussion_assistant_model_ids,
-            seat_defaults=self.discussion_seat_defaults,
+            seat_pairs=(
+                ("discussionSeatDefaults.a", self.discussion_seat_defaults.a),
+                ("discussionSeatDefaults.moderator", self.discussion_seat_defaults.moderator),
+                ("discussionSeatDefaults.b", self.discussion_seat_defaults.b),
+            ),
         )
-        _validate_assistant_pool(
+        validate_assistant_pool(
             default_assistant_id=self.default_discussion_assistant_model_id,
             assistant_ids=self.discussion_assistant_model_ids,
         )
-        _validate_effect_titles(models=self.models, effect_titles=self.effect_titles)
-        _validate_effect_runner_efforts(
+        validate_effect_titles(
+            models_effects_by_id=models_effects_by_id,
+            effect_titles=self.effect_titles,
+        )
+        validate_effect_runner_efforts(
             effect_titles=self.effect_titles,
             effect_runner_efforts=self.effect_runner_efforts,
+        )
+        validate_model_fallback_graphs(
+            model_fallbacks=tuple((model.id, model.fallback_chain) for model in self.models),
+            model_ids=model_ids,
+        )
+        validate_catalog_failover_policy(
+            default_cooldown=self.default_switch_cooldown_seconds,
+            max_cooldown=self.max_switch_cooldown_seconds,
+            max_switches=self.max_auto_switches_per_turn,
+        )
+        validate_catalog_lanes(
+            lanes={key: spec.to_validation_input() for key, spec in self.lanes.items()}
+            if self.lanes is not None
+            else None,
+            models_effects_by_id=models_effects_by_id,
         )
         result = self
         return result

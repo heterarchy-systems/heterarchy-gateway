@@ -63,10 +63,18 @@ _APPROVAL_MODE_MAP: dict[ScheduleComposerApprovalModeEnum, ConsoleChatApprovalMo
 }
 _SLOT_ROLE_MAP: dict[str, DagRunLaunchSlotRoleEnum] = {
     "COORDINATOR": DagRunLaunchSlotRoleEnum.COORDINATOR,
+    "RESEARCHER": DagRunLaunchSlotRoleEnum.RESEARCHER,
+    "REVIEWER": DagRunLaunchSlotRoleEnum.REVIEWER,
+    "SYNTHESIZER": DagRunLaunchSlotRoleEnum.SYNTHESIZER,
     "VERIFIER": DagRunLaunchSlotRoleEnum.VERIFIER,
     "WORKER": DagRunLaunchSlotRoleEnum.WORKER,
     "LEADER_CANDIDATE": DagRunLaunchSlotRoleEnum.WORKER,
 }
+_READ_ONLY_SCHEDULED_ROLES: tuple[DagRunLaunchSlotRoleEnum, ...] = (
+    DagRunLaunchSlotRoleEnum.RESEARCHER,
+    DagRunLaunchSlotRoleEnum.REVIEWER,
+    DagRunLaunchSlotRoleEnum.SYNTHESIZER,
+)
 _ACTIVE_DAG_STATES = {
     DagRunStateEnum.ACTIVE.value,
     DagRunStateEnum.CONVERGING.value,
@@ -205,13 +213,17 @@ def _map_scheduled_agent_slots(
         return None
     return [
         LaunchDagRunAgentSlotSchema(
-            role=_SLOT_ROLE_MAP.get(str(slot.role), DagRunLaunchSlotRoleEnum.WORKER),
+            role=(role := _SLOT_ROLE_MAP.get(str(slot.role), DagRunLaunchSlotRoleEnum.WORKER)),
             provider=DagRunLaunchSlotProviderEnum(str(slot.provider)),
             modelId=slot.model_id,
             effect=slot.effect,
             objective=slot.objective,
-            allowSubagents=bool(slot.allow_subagents),
-            writeFiles=slot.write_files,
+            allowSubagents=(
+                False
+                if role == DagRunLaunchSlotRoleEnum.SYNTHESIZER
+                else bool(slot.allow_subagents)
+            ),
+            writeFiles=None if role in _READ_ONLY_SCHEDULED_ROLES else slot.write_files,
         )
         for slot in slots
     ]
@@ -272,6 +284,7 @@ def _build_launch_request(
         organizationId=organization_id,
         acceptanceCriteria=None,
         captureBaseline=None,
+        taskLane=None,
     )
 
 

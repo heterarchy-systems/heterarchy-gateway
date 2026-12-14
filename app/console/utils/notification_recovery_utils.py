@@ -14,6 +14,11 @@ from app.console.schema.notifications.console_notification_schema import (
     ConsoleNotificationPubSubEvent,
     PublishConsoleNotificationRequest,
 )
+from app.console.schema.notifications.console_notification_target_normalizer import (
+    merge_notification_target,
+    normalize_legacy_notification_json_object,
+    normalize_notification_target,
+)
 from app.console.utils.json_field_utils import as_json_object
 from app.console.utils.redis_resp_client import (
     RedisEndpoint,
@@ -29,7 +34,6 @@ from app.shared.ingredient_element.gateway.console_notification_enums import (
     ConsoleNotificationRedisEnum,
 )
 from app.shared.redis.redis_pool import RedisConnectionPool
-from app.shared.types.base_types import JsonObject
 
 _LOGGER = logging.getLogger(__name__)
 _FUTURE_SKEW_MS = 60_000
@@ -193,7 +197,7 @@ def item_redis_key(
     return full_key
 
 
-def _parse_optional_non_negative_int(*, value: RespValue) -> int | None:
+def parse_optional_non_negative_int(*, value: RespValue) -> int | None:
     """Parse a Redis string/int scalar into a non-negative int or None.
 
     Args:
@@ -212,7 +216,7 @@ def _parse_optional_non_negative_int(*, value: RespValue) -> int | None:
     return None
 
 
-def _remaining_ttl_ms(*, created_at_ms: int, now_ms: int) -> int:
+def remaining_notification_ttl_ms(*, created_at_ms: int, now_ms: int) -> int:
     """Compute remaining 3-day retention TTL in milliseconds (at least 1000ms).
 
     Args:
@@ -262,10 +266,9 @@ def decode_notification_item(*, raw_json: str) -> ConsoleNotificationItem | None
     obj = as_json_object(value=decoded_raw)
     if obj is None:
         return None
-    normalized: JsonObject = dict(obj)
-    normalized.setdefault("targetTurnSeq", None)
-    normalized.setdefault("epochNumber", None)
-    normalized.setdefault("dedupeKey", None)
+    normalized = normalize_legacy_notification_json_object(raw_object=obj)
+    if normalized is None:
+        return None
     try:
         parsed_legacy = ConsoleNotificationItem.model_validate_json(json.dumps(normalized))
     except ValueError:
@@ -297,7 +300,7 @@ async def read_notification_revision(
         redis_pool=redis_pool,
     )
     raw_value = replies[0] if replies else None
-    parsed = _parse_optional_non_negative_int(value=raw_value)
+    parsed = parse_optional_non_negative_int(value=raw_value)
     revision = parsed if parsed is not None else 0
     return revision
 
@@ -345,7 +348,7 @@ async def load_item_store_state(
     tomb_dedupe = first_reply[3] if len(first_reply) >= 4 else None
     state = NotificationItemStoreState(
         tombstoned=(tomb_id is not None or tomb_dedupe is not None),
-        cleared_at_ms=_parse_optional_non_negative_int(value=raw_cleared),
+        cleared_at_ms=parse_optional_non_negative_int(value=raw_cleared),
         item=decode_notification_item(raw_json=raw_item) if isinstance(raw_item, str) else None,
     )
     return state
@@ -411,6 +414,7 @@ def build_merged_deduped_item(
         Idempotent ConsoleNotificationItem preserving prior user read state and timestamp.
     """
     preserved_read = existing_item.read if existing_item is not None else False
+    preserved_archived = existing_item.archived if existing_item is not None else False
     preserved_native = (
         existing_item.native_delivered or request.native_delivered
         if existing_item is not None
@@ -434,6 +438,22 @@ def build_merged_deduped_item(
         if request.epoch_number is not None
         else (existing_item.epoch_number if existing_item is not None else None)
     )
+    normalized_target = merge_notification_target(
+        category=request.category,
+        request_target_mode=request.target_mode,
+        existing_target_mode=existing_item.target_mode if existing_item is not None else None,
+        request_project_id=request.project_id,
+        existing_project_id=existing_item.project_id if existing_item is not None else None,
+        request_entity_id=request.entity_id,
+        existing_entity_id=existing_item.entity_id if existing_item is not None else None,
+        request_node_id=request.node_id,
+        existing_node_id=existing_item.node_id if existing_item is not None else None,
+        request_event_seq=request.event_seq,
+        existing_event_seq=existing_item.event_seq if existing_item is not None else None,
+        request_session_id=target_session,
+        existing_session_id=existing_item.target_session_id if existing_item is not None else None,
+        resolved_turn_seq=resolved_turn_seq,
+    )
     merged = ConsoleNotificationItem(
         id=notif_id,
         title=request.title.strip(),
@@ -442,9 +462,15 @@ def build_merged_deduped_item(
         tone=request.tone,
         createdAtMs=created_at_ms,
         read=preserved_read,
+        archived=preserved_archived,
         nativeDelivered=preserved_native,
-        targetSessionId=target_session,
-        targetTurnSeq=resolved_turn_seq,
+        targetMode=normalized_target.target_mode,
+        projectId=normalized_target.project_id,
+        entityId=normalized_target.entity_id,
+        nodeId=normalized_target.node_id,
+        eventSeq=normalized_target.event_seq,
+        targetSessionId=normalized_target.target_session_id,
+        targetTurnSeq=normalized_target.target_turn_seq,
         epochNumber=resolved_epoch,
         dedupeKey=clean_dedupe,
     )
@@ -470,6 +496,16 @@ def _build_suppressed_item(
     Return:
         Non-persisted suppressed ConsoleNotificationItem.
     """
+    normalized_target = normalize_notification_target(
+        category=request.category,
+        target_mode=request.target_mode,
+        project_id=request.project_id,
+        entity_id=request.entity_id,
+        node_id=request.node_id,
+        event_seq=request.event_seq,
+        target_session_id=target_session,
+        target_turn_seq=request.target_turn_seq,
+    )
     suppressed = ConsoleNotificationItem(
         id=notif_id,
         title=request.title.strip(),
@@ -478,9 +514,15 @@ def _build_suppressed_item(
         tone=request.tone,
         createdAtMs=created_at_ms,
         read=True,
+        archived=False,
         nativeDelivered=True,
-        targetSessionId=target_session,
-        targetTurnSeq=request.target_turn_seq,
+        targetMode=normalized_target.target_mode,
+        projectId=normalized_target.project_id,
+        entityId=normalized_target.entity_id,
+        nodeId=normalized_target.node_id,
+        eventSeq=normalized_target.event_seq,
+        targetSessionId=normalized_target.target_session_id,
+        targetTurnSeq=normalized_target.target_turn_seq,
         epochNumber=request.epoch_number,
         dedupeKey=clean_dedupe,
     )
@@ -641,7 +683,7 @@ async def persist_notification_atomically(
             existing_item = (
                 decode_notification_item(raw_json=raw_item) if isinstance(raw_item, str) else None
             )
-            cleared_at_ms = _parse_optional_non_negative_int(value=raw_cleared)
+            cleared_at_ms = parse_optional_non_negative_int(value=raw_cleared)
             if (
                 existing_item is None
                 and cleared_at_ms is not None
@@ -698,7 +740,7 @@ async def persist_notification_atomically(
                     detail="Notification Redis transaction failed to commit"
                 )
             retained_score = exec_reply[4]
-            committed_revision = _parse_optional_non_negative_int(value=exec_reply[6])
+            committed_revision = parse_optional_non_negative_int(value=exec_reply[6])
             if committed_revision is None:
                 raise notification_store_unavailable_error(
                     detail="Notification Redis transaction returned no commit revision"
@@ -852,7 +894,9 @@ async def mark_single_item_read_atomically(
                 return False
 
             candidate = decoded.model_copy(update={"read": True})
-            ttl_ms = str(_remaining_ttl_ms(created_at_ms=decoded.created_at_ms, now_ms=now_ms))
+            ttl_ms = str(
+                remaining_notification_ttl_ms(created_at_ms=decoded.created_at_ms, now_ms=now_ms)
+            )
             tx_replies = await session.execute_pipeline(
                 commands=(
                     ("MULTI",),
@@ -869,7 +913,7 @@ async def mark_single_item_read_atomically(
                 raise notification_store_unavailable_error(
                     detail="Notification mark-read transaction returned an invalid commit"
                 )
-            committed_revision = _parse_optional_non_negative_int(value=exec_reply[1])
+            committed_revision = parse_optional_non_negative_int(value=exec_reply[1])
             if committed_revision is None:
                 raise notification_store_unavailable_error(
                     detail="Notification mark-read transaction returned no commit revision"
@@ -967,7 +1011,11 @@ async def mark_all_unread_atomically(
                     await session.execute_command(parts=("UNWATCH",))
                     break
                 candidate = decoded.model_copy(update={"read": True})
-                ttl_ms = str(_remaining_ttl_ms(created_at_ms=decoded.created_at_ms, now_ms=now_ms))
+                ttl_ms = str(
+                    remaining_notification_ttl_ms(
+                        created_at_ms=decoded.created_at_ms, now_ms=now_ms
+                    )
+                )
                 tx_replies = await session.execute_pipeline(
                     commands=(
                         ("MULTI",),
@@ -984,7 +1032,7 @@ async def mark_all_unread_atomically(
                     raise notification_store_unavailable_error(
                         detail="Notification mark-all-read transaction returned an invalid commit"
                     )
-                committed_revision = _parse_optional_non_negative_int(value=exec_reply[1])
+                committed_revision = parse_optional_non_negative_int(value=exec_reply[1])
                 if committed_revision is None:
                     raise notification_store_unavailable_error(
                         detail="Notification mark-all-read transaction returned no commit revision"
@@ -1099,7 +1147,7 @@ async def delete_notification_with_tombstone(
                 raise notification_store_unavailable_error(
                     detail="Notification delete transaction returned an invalid commit"
                 )
-            committed_revision = _parse_optional_non_negative_int(value=exec_reply[-2])
+            committed_revision = parse_optional_non_negative_int(value=exec_reply[-2])
             if committed_revision is None:
                 raise notification_store_unavailable_error(
                     detail="Notification delete transaction returned no commit revision"
@@ -1184,7 +1232,7 @@ async def clear_all_notifications_with_tombstones(
                 else empty_replies
             )
             raw_prev_cleared = read_replies[2] if len(read_replies) >= 3 else None
-            prev_cleared = _parse_optional_non_negative_int(value=raw_prev_cleared)
+            prev_cleared = parse_optional_non_negative_int(value=raw_prev_cleared)
             effective_cleared_at = max(now_ms, prev_cleared) if prev_cleared is not None else now_ms
 
             existing_ids = [entry for entry in raw_ids if isinstance(entry, str) and entry]
@@ -1245,7 +1293,7 @@ async def clear_all_notifications_with_tombstones(
                 raise notification_store_unavailable_error(
                     detail="Notification clear-all transaction returned an invalid commit"
                 )
-            committed_revision = _parse_optional_non_negative_int(value=exec_reply[-2])
+            committed_revision = parse_optional_non_negative_int(value=exec_reply[-2])
             if committed_revision is None:
                 raise notification_store_unavailable_error(
                     detail="Notification clear-all transaction returned no commit revision"

@@ -68,6 +68,7 @@ class LaunchAutonomousDagRunRequestDict(TypedDict, total=True, closed=True):
     organizationId: NotRequired[str]
     acceptanceCriteria: NotRequired[list[DagRunAcceptanceCriterionRequestDict]]
     captureBaseline: NotRequired[bool]
+    taskLane: NotRequired[str]
 
 
 class PauseAutonomousDagRunRequestDict(TypedDict, total=True, closed=True):

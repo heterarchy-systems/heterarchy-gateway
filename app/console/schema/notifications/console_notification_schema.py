@@ -10,6 +10,7 @@ from app.shared.ingredient_element.gateway.console_notification_enums import (
     ConsoleNotificationBudgetEnum,
     ConsoleNotificationCategoryEnum,
     ConsoleNotificationEventKindEnum,
+    ConsoleNotificationTargetModeEnum,
     ConsoleNotificationToneEnum,
 )
 
@@ -60,11 +61,54 @@ class ConsoleNotificationItem(StrictSchemaModel):
         bool,
         Field(description="Whether the user has read this notification."),
     ]
+    archived: Annotated[
+        bool,
+        Field(description="Whether the user has archived this notification during triage."),
+    ]
     native_delivered: Annotated[
         bool,
         Field(
             alias="nativeDelivered",
             description="Whether native OS desktop notification delivery succeeded.",
+        ),
+    ]
+    target_mode: Annotated[
+        ConsoleNotificationTargetModeEnum | None,
+        Field(
+            alias="targetMode",
+            description="Normalized Console navigation mode for deep-link jumps.",
+        ),
+    ]
+    project_id: Annotated[
+        str | None,
+        Field(
+            alias="projectId",
+            description="Optional target Console project or workspace identifier.",
+            max_length=128,
+        ),
+    ]
+    entity_id: Annotated[
+        str | None,
+        Field(
+            alias="entityId",
+            description="Optional primary entity identifier (DAG run, discussion, schedule).",
+            max_length=128,
+        ),
+    ]
+    node_id: Annotated[
+        str | None,
+        Field(
+            alias="nodeId",
+            description="Optional DAG node identifier inside entityId for deep-linking.",
+            max_length=128,
+        ),
+    ]
+    event_seq: Annotated[
+        int | None,
+        Field(
+            alias="eventSeq",
+            description="Optional 1-based authoritative event or turn sequence for #seq jump.",
+            ge=1,
         ),
     ]
     target_session_id: Annotated[
@@ -136,6 +180,45 @@ class PublishConsoleNotificationRequest(ConsoleInputModel):
             description="Whether native OS desktop notification delivery succeeded.",
         ),
     ] = False
+    target_mode: Annotated[
+        ConsoleNotificationTargetModeEnum | None,
+        Field(
+            alias="targetMode",
+            description="Optional explicit Console navigation mode for deep-link jumps.",
+        ),
+    ] = None
+    project_id: Annotated[
+        str | None,
+        Field(
+            alias="projectId",
+            description="Optional target Console project or workspace identifier.",
+            max_length=128,
+        ),
+    ] = None
+    entity_id: Annotated[
+        str | None,
+        Field(
+            alias="entityId",
+            description="Optional primary target entity identifier (run, discussion, schedule).",
+            max_length=128,
+        ),
+    ] = None
+    node_id: Annotated[
+        str | None,
+        Field(
+            alias="nodeId",
+            description="Optional DAG node identifier inside entityId for deep-linking.",
+            max_length=128,
+        ),
+    ] = None
+    event_seq: Annotated[
+        int | None,
+        Field(
+            alias="eventSeq",
+            description="Optional 1-based authoritative event or turn sequence for #seq jump.",
+            ge=1,
+        ),
+    ] = None
     target_session_id: Annotated[
         str | None,
         Field(

@@ -120,11 +120,14 @@ class ScheduleReportStatusEnum(StrEnum):
 
 
 class ScheduleComposerRoleEnum(StrEnum):
-    """Role names accepted by the scheduled desktop composer roster."""
+    """Role names accepted by the scheduled and Console desktop composer roster."""
 
     COORDINATOR = "COORDINATOR"
+    RESEARCHER = "RESEARCHER"
     WORKER = "WORKER"
+    REVIEWER = "REVIEWER"
     VERIFIER = "VERIFIER"
+    SYNTHESIZER = "SYNTHESIZER"
     LEADER_CANDIDATE = "LEADER_CANDIDATE"
 
 

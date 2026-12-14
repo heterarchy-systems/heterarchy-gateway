@@ -869,3 +869,200 @@ def test_console_chat_and_stream_translate_custom_effect_and_fail_closed(
                 unavail_resp.text,
             )
         assert len(runner_payloads) == runs_before
+
+
+def _wave1_catalog_payload() -> JsonObject:
+    payload = _canonical_catalog_payload()
+    models = payload["models"]
+    assert isinstance(models, list)
+    for model in models:
+        assert isinstance(model, dict)
+        affinity = model["roleAffinity"]
+        recommended = model["recommendedEffects"]
+        assert isinstance(affinity, dict) and isinstance(recommended, dict)
+        affinity["RESEARCHER"] = affinity["COORDINATOR"]
+        affinity["REVIEWER"] = affinity["VERIFIER"]
+        affinity["SYNTHESIZER"] = affinity["LEADER_CANDIDATE"]
+        recommended["RESEARCHER"] = recommended["COORDINATOR"]
+        recommended["REVIEWER"] = recommended["VERIFIER"]
+        recommended["SYNTHESIZER"] = recommended["COORDINATOR"]
+    _model_by_id(payload, target_id="gpt-6.2-astra")["fallbackChain"] = ["gpt-6.2-sol"]
+    _model_by_id(payload, target_id="gpt-6.2-sol")["minSwitchCooldownSeconds"] = 180
+    payload["defaultSwitchCooldownSeconds"] = 120
+    payload["maxSwitchCooldownSeconds"] = 900
+    payload["maxAutoSwitchesPerTurn"] = 3
+    payload["lanes"] = {
+        "deep_architecture": {
+            "laneId": "deep_architecture",
+            "title": "심층 아키텍처",
+            "defaultModelId": "gpt-6.2-astra",
+            "defaultEffect": "high",
+            "roleModels": {
+                "RESEARCHER": "gemini-4-hydrogen",
+                "REVIEWER": "gpt-6.2-sol",
+                "SYNTHESIZER": "gpt-6.2-astra",
+            },
+            "roleEffects": {
+                "RESEARCHER": "extra",
+                "REVIEWER": "xhigh",
+                "SYNTHESIZER": "high",
+            },
+            "fallbackChain": ["gpt-6.2-sol"],
+            "minSwitchCooldownSeconds": 240,
+        },
+        "research_synthesis": {
+            "laneId": "research_synthesis",
+            "title": "리서치·종합",
+            "defaultModelId": "gemini-4-hydrogen",
+            "defaultEffect": "extra",
+            "roleModels": {},
+            "roleEffects": {},
+        },
+    }
+    return payload
+
+
+def test_console_model_catalog_preserves_wave1_seven_role_lanes_and_failover_chains(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Round-trip 7-role catalog, model fallbackChain, cooldowns, and task lanes cleanly."""
+    wave1_payload = _wave1_catalog_payload()
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path == "/v1/model-catalog":
+            return httpx.Response(status.HTTP_200_OK, json=wave1_payload)
+        return httpx.Response(status.HTTP_404_NOT_FOUND, json={"code": "NOT_FOUND"})
+
+    with _build_client(
+        tmp_path=tmp_path,
+        monkeypatch=monkeypatch,
+        handler=httpx.MockTransport(handle),
+    ) as client:
+        response = client.get("/diagnostics/console/model-catalog")
+        assert response.status_code == status.HTTP_200_OK, response.text
+        body = response.json()
+        assert body == wave1_payload
+        first_model = body["models"][0]
+        assert set(first_model["roleAffinity"].keys()) == {
+            "COORDINATOR",
+            "LEADER_CANDIDATE",
+            "WORKER",
+            "VERIFIER",
+            "RESEARCHER",
+            "REVIEWER",
+            "SYNTHESIZER",
+        }
+        assert set(first_model["recommendedEffects"].keys()) == {
+            "COORDINATOR",
+            "LEADER_CANDIDATE",
+            "WORKER",
+            "VERIFIER",
+            "RESEARCHER",
+            "REVIEWER",
+            "SYNTHESIZER",
+        }
+        assert "fallbackChain" not in first_model
+        assert first_model["minSwitchCooldownSeconds"] == 180
+        assert body["lanes"]["deep_architecture"]["roleModels"]["RESEARCHER"] == "gemini-4-hydrogen"
+
+
+def test_console_model_catalog_wave1_rejects_invalid_lanes_fallbacks_and_role_effects(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reject bad Wave 1 role effects, cyclic fallback chains, and invalid lane cross-refs."""
+
+    def _mutate_wave1(mutator: CatalogMutator) -> JsonObject:
+        payload = _wave1_catalog_payload()
+        mutator(payload)
+        return payload
+
+    def _bad_researcher_effect(payload: JsonObject) -> None:
+        entry = _model_by_id(payload, target_id="gemini-4-argon")
+        recommended = entry["recommendedEffects"]
+        assert isinstance(recommended, dict)
+        recommended["RESEARCHER"] = "ultra"
+
+    def _self_fallback(payload: JsonObject) -> None:
+        _model_by_id(payload, target_id="gpt-6.2-astra")["fallbackChain"] = ["gpt-6.2-astra"]
+
+    def _cyclic_fallback(payload: JsonObject) -> None:
+        _model_by_id(payload, target_id="gpt-6.2-astra")["fallbackChain"] = ["gpt-6.2-sol"]
+        _model_by_id(payload, target_id="gpt-6.2-sol")["fallbackChain"] = ["gpt-6.2-astra"]
+
+    def _cooldown_inverted(payload: JsonObject) -> None:
+        payload["defaultSwitchCooldownSeconds"] = 300
+        payload["maxSwitchCooldownSeconds"] = 120
+
+    def _too_many_switches(payload: JsonObject) -> None:
+        payload["maxAutoSwitchesPerTurn"] = 11
+
+    def _lane_key_mismatch(payload: JsonObject) -> None:
+        lanes = payload["lanes"]
+        assert isinstance(lanes, dict)
+        arch = lanes["deep_architecture"]
+        assert isinstance(arch, dict)
+        arch["laneId"] = "quick_fix"
+
+    def _lane_unknown_role_model(payload: JsonObject) -> None:
+        lanes = payload["lanes"]
+        assert isinstance(lanes, dict)
+        arch = lanes["deep_architecture"]
+        assert isinstance(arch, dict)
+        role_models = arch["roleModels"]
+        assert isinstance(role_models, dict)
+        role_models["RESEARCHER"] = "gpt-9.9-missing"
+
+    def _lane_unsupported_role_effect(payload: JsonObject) -> None:
+        lanes = payload["lanes"]
+        assert isinstance(lanes, dict)
+        arch = lanes["deep_architecture"]
+        assert isinstance(arch, dict)
+        role_models = arch["roleModels"]
+        role_effects = arch["roleEffects"]
+        assert isinstance(role_models, dict) and isinstance(role_effects, dict)
+        role_models["REVIEWER"] = "gemini-4-argon"
+        role_effects["REVIEWER"] = "ultra"
+
+    def _lane_fallback_includes_default(payload: JsonObject) -> None:
+        lanes = payload["lanes"]
+        assert isinstance(lanes, dict)
+        arch = lanes["deep_architecture"]
+        assert isinstance(arch, dict)
+        arch["fallbackChain"] = ["gpt-6.2-astra"]
+
+    invalid_cases: dict[str, JsonObject] = {
+        "recommended_researcher_outside_effects": _mutate_wave1(_bad_researcher_effect),
+        "fallback_self_reference": _mutate_wave1(_self_fallback),
+        "fallback_cycle": _mutate_wave1(_cyclic_fallback),
+        "cooldown_inverted": _mutate_wave1(_cooldown_inverted),
+        "max_auto_switches_over_limit": _mutate_wave1(_too_many_switches),
+        "lane_key_mismatch": _mutate_wave1(_lane_key_mismatch),
+        "lane_unknown_role_model": _mutate_wave1(_lane_unknown_role_model),
+        "lane_unsupported_role_effect": _mutate_wave1(_lane_unsupported_role_effect),
+        "lane_fallback_includes_default": _mutate_wave1(_lane_fallback_includes_default),
+    }
+
+    active_payload: list[JsonObject] = [_wave1_catalog_payload()]
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path == "/v1/model-catalog":
+            return httpx.Response(status.HTTP_200_OK, json=active_payload[0])
+        return httpx.Response(status.HTTP_404_NOT_FOUND, json={"code": "NOT_FOUND"})
+
+    with _build_client(
+        tmp_path=tmp_path,
+        monkeypatch=monkeypatch,
+        handler=httpx.MockTransport(handle),
+    ) as client:
+        for case_name, bad_payload in invalid_cases.items():
+            with pytest.raises(ValidationError):
+                ModelCatalogResponse.model_validate(bad_payload)
+
+            active_payload[0] = bad_payload
+            resp = client.get("/diagnostics/console/model-catalog")
+            assert resp.status_code == status.HTTP_502_BAD_GATEWAY, (case_name, resp.text)
+            error_body = resp.json()
+            assert error_body["code"] == "ORCHESTRATION_INVALID_PAYLOAD", case_name
+            assert error_body["retryable"] is False, case_name

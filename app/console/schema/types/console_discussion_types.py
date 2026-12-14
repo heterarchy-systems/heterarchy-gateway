@@ -10,6 +10,8 @@ from app.shared.ingredient_element.gateway.console_chat_enums import (
     ConsoleDiscussionRoleEnum,
 )
 from app.shared.ingredient_element.gateway.console_discussion_enums import (
+    AutopilotCoverageAxisEnum,
+    AutopilotCoverageStatusEnum,
     DiscussionAssistantRunStatusEnum,
     DiscussionCitationKindEnum,
     DiscussionCompactionSourceEnum,
@@ -207,4 +209,14 @@ type WireDiscussionScheduleActionKind = Annotated[
 type WireDiscussionScheduleTriggerKind = Annotated[
     DiscussionScheduleTriggerKindEnum,
     BeforeValidator(partial(parse_wire_enum, DiscussionScheduleTriggerKindEnum)),
+]
+
+type WireAutopilotCoverageAxis = Annotated[
+    AutopilotCoverageAxisEnum,
+    BeforeValidator(partial(parse_wire_enum, AutopilotCoverageAxisEnum)),
+]
+
+type WireAutopilotCoverageStatus = Annotated[
+    AutopilotCoverageStatusEnum,
+    BeforeValidator(partial(parse_wire_enum, AutopilotCoverageStatusEnum)),
 ]

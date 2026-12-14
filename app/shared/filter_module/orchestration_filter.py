@@ -9,6 +9,7 @@ from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleChat
 from app.shared.ingredient_element.orchestration.dag_run_enums import (
     DagRunConvergenceTargetEnum,
     DagRunExecutionStyleEnum,
+    DagRunTaskLaneEnum,
 )
 from app.shared.ingredient_element.orchestration.execution_contract_enums import (
     ExecutionPlanKindEnum,
@@ -269,6 +270,10 @@ class LaunchDagRunOptionalFilter(BaseFilter):
     capture_baseline: Annotated[
         bool | None,
         Field(alias="captureBaseline", description="Optional baseline capture request flag."),
+    ] = None
+    task_lane: Annotated[
+        DagRunTaskLaneEnum | None,
+        Field(alias="taskLane", description="Optional task-lane routing hint."),
     ] = None
 
 
