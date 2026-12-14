@@ -14,6 +14,10 @@ from app.console.application.inner_dto.types.console_wire_types import (
     OrchestrationCliEnabledWireDict,
     OrchestrationExcludedBuildRootWireDict,
     RunnerCliConfigWireDict,
+    RunnerMcpServerWireDict,
+)
+from app.console.application.mcp_registry.console_mcp_runner_sync_app import (
+    load_runner_sync_mcp_servers,
 )
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.database.console_hub_orm import HubMetaORM
@@ -47,6 +51,7 @@ from app.shared.ingredient_element.gateway.console_hub_enums import (
 )
 from app.shared.redis.redis_store import RedisCacheStore
 from app.shared.types.base_types import JsonValue
+from app.shared.types.json_contract import validate_json_object
 from app.shared.types.upstream_exchange import (
     DEFAULT_UPSTREAM_EXCHANGE_POLICY,
     UpstreamExchangePolicy,
@@ -427,12 +432,16 @@ def build_runner_cli_config_body(
     *,
     configured: dict[str, str],
     excluded_build_root: str | None,
+    mcp_servers: Sequence[RunnerMcpServerWireDict] | None = None,
+    include_empty_mcp_servers: bool = False,
 ) -> RunnerCliConfigWireDict:
-    """Build the Runner PUT /v1/cli/config wire payload from persisted overrides and build root.
+    """Build the Runner PUT /v1/cli/config wire payload from persisted overrides, root, and MCPs.
 
     Args:
         configured: Registered CLI path overrides keyed by tool.
         excluded_build_root: Optional persisted excluded build root path.
+        mcp_servers: Optional Runner-eligible pre-registered MCP server definitions.
+        include_empty_mcp_servers: When True, emit ``mcp_servers: []`` even when empty.
     Return:
         Closed RunnerCliConfigWireDict ready for Runner synchronization.
     """
@@ -442,6 +451,9 @@ def build_runner_cli_config_body(
         claude_path=configured.get(ConsoleCliProviderEnum.CLAUDE.value),
         excluded_build_root=excluded_build_root,
     )
+    if mcp_servers is not None and (mcp_servers or include_empty_mcp_servers):
+        serialized: list[JsonValue] = [validate_json_object(value=item) for item in mcp_servers]
+        body["mcp_servers"] = serialized
     return body
 
 
@@ -464,12 +476,17 @@ async def _best_effort_sync_excluded_build_root(
     """
     if runner_calling is not None:
         cli_overrides = await load_cli_paths(session=session)
+        mcp_servers = await load_runner_sync_mcp_servers(
+            session=session,
+            excluded_build_root=excluded_build_root,
+        )
         runner_body = build_runner_cli_config_body(
             configured=cli_overrides,
             excluded_build_root=excluded_build_root,
+            mcp_servers=mcp_servers,
         )
         try:
-            await runner_calling.update_cli_config(body=runner_body)
+            await runner_calling.update_cli_config(body=validate_json_object(value=runner_body))
         except BaseExcept:
             pass
 

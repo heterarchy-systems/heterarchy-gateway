@@ -60,7 +60,7 @@ from app.shared.ingredient_element.gateway.console_chat_enums import (
 )
 from app.shared.sse.sse_streaming import SSE_KEEPALIVE_BYTES, DeadlineStreamingResponse
 from app.shared.types.http_types import is_http_2xx_success
-from app.shared.types.json_contract import decode_json
+from app.shared.types.json_contract import decode_json, validate_json_object
 from app.shared.types.upstream_exchange import UpstreamJsonExchange
 from app.shared.utils.model_policy import NATIVE_RUNNER_EFFORTS
 
@@ -333,7 +333,9 @@ async def _open_runner_stream_or_failure(
         Tuple of ``(open_httpx_Response_or_None, failure_final_frame_or_None, should_cancel_remote)``.
     """
     try:
-        response = await runner_stream_calling.open_run_stream(body=payload)
+        response = await runner_stream_calling.open_run_stream(
+            body=validate_json_object(value=payload)
+        )
     except httpx.HTTPError as error:
         error_code, execution_status, unreachable_url = runner_transport_error_outcome(
             error=error,

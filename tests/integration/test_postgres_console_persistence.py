@@ -42,7 +42,7 @@ _EXPECTED_JSONB_COLUMNS: dict[str, tuple[str, ...]] = {
     "schedules": ("skill_ids_json", "package_skill_ids_json"),
     "scheduled_occurrences": ("skill_ids_json",),
     "oauth_clients": ("redirect_uris", "grant_types", "response_types"),
-    "console_mcp_servers": ("args_json", "env_keys_json"),
+    "console_mcp_servers": ("args_json", "env_keys_json", "workspace_ids_json"),
 }
 
 _DROPPED_TABLES_0004: tuple[str, ...] = (
@@ -189,7 +189,7 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
         expected_tables = set(ConsoleOrmBase.metadata.tables.keys())
         assert tables - {"alembic_version"} == expected_tables
         assert set(_DROPPED_TABLES_0004).isdisjoint(tables)
-        assert current_rev == "0007_wave2_memory_and_mcp_registry"
+        assert current_rev == "0008_mcp_workspace_scoping"
         assert "tls_enabled" not in col_types["broker_settings"]
         assert "probed_at_ms" not in col_types["broker_settings"]
 
@@ -404,6 +404,8 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
             mcp_srv = await verify_session.get(ConsoleMcpServerORM, "alexandria")
             assert mcp_srv is not None
             assert mcp_srv.args_json == ["alexandria-mcp"]
+            assert mcp_srv.scope == "global"
+            assert mcp_srv.workspace_ids_json == []
             mem_row = await verify_session.get(
                 DagMemoryAdmissionORM,
                 ("33333333-3333-4333-8333-333333333333", "pg-memory-1"),
@@ -458,7 +460,7 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
                 )
             )
             assert restored_tables - {"alembic_version"} == expected_tables
-            assert restored_rev == "0007_wave2_memory_and_mcp_registry"
+            assert restored_rev == "0008_mcp_workspace_scoping"
     finally:
         await isolated_engine.dispose()
         async with admin_engine.begin() as admin_conn:

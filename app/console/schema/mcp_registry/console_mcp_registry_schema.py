@@ -1,32 +1,30 @@
 """Strict schemas for R2 pre-registered unified MCP catalog and role-scope mounts."""
 
-import re
 from typing import Annotated, Self
-from urllib.parse import urlsplit
 
-from pydantic import Field, JsonValue, model_validator
+from pydantic import Field, JsonValue, field_validator, model_validator
 
+from app.console.schema.mcp_registry.console_mcp_discovery_schema import (
+    DiscoveredMcpCandidateItem,
+)
+from app.console.schema.mcp_registry.console_mcp_registry_validators import (
+    normalize_mcp_workspace_ids,
+    validate_mcp_server_payload,
+)
 from app.console.schema.types.console_mcp_registry_types import (
     WireMcpAccessClass,
     WireMcpRegistryTransport,
     WireMcpRoleScopeTarget,
+    WireMcpScope,
 )
+from app.orchestration.schema.types.dag_run_types import NonNilCanonicalDagRunUUID
 from app.shared.base_schema import StrictSchemaModel
 from app.shared.ingredient_element.gateway.console_mcp_registry_enums import (
-    FORBIDDEN_MCP_ENV_KEYS,
     ConsoleMcpRegistryBudgetEnum,
     McpRegistryTransportEnum,
+    McpScopeEnum,
 )
-from app.shared.types.wire_scalar_types import (
-    fill_optional_wire_keys,
-    reject_control_chars,
-    require_non_blank_str,
-)
-
-_SERVER_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
-_ENV_KEY_PATTERN = re.compile(r"^[A-Z_][A-Z0-9_]{0,127}$")
-_LOOPBACK_MCP_HOSTS: tuple[str, ...] = ("127.0.0.1", "::1", "localhost")
-_MAX_RUNNER_ARG_UTF8_BYTES = 1_024
+from app.shared.types.wire_scalar_types import fill_optional_wire_keys
 
 type WireMcpServerSlug = Annotated[
     str,
@@ -43,169 +41,15 @@ _UPSERT_MCP_SERVER_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
     ("args", []),
     ("url", None),
     ("envKeys", []),
+    ("scope", McpScopeEnum.GLOBAL.value),
+    ("workspaceIds", []),
     ("enabled", True),
     ("description", ""),
 )
 _RESOLVE_ROLE_MOUNT_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
     ("requestedServerIds", None),
+    ("workspaceId", None),
 )
-
-
-def validate_mcp_server_id(*, server_id: str) -> str:
-    """Validate canonical slug syntax for one pre-registered MCP server ID.
-
-    Args:
-        server_id: Candidate server identifier slug.
-    Return:
-        Validated server identifier slug.
-    """
-    cleaned = server_id.strip()
-    if _SERVER_ID_PATTERN.fullmatch(cleaned) is None:
-        raise ValueError(
-            "MCP serverId must match ^[a-z0-9][a-z0-9_-]{0,63}$ (lowercase alphanumeric, '-', '_')"
-        )
-    return cleaned
-
-
-def _validate_redacted_env_keys(*, env_keys: list[str]) -> None:
-    """Ensure envKeys declare variable names only and never carry secret values.
-
-    Args:
-        env_keys: Candidate environment variable key names permitted for forwarding.
-    Return:
-        None.
-    """
-    seen: set[str] = set()
-    for raw_key in env_keys:
-        if "=" in raw_key:
-            raise ValueError(
-                "envKeys must contain environment variable names only without '=' or secret values"
-            )
-        if _ENV_KEY_PATTERN.fullmatch(raw_key) is None:
-            raise ValueError(f"envKeys entry '{raw_key}' must match ^[A-Z_][A-Z0-9_]{{0,127}}$")
-        if raw_key in FORBIDDEN_MCP_ENV_KEYS:
-            raise ValueError(
-                f"envKeys entry '{raw_key}' cannot override a protected environment variable"
-            )
-        if raw_key in seen:
-            raise ValueError(f"Duplicate envKeys entry '{raw_key}'")
-        seen.add(raw_key)
-
-
-def _validate_stdio_transport(
-    *,
-    command: str | None,
-    args: list[str],
-    url: str | None,
-) -> None:
-    """Validate stdio transport requires clean command/args and forbids url.
-
-    Args:
-        command: Executable binary or command path.
-        args: Ordered stdio command arguments.
-        url: Must be None for stdio transport.
-    Return:
-        None.
-    """
-    if url is not None:
-        raise ValueError("stdio MCP server must not specify url")
-    if command is None:
-        raise ValueError("stdio MCP server requires a non-blank command")
-    cleaned_cmd = reject_control_chars(
-        value=command, allow_newlines=False, label="mcpServer.command"
-    ).strip()
-    require_non_blank_str(value=cleaned_cmd, label="mcpServer.command")
-    max_arg_chars = int(ConsoleMcpRegistryBudgetEnum.MAX_ARG_CHARS)
-    for idx, arg in enumerate(args):
-        reject_control_chars(value=arg, allow_newlines=False, label=f"mcpServer.args[{idx}]")
-        if len(arg) > max_arg_chars or len(arg.encode("utf-8")) > _MAX_RUNNER_ARG_UTF8_BYTES:
-            raise ValueError(
-                f"mcpServer.args[{idx}] exceeds bounded length of {max_arg_chars} characters"
-            )
-
-
-def _validate_http_transport(
-    *,
-    command: str | None,
-    args: list[str],
-    url: str | None,
-) -> None:
-    """Validate streamable_http transport requires clean HTTPS or loopback HTTP url without secrets.
-
-    Args:
-        command: Must be None for streamable_http transport.
-        args: Must be empty for streamable_http transport.
-        url: Upstream Streamable HTTP endpoint URL.
-    Return:
-        None.
-    """
-    if command is not None or args:
-        raise ValueError("streamable_http MCP server must not specify command or args")
-    if url is None:
-        raise ValueError("streamable_http MCP server requires an http:// or https:// url")
-    reject_control_chars(value=url, allow_newlines=False, label="mcpServer.url")
-    if any(ch.isspace() for ch in url) or '"' in url or "'" in url:
-        raise ValueError("streamable_http MCP server url must not contain whitespace or quotes")
-    if not (url.startswith("http://") or url.startswith("https://")):
-        raise ValueError(
-            "streamable_http MCP server url must use lowercase http:// (loopback) or https://"
-        )
-    parsed = urlsplit(url)
-    _ = parsed.port
-    if (
-        not parsed.netloc
-        or parsed.hostname is None
-        or "@" in parsed.netloc
-        or parsed.username is not None
-        or parsed.password is not None
-    ):
-        raise ValueError(
-            "streamable_http MCP server url must have a valid authority without embedded credentials"
-        )
-    if parsed.scheme == "http" and parsed.hostname not in _LOOPBACK_MCP_HOSTS:
-        raise ValueError(
-            "streamable_http plaintext http:// url is restricted to loopback hosts "
-            "(127.0.0.1, ::1, localhost)"
-        )
-
-
-def _validate_mcp_server_payload(
-    *,
-    server_id: str,
-    display_name: str | None,
-    transport: McpRegistryTransportEnum,
-    command: str | None,
-    args: list[str],
-    url: str | None,
-    env_keys: list[str],
-    description: str,
-) -> None:
-    """Run full transport, env-key redaction, and control-character checks on MCP server payload.
-
-    Args:
-        server_id: Canonical MCP server slug.
-        display_name: Optional human display name.
-        transport: Closed transport mode (stdio or streamable_http).
-        command: Executable command when stdio.
-        args: Command arguments when stdio.
-        url: Endpoint URL when streamable_http.
-        env_keys: Permitted environment variable names (keys only).
-        description: Optional summary text.
-    Return:
-        None.
-    """
-    validate_mcp_server_id(server_id=server_id)
-    if display_name is not None:
-        cleaned_name = reject_control_chars(
-            value=display_name, allow_newlines=False, label="mcpServer.displayName"
-        ).strip()
-        require_non_blank_str(value=cleaned_name, label="mcpServer.displayName")
-    reject_control_chars(value=description, allow_newlines=False, label="mcpServer.description")
-    _validate_redacted_env_keys(env_keys=env_keys)
-    if transport == McpRegistryTransportEnum.STDIO:
-        _validate_stdio_transport(command=command, args=args, url=url)
-    else:
-        _validate_http_transport(command=command, args=args, url=url)
 
 
 class UpsertMcpRegistryServerRequest(StrictSchemaModel):
@@ -266,6 +110,18 @@ class UpsertMcpRegistryServerRequest(StrictSchemaModel):
             description="Risk classification: read_only or write_capable.",
         ),
     ]
+    scope: Annotated[
+        WireMcpScope,
+        Field(description="Applicability scope: global or workspace."),
+    ]
+    workspace_ids: Annotated[
+        list[str],
+        Field(
+            alias="workspaceIds",
+            max_length=int(ConsoleMcpRegistryBudgetEnum.MAX_WORKSPACE_IDS),
+            description="Unique canonical non-nil workspace UUIDs when scope is workspace.",
+        ),
+    ]
     enabled: Annotated[bool, Field(description="Whether server is active for eligible mounts.")]
     description: Annotated[
         str,
@@ -274,6 +130,19 @@ class UpsertMcpRegistryServerRequest(StrictSchemaModel):
             description="Short description of provided tools.",
         ),
     ]
+
+    @field_validator("workspace_ids")
+    @classmethod
+    def canonicalize_workspace_ids(cls, value: list[str]) -> list[str]:
+        """Validate and lowercase-canonicalize workspace UUID bindings.
+
+        Args:
+            value: Raw list of workspace UUID strings.
+        Return:
+            Canonical lowercase non-nil UUID strings.
+        """
+        result = normalize_mcp_workspace_ids(workspace_ids=value)
+        return result
 
     @model_validator(mode="before")
     @classmethod
@@ -290,14 +159,14 @@ class UpsertMcpRegistryServerRequest(StrictSchemaModel):
 
     @model_validator(mode="after")
     def validate_server_config(self) -> Self:
-        """Validate transport consistency, envKeys redaction, and control character hygiene.
+        """Validate transport consistency, scope bindings, envKeys redaction, and hygiene.
 
         Args:
             None.
         Return:
             Validated UpsertMcpRegistryServerRequest instance.
         """
-        _validate_mcp_server_payload(
+        validate_mcp_server_payload(
             server_id=self.server_id,
             display_name=self.display_name,
             transport=McpRegistryTransportEnum(self.transport),
@@ -305,6 +174,8 @@ class UpsertMcpRegistryServerRequest(StrictSchemaModel):
             args=self.args,
             url=self.url,
             env_keys=self.env_keys,
+            scope=McpScopeEnum(self.scope),
+            workspace_ids=self.workspace_ids,
             description=self.description,
         )
         result = self
@@ -330,13 +201,21 @@ class ConsoleMcpServerItem(StrictSchemaModel):
         WireMcpAccessClass,
         Field(alias="accessClass", description="read_only or write_capable."),
     ]
+    scope: Annotated[WireMcpScope, Field(description="global or workspace scope.")]
+    workspace_ids: Annotated[
+        list[str],
+        Field(
+            alias="workspaceIds",
+            description="Canonical non-nil workspace UUIDs bound when scope is workspace.",
+        ),
+    ]
     enabled: Annotated[bool, Field(description="Whether enabled in the unified catalog.")]
     description: Annotated[str, Field(description="Server capability description.")]
     updated_at_ms: Annotated[int, Field(alias="updatedAtMs", ge=0)]
 
 
 class ConsoleMcpRegistryResponse(StrictSchemaModel):
-    """Complete pre-registered unified MCP catalog ordered deterministically by serverId."""
+    """Complete or workspace-filtered unified MCP catalog ordered deterministically by serverId."""
 
     servers: Annotated[
         list[ConsoleMcpServerItem],
@@ -349,28 +228,45 @@ class ConsoleMcpRegistryResponse(StrictSchemaModel):
             description="Deterministic SHA-256 fingerprint of enabled catalog servers.",
         ),
     ]
+    discovered_candidates: Annotated[
+        list[DiscoveredMcpCandidateItem],
+        Field(
+            alias="discoveredCandidates",
+            description=(
+                "Discovered local, built-in, and workspace MCP candidates when "
+                "includeDiscovered=true."
+            ),
+        ),
+    ]
 
 
 class ResolveMcpRoleMountRequest(StrictSchemaModel):
-    """Request role-scoped MCP mount resolution enforcing read-only access boundaries."""
+    """Request workspace- and role-scoped MCP mount resolution."""
 
     role: Annotated[
         WireMcpRoleScopeTarget,
         Field(description="Target execution role (chat or DAG 6-role handle)."),
+    ]
+    workspace_id: Annotated[
+        NonNilCanonicalDagRunUUID | None,
+        Field(
+            alias="workspaceId",
+            description="Optional target workspace UUID for workspace scope filtering.",
+        ),
     ]
     requested_server_ids: Annotated[
         list[WireMcpServerSlug] | None,
         Field(
             alias="requestedServerIds",
             max_length=int(ConsoleMcpRegistryBudgetEnum.MAX_SERVERS),
-            description="Optional explicit subset; read-only roles reject write_capable requests.",
+            description="Optional explicit subset; rejects out-of-scope or forbidden mounts.",
         ),
     ]
 
     @model_validator(mode="before")
     @classmethod
     def normalize_optional_fields(cls, value: JsonValue) -> JsonValue:
-        """Supply None when optional requestedServerIds list is omitted.
+        """Supply None when optional requestedServerIds or workspaceId keys are omitted.
 
         Args:
             value: Unvalidated role-mount resolution JSON object.
@@ -382,9 +278,16 @@ class ResolveMcpRoleMountRequest(StrictSchemaModel):
 
 
 class ResolveMcpRoleMountResponse(StrictSchemaModel):
-    """Role-filtered MCP mount set safe for heterarchy-runner warm profile injection."""
+    """Workspace- and role-filtered MCP mount set safe for heterarchy-runner warm injection."""
 
     role: Annotated[WireMcpRoleScopeTarget, Field(description="Evaluated target role.")]
+    workspace_id: Annotated[
+        str | None,
+        Field(
+            alias="workspaceId",
+            description="Evaluated target workspace UUID or null when global-only.",
+        ),
+    ]
     read_only_enforced: Annotated[
         bool,
         Field(
@@ -394,13 +297,20 @@ class ResolveMcpRoleMountResponse(StrictSchemaModel):
     ]
     mounted_servers: Annotated[
         list[ConsoleMcpServerItem],
-        Field(alias="mountedServers", description="Enabled MCP servers permitted for this role."),
+        Field(alias="mountedServers", description="Enabled MCP servers permitted for this mount."),
+    ]
+    out_of_scope_server_ids: Annotated[
+        list[str],
+        Field(
+            alias="outOfScopeServerIds",
+            description="Server IDs excluded due to workspace scope mismatch.",
+        ),
     ]
     excluded_server_ids: Annotated[
         list[str],
         Field(
             alias="excludedServerIds",
-            description="Disabled or write_capable server IDs excluded for this role.",
+            description="In-scope server IDs excluded due to disabled flag or role policy.",
         ),
     ]
     mcp_profile_hash: Annotated[

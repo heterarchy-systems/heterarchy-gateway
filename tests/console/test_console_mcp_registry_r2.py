@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import json
+from dataclasses import dataclass, field
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi import status
+from fastapi.testclient import TestClient
 
+from app.shared.types.base_types import JsonObject, JsonValue
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
 
 
@@ -277,3 +282,819 @@ def test_r2_mcp_registry_rejects_malformed_ids_url_secrets_non_loopback_http_and
                 rejected_env_key,
                 bad_env.text,
             )
+
+
+def _write_executable(*, directory: Path, name: str) -> Path:
+    """Create a minimal runnable POSIX shell script for stdio/CLI executable tests."""
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / name
+    target.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    target.chmod(0o755)
+    return target
+
+
+def _register_project(
+    *,
+    client: TestClient,
+    project_id: str,
+    display_name: str,
+    host_path: Path,
+) -> str:
+    """Register one local Console project and return its canonical workspace_id."""
+    host_path.mkdir(parents=True, exist_ok=True)
+    resp = client.post(
+        "/diagnostics/console/projects",
+        json={
+            "project_id": project_id,
+            "display_name": display_name,
+            "host_path": str(host_path),
+        },
+    )
+    assert resp.status_code == status.HTTP_200_OK, resp.text
+    for item in resp.json()["projects"]:
+        if item["project_id"] == project_id:
+            return str(item["workspace_id"])
+    raise AssertionError(f"project {project_id} missing from projects response")
+
+
+@dataclass(slots=True)
+class _McpSyncRunnerRecorder:
+    """Capture Runner CLI config sync payloads and chat run payloads."""
+
+    cli_config_puts: list[JsonObject] = field(default_factory=list)
+    run_posts: list[JsonObject] = field(default_factory=list)
+    stream_posts: list[JsonObject] = field(default_factory=list)
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        """Handle mock Runner CLI config, settings, sync run, and SSE stream requests."""
+        raw: JsonValue = json.loads(request.content.decode("utf-8")) if request.content else None
+        body: JsonObject = raw if isinstance(raw, dict) else {}
+        if request.method == "PUT" and request.url.path == "/v1/cli/config":
+            self.cli_config_puts.append(body)
+            return httpx.Response(status.HTTP_200_OK, json=body)
+        if request.method == "GET" and request.url.path == "/v1/cli/settings":
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={"tools": [], "detected_at_ms": 1700000000000},
+            )
+        if request.method == "POST" and request.url.path == "/v1/runs":
+            self.run_posts.append(body)
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={
+                    "run_id": body["run_id"],
+                    "provider": body["provider"],
+                    "model_id": body["model_id"],
+                    "effect": body["effect"],
+                    "workspace_bound": bool(body.get("workspace_path")),
+                    "execution_status": "completed",
+                    "error_code": None,
+                    "diagnostic": None,
+                    "exit_code": 0,
+                    "reply": "Scoped reply",
+                    "reasoning_summary": None,
+                    "events": [
+                        {
+                            "sequence": 1,
+                            "event_type": "turn.completed",
+                            "item_type": None,
+                            "status": "completed",
+                        }
+                    ],
+                    "pid": 4242,
+                    "pgid": 4242,
+                    "boot_id": "boot-test",
+                    "process_start_time": "2026-12-14T00:00:00Z",
+                    "stdout_truncated": False,
+                    "stderr_truncated": False,
+                    "latency_ms": 10,
+                },
+            )
+        if request.method == "POST" and request.url.path == "/v1/runs/stream":
+            self.stream_posts.append(body)
+            final_payload: JsonObject = {
+                "run_id": body["run_id"],
+                "provider": body["provider"],
+                "model_id": body["model_id"],
+                "effect": body["effect"],
+                "workspace_bound": bool(body.get("workspace_path")),
+                "execution_status": "completed",
+                "error_code": None,
+                "diagnostic": None,
+                "exit_code": 0,
+                "reply": "Scoped stream reply",
+                "reasoning_summary": None,
+                "events": [
+                    {
+                        "sequence": 1,
+                        "event_type": "turn.completed",
+                        "item_type": None,
+                        "status": "completed",
+                    }
+                ],
+                "pid": 4242,
+                "pgid": 4242,
+                "boot_id": "boot-test",
+                "process_start_time": "2026-12-14T00:00:00Z",
+                "stdout_truncated": False,
+                "stderr_truncated": False,
+                "latency_ms": 10,
+            }
+            sse = f"event: final\ndata: {json.dumps(final_payload)}\n\n"
+            return httpx.Response(
+                status.HTTP_200_OK,
+                content=sse.encode("utf-8"),
+                headers={"content-type": "text/event-stream"},
+            )
+        return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
+
+
+def test_r2_mcp_registry_workspace_scope_validation_filtering_and_two_stage_mount(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Enforce 2-tier scope validation, workspace filtering, bare command resolution, and 2-stage role mount."""
+    fake_home = tmp_path / "home"
+    local_bin = fake_home / ".local" / "bin"
+    resolved_bin = _write_executable(directory=local_bin, name="codegraph-test-bin")
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
+
+    ws_herterarchy = "11111111-1111-4111-8111-111111111111"
+    ws_sky = "2d89ddca-c911-4263-bd0a-b3322ee6d9ef"
+    ws_sky_upper = "2D89DDCA-C911-4263-BD0A-B3322EE6D9EF"
+    ws_other = "33333333-3333-4333-8333-333333333333"
+
+    with GatewayTestClientBuilder().build_client() as client:
+        # 1. Invalid scope/workspaceIds combinations fail closed 422.
+        bad_global = client.put(
+            "/diagnostics/console/mcp-registry/bad-global",
+            json={
+                "serverId": "bad-global",
+                "transport": "streamable_http",
+                "url": "http://127.0.0.1:8787/mcp",
+                "accessClass": "read_only",
+                "enabled": True,
+                "scope": "global",
+                "workspaceIds": [ws_sky],
+            },
+        )
+        assert bad_global.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+        for bad_ws_ids in (
+            [],
+            ["00000000-0000-0000-0000-000000000000"],
+            [ws_sky, ws_sky_upper],
+            ["not-a-uuid"],
+        ):
+            bad_ws = client.put(
+                "/diagnostics/console/mcp-registry/bad-ws",
+                json={
+                    "serverId": "bad-ws",
+                    "transport": "streamable_http",
+                    "url": "https://skybackcraft.store/mcp",
+                    "accessClass": "read_only",
+                    "enabled": True,
+                    "scope": "workspace",
+                    "workspaceIds": bad_ws_ids,
+                },
+            )
+            assert bad_ws.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, bad_ws_ids
+
+        # 2. Register global + workspace servers + bare stdio PATH resolution.
+        put_alex = client.put(
+            "/diagnostics/console/mcp-registry/alexandria",
+            json={
+                "serverId": "alexandria",
+                "transport": "streamable_http",
+                "url": "http://127.0.0.1:8787/mcp",
+                "accessClass": "read_only",
+                "enabled": True,
+            },
+        )
+        assert put_alex.status_code == status.HTTP_200_OK
+        alex_item = put_alex.json()["servers"][0]
+        assert alex_item["scope"] == "global"
+        assert alex_item["workspaceIds"] == []
+
+        # Uppercase workspace UUID normalizes to canonical lowercase.
+        put_sky = client.put(
+            "/diagnostics/console/mcp-registry/sky-backcraft",
+            json={
+                "serverId": "sky-backcraft",
+                "transport": "streamable_http",
+                "url": "https://skybackcraft.store/mcp",
+                "accessClass": "read_only",
+                "enabled": True,
+                "scope": "workspace",
+                "workspaceIds": [ws_sky_upper],
+            },
+        )
+        assert put_sky.status_code == status.HTTP_200_OK, put_sky.text
+        sky_item = next(s for s in put_sky.json()["servers"] if s["serverId"] == "sky-backcraft")
+        assert sky_item["scope"] == "workspace"
+        assert sky_item["workspaceIds"] == [ws_sky]
+
+        put_ws_writer = client.put(
+            "/diagnostics/console/mcp-registry/sky-writer",
+            json={
+                "serverId": "sky-writer",
+                "transport": "stdio",
+                "command": "codegraph-test-bin",
+                "args": ["--stdio"],
+                "accessClass": "write_capable",
+                "enabled": True,
+                "scope": "workspace",
+                "workspaceIds": [ws_sky],
+            },
+        )
+        assert put_ws_writer.status_code == status.HTTP_200_OK, put_ws_writer.text
+        writer_item = next(
+            s for s in put_ws_writer.json()["servers"] if s["serverId"] == "sky-writer"
+        )
+        assert writer_item["command"] == str(resolved_bin.resolve())
+
+        put_other = client.put(
+            "/diagnostics/console/mcp-registry/other-mock",
+            json={
+                "serverId": "other-mock",
+                "transport": "stdio",
+                "command": "nonexistent-mock-mcp-cmd",
+                "accessClass": "read_only",
+                "enabled": True,
+                "scope": "workspace",
+                "workspaceIds": [ws_other],
+            },
+        )
+        assert put_other.status_code == status.HTTP_200_OK
+        other_item = next(s for s in put_other.json()["servers"] if s["serverId"] == "other-mock")
+        assert other_item["command"] == "nonexistent-mock-mcp-cmd"
+
+        # 3. GET ?workspaceId=... filters servers and produces scoped catalogProfileHash.
+        all_listing = client.get("/diagnostics/console/mcp-registry")
+        sky_listing = client.get(f"/diagnostics/console/mcp-registry?workspaceId={ws_sky}")
+        her_listing = client.get(f"/diagnostics/console/mcp-registry?workspaceId={ws_herterarchy}")
+        assert all_listing.status_code == status.HTTP_200_OK
+        assert sky_listing.status_code == status.HTTP_200_OK
+        assert her_listing.status_code == status.HTTP_200_OK
+        assert [s["serverId"] for s in sky_listing.json()["servers"]] == [
+            "alexandria",
+            "sky-backcraft",
+            "sky-writer",
+        ]
+        assert [s["serverId"] for s in her_listing.json()["servers"]] == ["alexandria"]
+        assert sky_listing.json()["catalogProfileHash"] != her_listing.json()["catalogProfileHash"]
+
+        # 4. Stage 1 (Workspace Scope) + Stage 2 (Enabled & Role) on resolve-role-mount.
+        mount_none = client.post(
+            "/diagnostics/console/mcp-registry/resolve-role-mount",
+            json={"role": "WORKER"},
+        )
+        assert mount_none.status_code == status.HTTP_200_OK
+        assert mount_none.json()["workspaceId"] is None
+        assert [s["serverId"] for s in mount_none.json()["mountedServers"]] == ["alexandria"]
+        assert mount_none.json()["outOfScopeServerIds"] == [
+            "other-mock",
+            "sky-backcraft",
+            "sky-writer",
+        ]
+
+        mount_her = client.post(
+            "/diagnostics/console/mcp-registry/resolve-role-mount",
+            json={"role": "WORKER", "workspaceId": ws_herterarchy},
+        )
+        assert mount_her.status_code == status.HTTP_200_OK
+        assert [s["serverId"] for s in mount_her.json()["mountedServers"]] == ["alexandria"]
+        assert mount_her.json()["outOfScopeServerIds"] == [
+            "other-mock",
+            "sky-backcraft",
+            "sky-writer",
+        ]
+
+        non_canonical_ws = client.post(
+            "/diagnostics/console/mcp-registry/resolve-role-mount",
+            json={"role": "WORKER", "workspaceId": ws_sky_upper},
+        )
+        assert non_canonical_ws.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+        mount_sky_worker = client.post(
+            "/diagnostics/console/mcp-registry/resolve-role-mount",
+            json={"role": "WORKER", "workspaceId": ws_sky},
+        )
+        assert mount_sky_worker.status_code == status.HTTP_200_OK
+        assert mount_sky_worker.json()["workspaceId"] == ws_sky
+        assert [s["serverId"] for s in mount_sky_worker.json()["mountedServers"]] == [
+            "alexandria",
+            "sky-backcraft",
+            "sky-writer",
+        ]
+        assert mount_sky_worker.json()["outOfScopeServerIds"] == ["other-mock"]
+        assert mount_sky_worker.json()["excludedServerIds"] == []
+
+        mount_sky_ro = client.post(
+            "/diagnostics/console/mcp-registry/resolve-role-mount",
+            json={"role": "RESEARCHER", "workspaceId": ws_sky},
+        )
+        assert mount_sky_ro.status_code == status.HTTP_200_OK
+        assert [s["serverId"] for s in mount_sky_ro.json()["mountedServers"]] == [
+            "alexandria",
+            "sky-backcraft",
+        ]
+        assert mount_sky_ro.json()["outOfScopeServerIds"] == ["other-mock"]
+        assert mount_sky_ro.json()["excludedServerIds"] == ["sky-writer"]
+
+        # Explicit out-of-scope request fails closed with 403 MCP_WORKSPACE_SCOPE_FORBIDDEN.
+        explicit_oos = client.post(
+            "/diagnostics/console/mcp-registry/resolve-role-mount",
+            json={
+                "role": "WORKER",
+                "workspaceId": ws_herterarchy,
+                "requestedServerIds": ["alexandria", "sky-backcraft"],
+            },
+        )
+        assert explicit_oos.status_code == status.HTTP_403_FORBIDDEN
+        assert explicit_oos.json()["code"] == "MCP_WORKSPACE_SCOPE_FORBIDDEN"
+
+        # Explicit write_capable in-scope on read-only role fails 403 MCP_WRITE_CAPABLE_FORBIDDEN_FOR_ROLE.
+        explicit_rw = client.post(
+            "/diagnostics/console/mcp-registry/resolve-role-mount",
+            json={
+                "role": "REVIEWER",
+                "workspaceId": ws_sky,
+                "requestedServerIds": ["sky-backcraft", "sky-writer"],
+            },
+        )
+        assert explicit_rw.status_code == status.HTTP_403_FORBIDDEN
+        assert explicit_rw.json()["code"] == "MCP_WRITE_CAPABLE_FORBIDDEN_FOR_ROLE"
+
+
+def test_r2_mcp_registry_one_click_discovery_redaction_normalization_and_workspace_affinity(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Discover built-in, Codex, Antigravity, and workspace configs safely with smart affinity."""
+    fake_home = tmp_path / "home"
+    local_bin = fake_home / ".local" / "bin"
+    runnable_plugin_cmd = _write_executable(
+        directory=fake_home / ".gemini" / "config" / "plugins" / "agy-sample" / "bin",
+        name="plugin-mcp",
+    )
+    _write_executable(directory=local_bin, name="codegraph")
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
+
+    # Codex config (~/.codex/config.toml)
+    codex_cfg = fake_home / ".codex" / "config.toml"
+    codex_cfg.parent.mkdir(parents=True, exist_ok=True)
+    codex_cfg.write_text(
+        "\n".join(
+            [
+                "[mcp_servers.openaiDeveloperDocs]",
+                'url = "https://developers.openai.com/mcp"',
+                "",
+                "[mcp_servers.sky-backcraft]",
+                'url = "https://skybackcraft.store/mcp"',
+                'env_vars = ["SKY_API_REGION"]',
+                "",
+                "[mcp_servers.sky-backcraft.env]",
+                'SKY_TOKEN = "secret-sky-token-never-expose"',
+                'LD_PRELOAD = "/tmp/evil.so"',
+                "",
+                "[mcp_servers.alexandria]",
+                'url = "http://127.0.0.1:8787/mcp"',
+                "",
+                "[mcp_servers.bad-remote]",
+                'url = "http://insecure.example.com/mcp"',
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    # Antigravity global + plugin configs
+    agy_cfg = fake_home / ".gemini" / "antigravity" / "mcp_config.json"
+    agy_cfg.parent.mkdir(parents=True, exist_ok=True)
+    agy_cfg.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "codegraph": {
+                        "command": "codegraph",
+                        "args": ["serve"],
+                        "env": {"GRAPH_TOKEN": "secret-graph-token"},
+                    },
+                    "plugin-only-skip": {"enabled": True},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    plugin_dir = runnable_plugin_cmd.parent.parent
+    (plugin_dir / "mcp_config.json").write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "agy-sample": {
+                        "command": "${PLUGIN_ROOT}/bin/plugin-mcp",
+                        "args": ["--root", "${PLUGIN_ROOT}"],
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    projects_root = tmp_path / "projects"
+    proj_herterarchy = projects_root / "herterarchy"
+    proj_sky = projects_root / "sky-backcraft"
+    proj_alex = projects_root / "heterarchy-alexandria"
+    proj_sky.mkdir(parents=True, exist_ok=True)
+    (proj_sky / ".mcp.json").write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "local-sky-db": {
+                        "command": "codegraph",
+                        "args": ["--workspace", "sky"],
+                        "env": {"DB_PASSWORD": "secret-db-password"},
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    ws_herterarchy = "11111111-1111-4111-8111-111111111111"
+    ws_sky = "2d89ddca-c911-4263-bd0a-b3322ee6d9ef"
+    ws_alex = "44444444-4444-4444-8444-444444444444"
+
+    with GatewayTestClientBuilder().build_client() as client:
+        _register_project(
+            client=client,
+            project_id=ws_herterarchy,
+            display_name="herterarchy",
+            host_path=proj_herterarchy,
+        )
+        _register_project(
+            client=client,
+            project_id=ws_sky,
+            display_name="sky-backcraft",
+            host_path=proj_sky,
+        )
+        _register_project(
+            client=client,
+            project_id=ws_alex,
+            display_name="heterarchy-alexandria",
+            host_path=proj_alex,
+        )
+
+        # Default GET omits discovered candidates.
+        default_resp = client.get("/diagnostics/console/mcp-registry")
+        assert default_resp.status_code == status.HTTP_200_OK
+        assert default_resp.json()["discoveredCandidates"] == []
+
+        # includeDiscovered=true discovers all safe candidates.
+        disc_resp = client.get("/diagnostics/console/mcp-registry?includeDiscovered=true")
+        assert disc_resp.status_code == status.HTTP_200_OK, disc_resp.text
+        raw_text = disc_resp.text
+        for forbidden_secret in (
+            "secret-sky-token-never-expose",
+            "secret-graph-token",
+            "secret-db-password",
+        ):
+            assert forbidden_secret not in raw_text
+
+        by_id = {item["serverId"]: item for item in disc_resp.json()["discoveredCandidates"]}
+
+        assert by_id["heterarchy"]["source"] == "heterarchy_builtin"
+        assert by_id["heterarchy"]["url"] == "http://127.0.0.1:7979/mcp"
+        assert by_id["heterarchy"]["suggestedScope"] == "global"
+        assert by_id["heterarchy"]["alreadyRegistered"] is False
+        assert by_id["heterarchy"]["importable"] is True
+
+        assert "openaideveloperdocs" in by_id
+        assert by_id["openaideveloperdocs"]["source"] == "codex_global"
+        assert by_id["openaideveloperdocs"]["suggestedScope"] == "global"
+
+        # Smart workspace affinity matches sky-backcraft -> ws_sky, redacts secrets, drops LD_PRELOAD.
+        assert by_id["sky-backcraft"]["suggestedScope"] == "workspace"
+        assert by_id["sky-backcraft"]["suggestedWorkspaceIds"] == [ws_sky]
+        assert by_id["sky-backcraft"]["envKeys"] == ["SKY_TOKEN", "SKY_API_REGION"]
+        assert by_id["sky-backcraft"]["importable"] is True
+
+        # Core platform slugs stay global even when matching project folders exist.
+        assert by_id["alexandria"]["suggestedScope"] == "global"
+        assert by_id["alexandria"]["suggestedWorkspaceIds"] == []
+
+        # Insecure remote http URL is flagged non-importable cleanly.
+        assert by_id["bad-remote"]["importable"] is False
+        assert by_id["bad-remote"]["unimportableReason"]
+
+        # Antigravity plugin expands ${PLUGIN_ROOT} and resolves bare stdio binary.
+        assert by_id["agy-sample"]["source"] == "antigravity_global"
+        assert by_id["agy-sample"]["command"] == str(runnable_plugin_cmd.resolve())
+        assert by_id["agy-sample"]["args"] == ["--root", str(plugin_dir)]
+
+        # Workspace-local .mcp.json sets workspace_config + ws_sky.
+        assert by_id["local-sky-db"]["source"] == "workspace_config"
+        assert by_id["local-sky-db"]["suggestedScope"] == "workspace"
+        assert by_id["local-sky-db"]["suggestedWorkspaceIds"] == [ws_sky]
+        assert by_id["local-sky-db"]["envKeys"] == ["DB_PASSWORD"]
+
+        assert "plugin-only-skip" not in by_id
+
+        # Registering openaideveloperdocs flips alreadyRegistered on next discovery read.
+        put_docs = client.put(
+            "/diagnostics/console/mcp-registry/openaideveloperdocs",
+            json={
+                "serverId": "openaideveloperdocs",
+                "displayName": "OpenAI Developer Docs",
+                "transport": "streamable_http",
+                "url": by_id["openaideveloperdocs"]["url"],
+                "accessClass": "read_only",
+                "enabled": True,
+            },
+        )
+        assert put_docs.status_code == status.HTTP_200_OK
+        refreshed = client.get("/diagnostics/console/mcp-registry?includeDiscovered=true")
+        refreshed_by_id = {
+            item["serverId"]: item for item in refreshed.json()["discoveredCandidates"]
+        }
+        assert refreshed_by_id["openaideveloperdocs"]["alreadyRegistered"] is True
+
+
+def test_r2_mcp_runner_live_sync_preserves_servers_and_chat_forwards_scoped_mount(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sync Runner mcp_servers on mutations, preserve on settings updates, and forward Chat policy."""
+    state_dir = tmp_path / "state"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    (state_dir / "operator.token").write_text("Bearer test-operator-token\n", encoding="utf-8")
+    monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(state_dir))
+    monkeypatch.setenv("GATEWAY_CONSOLE_MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
+    monkeypatch.delenv("HETERARCHY_EXCLUDED_BUILD_ROOT", raising=False)
+    monkeypatch.delenv("HETERARCHY_RUST_BUILD_ROOT", raising=False)
+
+    codex_bin = _write_executable(directory=tmp_path / "cli_bin", name="codex")
+    sky_mcp_bin = _write_executable(directory=tmp_path / "mcp_bin", name="sky-mcp")
+    recorder = _McpSyncRunnerRecorder()
+
+    ws_sky = "2d89ddca-c911-4263-bd0a-b3322ee6d9ef"
+    ws_other = "33333333-3333-4333-8333-333333333333"
+
+    with (
+        GatewayTestClientBuilder()
+        .with_local_auth_fallback_dir(path=state_dir)
+        .with_handler(recorder.handle)
+        .build_client() as client
+    ):
+        assert (
+            client.post(
+                "/diagnostics/console/cli/path",
+                json={"tool": "codex", "path": str(codex_bin)},
+            ).status_code
+            == status.HTTP_200_OK
+        )
+
+        # Registering only a non-runnable mock stdio server keeps mcp_mount_policy omitted in Chat.
+        assert (
+            client.put(
+                "/diagnostics/console/mcp-registry/mock-only",
+                json={
+                    "serverId": "mock-only",
+                    "transport": "stdio",
+                    "command": "mock-uninstalled-binary",
+                    "accessClass": "read_only",
+                    "enabled": True,
+                },
+            ).status_code
+            == status.HTTP_200_OK
+        )
+        assert recorder.cli_config_puts[-1].get("mcp_servers") == []
+
+        legacy_chat = client.post(
+            "/diagnostics/console/chat",
+            json={
+                "thread_id": "chat-legacy-no-sync-mcp",
+                "workspace_id": ws_sky,
+                "message": "Ping",
+                "provider": "codex",
+                "model_id": "gpt-6.2-sol",
+                "effect": "high",
+            },
+        )
+        assert legacy_chat.status_code == status.HTTP_200_OK
+        assert "mcp_mount_policy" not in recorder.run_posts[-1]
+
+        # Register sync-eligible global HTTP (ro + rw) and workspace runnable stdio MCP servers.
+        assert (
+            client.put(
+                "/diagnostics/console/mcp-registry/alexandria",
+                json={
+                    "serverId": "alexandria",
+                    "transport": "streamable_http",
+                    "url": "http://127.0.0.1:8787/mcp",
+                    "accessClass": "read_only",
+                    "enabled": True,
+                },
+            ).status_code
+            == status.HTTP_200_OK
+        )
+        assert (
+            client.put(
+                "/diagnostics/console/mcp-registry/sky-cli",
+                json={
+                    "serverId": "sky-cli",
+                    "transport": "stdio",
+                    "command": str(sky_mcp_bin),
+                    "args": ["--serve"],
+                    "accessClass": "read_only",
+                    "enabled": True,
+                    "scope": "workspace",
+                    "workspaceIds": [ws_sky],
+                },
+            ).status_code
+            == status.HTTP_200_OK
+        )
+        assert (
+            client.put(
+                "/diagnostics/console/mcp-registry/writer-http",
+                json={
+                    "serverId": "writer-http",
+                    "transport": "streamable_http",
+                    "url": "https://writer.example.com/mcp",
+                    "accessClass": "write_capable",
+                    "enabled": True,
+                },
+            ).status_code
+            == status.HTTP_200_OK
+        )
+
+        last_sync = recorder.cli_config_puts[-1]
+        synced_servers = last_sync.get("mcp_servers")
+        assert isinstance(synced_servers, list)
+        assert [item["server_id"] for item in synced_servers if isinstance(item, dict)] == [
+            "alexandria",
+            "sky-cli",
+            "writer-http",
+        ]
+
+        # Runtime settings / CLI config sync preserves persisted mcp_servers.
+        puts_before_settings = len(recorder.cli_config_puts)
+        assert (
+            client.put(
+                "/diagnostics/console/runtime-settings",
+                headers={"host": "127.0.0.1:7979"},
+                json={"public_domain": "mcp.example.com"},
+            ).status_code
+            == status.HTTP_200_OK
+        )
+        assert len(recorder.cli_config_puts) > puts_before_settings
+        preserved = recorder.cli_config_puts[-1].get("mcp_servers")
+        assert isinstance(preserved, list)
+        assert [item["server_id"] for item in preserved if isinstance(item, dict)] == [
+            "alexandria",
+            "sky-cli",
+            "writer-http",
+        ]
+
+        # Workspace-write chat in ws_sky mounts all in-scope servers cleanly.
+        chat_sky = client.post(
+            "/diagnostics/console/chat",
+            json={
+                "thread_id": "chat-sky-rw",
+                "workspace_id": ws_sky,
+                "approval_mode": "workspace-write",
+                "message": "Run scoped task",
+                "provider": "codex",
+                "model_id": "gpt-6.2-sol",
+                "effect": "high",
+            },
+        )
+        assert chat_sky.status_code == status.HTTP_200_OK
+        sky_run_req = recorder.run_posts[-1]
+        assert sky_run_req["mcp_mount_policy"] == {
+            "server_ids": ["alexandria", "sky-cli", "writer-http"],
+            "require_read_only_mcp": False,
+        }
+        assert str(sky_run_req["mcp_profile_hash"]).startswith("sha256:")
+
+        # Read-only chat in ws_other excludes sky-cli (workspace) AND writer-http (write_capable).
+        chat_other_ro = client.post(
+            "/diagnostics/console/chat",
+            json={
+                "thread_id": "chat-other-ro",
+                "workspace_id": ws_other,
+                "approval_mode": "read-only",
+                "message": "Inspect read-only",
+                "provider": "codex",
+                "model_id": "gpt-6.2-sol",
+                "effect": "high",
+            },
+        )
+        assert chat_other_ro.status_code == status.HTTP_200_OK
+        other_run_req = recorder.run_posts[-1]
+        assert other_run_req["mcp_mount_policy"] == {
+            "server_ids": ["alexandria"],
+            "require_read_only_mcp": True,
+        }
+
+        # Streaming chat in ws_sky with read-only approval forwards scoped read-only mount.
+        stream_resp = client.post(
+            "/diagnostics/console/chat/stream",
+            json={
+                "thread_id": "chat-sky-stream-ro",
+                "workspace_id": ws_sky,
+                "approval_mode": "read-only",
+                "message": "Stream scoped task",
+                "provider": "codex",
+                "model_id": "gpt-6.2-sol",
+                "effect": "high",
+            },
+        )
+        assert stream_resp.status_code == status.HTTP_200_OK
+        stream_req = recorder.stream_posts[-1]
+        assert stream_req["mcp_mount_policy"] == {
+            "server_ids": ["alexandria", "sky-cli"],
+            "require_read_only_mcp": True,
+        }
+        assert str(stream_req["mcp_profile_hash"]).startswith("sha256:")
+
+        # Deleting all sync-eligible servers updates Runner with empty mcp_servers [].
+        for server_id in ("alexandria", "sky-cli", "writer-http", "mock-only"):
+            del_resp = client.delete(f"/diagnostics/console/mcp-registry/{server_id}")
+            assert del_resp.status_code == status.HTTP_200_OK
+        assert recorder.cli_config_puts[-1].get("mcp_servers") == []
+
+
+def test_r2_mcp_runner_sync_and_chat_mount_enforce_identical_32_server_cap(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep Chat mcp_mount_policy within Runner's 32-server PUT /v1/cli/config window."""
+    state_dir = tmp_path / "state"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    (state_dir / "operator.token").write_text("Bearer test-operator-token\n", encoding="utf-8")
+    monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(state_dir))
+    monkeypatch.setenv("GATEWAY_CONSOLE_MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
+
+    codex_bin = _write_executable(directory=tmp_path / "cli_bin", name="codex")
+    recorder = _McpSyncRunnerRecorder()
+
+    with (
+        GatewayTestClientBuilder()
+        .with_local_auth_fallback_dir(path=state_dir)
+        .with_handler(recorder.handle)
+        .build_client() as client
+    ):
+        assert (
+            client.post(
+                "/diagnostics/console/cli/path",
+                json={"tool": "codex", "path": str(codex_bin)},
+            ).status_code
+            == status.HTTP_200_OK
+        )
+        for index in range(34):
+            slug = f"srv-{index:02d}"
+            put_resp = client.put(
+                f"/diagnostics/console/mcp-registry/{slug}",
+                json={
+                    "serverId": slug,
+                    "transport": "streamable_http",
+                    "url": f"http://127.0.0.1:{8800 + index}/mcp",
+                    "accessClass": "read_only",
+                    "enabled": True,
+                },
+            )
+            assert put_resp.status_code == status.HTTP_200_OK
+
+        synced_servers = recorder.cli_config_puts[-1].get("mcp_servers")
+        assert isinstance(synced_servers, list)
+        expected_ids = [f"srv-{index:02d}" for index in range(32)]
+        assert [item["server_id"] for item in synced_servers if isinstance(item, dict)] == (
+            expected_ids
+        )
+
+        chat_resp = client.post(
+            "/diagnostics/console/chat",
+            json={
+                "thread_id": "chat-cap-window",
+                "approval_mode": "workspace-write",
+                "message": "Check bounded mount window",
+                "provider": "codex",
+                "model_id": "gpt-6.2-sol",
+                "effect": "high",
+            },
+        )
+        assert chat_resp.status_code == status.HTTP_200_OK
+        assert recorder.run_posts[-1]["mcp_mount_policy"] == {
+            "server_ids": expected_ids,
+            "require_read_only_mcp": False,
+        }

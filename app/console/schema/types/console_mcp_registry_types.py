@@ -7,8 +7,10 @@ from pydantic import BeforeValidator
 
 from app.shared.ingredient_element.gateway.console_mcp_registry_enums import (
     McpAccessClassEnum,
+    McpDiscoverySourceEnum,
     McpRegistryTransportEnum,
     McpRoleScopeTargetEnum,
+    McpScopeEnum,
 )
 from app.shared.types.wire_scalar_types import parse_wire_enum
 
@@ -25,4 +27,14 @@ type WireMcpAccessClass = Annotated[
 type WireMcpRoleScopeTarget = Annotated[
     McpRoleScopeTargetEnum,
     BeforeValidator(partial(parse_wire_enum, McpRoleScopeTargetEnum)),
+]
+
+type WireMcpScope = Annotated[
+    McpScopeEnum,
+    BeforeValidator(partial(parse_wire_enum, McpScopeEnum)),
+]
+
+type WireMcpDiscoverySource = Annotated[
+    McpDiscoverySourceEnum,
+    BeforeValidator(partial(parse_wire_enum, McpDiscoverySourceEnum)),
 ]

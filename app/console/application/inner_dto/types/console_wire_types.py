@@ -1,5 +1,7 @@
 """Closed internal wire TypedDicts for Console upstream sync and JSON-RPC payloads."""
 
+from typing import Literal, NotRequired
+
 from typing_extensions import TypedDict
 
 from app.shared.types.base_types import JsonValue
@@ -57,6 +59,37 @@ class OrchestrationExcludedBuildRootWireDict(TypedDict, total=True, closed=True)
     excludedBuildRoot: str
 
 
+class RunnerMcpMountPolicyWireDict(TypedDict, total=True, closed=True):
+    """Per-run MCP mount policy forwarded to heterarchy-runner POST /v1/runs."""
+
+    server_ids: list[JsonValue]
+    require_read_only_mcp: bool
+
+
+class RunnerMcpStdioServerWireDict(TypedDict, total=True, closed=True):
+    """Stdio MCP server registration payload synced to heterarchy-runner PUT /v1/cli/config."""
+
+    server_id: str
+    transport: Literal["stdio"]
+    command: str
+    args: list[JsonValue]
+    access_class: str
+    enabled: bool
+
+
+class RunnerMcpHttpServerWireDict(TypedDict, total=True, closed=True):
+    """Streamable HTTP MCP server registration payload synced to heterarchy-runner."""
+
+    server_id: str
+    transport: Literal["streamable_http"]
+    url: str
+    access_class: str
+    enabled: bool
+
+
+type RunnerMcpServerWireDict = RunnerMcpStdioServerWireDict | RunnerMcpHttpServerWireDict
+
+
 class RunnerRunRequestWireDict(TypedDict, total=True, closed=True):
     """CLI execution payload sent to heterarchy-runner /v1/runs and /v1/runs/stream."""
 
@@ -71,15 +104,18 @@ class RunnerRunRequestWireDict(TypedDict, total=True, closed=True):
     prompt: str
     timeout_ms: int | None
     image_paths: list[JsonValue]
+    mcp_profile_hash: NotRequired[str]
+    mcp_mount_policy: NotRequired[RunnerMcpMountPolicyWireDict]
 
 
 class RunnerCliConfigWireDict(TypedDict, total=True, closed=True):
-    """CLI executable override payload sent to heterarchy-runner PUT /v1/cli/config."""
+    """CLI executable and MCP hub payload sent to heterarchy-runner PUT /v1/cli/config."""
 
     codex_path: str | None
     agy_path: str | None
     claude_path: str | None
     excluded_build_root: str | None
+    mcp_servers: NotRequired[list[JsonValue]]
 
 
 class McpStatusSummaryWireDict(TypedDict, total=True, closed=True):

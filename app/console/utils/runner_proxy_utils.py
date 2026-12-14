@@ -6,7 +6,10 @@ import httpx
 from fastapi import status
 
 from app.console.application.inner_dto.console_chat_dto import RunnerChatResult
-from app.console.application.inner_dto.types.console_wire_types import RunnerRunRequestWireDict
+from app.console.application.inner_dto.types.console_wire_types import (
+    RunnerMcpMountPolicyWireDict,
+    RunnerRunRequestWireDict,
+)
 from app.console.schema.chat.console_chat_schema import ConsoleChatEvent, ConsoleChatRequest
 from app.console.utils.json_field_utils import (
     as_json_array,
@@ -62,6 +65,8 @@ def build_runner_run_payload(
     workspace_path: str | None,
     timeout_seconds: float | None,
     runner_effect: str | None = None,
+    mcp_profile_hash: str | None = None,
+    mcp_mount_policy: RunnerMcpMountPolicyWireDict | None = None,
 ) -> RunnerRunRequestWireDict:
     """Build a strict heterarchy-runner RunRequest payload from a validated chat turn.
 
@@ -74,6 +79,8 @@ def build_runner_run_payload(
         timeout_seconds: Optional turn timeout in seconds.
         runner_effect: Optional translated native CLI runner effort token overriding
             ``request.effect`` when a custom catalog effect key is selected.
+        mcp_profile_hash: Optional workspace/role MCP profile hash isolating warm sessions.
+        mcp_mount_policy: Optional per-run MCP mount server_ids and read-only enforcement.
     Return:
         Closed RunnerRunRequestWireDict matching Runner POST /v1/runs schema.
     """
@@ -93,6 +100,10 @@ def build_runner_run_payload(
         timeout_ms=timeout_ms,
         image_paths=image_paths_wire,
     )
+    if mcp_profile_hash is not None:
+        result["mcp_profile_hash"] = mcp_profile_hash
+    if mcp_mount_policy is not None:
+        result["mcp_mount_policy"] = mcp_mount_policy
     return result
 
 

@@ -151,6 +151,23 @@ _OBSOLETE_DROP_TABLE_STATEMENTS: tuple[tuple[str, TextClause], ...] = (
     ("org_teams", text("DROP TABLE IF EXISTS org_teams")),
 )
 
+_CONSOLE_MCP_SERVERS_COLUMN_MIGRATIONS: tuple[tuple[str, TextClause], ...] = (
+    (
+        "scope",
+        text(
+            "ALTER TABLE console_mcp_servers "
+            "ADD COLUMN IF NOT EXISTS scope VARCHAR(16) NOT NULL DEFAULT 'global'"
+        ),
+    ),
+    (
+        "workspace_ids_json",
+        text(
+            "ALTER TABLE console_mcp_servers "
+            "ADD COLUMN IF NOT EXISTS workspace_ids_json JSONB NOT NULL DEFAULT '[]'::jsonb"
+        ),
+    ),
+)
+
 
 def _migrate_console_projects_and_schedules_sync(
     *,
@@ -245,6 +262,12 @@ def _migrate_console_projects_and_schedules_sync(
         connection.execute(text("ALTER TABLE broker_settings DROP COLUMN IF EXISTS tls_enabled"))
     if "probed_at_ms" in existing_broker_cols:
         connection.execute(text("ALTER TABLE broker_settings DROP COLUMN IF EXISTS probed_at_ms"))
+
+    if "console_mcp_servers" in existing_tables:
+        existing_mcp_cols = {col["name"] for col in inspector.get_columns("console_mcp_servers")}
+        for column_name, ddl_stmt in _CONSOLE_MCP_SERVERS_COLUMN_MIGRATIONS:
+            if column_name not in existing_mcp_cols:
+                connection.execute(ddl_stmt)
 
 
 def _ensure_console_schema_sync(connection: Connection) -> None:

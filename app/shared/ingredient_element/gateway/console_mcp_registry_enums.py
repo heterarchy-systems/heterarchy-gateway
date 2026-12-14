@@ -17,6 +17,22 @@ class McpAccessClassEnum(StrEnum):
     WRITE_CAPABLE = "write_capable"
 
 
+class McpScopeEnum(StrEnum):
+    """Closed workspace applicability tiers for pre-registered unified MCP servers."""
+
+    GLOBAL = "global"
+    WORKSPACE = "workspace"
+
+
+class McpDiscoverySourceEnum(StrEnum):
+    """Origin categories surfaced by local and workspace MCP auto-discovery."""
+
+    HETERARCHY_BUILTIN = "heterarchy_builtin"
+    CODEX_GLOBAL = "codex_global"
+    ANTIGRAVITY_GLOBAL = "antigravity_global"
+    WORKSPACE_CONFIG = "workspace_config"
+
+
 class McpRoleScopeTargetEnum(StrEnum):
     """Target execution surfaces requesting a role-filtered MCP mount set."""
 
@@ -43,6 +59,8 @@ FORBIDDEN_MCP_ENV_KEYS: tuple[str, ...] = (
     "DYLD_FRAMEWORK_PATH",
     "DYLD_INSERT_LIBRARIES",
     "DYLD_LIBRARY_PATH",
+    "HETERARCHY_MCP_BRIDGE_TOKEN",
+    "HOME",
     "LD_AUDIT",
     "LD_LIBRARY_PATH",
     "LD_PRELOAD",
@@ -64,3 +82,7 @@ class ConsoleMcpRegistryBudgetEnum(IntEnum):
     MAX_ENV_KEYS = 32
     MAX_ENV_KEY_CHARS = 128
     MAX_DESCRIPTION_CHARS = 400
+    MAX_WORKSPACE_IDS = 32
+    MAX_DISCOVERY_CANDIDATES = 128
+    MAX_SOURCE_PATH_CHARS = 1024
+    RUNNER_MAX_MCP_SERVERS = 32

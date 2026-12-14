@@ -12,6 +12,9 @@ from app.console.application.console_cli_app import load_cli_paths
 from app.console.application.console_model_catalog_app import resolve_runner_effect
 from app.console.application.inner_dto.console_chat_dto import RunnerChatResult
 from app.console.application.inner_dto.types.console_wire_types import RunnerRunRequestWireDict
+from app.console.application.mcp_registry.console_mcp_role_mount_app import (
+    resolve_chat_runner_mcp_mount,
+)
 from app.console.application.runtime.console_runtime_settings_app import (
     assert_cli_providers_enabled,
 )
@@ -54,6 +57,7 @@ from app.shared.ingredient_element.gateway.console_chat_enums import (
     ConsoleChatExecutionStatusEnum,
 )
 from app.shared.types.http_types import is_http_2xx_success
+from app.shared.types.json_contract import validate_json_object
 
 __all__ = [
     "ConsoleChatApplication",
@@ -358,6 +362,11 @@ async def build_runner_turn_context(
         workspace_root=workspace_cwd,
     )
     prompt = bound_cli_prompt_budget(prompt=skill_prompt)
+    mcp_profile_hash, mcp_mount_policy = await resolve_chat_runner_mcp_mount(
+        session=session,
+        workspace_id=request.workspace_id,
+        approval_mode=request.approval_mode,
+    )
     result = build_runner_run_payload(
         run_id=run_id,
         request=request,
@@ -366,6 +375,8 @@ async def build_runner_turn_context(
         workspace_path=str(workspace_cwd) if workspace_cwd is not None else None,
         timeout_seconds=timeout_seconds,
         runner_effect=runner_effect,
+        mcp_profile_hash=mcp_profile_hash,
+        mcp_mount_policy=mcp_mount_policy,
     )
     return result
 
@@ -397,7 +408,7 @@ async def _invoke_runner_run(
     )
     try:
         exchange = await runner_calling.execute_run(
-            body=payload,
+            body=validate_json_object(value=payload),
             timeout_seconds=http_timeout,
         )
     except BaseExcept as error:

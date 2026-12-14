@@ -1,217 +1,46 @@
-"""Application service managing R2 pre-registered MCP catalog and role-scope filtering."""
+"""Application service managing R2 pre-registered MCP catalog CRUD and Runner hub sync."""
 
-import hashlib
-import json
+from uuid import UUID
 
-from fastapi import status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.console.application.mcp_registry.console_mcp_discovery_candidates_app import (
+    discover_mcp_candidates,
+)
+from app.console.application.mcp_registry.console_mcp_role_mount_app import (
+    compute_mcp_profile_hash,
+    require_valid_mcp_server_id,
+    resolve_role_mcp_mount,
+)
+from app.console.application.mcp_registry.console_mcp_runner_sync_app import (
+    load_ordered_mcp_servers,
+    load_runner_sync_mcp_servers,
+    resolve_stdio_command_path,
+)
+from app.console.application.runtime.console_runtime_settings_app import (
+    build_runner_cli_config_body,
+    load_cli_paths,
+    load_stored_excluded_build_root,
+)
 from app.console.database.console_mcp_registry_orm import ConsoleMcpServerORM
 from app.console.exceptions.console_exceptions import console_bad_request_error
 from app.console.schema.mcp_registry.console_mcp_registry_schema import (
     ConsoleMcpRegistryResponse,
-    ConsoleMcpServerItem,
     ResolveMcpRoleMountRequest,
     ResolveMcpRoleMountResponse,
     UpsertMcpRegistryServerRequest,
-    validate_mcp_server_id,
 )
 from app.console.utils.time_utils import now_epoch_ms
+from app.shared.api_calling_box.runner_calling import RunnerCalling
 from app.shared.exception import BaseExcept
 from app.shared.ingredient_element.gateway.console_mcp_registry_enums import (
-    READ_ONLY_MCP_ROLES,
     ConsoleMcpRegistryBudgetEnum,
-    McpAccessClassEnum,
     McpRegistryTransportEnum,
     McpRoleScopeTargetEnum,
+    McpScopeEnum,
 )
-
-
-def compute_mcp_profile_hash(*, scope_label: str, servers: list[ConsoleMcpServerItem]) -> str:
-    """Compute a deterministic runner-compatible ``sha256:...`` digest for a mounted MCP set.
-
-    Args:
-        scope_label: Logical scope (role name or ``catalog``) included in fingerprint.
-        servers: Ordered enabled MCP server items permitted in this profile.
-    Return:
-        Compact ``sha256:<hex>`` identifier using only ``[A-Za-z0-9._:-]``.
-    """
-    canonical = {
-        "scope": scope_label,
-        "servers": [
-            {
-                "serverId": item.server_id,
-                "transport": item.transport,
-                "command": item.command,
-                "args": item.args,
-                "url": item.url,
-                "envKeys": item.env_keys,
-                "accessClass": item.access_class,
-            }
-            for item in sorted(servers, key=lambda entry: entry.server_id)
-            if item.enabled
-        ],
-    }
-    encoded = json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    digest = hashlib.sha256(encoded).hexdigest()
-    result = f"sha256:{digest[:40]}"
-    return result
-
-
-def _orm_to_server_item(*, row: ConsoleMcpServerORM) -> ConsoleMcpServerItem:
-    """Project one persisted ConsoleMcpServerORM row into a canonical schema item.
-
-    Args:
-        row: Persisted database record.
-    Return:
-        Validated ConsoleMcpServerItem with redacted envKeys only.
-    """
-    result = ConsoleMcpServerItem(
-        serverId=row.server_id,
-        displayName=row.display_name,
-        transport=McpRegistryTransportEnum(row.transport),
-        command=row.command,
-        args=list(row.args_json),
-        url=row.url,
-        envKeys=list(row.env_keys_json),
-        accessClass=McpAccessClassEnum(row.access_class),
-        enabled=row.enabled,
-        description=row.description,
-        updatedAtMs=row.updated_at_ms,
-    )
-    return result
-
-
-async def _load_ordered_servers(*, session: AsyncSession) -> list[ConsoleMcpServerItem]:
-    """Load all registered unified MCP servers ordered deterministically by server_id.
-
-    Args:
-        session: Open async console database session.
-    Return:
-        Ordered list of ConsoleMcpServerItem snapshots.
-    """
-    stmt = (
-        select(ConsoleMcpServerORM)
-        .order_by(ConsoleMcpServerORM.server_id.asc())
-        .limit(int(ConsoleMcpRegistryBudgetEnum.MAX_SERVERS))
-    )
-    rows = (await session.scalars(stmt)).all()
-    result = [_orm_to_server_item(row=row) for row in rows]
-    return result
-
-
-def _require_valid_path_server_id(*, server_id: str) -> str:
-    """Validate an MCP server slug from a path or service argument, raising HTTP 400 if invalid.
-
-    Args:
-        server_id: Candidate MCP server identifier slug.
-    Return:
-        Canonical validated server identifier slug.
-    """
-    try:
-        result = validate_mcp_server_id(server_id=server_id)
-    except ValueError as exc:
-        raise console_bad_request_error(str(exc)) from exc
-    return result
-
-
-def _validate_explicit_server_subset(
-    *,
-    role: McpRoleScopeTargetEnum,
-    read_only_enforced: bool,
-    requested_server_ids: list[str],
-    by_id: dict[str, ConsoleMcpServerItem],
-) -> list[ConsoleMcpServerItem]:
-    """Verify explicit MCP mount selection against catalog existence, enabled flag, and role policy.
-
-    Args:
-        role: Target execution role requesting explicit MCP mounts.
-        read_only_enforced: True when ``role`` prohibits ``write_capable`` MCP servers.
-        requested_server_ids: Caller-supplied ordered server IDs.
-        by_id: Registered MCP catalog indexed by serverId.
-    Return:
-        Deduplicated ordered list of permitted ConsoleMcpServerItem entries.
-    """
-    mounted: list[ConsoleMcpServerItem] = []
-    for raw_id in dict.fromkeys(item.strip() for item in requested_server_ids):
-        normalized_id = _require_valid_path_server_id(server_id=raw_id)
-        server = by_id.get(normalized_id)
-        if server is None:
-            raise BaseExcept(
-                status_code=status.HTTP_404_NOT_FOUND,
-                code="MCP_SERVER_NOT_FOUND",
-                message=(
-                    f"Requested MCP server '{normalized_id}' is not registered in Console catalog"
-                ),
-                retryable=False,
-            )
-        if not server.enabled:
-            raise console_bad_request_error(
-                f"Requested MCP server '{normalized_id}' is disabled in Console catalog"
-            )
-        if read_only_enforced and server.access_class == McpAccessClassEnum.WRITE_CAPABLE.value:
-            raise BaseExcept(
-                status_code=status.HTTP_403_FORBIDDEN,
-                code="MCP_WRITE_CAPABLE_FORBIDDEN_FOR_ROLE",
-                message=(
-                    f"Role '{role.value}' is read-only and cannot mount write_capable "
-                    f"MCP server '{normalized_id}'"
-                ),
-                retryable=False,
-            )
-        mounted.append(server)
-    return mounted
-
-
-def resolve_role_mcp_mount(
-    *,
-    role: McpRoleScopeTargetEnum,
-    servers: list[ConsoleMcpServerItem],
-    requested_server_ids: list[str] | None,
-) -> ResolveMcpRoleMountResponse:
-    """Enforce mechanical role-scope MCP filtering and compute Runner mcpProfileHash.
-
-    Args:
-        role: Target execution role (chat or DAG 6-role member).
-        servers: Complete registered catalog items ordered by serverId.
-        requested_server_ids: Optional explicit requested server ID subset.
-    Return:
-        ResolveMcpRoleMountResponse with permitted servers, excluded IDs, and profile digest.
-    """
-    read_only_enforced = role in READ_ONLY_MCP_ROLES
-    by_id = {item.server_id: item for item in servers}
-
-    if requested_server_ids is not None:
-        mounted = _validate_explicit_server_subset(
-            role=role,
-            read_only_enforced=read_only_enforced,
-            requested_server_ids=requested_server_ids,
-            by_id=by_id,
-        )
-        mounted_ids = {item.server_id for item in mounted}
-        excluded = [item.server_id for item in servers if item.server_id not in mounted_ids]
-    else:
-        mounted = []
-        excluded = []
-        for item in servers:
-            allowed_access = (
-                not read_only_enforced or item.access_class == McpAccessClassEnum.READ_ONLY.value
-            )
-            if item.enabled and allowed_access:
-                mounted.append(item)
-            else:
-                excluded.append(item.server_id)
-
-    profile_hash = compute_mcp_profile_hash(scope_label=role.value, servers=mounted)
-    result = ResolveMcpRoleMountResponse(
-        role=role,
-        readOnlyEnforced=read_only_enforced,
-        mountedServers=mounted,
-        excludedServerIds=excluded,
-        mcpProfileHash=profile_hash,
-    )
-    return result
+from app.shared.types.json_contract import validate_json_object
 
 
 async def _upsert_server_row(
@@ -219,13 +48,15 @@ async def _upsert_server_row(
     session: AsyncSession,
     server_id: str,
     request: UpsertMcpRegistryServerRequest,
+    excluded_build_root: str | None,
 ) -> None:
-    """Insert or update one normalized ConsoleMcpServerORM row in Postgres.
+    """Insert or update one normalized ConsoleMcpServerORM row in PostgreSQL.
 
     Args:
         session: Open async console database session.
         server_id: Validated canonical server identifier slug.
         request: Validated MCP server registration request.
+        excluded_build_root: Optional active excluded build root path.
     Return:
         None.
     """
@@ -234,7 +65,14 @@ async def _upsert_server_row(
         if request.display_name is not None and request.display_name.strip()
         else server_id
     )
-    command = request.command.strip() if request.command is not None else None
+    command: str | None = None
+    if request.command is not None:
+        cleaned_cmd = request.command.strip()
+        command = (
+            resolve_stdio_command_path(command=cleaned_cmd, extra_excluded_root=excluded_build_root)
+            if request.transport == McpRegistryTransportEnum.STDIO.value
+            else cleaned_cmd
+        )
     url = request.url.strip() if request.url is not None else None
     now_ms = now_epoch_ms()
     existing = await session.get(ConsoleMcpServerORM, server_id)
@@ -254,6 +92,8 @@ async def _upsert_server_row(
             url=url,
             env_keys_json=list(request.env_keys),
             access_class=str(request.access_class),
+            scope=str(request.scope),
+            workspace_ids_json=list(request.workspace_ids),
             enabled=request.enabled,
             description=request.description.strip(),
             updated_at_ms=now_ms,
@@ -267,38 +107,109 @@ async def _upsert_server_row(
         existing.url = url
         existing.env_keys_json = list(request.env_keys)
         existing.access_class = str(request.access_class)
+        existing.scope = str(request.scope)
+        existing.workspace_ids_json = list(request.workspace_ids)
         existing.enabled = request.enabled
         existing.description = request.description.strip()
         existing.updated_at_ms = now_ms
     await session.flush()
 
 
-class ConsoleMcpRegistryApplication:
-    """BFF service owning R2 pre-registered MCP catalog CRUD and mechanical role-scope mount filtering."""
+async def _best_effort_sync_runner_mcp_servers(
+    *,
+    session: AsyncSession,
+    runner_calling: RunnerCalling | None,
+    excluded_build_root: str | None,
+) -> None:
+    """Best-effort sync CLI overrides and Runner-eligible MCP servers to PUT /v1/cli/config.
 
-    def __init__(self, *, session: AsyncSession) -> None:
-        """Bind the request-scoped Console database session.
+    Args:
+        session: Open async console database session.
+        runner_calling: Optional pooled heterarchy-runner caller.
+        excluded_build_root: Optional active excluded build root path.
+    Return:
+        None.
+    """
+    if runner_calling is None:
+        return
+    configured = await load_cli_paths(session=session)
+    mcp_servers = await load_runner_sync_mcp_servers(
+        session=session,
+        excluded_build_root=excluded_build_root,
+    )
+    runner_body = build_runner_cli_config_body(
+        configured=configured,
+        excluded_build_root=excluded_build_root,
+        mcp_servers=mcp_servers,
+        include_empty_mcp_servers=True,
+    )
+    try:
+        await runner_calling.update_cli_config(body=validate_json_object(value=runner_body))
+    except BaseExcept:
+        return
+
+
+class ConsoleMcpRegistryApplication:
+    """BFF service owning R2 unified MCP catalog CRUD, discovery, and scope filtering."""
+
+    def __init__(
+        self,
+        *,
+        session: AsyncSession,
+        runner_calling: RunnerCalling | None = None,
+    ) -> None:
+        """Bind request-scoped Console database session and optional Runner caller.
 
         Args:
             session: Active AsyncSession managing unified MCP server rows.
+            runner_calling: Optional pooled heterarchy-runner caller for live hub sync.
         Return:
             None.
         """
         self._session = session
+        self._runner_calling = runner_calling
 
-    async def list_registry(self) -> ConsoleMcpRegistryResponse:
-        """List all pre-registered MCP servers with redacted envKeys and profile digest.
+    async def list_registry(
+        self,
+        *,
+        workspace_id: UUID | None = None,
+        include_discovered: bool = False,
+    ) -> ConsoleMcpRegistryResponse:
+        """List registered MCP servers (optionally workspace-filtered) and discovered candidates.
 
         Args:
-            None.
+            workspace_id: Optional target workspace UUID filtering returned catalog items.
+            include_discovered: When True, populate 1-click discovery candidates.
         Return:
             ConsoleMcpRegistryResponse ordered deterministically by serverId.
         """
-        servers = await _load_ordered_servers(session=self._session)
-        profile_hash = compute_mcp_profile_hash(scope_label="catalog", servers=servers)
+        all_servers = await load_ordered_mcp_servers(session=self._session)
+        ws_str = str(workspace_id) if workspace_id is not None else None
+        filtered_servers = (
+            [
+                item
+                for item in all_servers
+                if item.scope == McpScopeEnum.GLOBAL.value or ws_str in item.workspace_ids
+            ]
+            if ws_str is not None
+            else all_servers
+        )
+        scope_label = f"catalog:{ws_str}" if ws_str is not None else "catalog"
+        profile_hash = compute_mcp_profile_hash(scope_label=scope_label, servers=filtered_servers)
+        discovered = (
+            await discover_mcp_candidates(
+                session=self._session,
+                registered_servers=all_servers,
+                excluded_build_root=await load_stored_excluded_build_root(session=self._session),
+                workspace_id=workspace_id,
+            )
+            if include_discovered
+            else []
+        )
         result = ConsoleMcpRegistryResponse(
-            servers=servers,
+            servers=filtered_servers,
             catalogProfileHash=profile_hash,
+            discoveredCandidates=discovered,
         )
         return result
 
@@ -308,7 +219,7 @@ class ConsoleMcpRegistryApplication:
         server_id: str,
         request: UpsertMcpRegistryServerRequest,
     ) -> ConsoleMcpRegistryResponse:
-        """Validate, upsert, and return the updated pre-registered MCP catalog.
+        """Validate, upsert, sync to Runner, and return the updated MCP catalog.
 
         Args:
             server_id: URL path server identifier slug matching ``request.server_id``.
@@ -316,34 +227,47 @@ class ConsoleMcpRegistryApplication:
         Return:
             Updated ConsoleMcpRegistryResponse snapshot.
         """
-        normalized_path_id = _require_valid_path_server_id(server_id=server_id)
+        normalized_path_id = require_valid_mcp_server_id(server_id=server_id)
         if normalized_path_id != request.server_id:
             raise console_bad_request_error(
                 f"Path serverId '{normalized_path_id}' must match payload serverId "
                 f"'{request.server_id}'"
             )
+        excluded_build_root = await load_stored_excluded_build_root(session=self._session)
         await _upsert_server_row(
             session=self._session,
             server_id=normalized_path_id,
             request=request,
+            excluded_build_root=excluded_build_root,
         )
         await self._session.commit()
+        await _best_effort_sync_runner_mcp_servers(
+            session=self._session,
+            runner_calling=self._runner_calling,
+            excluded_build_root=excluded_build_root,
+        )
         result = await self.list_registry()
         return result
 
     async def delete_server(self, *, server_id: str) -> ConsoleMcpRegistryResponse:
-        """Idempotently remove a registered MCP server entry and return updated catalog.
+        """Idempotently remove a registered MCP server entry, sync Runner, and return catalog.
 
         Args:
             server_id: URL path server identifier slug to remove.
         Return:
             Updated ConsoleMcpRegistryResponse snapshot.
         """
-        normalized_path_id = _require_valid_path_server_id(server_id=server_id)
+        normalized_path_id = require_valid_mcp_server_id(server_id=server_id)
         existing = await self._session.get(ConsoleMcpServerORM, normalized_path_id)
         if existing is not None:
             await self._session.delete(existing)
             await self._session.commit()
+            excluded_build_root = await load_stored_excluded_build_root(session=self._session)
+            await _best_effort_sync_runner_mcp_servers(
+                session=self._session,
+                runner_calling=self._runner_calling,
+                excluded_build_root=excluded_build_root,
+            )
         result = await self.list_registry()
         return result
 
@@ -352,17 +276,20 @@ class ConsoleMcpRegistryApplication:
         *,
         request: ResolveMcpRoleMountRequest,
     ) -> ResolveMcpRoleMountResponse:
-        """Compute permitted role-scoped MCP mounts, rejecting write_capable mounts on read-only roles.
+        """Compute workspace- and role-scoped MCP mounts enforcing scope and read-only limits.
 
         Args:
-            request: Target role and optional explicit requestedServerIds filter.
+            request: Target role, optional workspaceId, and optional requestedServerIds.
         Return:
             ResolveMcpRoleMountResponse with filtered servers and runner mcpProfileHash.
         """
-        servers = await _load_ordered_servers(session=self._session)
+        servers = await load_ordered_mcp_servers(session=self._session)
         result = resolve_role_mcp_mount(
             role=McpRoleScopeTargetEnum(request.role),
             servers=servers,
             requested_server_ids=request.requested_server_ids,
+            workspace_id_str=str(request.workspace_id)
+            if request.workspace_id is not None
+            else None,
         )
         return result

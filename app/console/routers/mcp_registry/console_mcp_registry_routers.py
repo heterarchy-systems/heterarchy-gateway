@@ -1,7 +1,10 @@
-"""HTTP routes for R2 pre-registered unified MCP catalog and role-scope mounts."""
+"""HTTP routes for R2 pre-registered unified MCP catalog and workspace/role mounts."""
+
+from typing import Annotated
+from uuid import UUID
 
 from dishka.integrations.fastapi import DishkaRoute, FromDishka
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.mcp_registry.console_mcp_registry_app import (
@@ -15,6 +18,7 @@ from app.console.schema.mcp_registry.console_mcp_registry_schema import (
     UpsertMcpRegistryServerRequest,
 )
 from app.console.utils.cli_utils import ensure_local_cli_chat_request
+from app.shared.api_calling_box.runner_calling import RunnerCalling
 
 router = APIRouter(
     prefix="/diagnostics/console",
@@ -33,15 +37,22 @@ router = APIRouter(
 )
 async def list_mcp_registry_route(
     session: FromDishka[AsyncSession],
+    workspace_id: Annotated[UUID | None, Query(alias="workspaceId")] = None,
+    include_discovered: Annotated[bool, Query(alias="includeDiscovered")] = False,
 ) -> ConsoleMcpRegistryResponse:
-    """List pre-registered unified MCP catalog servers with redacted envKeys.
+    """List pre-registered unified MCP catalog servers with optional workspace filter & discovery.
 
     Args:
         session: Request-scoped Console database session.
+        workspace_id: Optional target workspace UUID filtering global + workspace servers.
+        include_discovered: When True, include auto-discovered local/workspace MCP candidates.
     Return:
-        ConsoleMcpRegistryResponse containing registered servers and profile fingerprint.
+        ConsoleMcpRegistryResponse containing registered servers, profile hash, and candidates.
     """
-    result = await ConsoleMcpRegistryApplication(session=session).list_registry()
+    result = await ConsoleMcpRegistryApplication(session=session).list_registry(
+        workspace_id=workspace_id,
+        include_discovered=include_discovered,
+    )
     return result
 
 
@@ -56,6 +67,7 @@ async def upsert_mcp_registry_server_route(
     server_id: str,
     payload: UpsertMcpRegistryServerRequest,
     session: FromDishka[AsyncSession],
+    runner_calling: FromDishka[RunnerCalling],
 ) -> ConsoleMcpRegistryResponse:
     """Register or update one pre-registered unified MCP server entry.
 
@@ -63,10 +75,14 @@ async def upsert_mcp_registry_server_route(
         server_id: Canonical MCP server identifier slug from URL path.
         payload: Strict MCP server specification without secret values.
         session: Request-scoped Console database session.
+        runner_calling: Pooled heterarchy-runner caller for live MCP hub sync.
     Return:
         Updated ConsoleMcpRegistryResponse snapshot.
     """
-    result = await ConsoleMcpRegistryApplication(session=session).upsert_server(
+    result = await ConsoleMcpRegistryApplication(
+        session=session,
+        runner_calling=runner_calling,
+    ).upsert_server(
         server_id=server_id,
         request=payload,
     )
@@ -83,16 +99,21 @@ async def upsert_mcp_registry_server_route(
 async def delete_mcp_registry_server_route(
     server_id: str,
     session: FromDishka[AsyncSession],
+    runner_calling: FromDishka[RunnerCalling],
 ) -> ConsoleMcpRegistryResponse:
     """Delete one pre-registered unified MCP server entry idempotently.
 
     Args:
         server_id: Canonical MCP server identifier slug to remove.
         session: Request-scoped Console database session.
+        runner_calling: Pooled heterarchy-runner caller for live MCP hub sync.
     Return:
         Updated ConsoleMcpRegistryResponse snapshot.
     """
-    result = await ConsoleMcpRegistryApplication(session=session).delete_server(
+    result = await ConsoleMcpRegistryApplication(
+        session=session,
+        runner_calling=runner_calling,
+    ).delete_server(
         server_id=server_id,
     )
     return result
@@ -109,10 +130,10 @@ async def resolve_mcp_role_mount_route(
     payload: ResolveMcpRoleMountRequest,
     session: FromDishka[AsyncSession],
 ) -> ResolveMcpRoleMountResponse:
-    """Resolve role-filtered MCP mounts while blocking write_capable servers for read-only roles.
+    """Resolve workspace- and role-filtered MCP mounts while blocking forbidden mounts.
 
     Args:
-        payload: Role target and optional explicit requestedServerIds filter.
+        payload: Role target, optional workspaceId, and optional requestedServerIds filter.
         session: Request-scoped Console database session.
     Return:
         ResolveMcpRoleMountResponse containing allowed servers, exclusions, and profile digest.

@@ -1,5 +1,6 @@
 """CLI connection registry: PostgreSQL ORM persistence, Runner detection/quotas, and Orchestration sync."""
 
+from collections.abc import Sequence
 from pathlib import Path
 
 from fastapi import status
@@ -8,6 +9,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.inner_dto.types.console_wire_types import (
     OrchestrationCliConfigWireDict,
+    RunnerMcpServerWireDict,
+)
+from app.console.application.mcp_registry.console_mcp_runner_sync_app import (
+    load_runner_sync_mcp_servers,
 )
 from app.console.application.runtime.console_runtime_settings_app import (
     build_runner_cli_config_body,
@@ -51,6 +56,7 @@ from app.shared.ingredient_element.gateway.console_hub_enums import (
 from app.shared.redis.redis_store import RedisCacheStore
 from app.shared.types.base_types import JsonValue
 from app.shared.types.http_types import is_http_2xx_success
+from app.shared.types.json_contract import validate_json_object
 from app.shared.types.upstream_exchange import (
     DEFAULT_UPSTREAM_EXCHANGE_POLICY,
     UpstreamExchangePolicy,
@@ -261,13 +267,15 @@ async def _push_runner_cli_config(
     configured: dict[str, str],
     excluded_build_root: str | None,
     runner_calling: RunnerCalling,
+    mcp_servers: Sequence[RunnerMcpServerWireDict] | None = None,
 ) -> str | None:
-    """Push DB-stored CLI binary overrides to Runner PUT /v1/cli/config.
+    """Push DB-stored CLI binary overrides and MCP servers to Runner PUT /v1/cli/config.
 
     Args:
         configured: Registered CLI path mapping loaded from HubMetaORM.
         excluded_build_root: Persisted excluded build root path from HubMetaORM, if any.
         runner_calling: Shared heterarchy-runner caller.
+        mcp_servers: Optional Runner-eligible persisted MCP server registrations.
     Return:
         Optional non-fatal Runner sync note, or None when clean.
     Raises:
@@ -276,9 +284,10 @@ async def _push_runner_cli_config(
     put_body = build_runner_cli_config_body(
         configured=configured,
         excluded_build_root=excluded_build_root,
+        mcp_servers=mcp_servers,
     )
     try:
-        exchange = await runner_calling.update_cli_config(body=put_body)
+        exchange = await runner_calling.update_cli_config(body=validate_json_object(value=put_body))
     except BaseExcept as error:
         return f"Runner 동기화: unreachable ({error.code})"
     if exchange.status_code == status.HTTP_400_BAD_REQUEST:
@@ -295,6 +304,7 @@ async def _fetch_runner_cli_settings(
     excluded_build_root: str | None,
     runner_calling: RunnerCalling,
     push_config: bool = False,
+    mcp_servers: Sequence[RunnerMcpServerWireDict] | None = None,
 ) -> tuple[CliSettingsResponse, bool]:
     """Probe Runner live CLI detection snapshot, pushing config overrides only when requested.
 
@@ -304,6 +314,7 @@ async def _fetch_runner_cli_settings(
         excluded_build_root: Persisted excluded build root path from HubMetaORM, if any.
         runner_calling: Shared heterarchy-runner caller.
         push_config: When True, push overrides to Runner PUT /v1/cli/config before probing.
+        mcp_servers: Optional Runner-eligible persisted MCP server registrations.
     Return:
         Tuple ``(snapshot, runner_clean)`` where ``runner_clean`` is True only on clean 2xx sync.
     """
@@ -312,6 +323,7 @@ async def _fetch_runner_cli_settings(
             configured=configured,
             excluded_build_root=excluded_build_root,
             runner_calling=runner_calling,
+            mcp_servers=mcp_servers,
         )
         if push_config
         else None
@@ -568,6 +580,10 @@ async def read_and_sync_cli_settings(
     configured = await load_cli_paths(session=session)
     enabled_map = await load_cli_enabled_map(session=session)
     excluded_build_root = await load_stored_excluded_build_root(session=session)
+    mcp_servers = await load_runner_sync_mcp_servers(
+        session=session,
+        excluded_build_root=excluded_build_root,
+    )
     await session.rollback()
 
     async def _compute_settings() -> tuple[CliSettingsResponse, bool]:
@@ -577,6 +593,7 @@ async def read_and_sync_cli_settings(
             excluded_build_root=excluded_build_root,
             runner_calling=runner_calling,
             push_config=force_sync,
+            mcp_servers=mcp_servers,
         )
         synced, orch_clean = await _sync_orchestration_cli_config_checked(
             snapshot=detected,
