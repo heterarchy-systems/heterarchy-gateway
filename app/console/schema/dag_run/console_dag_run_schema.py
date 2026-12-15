@@ -42,7 +42,11 @@ from app.shared.base_schema import StrictSchemaModel
 from app.shared.ingredient_element.orchestration.dag_run_enums import (
     MAX_DAG_RUN_ACCEPTANCE_CRITERIA,
 )
-from app.shared.types.wire_scalar_types import WireUUID, fill_optional_wire_keys
+from app.shared.types.wire_scalar_types import (
+    OptionalPersonaSkillIdInput,
+    WireUUID,
+    fill_optional_wire_keys,
+)
 
 _DAG_TARGET_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
     ("nodeId", None),
@@ -51,6 +55,7 @@ _DAG_TARGET_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
 _CONSOLE_SLOT_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
     ("rosterName", None),
     ("objective", None),
+    ("personaSkillId", None),
     ("allowSubagents", False),
     ("writeFiles", None),
 )
@@ -198,6 +203,13 @@ class ConsoleLaunchAgentSlotSchema(StrictSchemaModel):
     objective: Annotated[
         str | None,
         Field(description="Optional role-specific objective override."),
+    ]
+    persona_skill_id: Annotated[
+        OptionalPersonaSkillIdInput,
+        Field(
+            alias="personaSkillId",
+            description="Optional bound Mission Persona skill ID override for this slot.",
+        ),
     ]
     allow_subagents: Annotated[
         bool,

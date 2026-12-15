@@ -179,6 +179,10 @@ class LaunchDagRunAgentSlotOptionalFilter(BaseFilter):
         str | None,
         Field(description="Optional role-specific objective override."),
     ] = None
+    persona_skill_id: Annotated[
+        str | None,
+        Field(alias="personaSkillId", description="Optional bound Mission Persona skill ID."),
+    ] = None
     write_files: Annotated[
         list[str] | None,
         Field(alias="writeFiles", description="Optional declared worker write paths."),

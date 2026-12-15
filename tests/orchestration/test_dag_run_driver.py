@@ -143,7 +143,15 @@ def test_launch_dag_run_forwards_omitted_and_full_payloads_and_checks_replay_sta
                 "modelId": "gpt-6-luna",
                 "effect": "medium",
                 "objective": "Implement worker slice",
+                "personaSkillId": "persona-macro-economist",
                 "writeFiles": ["app/foo.py"],
+            },
+            {
+                "role": "VERIFIER",
+                "provider": "codex",
+                "modelId": "gpt-6.2-sol",
+                "effect": "xhigh",
+                "personaSkillId": "   ",
             },
         ],
         "excludedModels": ["retired-a", "retired-a"],
@@ -203,8 +211,16 @@ def test_launch_dag_run_forwards_omitted_and_full_payloads_and_checks_replay_sta
             "effect": "medium",
             "allowSubagents": False,
             "objective": "Implement worker slice",
+            "personaSkillId": "persona-macro-economist",
             "writeFiles": ["app/foo.py"],
-        }
+        },
+        {
+            "role": "VERIFIER",
+            "provider": "codex",
+            "modelId": "gpt-6.2-sol",
+            "effect": "xhigh",
+            "allowSubagents": False,
+        },
     ]
     assert forwarded_full["acceptanceCriteria"] == [
         {"id": "tests-pass", "text": "All workspace tests pass"},
@@ -244,6 +260,45 @@ def test_launch_dag_run_rejects_invalid_inputs_and_foreign_scope_before_transpor
             base,
             "agentSlots",
             [{"role": "MONITOR", "provider": "codex", "modelId": "m", "effect": "high"}],
+        ),
+        "invalid_slot_persona_uppercase": request_with_field(
+            base,
+            "agentSlots",
+            [
+                {
+                    "role": "WORKER",
+                    "provider": "codex",
+                    "modelId": "gpt-6-luna",
+                    "effect": "high",
+                    "personaSkillId": "INVALID_SLUG",
+                }
+            ],
+        ),
+        "invalid_slot_persona_traversal": request_with_field(
+            base,
+            "agentSlots",
+            [
+                {
+                    "role": "WORKER",
+                    "provider": "codex",
+                    "modelId": "gpt-6-luna",
+                    "effect": "high",
+                    "personaSkillId": "../etc/passwd",
+                }
+            ],
+        ),
+        "invalid_slot_persona_overlong": request_with_field(
+            base,
+            "agentSlots",
+            [
+                {
+                    "role": "WORKER",
+                    "provider": "codex",
+                    "modelId": "gpt-6-luna",
+                    "effect": "high",
+                    "personaSkillId": "a" * 65,
+                }
+            ],
         ),
         "blank_worktree_path": request_with_field(base, "defaultWorktreePath", " \t "),
         "blank_excluded_model": request_with_field(base, "excludedModels", [""]),

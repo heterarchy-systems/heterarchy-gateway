@@ -1287,3 +1287,104 @@ def test_console_dag_run_launch_optional_turn_context_pack_is_fail_open() -> Non
         )
     assert long_resp.status_code == status.HTTP_201_CREATED, long_resp.text
     assert long_resp.json()["turnContextPack"] is not None
+
+
+def test_console_dag_run_launch_forwards_slot_persona_skill_id_and_rejects_invalid() -> None:
+    """Thread valid agentSlots[].personaSkillId upstream, omit blanks, and reject malformed IDs."""
+    state = _DagRunLaunchMockState(run_staffing_policy="MANUAL")
+    payload: JsonObject = {
+        **_base_launch_payload(),
+        "count": 3,
+        "agentSlots": [
+            {
+                "role": "LEADER_CANDIDATE",
+                "rosterName": "ceo",
+                "provider": "claude",
+                "modelId": "claude-fable-5-2",
+                "effect": "high",
+                "objective": "Coordinate run",
+                "personaSkillId": "persona-quant-ceo",
+            },
+            {
+                "role": "WORKER",
+                "rosterName": "macro-1",
+                "provider": "agy",
+                "modelId": "gemini-4-neon",
+                "effect": "high",
+                "objective": "Analyze macro regime",
+                "personaSkillId": "persona-macro-economist",
+                "writeFiles": ["app/macro.py"],
+            },
+            {
+                "role": "VERIFIER",
+                "rosterName": "verifier-1",
+                "provider": "codex",
+                "modelId": "gpt-6.2-sol",
+                "effect": "xhigh",
+                "personaSkillId": "   ",
+            },
+        ],
+    }
+
+    with _build_launch_client(state=state) as client:
+        resp = client.post(_LAUNCH_ENDPOINT, json=payload)
+    assert resp.status_code == status.HTTP_201_CREATED, resp.text
+    assert len(state.launch_bodies) == 1
+    assert state.launch_bodies[0]["agentSlots"] == [
+        {
+            "role": "COORDINATOR",
+            "provider": "claude",
+            "modelId": "claude-fable-5-2",
+            "effect": "high",
+            "allowSubagents": False,
+            "objective": "Coordinate run",
+            "personaSkillId": "persona-quant-ceo",
+        },
+        {
+            "role": "WORKER",
+            "provider": "agy",
+            "modelId": "gemini-4-neon",
+            "effect": "high",
+            "allowSubagents": False,
+            "objective": "Analyze macro regime",
+            "personaSkillId": "persona-macro-economist",
+            "writeFiles": ["app/macro.py"],
+        },
+        {
+            "role": "VERIFIER",
+            "provider": "codex",
+            "modelId": "gpt-6.2-sol",
+            "effect": "xhigh",
+            "allowSubagents": False,
+        },
+    ]
+
+    invalid_ids: dict[str, JsonValue] = {
+        "uppercase": "UPPERCASE",
+        "leading_dash": "-leading-dash",
+        "traversal": "../etc/passwd",
+        "overlong": "a" * 65,
+        "non_string": 123,
+    }
+    for case_id, bad_id in invalid_ids.items():
+        rejected_state = _DagRunLaunchMockState()
+        bad_payload: JsonObject = {
+            **_base_launch_payload(),
+            "agentSlots": [
+                {
+                    "role": "WORKER",
+                    "provider": "codex",
+                    "modelId": "gpt-6-luna",
+                    "effect": "high",
+                    "personaSkillId": bad_id,
+                }
+            ],
+        }
+        with _build_launch_client(state=rejected_state) as client:
+            bad_resp = client.post(_LAUNCH_ENDPOINT, json=bad_payload)
+        assert bad_resp.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, (
+            case_id,
+            bad_resp.text,
+        )
+        assert rejected_state.forge_ops == [], case_id
+        assert rejected_state.launch_bodies == [], case_id

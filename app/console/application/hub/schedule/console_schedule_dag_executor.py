@@ -218,6 +218,7 @@ def _map_scheduled_agent_slots(
             modelId=slot.model_id,
             effect=slot.effect,
             objective=slot.objective,
+            personaSkillId=None,
             allowSubagents=(
                 False
                 if role == DagRunLaunchSlotRoleEnum.SYNTHESIZER

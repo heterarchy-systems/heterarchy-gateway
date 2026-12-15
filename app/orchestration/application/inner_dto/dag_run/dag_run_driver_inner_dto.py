@@ -63,6 +63,7 @@ class LaunchDagRunAgentSlotDto:
     model_id: str
     effect: str
     objective: str | None
+    persona_skill_id: str | None
     allow_subagents: bool
     write_files: tuple[str, ...] | None
 
@@ -83,6 +84,7 @@ class LaunchDagRunAgentSlotDto:
         )
         optional_fields = LaunchDagRunAgentSlotOptionalFilter(
             objective=self.objective,
+            persona_skill_id=self.persona_skill_id,
             write_files=list(self.write_files) if self.write_files is not None else None,
         ).to_body()
         result = _LAUNCH_SLOT_REQUEST_ADAPTER.validate_python(

@@ -30,6 +30,7 @@ class LaunchDagRunAgentSlotRequestDict(TypedDict, total=True, closed=True):
     effect: str
     allowSubagents: bool
     objective: NotRequired[str]
+    personaSkillId: NotRequired[str]
     writeFiles: NotRequired[list[str]]
 
 

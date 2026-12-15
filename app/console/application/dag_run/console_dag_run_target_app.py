@@ -296,6 +296,7 @@ def _map_console_slots(
                 modelId=slot.model_id,
                 effect=slot.effect,
                 objective=cleaned_objective,
+                personaSkillId=slot.persona_skill_id,
                 allowSubagents=effective_allow_subagents,
                 writeFiles=normalized_write_files,
             )

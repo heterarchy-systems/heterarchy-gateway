@@ -56,7 +56,11 @@ from app.shared.ingredient_element.orchestration.execution_contract_enums import
     StaffingPolicyKindEnum,
 )
 from app.shared.ingredient_element.orchestration.profile_enums import CliEngineEnum
-from app.shared.types.wire_scalar_types import fill_optional_wire_keys, require_non_blank_str
+from app.shared.types.wire_scalar_types import (
+    OptionalPersonaSkillIdInput,
+    fill_optional_wire_keys,
+    require_non_blank_str,
+)
 
 type NonBlankDagRunDriverText = Annotated[
     str,
@@ -65,6 +69,7 @@ type NonBlankDagRunDriverText = Annotated[
 
 _SLOT_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
     ("objective", None),
+    ("personaSkillId", None),
     ("allowSubagents", False),
     ("writeFiles", None),
 )
@@ -239,6 +244,13 @@ class LaunchDagRunAgentSlotSchema(StrictSchemaModel):
         str | None,
         Field(description="Optional role-specific objective override."),
     ]
+    persona_skill_id: Annotated[
+        OptionalPersonaSkillIdInput,
+        Field(
+            alias="personaSkillId",
+            description="Optional bound Mission Persona skill ID override for this slot.",
+        ),
+    ]
     allow_subagents: Annotated[
         bool,
         Field(
@@ -315,6 +327,7 @@ class LaunchDagRunAgentSlotSchema(StrictSchemaModel):
             model_id=self.model_id,
             effect=self.effect,
             objective=self.objective,
+            persona_skill_id=self.persona_skill_id,
             allow_subagents=self.allow_subagents,
             write_files=write_files,
         )
