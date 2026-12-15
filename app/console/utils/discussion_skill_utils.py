@@ -36,7 +36,11 @@ from app.shared.ingredient_element.gateway.console_discussion_enums import (
     DiscussionContextPresetEnum,
 )
 from app.shared.types.base_types import JsonObject, JsonValue
-from app.shared.utils.file_safety import read_bounded_utf8_prefix, read_bounded_utf8_text
+from app.shared.utils.file_safety import (
+    expand_configured_skill_roots,
+    read_bounded_utf8_prefix,
+    read_bounded_utf8_text,
+)
 
 _FRONTMATTER_PREFIX_MAX_BYTES = 65_536
 _SKIPPED_DIRECTORY_NAMES: tuple[str, ...] = (".git", "node_modules", "__pycache__", ".venv")
@@ -266,32 +270,22 @@ def _build_scan_roots(
                             relative_prefix=f"{folder_name}/skills",
                         )
                     )
-    for raw_root in global_skill_roots:
-        resolved_global = _resolve_safe_scan_root(
-            root_path=Path(raw_root).expanduser(),
-            parent_bound=None,
-        )
-        if resolved_global is not None:
-            roots.append(
-                _DiscussionSkillScanRootDto(
-                    root_path=resolved_global,
-                    scope="global",
-                    relative_prefix="",
-                )
+    for resolved_global in expand_configured_skill_roots(raw_roots=global_skill_roots):
+        roots.append(
+            _DiscussionSkillScanRootDto(
+                root_path=resolved_global,
+                scope="global",
+                relative_prefix="",
             )
-    for raw_root in plugin_skill_roots:
-        resolved_plugin = _resolve_safe_scan_root(
-            root_path=Path(raw_root).expanduser(),
-            parent_bound=None,
         )
-        if resolved_plugin is not None:
-            roots.append(
-                _DiscussionSkillScanRootDto(
-                    root_path=resolved_plugin,
-                    scope="plugin",
-                    relative_prefix="",
-                )
+    for resolved_plugin in expand_configured_skill_roots(raw_roots=plugin_skill_roots):
+        roots.append(
+            _DiscussionSkillScanRootDto(
+                root_path=resolved_plugin,
+                scope="plugin",
+                relative_prefix="",
             )
+        )
     return tuple(roots)
 
 

@@ -182,6 +182,116 @@ def read_bounded_utf8_prefix(
     return result
 
 
+_MAX_WILDCARD_SKILL_ROOTS = 64
+_WILDCARD_SKIPPED_NAMES: tuple[str, ...] = (".git", "node_modules", "__pycache__", ".venv")
+
+
+def resolve_safe_skill_root_dir(
+    *,
+    root_path: Path,
+    parent_bound: Path | None,
+) -> Path | None:
+    """Verify a skill scan root directory exists, is not a symlink, and stays confined.
+
+    Args:
+        root_path: Candidate skill directory root.
+        parent_bound: Optional parent root that must confine ``root_path``.
+    Return:
+        Canonical resolved scan root path, or None if missing or unsafe.
+    """
+    if root_path.is_symlink() or not root_path.is_dir():
+        return None
+    try:
+        resolved = root_path.resolve(strict=True)
+    except OSError:
+        return None
+    if parent_bound is not None and not resolved.is_relative_to(parent_bound):
+        return None
+    result = resolved
+    return result
+
+
+def skill_root_wildcard_base(*, raw_root: str) -> Path | None:
+    """Return the non-symlink base directory before a single ``*`` wildcard segment, if any.
+
+    Args:
+        raw_root: Configured skill root string or wildcard pattern.
+    Return:
+        Expanded base directory Path before ``*``, or None when not a valid single-star pattern.
+    """
+    expanded = Path(raw_root).expanduser()
+    parts = expanded.parts
+    if ".." in parts or parts.count("*") != 1:
+        return None
+    if any(ch in raw_root for ch in ("?", "[", "]")):
+        return None
+    star_index = parts.index("*")
+    if star_index == 0:
+        return None
+    base_dir = Path(*parts[:star_index])
+    if any("*" in segment for segment in base_dir.parts):
+        return None
+    return base_dir
+
+
+def expand_configured_skill_roots(*, raw_roots: tuple[str, ...]) -> tuple[Path, ...]:
+    """Expand configured skill root paths and bounded single-``*`` patterns without symlinks.
+
+    Args:
+        raw_roots: Configured global or plugin skill root strings from GatewayRuntimeSettings.
+    Return:
+        Deduplicated tuple of canonical non-symlink skill scan root paths.
+    """
+    resolved_roots: list[Path] = []
+    seen: set[Path] = set()
+    for raw_root in raw_roots:
+        expanded = Path(raw_root).expanduser()
+        parts = expanded.parts
+        if ".." in parts:
+            continue
+        if "*" in parts:
+            base_dir = skill_root_wildcard_base(raw_root=raw_root)
+            resolved_base = (
+                resolve_safe_skill_root_dir(root_path=base_dir, parent_bound=None)
+                if base_dir is not None
+                else None
+            )
+            if resolved_base is None:
+                continue
+            star_index = parts.index("*")
+            suffix_parts = parts[star_index + 1 :]
+            if any("*" in segment for segment in suffix_parts):
+                continue
+            try:
+                children = sorted(resolved_base.iterdir(), key=lambda entry: entry.name)
+            except OSError:
+                continue
+            for child in children[:_MAX_WILDCARD_SKILL_ROOTS]:
+                if (
+                    child.name in _WILDCARD_SKIPPED_NAMES
+                    or child.is_symlink()
+                    or not child.is_dir()
+                ):
+                    continue
+                candidate = child.joinpath(*suffix_parts) if suffix_parts else child
+                resolved_child = resolve_safe_skill_root_dir(
+                    root_path=candidate,
+                    parent_bound=resolved_base,
+                )
+                if resolved_child is not None and resolved_child not in seen:
+                    seen.add(resolved_child)
+                    resolved_roots.append(resolved_child)
+            continue
+        if any(ch in raw_root for ch in ("*", "?", "[", "]")):
+            continue
+        resolved = resolve_safe_skill_root_dir(root_path=expanded, parent_bound=None)
+        if resolved is not None and resolved not in seen:
+            seen.add(resolved)
+            resolved_roots.append(resolved)
+    result = tuple(resolved_roots)
+    return result
+
+
 def read_bounded_tail_lines(
     *,
     path: Path,

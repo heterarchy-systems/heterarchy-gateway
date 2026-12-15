@@ -20,6 +20,13 @@ from app.shared.settings_modules.orchestration_settings import OrchestrationSett
 
 _MAX_SKILL_ROOTS = 16
 _MAX_SKILL_ROOT_CHARS = 4096
+DEFAULT_GLOBAL_SKILL_ROOTS: tuple[str, ...] = (
+    "~/.agents/skills",
+    "~/.gemini/config/skills",
+    "~/.codex/skills",
+    "~/.claude/skills",
+)
+DEFAULT_PLUGIN_SKILL_ROOTS: tuple[str, ...] = ("~/.gemini/config/plugins/*/skills",)
 
 
 def _is_loopback_host(*, host: str | None) -> bool:

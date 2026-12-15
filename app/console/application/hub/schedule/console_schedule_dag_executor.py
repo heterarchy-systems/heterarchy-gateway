@@ -24,6 +24,9 @@ from app.console.application.hub.schedule.console_schedule_dag_scope_app import 
 from app.console.application.hub.schedule.console_schedule_intent_app import (
     _resolve_explicit_workspace_root,
 )
+from app.console.application.mcp_registry.console_mcp_dag_launch_app import (
+    resolve_launch_mcp_servers_from_database,
+)
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.schema.hub.console_schedule_schema import (
     ScheduledAgentSlot,
@@ -35,6 +38,9 @@ from app.orchestration.application.dag_run.dag_run_run_app import DagRunApplicat
 from app.orchestration.schema.dag_run.orchestration_dag_run_driver_schema import (
     LaunchAutonomousDagRunRequest,
     LaunchDagRunAgentSlotSchema,
+)
+from app.orchestration.schema.dag_run.orchestration_dag_run_mcp_schema import (
+    LaunchDagRunMcpServerSchema,
 )
 from app.shared.api_calling_box.forge_calling import ForgeCalling
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
@@ -239,6 +245,7 @@ def _build_launch_request(
     organization_id: UUID | None,
     effective_prompt: str | None = None,
     team_id: UUID | None = None,
+    mcp_servers: list[LaunchDagRunMcpServerSchema] | None = None,
 ) -> LaunchAutonomousDagRunRequest:
     """Assemble the typed autonomous DAG-run launch command for Orchestration.
 
@@ -286,6 +293,7 @@ def _build_launch_request(
         acceptanceCriteria=None,
         captureBaseline=None,
         taskLane=None,
+        mcpServers=mcp_servers,
     )
 
 
@@ -487,6 +495,11 @@ async def execute_scheduled_dag_on_backend(
             now_ms=now_epoch_ms(),
         )
         try:
+            resolved_mcp_servers = await resolve_launch_mcp_servers_from_database(
+                database=database,
+                workspace_id=workspace_id,
+                runner_calling=None,
+            )
             launch_request = _build_launch_request(
                 title=title,
                 request=request,
@@ -495,6 +508,7 @@ async def execute_scheduled_dag_on_backend(
                 organization_id=organization_id,
                 effective_prompt=effective_prompt,
                 team_id=team_id,
+                mcp_servers=resolved_mcp_servers or None,
             )
             launch_outcome = await DagRunDriverApplication(
                 calling=orchestration_calling

@@ -1307,3 +1307,87 @@ def test_r2_mcp_runner_reconciles_on_cli_read_probe_and_chat_dispatch_with_zero_
         }
 
     assert open_sessions == 0
+
+
+def test_r2_mcp_discovery_surfaces_and_prefers_local_zero_oauth_alexandria_wrapper(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_home = tmp_path / "home"
+    local_wrapper = _write_executable(
+        directory=fake_home / ".local" / "bin",
+        name="heterarchy-alexandria-mcp",
+    )
+    monkeypatch.setenv("HOME", str(fake_home))
+
+    def _runner_ok_handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "PUT" and request.url.path == "/v1/cli/config":
+            return httpx.Response(200, json={}, request=request)
+        return httpx.Response(404, json={"detail": "not found"}, request=request)
+
+    with GatewayTestClientBuilder().with_handler(_runner_ok_handler).build_client() as client:
+        standalone = client.get(
+            "/diagnostics/console/mcp-registry",
+            params={"includeDiscovered": "true"},
+        )
+        assert standalone.status_code == status.HTTP_200_OK, standalone.text
+        standalone_by_id = {
+            item["serverId"]: item for item in standalone.json()["discoveredCandidates"]
+        }
+        assert "heterarchy-alexandria" in standalone_by_id
+        ha_item = standalone_by_id["heterarchy-alexandria"]
+        assert ha_item["transport"] == "stdio"
+        assert ha_item["command"] == str(local_wrapper.resolve())
+        assert ha_item["args"] == []
+        assert ha_item["url"] is None
+        assert ha_item["suggestedAccessClass"] == "read_only"
+        assert ha_item["suggestedScope"] == "global"
+        assert ha_item["importable"] is True
+        assert ha_item["alreadyRegistered"] is False
+
+        codex_cfg = fake_home / ".codex" / "config.toml"
+        codex_cfg.parent.mkdir(parents=True, exist_ok=True)
+        codex_cfg.write_text(
+            "[mcp_servers.alexandria]\n"
+            'url = "https://skyalxandria.store/mcp"\n'
+            "[mcp_servers.local_helper]\n"
+            'url = "http://127.0.0.1:8787/mcp"\n',
+            encoding="utf-8",
+        )
+        overridden = client.get(
+            "/diagnostics/console/mcp-registry",
+            params={"includeDiscovered": "true"},
+        )
+        assert overridden.status_code == status.HTTP_200_OK, overridden.text
+        by_id = {item["serverId"]: item for item in overridden.json()["discoveredCandidates"]}
+
+        alexandria_item = by_id["alexandria"]
+        assert alexandria_item["transport"] == "stdio"
+        assert alexandria_item["command"] == str(local_wrapper.resolve())
+        assert alexandria_item["url"] is None
+        assert alexandria_item["suggestedAccessClass"] == "read_only"
+        assert alexandria_item["suggestedScope"] == "global"
+        assert alexandria_item["importable"] is True
+        assert alexandria_item["unimportableReason"] is None
+
+        local_helper = by_id["local_helper"]
+        assert local_helper["transport"] == "streamable_http"
+        assert local_helper["url"] == "http://127.0.0.1:8787/mcp"
+
+        imported = client.put(
+            "/diagnostics/console/mcp-registry/heterarchy-alexandria",
+            json={
+                "serverId": "heterarchy-alexandria",
+                "displayName": ha_item["displayName"],
+                "transport": ha_item["transport"],
+                "command": ha_item["command"],
+                "args": ha_item["args"],
+                "accessClass": ha_item["suggestedAccessClass"],
+                "scope": ha_item["suggestedScope"],
+                "enabled": True,
+            },
+        )
+        assert imported.status_code == status.HTTP_200_OK, imported.text
+        imported_by_id = {item["serverId"]: item for item in imported.json()["servers"]}
+        assert imported_by_id["heterarchy-alexandria"]["transport"] == "stdio"
+        assert imported_by_id["heterarchy-alexandria"]["accessClass"] == "read_only"

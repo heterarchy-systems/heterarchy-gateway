@@ -3,6 +3,7 @@
 from dishka.integrations.fastapi import DishkaRoute, FromDishka
 from fastapi import APIRouter, Response, status
 
+from app.console.database.console_db_engine import ConsoleDatabase
 from app.orchestration.application.dag_run.dag_run_driver_app import DagRunDriverApplication
 from app.orchestration.exceptions.orchestration_exceptions import (
     ORCHESTRATION_ERROR_RESPONSES,
@@ -21,6 +22,7 @@ from app.orchestration.schema.dag_run.orchestration_dag_run_driver_schema import
 from app.orchestration.schema.types.dag_run_types import NonNilCanonicalDagRunUUID
 from app.orchestration.utils.orchestration_route_utils import orchestration_http_response
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
+from app.shared.api_calling_box.runner_calling import RunnerCalling
 from app.shared.types.http_types import (
     ResponseModelDefinition,
     ResponseModels,
@@ -76,6 +78,8 @@ async def launch_dag_run_route(
     payload: LaunchAutonomousDagRunRequest,
     response: Response,
     calling: FromDishka[OrchestrationCalling],
+    database: FromDishka[ConsoleDatabase],
+    runner_calling: FromDishka[RunnerCalling],
 ) -> LaunchAutonomousDagRunResponse | OrchestrationBackendErrorResponse:
     """Launch or replay an autonomous backend-driven DAG run.
 
@@ -84,12 +88,16 @@ async def launch_dag_run_route(
         payload: Strict autonomous DAG-run launch command.
         response: HTTP response carrying the original source status.
         calling: Request-scoped authenticated Orchestration caller.
+        database: Application-scoped ConsoleDatabase owner for R2 MCP catalog resolution.
+        runner_calling: Pooled heterarchy-runner caller for best-effort MCP sync.
     Return:
         Typed launch response or backend rejection.
     """
     outcome = await DagRunDriverApplication(calling=calling).launch_dag_run(
         workspace_id=workspace_id,
         request=payload,
+        database=database,
+        runner_calling=runner_calling,
     )
     result = orchestration_http_response(
         outcome=outcome,

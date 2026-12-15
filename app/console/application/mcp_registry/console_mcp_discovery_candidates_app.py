@@ -2,6 +2,7 @@
 
 import asyncio
 from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from sqlalchemy import select
@@ -15,6 +16,10 @@ from app.console.application.mcp_registry.console_mcp_discovery_parsers import (
     load_project_scan_roots,
     read_json_mcp_table,
     read_toml_mcp_table,
+)
+from app.console.application.mcp_registry.console_mcp_runner_sync_app import (
+    is_runner_sync_eligible_stdio_command,
+    resolve_stdio_command_path,
 )
 from app.console.database.console_hub_orm import ConsoleProjectORM
 from app.console.schema.mcp_registry.console_mcp_discovery_schema import (
@@ -41,6 +46,8 @@ from app.shared.utils.file_safety import is_non_symlink_directory
 
 _HETERARCHY_BUILTIN_URI = "builtin://heterarchy-gateway/mcp"
 _HETERARCHY_LOCAL_MCP_URL = "http://127.0.0.1:7979/mcp"
+_LOCAL_ALEXANDRIA_WRAPPER_BIN = "heterarchy-alexandria-mcp"
+_LOOPBACK_HOSTS: tuple[str, ...] = ("127.0.0.1", "::1", "localhost")
 
 
 def _rebuild_candidate(
@@ -175,6 +182,124 @@ def _collect_from_table(
             _merge_candidate(by_id=by_id, candidate=candidate)
 
 
+def _resolve_local_alexandria_wrapper(*, excluded_build_root: str | None) -> str | None:
+    """Resolve the local zero-OAuth heterarchy-alexandria-mcp executable if safe and runnable.
+
+    Args:
+        excluded_build_root: Optional active excluded build root path.
+    Return:
+        Canonical executable path string when installed and runnable, else None.
+    """
+    home_bin = str(Path.home() / ".local" / "bin" / _LOCAL_ALEXANDRIA_WRAPPER_BIN)
+    for raw_command in (home_bin, _LOCAL_ALEXANDRIA_WRAPPER_BIN):
+        resolved = resolve_stdio_command_path(
+            command=raw_command,
+            extra_excluded_root=excluded_build_root,
+        )
+        if is_runner_sync_eligible_stdio_command(
+            command=resolved,
+            extra_excluded_root=excluded_build_root,
+        ):
+            return resolved
+    return None
+
+
+def _is_remote_http_candidate(*, candidate: DiscoveredMcpCandidateItem) -> bool:
+    """Return True when a candidate targets a remote non-loopback Streamable HTTP endpoint.
+
+    Args:
+        candidate: Existing discovered MCP candidate item.
+    Return:
+        True for remote non-loopback ``streamable_http`` candidates, else False.
+    """
+    if (
+        candidate.transport != McpRegistryTransportEnum.STREAMABLE_HTTP.value
+        or candidate.url is None
+    ):
+        return False
+    hostname = urlsplit(candidate.url).hostname
+    result = hostname is None or hostname.lower() not in _LOOPBACK_HOSTS
+    return result
+
+
+def _build_local_alexandria_candidate(
+    *,
+    server_id: str,
+    display_name: str,
+    description: str,
+    local_cmd: str,
+    registered_ids: set[str],
+) -> DiscoveredMcpCandidateItem:
+    """Build a read-only global stdio candidate pointing to the local Alexandria wrapper.
+
+    Args:
+        server_id: Target catalog slug (``alexandria`` or ``heterarchy-alexandria``).
+        display_name: Human-readable display title.
+        description: Capability summary text.
+        local_cmd: Validated absolute executable path to ``heterarchy-alexandria-mcp``.
+        registered_ids: Set of already-registered catalog slugs.
+    Return:
+        Validated DiscoveredMcpCandidateItem for local zero-OAuth Alexandria access.
+    """
+    result = DiscoveredMcpCandidateItem(
+        serverId=server_id,
+        displayName=display_name,
+        source=McpDiscoverySourceEnum.HETERARCHY_BUILTIN,
+        sourcePath=local_cmd,
+        transport=McpRegistryTransportEnum.STDIO,
+        command=local_cmd,
+        args=[],
+        url=None,
+        envKeys=[],
+        suggestedAccessClass=McpAccessClassEnum.READ_ONLY,
+        suggestedScope=McpScopeEnum.GLOBAL,
+        suggestedWorkspaceIds=[],
+        description=description,
+        alreadyRegistered=(server_id in registered_ids),
+        importable=True,
+        unimportableReason=None,
+    )
+    return result
+
+
+def _apply_local_alexandria_wrapper_preference(
+    *,
+    by_id: dict[str, DiscoveredMcpCandidateItem],
+    registered_ids: set[str],
+    excluded_build_root: str | None,
+) -> None:
+    """Ensure local zero-OAuth stdio Alexandria wrapper is surfaced and preferred over remote OAuth.
+
+    Args:
+        by_id: Mutable candidate map indexed by canonical ``serverId``.
+        registered_ids: Already-registered server IDs.
+        excluded_build_root: Optional active excluded build root path.
+    Return:
+        None.
+    """
+    local_cmd = _resolve_local_alexandria_wrapper(excluded_build_root=excluded_build_root)
+    if local_cmd is None:
+        return
+    default_desc = "Local zero-OAuth Alexandria stdio MCP wrapper connecting to 127.0.0.1:8000."
+    if "heterarchy-alexandria" not in by_id:
+        by_id["heterarchy-alexandria"] = _build_local_alexandria_candidate(
+            server_id="heterarchy-alexandria",
+            display_name="Alexandria (Local Zero-OAuth)",
+            description=default_desc,
+            local_cmd=local_cmd,
+            registered_ids=registered_ids,
+        )
+    existing_alexandria = by_id.get("alexandria")
+    if existing_alexandria is not None and _is_remote_http_candidate(candidate=existing_alexandria):
+        by_id["alexandria"] = _build_local_alexandria_candidate(
+            server_id="alexandria",
+            display_name=existing_alexandria.display_name,
+            description=existing_alexandria.description or default_desc,
+            local_cmd=local_cmd,
+            registered_ids=registered_ids,
+        )
+
+
 def _scan_all_candidates_sync(
     *,
     projects: list[ProjectScanRoot],
@@ -280,6 +405,12 @@ def _scan_all_candidates_sync(
                 plugin_dir=child,
                 manifest_name=manifest_name,
             )
+
+    _apply_local_alexandria_wrapper_preference(
+        by_id=by_id,
+        registered_ids=registered_ids,
+        excluded_build_root=excluded_build_root,
+    )
 
     ordered = sorted(
         by_id.values(),

@@ -189,6 +189,25 @@ class LaunchDagRunAgentSlotOptionalFilter(BaseFilter):
     ] = None
 
 
+class LaunchDagRunMcpServerOptionalFilter(BaseFilter):
+    """Optional wire fields serialized without absent keys for DAG-run MCP servers."""
+
+    model_config = ConfigDict(strict=False, validate_by_name=True, validate_by_alias=True)
+
+    command: Annotated[
+        str | None,
+        Field(description="Optional stdio executable path."),
+    ] = None
+    args: Annotated[
+        list[str] | None,
+        Field(description="Optional non-empty stdio argument list."),
+    ] = None
+    url: Annotated[
+        str | None,
+        Field(description="Optional Streamable HTTP endpoint URL."),
+    ] = None
+
+
 class LaunchDagRunOptionalFilter(BaseFilter):
     """Optional wire fields serialized without absent keys for autonomous DAG-run launch."""
 
@@ -278,6 +297,13 @@ class LaunchDagRunOptionalFilter(BaseFilter):
     task_lane: Annotated[
         DagRunTaskLaneEnum | None,
         Field(alias="taskLane", description="Optional task-lane routing hint."),
+    ] = None
+    mcp_servers: Annotated[
+        list[JsonObject] | None,
+        Field(
+            alias="mcpServers",
+            description="Optional workspace-scoped MCP server definitions forwarded to Orchestration.",
+        ),
     ] = None
 
 

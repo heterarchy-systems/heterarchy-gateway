@@ -21,17 +21,23 @@ from app.orchestration.application.inner_dto.types.dag_run.dag_run_driver_types 
     LaunchAutonomousDagRunRequestDict,
     LaunchAutonomousDagRunResponseDict,
     LaunchDagRunAgentSlotRequestDict,
+    LaunchDagRunMcpServerRequestDict,
     PauseAutonomousDagRunRequestDict,
     ResumeAutonomousDagRunRequestDict,
 )
 from app.orchestration.schema.types.orchestration_types import UInt32
 from app.shared.filter_module.orchestration_filter import (
     LaunchDagRunAgentSlotOptionalFilter,
+    LaunchDagRunMcpServerOptionalFilter,
     LaunchDagRunOptionalFilter,
     PauseDagRunOptionalFilter,
     ResumeDagRunOptionalFilter,
 )
 from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleChatApprovalModeEnum
+from app.shared.ingredient_element.gateway.console_mcp_registry_enums import (
+    McpAccessClassEnum,
+    McpRegistryTransportEnum,
+)
 from app.shared.ingredient_element.orchestration.dag_run_enums import (
     DagRunDriverStatusEnum,
     DagRunExecutionStyleEnum,
@@ -49,6 +55,7 @@ from app.shared.types.base_types import JsonObject
 from app.shared.types.json_contract import validate_json_object
 
 _LAUNCH_SLOT_REQUEST_ADAPTER = TypeAdapter(LaunchDagRunAgentSlotRequestDict)
+_LAUNCH_MCP_SERVER_REQUEST_ADAPTER = TypeAdapter(LaunchDagRunMcpServerRequestDict)
 _LAUNCH_DAG_RUN_REQUEST_ADAPTER = TypeAdapter(LaunchAutonomousDagRunRequestDict)
 _PAUSE_DAG_RUN_REQUEST_ADAPTER = TypeAdapter(PauseAutonomousDagRunRequestDict)
 _RESUME_DAG_RUN_REQUEST_ADAPTER = TypeAdapter(ResumeAutonomousDagRunRequestDict)
@@ -114,6 +121,42 @@ class DagRunAcceptanceCriterionInputDto:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class LaunchDagRunMcpServerDto:
+    """Immutable workspace-scoped MCP server entry forwarded on autonomous DAG-run launch."""
+
+    server_id: str
+    transport: McpRegistryTransportEnum
+    command: str | None
+    args: tuple[str, ...]
+    url: str | None
+    access_class: McpAccessClassEnum
+
+    def to_dict(self) -> LaunchDagRunMcpServerRequestDict:
+        """Serialize one MCP server entry while omitting unset optional keys and empty args.
+
+        Args:
+            None.
+        Return:
+            Complete camelCase MCP server launch dictionary.
+        """
+        base = LaunchDagRunMcpServerRequestDict(
+            serverId=self.server_id,
+            transport=self.transport.value,
+            accessClass=self.access_class.value,
+        )
+        optional_fields = LaunchDagRunMcpServerOptionalFilter(
+            command=self.command,
+            args=list(self.args) if self.args else None,
+            url=self.url,
+        ).to_body()
+        result = _LAUNCH_MCP_SERVER_REQUEST_ADAPTER.validate_python(
+            {**base, **optional_fields},
+            strict=True,
+        )
+        return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class LaunchAutonomousDagRunCommandDto:
     """Immutable source command for launching an autonomous DAG run."""
 
@@ -143,6 +186,7 @@ class LaunchAutonomousDagRunCommandDto:
     acceptance_criteria: tuple[DagRunAcceptanceCriterionInputDto, ...] | None
     capture_baseline: bool | None
     task_lane: DagRunTaskLaneEnum | None
+    mcp_servers: tuple[LaunchDagRunMcpServerDto, ...] | None
 
     def to_dict(self) -> LaunchAutonomousDagRunRequestDict:
         """Serialize the launch command while omitting None optional wire keys.
@@ -182,6 +226,11 @@ class LaunchAutonomousDagRunCommandDto:
             if self.acceptance_criteria is not None
             else None
         )
+        mcp_server_payloads: list[JsonObject] | None = (
+            [validate_json_object(value=server.to_dict()) for server in self.mcp_servers]
+            if self.mcp_servers
+            else None
+        )
         optional_fields = LaunchDagRunOptionalFilter(
             title=self.title,
             execution_style=self.execution_style,
@@ -206,6 +255,7 @@ class LaunchAutonomousDagRunCommandDto:
             acceptance_criteria=criteria_payloads,
             capture_baseline=self.capture_baseline,
             task_lane=self.task_lane,
+            mcp_servers=mcp_server_payloads,
         ).to_body()
         result = _LAUNCH_DAG_RUN_REQUEST_ADAPTER.validate_python(
             {**base, **optional_fields},

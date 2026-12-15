@@ -30,6 +30,12 @@ from app.console.application.dag_run.console_dag_run_target_app import (
     verify_cli_providers_ready,
     verify_console_dag_target,
 )
+from app.console.application.mcp_registry.console_mcp_dag_launch_app import (
+    resolve_workspace_dag_run_mcp_context,
+)
+from app.console.application.mcp_registry.console_mcp_runner_sync_app import (
+    reconcile_runner_mcp_config_if_needed,
+)
 from app.console.application.runtime.console_runtime_settings_app import (
     assert_cli_providers_enabled,
 )
@@ -50,6 +56,9 @@ from app.orchestration.schema.autonomy.orchestration_autonomy_scope_schema impor
 from app.orchestration.schema.dag_run.orchestration_dag_run_driver_schema import (
     LaunchAutonomousDagRunRequest,
     LaunchAutonomousDagRunResponse,
+)
+from app.orchestration.schema.dag_run.orchestration_dag_run_mcp_schema import (
+    LaunchDagRunMcpServerSchema,
 )
 from app.shared.api_calling_box.alexandria_calling import AlexandriaCalling
 from app.shared.api_calling_box.forge_calling import ForgeCalling
@@ -328,6 +337,7 @@ def _build_orchestration_launch_request(
     participant_id: UUID,
     verified_root_path: str | None,
     excluded_models: list[str] | None,
+    mcp_servers: list[LaunchDagRunMcpServerSchema] | None,
 ) -> LaunchAutonomousDagRunRequest:
     """Assemble the strict Orchestration launch command without mutating prompt or models.
 
@@ -383,7 +393,38 @@ def _build_orchestration_launch_request(
         acceptanceCriteria=request.acceptance_criteria or None,
         captureBaseline=request.capture_baseline,
         taskLane=request.task_lane,
+        mcpServers=mcp_servers,
     )
+
+
+async def _resolve_console_launch_mcp_servers(
+    *,
+    session: AsyncSession,
+    workspace_id: UUID,
+    request: ConsoleLaunchDagRunRequest,
+    runner_calling: RunnerCalling,
+) -> list[LaunchDagRunMcpServerSchema] | None:
+    """Resolve effective MCP servers for Console DAG-run launch and sync Runner best-effort.
+
+    Args:
+        session: Open async console database session.
+        workspace_id: Target workspace UUID.
+        request: Validated Console DAG-run launch request.
+        runner_calling: Pooled heterarchy-runner caller.
+    Return:
+        Non-empty LaunchDagRunMcpServerSchema list or None when omitted/empty.
+    """
+    if request.mcp_servers is not None:
+        return request.mcp_servers or None
+    mcp_context = await resolve_workspace_dag_run_mcp_context(
+        session=session,
+        workspace_id=workspace_id,
+    )
+    await reconcile_runner_mcp_config_if_needed(
+        runner_calling=runner_calling,
+        runner_sync_body=mcp_context.runner_sync_body,
+    )
+    return mcp_context.mcp_servers or None
 
 
 class ConsoleDagRunLaunchApplication:
@@ -465,6 +506,12 @@ class ConsoleDagRunLaunchApplication:
             cache_store=self._cache_store,
             required_providers=roster.required_providers,
         )
+        effective_mcp_servers = await _resolve_console_launch_mcp_servers(
+            session=self._session,
+            workspace_id=workspace_id,
+            request=request,
+            runner_calling=self._runner_calling,
+        )
         launch_request = _build_orchestration_launch_request(
             request=request,
             roster=roster,
@@ -473,6 +520,7 @@ class ConsoleDagRunLaunchApplication:
             participant_id=participant_id,
             verified_root_path=verified_root_path,
             excluded_models=effective_excluded_models,
+            mcp_servers=effective_mcp_servers,
         )
         outcome = await DagRunDriverApplication(calling=self._orchestration_calling).launch_dag_run(
             workspace_id=workspace_id,

@@ -1,8 +1,13 @@
 """Builder-based contract tests for autonomous DAG-run driver launch, pause, and resume routes."""
 
+from pathlib import Path
+
 import httpx
+import pytest
+from fastapi import status
 from pydantic import JsonValue
 
+from app.shared.types.base_types import JsonObject
 from app.shared.types.json_contract import decode_json
 from tests.orchestration.test_dag_run_routes import (
     make_client,
@@ -10,6 +15,7 @@ from tests.orchestration.test_dag_run_routes import (
     request_with_field,
     run_payload,
 )
+from tests.shared.gateway_test_builder import GatewayTestClientBuilder
 
 _WORKSPACE_ID = "00000000-0000-0000-0000-000000000001"
 _DAG_RUN_ID = "00000000-0000-0000-0000-000000000002"
@@ -675,3 +681,269 @@ def test_launch_and_resume_preserve_deterministic_422_and_409_error_codes_and_fa
         malformed_resp = client.post(_GATEWAY_RESUME_PATH, json=resume_body)
     assert malformed_resp.status_code == 502
     assert malformed_resp.json()["code"] == "orchestration_invalid_payload"
+
+
+def test_launch_dag_run_injects_scoped_r2_mcp_servers_syncs_runner_and_validates_wire(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    local_mcp = tmp_path / "heterarchy-alexandria-mcp"
+    local_mcp.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    local_mcp.chmod(0o755)
+    ws_dir = tmp_path / "ws"
+    ws_dir.mkdir(parents=True, exist_ok=True)
+    other_ws_id = "99999999-9999-4999-8999-999999999999"
+    other_ws_dir = tmp_path / "other_ws"
+    other_ws_dir.mkdir(parents=True, exist_ok=True)
+
+    runner_sync_bodies: list[JsonObject] = []
+    launch_bodies: list[JsonObject] = []
+    runner_should_fail = False
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "PUT" and request.url.path == "/v1/cli/config":
+            decoded = decode_json(request.content)
+            assert isinstance(decoded, dict)
+            runner_sync_bodies.append(decoded)
+            if runner_should_fail:
+                return httpx.Response(
+                    503,
+                    json={"detail": "runner unavailable"},
+                    request=request,
+                )
+            return httpx.Response(200, json={}, request=request)
+        if request.method == "POST" and request.url.path == _SOURCE_LAUNCH_PATH:
+            decoded = decode_json(request.content)
+            assert isinstance(decoded, dict)
+            launch_bodies.append(decoded)
+            return httpx.Response(
+                201,
+                json=_launch_response_payload(driver_status="RUNNING"),
+                request=request,
+            )
+        return httpx.Response(
+            404,
+            json={"detail": f"unexpected {request.method} {request.url.path}"},
+            request=request,
+        )
+
+    with GatewayTestClientBuilder().with_handler(handler).build_client() as client:
+        for proj_id, proj_dir in ((_WORKSPACE_ID, ws_dir), (other_ws_id, other_ws_dir)):
+            reg_ws = client.post(
+                "/diagnostics/console/projects",
+                json={
+                    "project_id": proj_id,
+                    "display_name": proj_dir.name,
+                    "host_path": str(proj_dir),
+                },
+            )
+            assert reg_ws.status_code == status.HTTP_200_OK, reg_ws.text
+
+        registrations: list[tuple[str, JsonObject]] = [
+            (
+                "alexandria",
+                {
+                    "displayName": "Alexandria Local",
+                    "transport": "stdio",
+                    "command": str(local_mcp),
+                    "args": [],
+                    "accessClass": "read_only",
+                    "scope": "global",
+                    "enabled": True,
+                },
+            ),
+            (
+                "ws_http",
+                {
+                    "displayName": "Workspace HTTP",
+                    "transport": "streamable_http",
+                    "url": "http://127.0.0.1:8787/mcp",
+                    "accessClass": "write_capable",
+                    "scope": "workspace",
+                    "workspaceIds": [_WORKSPACE_ID],
+                    "enabled": True,
+                },
+            ),
+            (
+                "disabled_ws",
+                {
+                    "displayName": "Disabled WS",
+                    "transport": "streamable_http",
+                    "url": "http://127.0.0.1:8788/mcp",
+                    "accessClass": "read_only",
+                    "scope": "workspace",
+                    "workspaceIds": [_WORKSPACE_ID],
+                    "enabled": False,
+                },
+            ),
+            (
+                "foreign_ws",
+                {
+                    "displayName": "Foreign WS",
+                    "transport": "streamable_http",
+                    "url": "http://127.0.0.1:8789/mcp",
+                    "accessClass": "read_only",
+                    "scope": "workspace",
+                    "workspaceIds": [other_ws_id],
+                    "enabled": True,
+                },
+            ),
+        ]
+        for server_id, reg_body in registrations:
+            put_resp = client.put(
+                f"/diagnostics/console/mcp-registry/{server_id}",
+                json={"serverId": server_id, **reg_body},
+            )
+            assert put_resp.status_code == status.HTTP_200_OK, (server_id, put_resp.text)
+
+        runner_sync_bodies.clear()
+        launch_resp = client.post(_GATEWAY_LAUNCH_PATH, json=_minimal_launch_request())
+        assert launch_resp.status_code == status.HTTP_201_CREATED, launch_resp.text
+        assert len(runner_sync_bodies) == 1
+        assert len(launch_bodies) == 1
+        forwarded_mcp = launch_bodies[0].get("mcpServers")
+        assert isinstance(forwarded_mcp, list)
+        by_id: dict[str, JsonObject] = {}
+        for entry in forwarded_mcp:
+            assert isinstance(entry, dict)
+            entry_id = entry.get("serverId")
+            assert isinstance(entry_id, str)
+            by_id[entry_id] = entry
+        assert by_id == {
+            "alexandria": {
+                "serverId": "alexandria",
+                "transport": "stdio",
+                "command": str(local_mcp),
+                "accessClass": "read_only",
+            },
+            "ws_http": {
+                "serverId": "ws_http",
+                "transport": "streamable_http",
+                "url": "http://127.0.0.1:8787/mcp",
+                "accessClass": "write_capable",
+            },
+        }
+
+        runner_should_fail = True
+        override_empty = request_with_field(_minimal_launch_request(), "mcpServers", [])
+        empty_resp = client.post(_GATEWAY_LAUNCH_PATH, json=override_empty)
+        assert empty_resp.status_code == status.HTTP_201_CREATED, empty_resp.text
+        assert len(launch_bodies) == 2
+        assert "mcpServers" not in launch_bodies[1]
+
+    too_many: list[JsonValue] = [
+        {
+            "serverId": f"srv-{index}",
+            "transport": "streamable_http",
+            "url": f"http://127.0.0.1:{9000 + index}/mcp",
+            "accessClass": "read_only",
+        }
+        for index in range(17)
+    ]
+    invalid_mcp_cases: list[tuple[str, list[JsonValue]]] = [
+        (
+            "stdio_with_url",
+            [
+                {
+                    "serverId": "bad-stdio",
+                    "transport": "stdio",
+                    "command": "/usr/local/bin/mcp",
+                    "url": "http://127.0.0.1:8080/mcp",
+                    "accessClass": "read_only",
+                }
+            ],
+        ),
+        (
+            "stdio_relative_cmd",
+            [
+                {
+                    "serverId": "bad-rel",
+                    "transport": "stdio",
+                    "command": "bin/mcp",
+                    "accessClass": "read_only",
+                }
+            ],
+        ),
+        (
+            "stdio_dot_dot",
+            [
+                {
+                    "serverId": "bad-dotdot",
+                    "transport": "stdio",
+                    "command": "/usr/local/../bin/mcp",
+                    "accessClass": "read_only",
+                }
+            ],
+        ),
+        (
+            "stdio_forbidden_build_root",
+            [
+                {
+                    "serverId": "bad-ssd",
+                    "transport": "stdio",
+                    "command": "/Volumes/256.SSD/RustBuild/bin/mcp",
+                    "accessClass": "read_only",
+                }
+            ],
+        ),
+        (
+            "http_with_command",
+            [
+                {
+                    "serverId": "bad-http-cmd",
+                    "transport": "streamable_http",
+                    "command": "/usr/local/bin/mcp",
+                    "url": "http://127.0.0.1:8080/mcp",
+                    "accessClass": "read_only",
+                }
+            ],
+        ),
+        (
+            "http_with_creds",
+            [
+                {
+                    "serverId": "bad-creds",
+                    "transport": "streamable_http",
+                    "url": "https://user:secret@127.0.0.1:8080/mcp",
+                    "accessClass": "read_only",
+                }
+            ],
+        ),
+        (
+            "duplicate_ids",
+            [
+                {
+                    "serverId": "dup-id",
+                    "transport": "streamable_http",
+                    "url": "http://127.0.0.1:8081/mcp",
+                    "accessClass": "read_only",
+                },
+                {
+                    "serverId": "dup-id",
+                    "transport": "streamable_http",
+                    "url": "http://127.0.0.1:8082/mcp",
+                    "accessClass": "read_only",
+                },
+            ],
+        ),
+        ("exceeds_max_16", too_many),
+    ]
+    monkeypatch.setenv("HETERARCHY_EXCLUDED_BUILD_ROOT", "/Volumes/256.SSD/RustBuild")
+    for case_id, bad_servers in invalid_mcp_cases:
+        captured_bad: list[httpx.Request] = []
+        with make_client(
+            "POST",
+            _SOURCE_LAUNCH_PATH,
+            201,
+            _launch_response_payload(driver_status="RUNNING"),
+            captured_bad,
+        ) as client:
+            bad_resp = client.post(
+                _GATEWAY_LAUNCH_PATH,
+                json=request_with_field(_minimal_launch_request(), "mcpServers", bad_servers),
+            )
+        assert bad_resp.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, (
+            case_id,
+            bad_resp.text,
+        )
+        assert captured_bad == [], case_id

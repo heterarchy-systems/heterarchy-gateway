@@ -35,8 +35,8 @@ docker run --detach --init --platform linux/amd64 "${net_args[@]}" --name "$cont
     --env GATEWAY_MAX_CONNECTIONS=100 \
     --env GATEWAY_MAX_KEEPALIVE_CONNECTIONS=20 \
     --env GATEWAY_TRACE_CAPACITY=500 \
-    --env 'GATEWAY_GLOBAL_SKILL_ROOTS=["~/.gemini/config/skills","~/.codex/skills"]' \
-    --env 'GATEWAY_PLUGIN_SKILL_ROOTS=[]' \
+    --env 'GATEWAY_GLOBAL_SKILL_ROOTS=["~/.agents/skills","~/.gemini/config/skills","~/.codex/skills","~/.claude/skills"]' \
+    --env 'GATEWAY_PLUGIN_SKILL_ROOTS=["~/.gemini/config/plugins/*/skills"]' \
     --env GATEWAY_HOST=127.0.0.1 \
     --env GATEWAY_PORT="${GATEWAY_SMOKE_PORT:-7979}" \
     "$image"

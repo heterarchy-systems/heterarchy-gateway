@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.inner_dto.types.console_wire_types import (
+    RunnerCliConfigWireDict,
     RunnerMcpHttpServerWireDict,
     RunnerMcpServerWireDict,
     RunnerMcpStdioServerWireDict,
@@ -16,6 +17,8 @@ from app.console.database.console_mcp_registry_orm import ConsoleMcpServerORM
 from app.console.schema.mcp_registry.console_mcp_registry_schema import ConsoleMcpServerItem
 from app.console.utils import cli_utils
 from app.console.utils.runtime_settings_utils import is_under_forbidden_build_root
+from app.shared.api_calling_box.runner_calling import RunnerCalling
+from app.shared.exception import BaseExcept
 from app.shared.ingredient_element.gateway.console_mcp_registry_enums import (
     ConsoleMcpRegistryBudgetEnum,
     McpAccessClassEnum,
@@ -23,6 +26,7 @@ from app.shared.ingredient_element.gateway.console_mcp_registry_enums import (
     McpScopeEnum,
 )
 from app.shared.types.base_types import JsonValue
+from app.shared.types.json_contract import validate_json_object
 
 _FALLBACK_BIN_DIRS: tuple[str, ...] = (
     "/opt/homebrew/bin",
@@ -255,3 +259,24 @@ async def load_runner_sync_mcp_servers(
         excluded_build_root=excluded_build_root,
     )
     return result
+
+
+async def reconcile_runner_mcp_config_if_needed(
+    *,
+    runner_calling: RunnerCalling,
+    runner_sync_body: RunnerCliConfigWireDict | None,
+) -> None:
+    """Best-effort sync persisted MCP servers to Runner PUT /v1/cli/config before run dispatch.
+
+    Args:
+        runner_calling: Shared heterarchy-runner JSON caller.
+        runner_sync_body: Pre-built CLI/MCP config body when active MCP servers exist, else None.
+    Return:
+        None.
+    """
+    if runner_sync_body is None:
+        return
+    try:
+        await runner_calling.update_cli_config(body=validate_json_object(value=runner_sync_body))
+    except BaseExcept:
+        return

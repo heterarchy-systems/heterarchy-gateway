@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from pathlib import Path
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 import httpx
@@ -1388,3 +1389,96 @@ def test_console_dag_run_launch_forwards_slot_persona_skill_id_and_rejects_inval
         )
         assert rejected_state.forge_ops == [], case_id
         assert rejected_state.launch_bodies == [], case_id
+
+
+def test_console_dag_run_launch_injects_scoped_r2_mcp_servers_and_supports_override(
+    tmp_path: Path,
+) -> None:
+    local_mcp = tmp_path / "heterarchy-alexandria-mcp"
+    local_mcp.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    local_mcp.chmod(0o755)
+    ws_dir = tmp_path / "console_ws"
+    other_ws_dir = tmp_path / "foreign_ws"
+    ws_dir.mkdir(parents=True, exist_ok=True)
+    other_ws_dir.mkdir(parents=True, exist_ok=True)
+
+    state = _DagRunLaunchMockState()
+    with _build_launch_client(state=state) as client:
+        for proj_id, proj_dir in ((_WORKSPACE_ID, ws_dir), (_OTHER_WORKSPACE_ID, other_ws_dir)):
+            proj_resp = client.post(
+                "/diagnostics/console/projects",
+                json={
+                    "project_id": proj_id,
+                    "display_name": proj_dir.name,
+                    "host_path": str(proj_dir),
+                },
+            )
+            assert proj_resp.status_code == status.HTTP_200_OK, proj_resp.text
+
+        reg_global = client.put(
+            "/diagnostics/console/mcp-registry/alexandria",
+            json={
+                "serverId": "alexandria",
+                "displayName": "Alexandria Local",
+                "transport": "stdio",
+                "command": str(local_mcp),
+                "args": ["--read-only"],
+                "accessClass": "read_only",
+                "scope": "global",
+                "enabled": True,
+            },
+        )
+        assert reg_global.status_code == status.HTTP_200_OK, reg_global.text
+
+        reg_foreign = client.put(
+            "/diagnostics/console/mcp-registry/foreign_only",
+            json={
+                "serverId": "foreign_only",
+                "displayName": "Foreign Only",
+                "transport": "streamable_http",
+                "url": "http://127.0.0.1:9123/mcp",
+                "accessClass": "read_only",
+                "scope": "workspace",
+                "workspaceIds": [_OTHER_WORKSPACE_ID],
+                "enabled": True,
+            },
+        )
+        assert reg_foreign.status_code == status.HTTP_200_OK, reg_foreign.text
+
+        auto_resp = client.post(_LAUNCH_ENDPOINT, json=_base_launch_payload())
+        assert auto_resp.status_code == status.HTTP_201_CREATED, auto_resp.text
+        assert len(state.launch_bodies) == 1
+        assert state.launch_bodies[0].get("mcpServers") == [
+            {
+                "serverId": "alexandria",
+                "transport": "stdio",
+                "command": str(local_mcp),
+                "args": ["--read-only"],
+                "accessClass": "read_only",
+            }
+        ]
+
+        explicit_empty_payload: JsonObject = {**_base_launch_payload(), "mcpServers": []}
+        empty_resp = client.post(_LAUNCH_ENDPOINT, json=explicit_empty_payload)
+        assert empty_resp.status_code == status.HTTP_201_CREATED, empty_resp.text
+        assert len(state.launch_bodies) == 2
+        assert "mcpServers" not in state.launch_bodies[1]
+
+    invalid_state = _DagRunLaunchMockState()
+    bad_payload: JsonObject = {
+        **_base_launch_payload(),
+        "mcpServers": [
+            {
+                "serverId": "bad-stdio",
+                "transport": "stdio",
+                "command": "/usr/local/bin/mcp",
+                "url": "http://127.0.0.1:8080/mcp",
+                "accessClass": "read_only",
+            }
+        ],
+    }
+    with _build_launch_client(state=invalid_state) as client:
+        bad_resp = client.post(_LAUNCH_ENDPOINT, json=bad_payload)
+    assert bad_resp.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, bad_resp.text
+    assert invalid_state.forge_ops == []
+    assert invalid_state.launch_bodies == []

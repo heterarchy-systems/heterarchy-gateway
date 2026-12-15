@@ -15,11 +15,13 @@ from app.console.application.inner_dto.console_chat_dto import (
     RunnerTurnDispatchContext,
 )
 from app.console.application.inner_dto.types.console_wire_types import (
-    RunnerCliConfigWireDict,
     RunnerRunRequestWireDict,
 )
 from app.console.application.mcp_registry.console_mcp_role_mount_app import (
     resolve_chat_runner_mcp_mount,
+)
+from app.console.application.mcp_registry.console_mcp_runner_sync_app import (
+    reconcile_runner_mcp_config_if_needed,
 )
 from app.console.application.runtime.console_runtime_settings_app import (
     assert_cli_providers_enabled,
@@ -425,27 +427,6 @@ async def build_runner_turn_context(
     )
     result = dispatch_context.run_payload
     return result
-
-
-async def reconcile_runner_mcp_config_if_needed(
-    *,
-    runner_calling: RunnerCalling,
-    runner_sync_body: RunnerCliConfigWireDict | None,
-) -> None:
-    """Best-effort sync persisted MCP servers to Runner PUT /v1/cli/config before run dispatch.
-
-    Args:
-        runner_calling: Shared heterarchy-runner JSON caller.
-        runner_sync_body: Pre-built CLI/MCP config body when active MCP servers exist, else None.
-    Return:
-        None.
-    """
-    if runner_sync_body is None:
-        return
-    try:
-        await runner_calling.update_cli_config(body=validate_json_object(value=runner_sync_body))
-    except BaseExcept:
-        return
 
 
 async def _invoke_runner_run(

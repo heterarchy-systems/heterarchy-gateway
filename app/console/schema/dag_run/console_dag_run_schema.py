@@ -19,6 +19,10 @@ from app.orchestration.schema.dag_run.orchestration_dag_run_driver_schema import
     require_team_for_organization,
     require_unique_acceptance_criterion_ids,
 )
+from app.orchestration.schema.dag_run.orchestration_dag_run_mcp_schema import (
+    LaunchDagRunMcpServerSchema,
+    require_unique_mcp_server_ids,
+)
 from app.orchestration.schema.dag_run.orchestration_dag_run_run_schema import (
     MAX_DAG_RUN_MEMBERS,
 )
@@ -41,6 +45,7 @@ from app.orchestration.schema.types.orchestration_types import UInt32
 from app.shared.base_schema import StrictSchemaModel
 from app.shared.ingredient_element.orchestration.dag_run_enums import (
     MAX_DAG_RUN_ACCEPTANCE_CRITERIA,
+    MAX_DAG_RUN_MCP_SERVERS,
 )
 from app.shared.types.wire_scalar_types import (
     OptionalPersonaSkillIdInput,
@@ -82,6 +87,7 @@ _CONSOLE_LAUNCH_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
     ("taskLane", None),
     ("includeTurnContextPack", False),
     ("turnContextPackOptions", None),
+    ("mcpServers", None),
 )
 
 
@@ -410,6 +416,14 @@ class ConsoleLaunchDagRunRequest(StrictSchemaModel):
             description="Optional G3 seed paths, project scope, and previouslyDelivered hashes.",
         ),
     ]
+    mcp_servers: Annotated[
+        list[LaunchDagRunMcpServerSchema] | None,
+        Field(
+            alias="mcpServers",
+            max_length=MAX_DAG_RUN_MCP_SERVERS,
+            description="Optional explicit MCP server override forwarded to Orchestration.",
+        ),
+    ]
 
     @field_validator("acceptance_criteria")
     @classmethod
@@ -425,6 +439,22 @@ class ConsoleLaunchDagRunRequest(StrictSchemaModel):
             Validated list or None.
         """
         result = require_unique_acceptance_criterion_ids(criteria=value)
+        return result
+
+    @field_validator("mcp_servers")
+    @classmethod
+    def validate_mcp_servers(
+        cls,
+        value: list[LaunchDagRunMcpServerSchema] | None,
+    ) -> list[LaunchDagRunMcpServerSchema] | None:
+        """Reject duplicate serverIds in mcpServers.
+
+        Args:
+            value: Optional list of declared DAG-run MCP servers.
+        Return:
+            Validated list or None.
+        """
+        result = require_unique_mcp_server_ids(servers=value)
         return result
 
     @model_validator(mode="after")

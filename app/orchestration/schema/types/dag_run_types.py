@@ -9,6 +9,10 @@ from uuid import UUID
 from pydantic import AfterValidator, BeforeValidator, Field, JsonValue
 
 from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleChatApprovalModeEnum
+from app.shared.ingredient_element.gateway.console_mcp_registry_enums import (
+    McpAccessClassEnum,
+    McpRegistryTransportEnum,
+)
 from app.shared.ingredient_element.orchestration.dag_run_enums import (
     MAX_DAG_RUN_ACCEPTANCE_CRITERION_TEXT_CHARS,
     DagRunAcceptanceCriterionStatusEnum,
@@ -306,4 +310,12 @@ type DagRunConvergenceTargetInput = Annotated[
 type DagRunApprovalModeInput = Annotated[
     ConsoleChatApprovalModeEnum,
     BeforeValidator(partial(_parse_aliased_enum, _APPROVAL_MODE_ALIASES, "DAG-run approval mode")),
+]
+type DagRunMcpTransport = Annotated[
+    McpRegistryTransportEnum,
+    BeforeValidator(partial(parse_wire_enum, McpRegistryTransportEnum)),
+]
+type DagRunMcpAccessClass = Annotated[
+    McpAccessClassEnum,
+    BeforeValidator(partial(parse_wire_enum, McpAccessClassEnum)),
 ]

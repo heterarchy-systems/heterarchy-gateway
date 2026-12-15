@@ -41,6 +41,17 @@ class DagRunAcceptanceCriterionRequestDict(TypedDict, total=True, closed=True):
     text: str
 
 
+class LaunchDagRunMcpServerRequestDict(TypedDict, total=True, closed=True):
+    """Complete camelCase MCP server entry forwarded on autonomous DAG-run launch."""
+
+    serverId: str
+    transport: str
+    accessClass: str
+    command: NotRequired[str]
+    args: NotRequired[list[str]]
+    url: NotRequired[str]
+
+
 class LaunchAutonomousDagRunRequestDict(TypedDict, total=True, closed=True):
     """Complete camelCase command forwarded to Orchestration DAG-run launch."""
 
@@ -70,6 +81,7 @@ class LaunchAutonomousDagRunRequestDict(TypedDict, total=True, closed=True):
     acceptanceCriteria: NotRequired[list[DagRunAcceptanceCriterionRequestDict]]
     captureBaseline: NotRequired[bool]
     taskLane: NotRequired[str]
+    mcpServers: NotRequired[list[LaunchDagRunMcpServerRequestDict]]
 
 
 class PauseAutonomousDagRunRequestDict(TypedDict, total=True, closed=True):

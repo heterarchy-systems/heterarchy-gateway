@@ -15,7 +15,12 @@ from app.shared.ingredient_element.gateway.mixed_enums import (
     MixedSkillsCacheBudgetEnum,
     SkillScopeEnum,
 )
-from app.shared.utils.file_safety import read_bounded_utf8_prefix
+from app.shared.utils.file_safety import (
+    expand_configured_skill_roots,
+    read_bounded_utf8_prefix,
+    resolve_safe_skill_root_dir,
+    skill_root_wildcard_base,
+)
 
 MAX_SKILL_FILE_BYTES = 65_536
 MAX_SKILL_COUNT = 256
@@ -297,15 +302,7 @@ def _resolve_safe_scan_root(*, root_path: Path, parent_bound: Path | None) -> Pa
     Return:
         Canonical resolved scan root path, or None if missing or unsafe.
     """
-    if root_path.is_symlink() or not root_path.is_dir():
-        return None
-    try:
-        resolved = root_path.resolve(strict=True)
-    except OSError:
-        return None
-    if parent_bound is not None and not resolved.is_relative_to(parent_bound):
-        return None
-    result = resolved
+    result = resolve_safe_skill_root_dir(root_path=root_path, parent_bound=parent_bound)
     return result
 
 
@@ -348,24 +345,20 @@ def _configured_scan_roots(
     """Expand and validate configured global or plugin skill root paths.
 
     Args:
-        raw_roots: Configured skill root paths from GatewaySettings.
+        raw_roots: Configured skill root paths or wildcard patterns from GatewaySettings.
         scope: Scope assigned to skills discovered under these roots.
     Return:
         Existing non-symlink scan roots.
     """
-    roots: list[SkillScanRootDto] = []
-    for raw_root in raw_roots:
-        expanded = Path(raw_root).expanduser()
-        resolved = _resolve_safe_scan_root(root_path=expanded, parent_bound=None)
-        if resolved is not None:
-            roots.append(
-                SkillScanRootDto(
-                    root_path=resolved,
-                    scope=scope,
-                    relative_prefix="",
-                )
-            )
-    result = tuple(roots)
+    expanded_roots = expand_configured_skill_roots(raw_roots=raw_roots)
+    result = tuple(
+        SkillScanRootDto(
+            root_path=resolved,
+            scope=scope,
+            relative_prefix="",
+        )
+        for resolved in expanded_roots
+    )
     return result
 
 
@@ -581,9 +574,15 @@ def compute_skills_catalog_fingerprint(
     for raw_root in global_skill_roots:
         expanded = Path(raw_root).expanduser()
         parts.append(f"g_cfg:{raw_root}:{_lstat_token(path=expanded)}")
+        wildcard_base = skill_root_wildcard_base(raw_root=raw_root)
+        if wildcard_base is not None:
+            parts.append(f"g_base:{_lstat_token(path=wildcard_base)}")
     for raw_root in plugin_skill_roots:
         expanded = Path(raw_root).expanduser()
         parts.append(f"p_cfg:{raw_root}:{_lstat_token(path=expanded)}")
+        wildcard_base = skill_root_wildcard_base(raw_root=raw_root)
+        if wildcard_base is not None:
+            parts.append(f"p_base:{_lstat_token(path=wildcard_base)}")
 
     roots = _resolve_all_scan_roots(
         workspace_root=workspace_root,

@@ -17,6 +17,10 @@ from app.orchestration.application.inner_dto.dag_run.dag_run_driver_inner_dto im
 from app.orchestration.schema.autonomy.orchestration_autonomy_scope_schema import (
     WorkspaceQueryScopeSchema,
 )
+from app.orchestration.schema.dag_run.orchestration_dag_run_mcp_schema import (
+    LaunchDagRunMcpServerSchema,
+    require_unique_mcp_server_ids,
+)
 from app.orchestration.schema.dag_run.orchestration_dag_run_run_schema import (
     MAX_DAG_RUN_MEMBERS,
 )
@@ -46,6 +50,7 @@ from app.shared.base_schema import StrictSchemaModel
 from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleChatApprovalModeEnum
 from app.shared.ingredient_element.orchestration.dag_run_enums import (
     MAX_DAG_RUN_ACCEPTANCE_CRITERIA,
+    MAX_DAG_RUN_MCP_SERVERS,
     DagRunExecutionStyleEnum,
     DagRunLaunchSlotProviderEnum,
     DagRunLaunchSlotRoleEnum,
@@ -93,6 +98,7 @@ _LAUNCH_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
     ("acceptanceCriteria", None),
     ("captureBaseline", None),
     ("taskLane", None),
+    ("mcpServers", None),
 )
 _READ_ONLY_SLOT_ROLES: tuple[DagRunLaunchSlotRoleEnum, ...] = (
     DagRunLaunchSlotRoleEnum.RESEARCHER,
@@ -488,6 +494,14 @@ class LaunchAutonomousDagRunRequest(StrictSchemaModel):
             description="Optional G2 task-lane routing hint for role model and effect selection.",
         ),
     ]
+    mcp_servers: Annotated[
+        list[LaunchDagRunMcpServerSchema] | None,
+        Field(
+            alias="mcpServers",
+            max_length=MAX_DAG_RUN_MCP_SERVERS,
+            description="Optional workspace-scoped R2 MCP server definitions (at most 16).",
+        ),
+    ]
 
     @model_validator(mode="before")
     @classmethod
@@ -544,6 +558,22 @@ class LaunchAutonomousDagRunRequest(StrictSchemaModel):
             Validated list or None.
         """
         result = require_unique_acceptance_criterion_ids(criteria=value)
+        return result
+
+    @field_validator("mcp_servers")
+    @classmethod
+    def validate_mcp_servers(
+        cls,
+        value: list[LaunchDagRunMcpServerSchema] | None,
+    ) -> list[LaunchDagRunMcpServerSchema] | None:
+        """Reject duplicate serverIds in mcpServers.
+
+        Args:
+            value: Optional list of declared DAG-run MCP servers.
+        Return:
+            Validated list or None.
+        """
+        result = require_unique_mcp_server_ids(servers=value)
         return result
 
     @model_validator(mode="after")
@@ -640,6 +670,11 @@ class LaunchAutonomousDagRunRequest(StrictSchemaModel):
             ),
             capture_baseline=self.capture_baseline,
             task_lane=(DagRunTaskLaneEnum(self.task_lane) if self.task_lane is not None else None),
+            mcp_servers=(
+                tuple(server.to_inner_dto() for server in self.mcp_servers)
+                if self.mcp_servers is not None
+                else None
+            ),
         )
         return result
 
