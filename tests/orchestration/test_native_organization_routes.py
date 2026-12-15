@@ -77,6 +77,8 @@ def _member(
     participation_id: str,
     profile_id: str,
     role: str | None,
+    persona_skill_id: str | None = None,
+    include_persona_skill_id: bool = True,
     organization_id: str = _ORGANIZATION_ID,
     state: str = "joined",
 ) -> dict[str, JsonValue]:
@@ -92,6 +94,8 @@ def _member(
         "joinedAtMs": 1_700_000_001_000,
         "leftAtMs": None,
     }
+    if include_persona_skill_id:
+        result["personaSkillId"] = persona_skill_id
     return result
 
 
@@ -244,15 +248,27 @@ def test_native_organization_routes_forward_exact_requests_and_preserve_response
             assert response.status_code == expected_status, (label, response.text)
             assert response.json() == expected_body, label
 
+    expected_team_create_forwarded: dict[str, JsonValue] = {
+        **_team_create_body(),
+        "members": [
+            {"profileId": _PROFILE_A, "role": "Reviewer", "personaSkillId": None},
+            {"profileId": _PROFILE_B, "role": None, "personaSkillId": None},
+        ],
+    }
     assert captured == [
         ("GET", f"{_INTERNAL}/{_ORGANIZATION_ID}/ledger", None, "Bearer operator-token"),
         (
             "POST",
             f"{_INTERNAL}/{_ORGANIZATION_ID}/teams/create",
-            _team_create_body(),
+            expected_team_create_forwarded,
             "Bearer operator-token",
         ),
-        ("POST", f"{_TEAM_INTERNAL}/members/add", add_body, "Bearer operator-token"),
+        (
+            "POST",
+            f"{_TEAM_INTERNAL}/members/add",
+            {**add_body, "personaSkillId": None},
+            "Bearer operator-token",
+        ),
         ("POST", f"{_TEAM_INTERNAL}/members/remove", remove_body, "Bearer operator-token"),
         ("POST", f"{_TEAM_INTERNAL}/retire", retire_body, "Bearer operator-token"),
     ]
@@ -435,3 +451,134 @@ def test_native_organization_responses_fail_closed_on_identity_and_invariant_bre
             response = client.request(method, public_paths[internal], json=body)
         assert response.status_code == status.HTTP_502_BAD_GATEWAY, (label, response.text)
         assert response.json()["code"] == "orchestration_invalid_payload", label
+
+
+def test_native_organization_team_member_persona_skill_id_contract_and_rejection() -> None:
+    """Thread personaSkillId across Team create/member-add requests and member record readbacks."""
+    team_create_body: dict[str, JsonValue] = {
+        **_team_create_body(),
+        "members": [
+            {
+                "profileId": _PROFILE_A,
+                "role": "Backtester",
+                "personaSkillId": "persona-quant-backtester",
+            },
+            {"profileId": _PROFILE_B, "role": None, "personaSkillId": "  "},
+        ],
+    }
+    team_reply: dict[str, JsonValue] = {
+        "team": _organization_team(
+            members=[
+                _member(
+                    participation_id=_PARTICIPATION_A,
+                    profile_id=_PROFILE_A,
+                    role="Backtester",
+                    persona_skill_id="persona-quant-backtester",
+                ),
+                _member(
+                    participation_id=_PARTICIPATION_B,
+                    profile_id=_PROFILE_B,
+                    role=None,
+                    include_persona_skill_id=False,
+                ),
+            ]
+        ),
+        "capacity": _capacity(),
+        "replayed": False,
+    }
+    add_body: dict[str, JsonValue] = {
+        "requestId": _REQUEST_ID,
+        "expectedTeamRevision": 1,
+        "profileId": _PROFILE_B,
+        "role": "Risk",
+        "personaSkillId": "persona-risk-underwriter",
+    }
+    add_reply: dict[str, JsonValue] = {
+        "team": _organization_team(
+            members=[
+                _member(
+                    participation_id=_PARTICIPATION_A,
+                    profile_id=_PROFILE_A,
+                    role="Backtester",
+                    persona_skill_id="persona-quant-backtester",
+                ),
+                _member(
+                    participation_id=_PARTICIPATION_B,
+                    profile_id=_PROFILE_B,
+                    role="Risk",
+                    persona_skill_id="persona-risk-underwriter",
+                ),
+            ]
+        ),
+        "capacity": _capacity(),
+        "replayed": False,
+    }
+    captured: Captured = []
+    routes: RouteResponseTable = {
+        ("POST", f"{_INTERNAL}/{_ORGANIZATION_ID}/teams/create"): (200, team_reply),
+        ("POST", f"{_TEAM_INTERNAL}/members/add"): (200, add_reply),
+    }
+    with _build_client(routes, captured) as client:
+        created = client.post(f"{_PUBLIC}/{_ORGANIZATION_ID}/teams", json=team_create_body)
+        added = client.post(f"{_TEAM_PUBLIC}/members/add", json=add_body)
+        bad_create = client.post(
+            f"{_PUBLIC}/{_ORGANIZATION_ID}/teams",
+            json={
+                **_team_create_body(),
+                "members": [
+                    {"profileId": _PROFILE_A, "role": "Bad", "personaSkillId": "INVALID!"},
+                    {"profileId": _PROFILE_B, "role": None},
+                ],
+            },
+        )
+        bad_add = client.post(
+            f"{_TEAM_PUBLIC}/members/add",
+            json={**add_body, "personaSkillId": "-bad-prefix"},
+        )
+
+    assert created.status_code == status.HTTP_200_OK, created.text
+    assert [m["personaSkillId"] for m in created.json()["team"]["members"]] == [
+        "persona-quant-backtester",
+        None,
+    ]
+    assert added.status_code == status.HTTP_200_OK, added.text
+    assert [m["personaSkillId"] for m in added.json()["team"]["members"]] == [
+        "persona-quant-backtester",
+        "persona-risk-underwriter",
+    ]
+    assert bad_create.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert bad_add.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert len(captured) == 2
+    assert captured[0][2] == {
+        **_team_create_body(),
+        "members": [
+            {
+                "profileId": _PROFILE_A,
+                "role": "Backtester",
+                "personaSkillId": "persona-quant-backtester",
+            },
+            {"profileId": _PROFILE_B, "role": None, "personaSkillId": None},
+        ],
+    }
+    assert captured[1][2] == add_body
+
+    bad_source_reply: dict[str, JsonValue] = {
+        "team": _organization_team(
+            members=[
+                _member(
+                    participation_id=_PARTICIPATION_A,
+                    profile_id=_PROFILE_A,
+                    role="Bad",
+                    persona_skill_id="NOT_A_VALID_SLUG",
+                )
+            ]
+        ),
+        "capacity": _capacity(),
+        "replayed": False,
+    }
+    with _build_client(
+        {("POST", f"{_TEAM_INTERNAL}/members/add"): (200, bad_source_reply)}, []
+    ) as client:
+        bad_source = client.post(f"{_TEAM_PUBLIC}/members/add", json=add_body)
+    assert bad_source.status_code == status.HTTP_502_BAD_GATEWAY
+    assert bad_source.json()["code"] == "orchestration_invalid_payload"

@@ -37,6 +37,7 @@ class OrganizationTeamMemberInputDict(TypedDict, total=True, closed=True):
 
     profileId: str
     role: str | None
+    personaSkillId: str | None
 
 
 class OrganizationTeamCreateRequestDict(TypedDict, total=True, closed=True):
@@ -57,6 +58,7 @@ class OrganizationTeamMemberAddRequestDict(TypedDict, total=True, closed=True):
     expectedTeamRevision: PositiveTeamRevision
     profileId: str
     role: str | None
+    personaSkillId: str | None
 
 
 class OrganizationTeamMemberRemoveRequestDict(TypedDict, total=True, closed=True):

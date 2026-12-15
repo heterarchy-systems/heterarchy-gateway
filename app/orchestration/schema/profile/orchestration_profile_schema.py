@@ -2,7 +2,7 @@
 
 from typing import Annotated, Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, JsonValue, model_validator
 
 from app.orchestration.application.inner_dto.profile_inner_dto import (
     CreateProfileCommandDto,
@@ -23,7 +23,14 @@ from app.orchestration.schema.types.orchestration_types import (
     TimestampMs,
 )
 from app.shared.base_schema import StrictRootSchemaModel, StrictSchemaModel
+from app.shared.types.wire_scalar_types import (
+    OptionalPersonaSkillId,
+    OptionalPersonaSkillIdInput,
+    fill_optional_wire_keys,
+)
 from app.shared.utils.model_policy import require_active_model
+
+_PROFILE_OPTIONAL_WIRE_KEYS: tuple[tuple[str, JsonValue], ...] = (("personaSkillId", None),)
 
 
 class CreateProfileRequest(StrictSchemaModel):
@@ -42,6 +49,10 @@ class CreateProfileRequest(StrictSchemaModel):
         str | None,
         Field(alias="preferredReasoning", description="Preferred reasoning or null."),
     ]
+    persona_skill_id: Annotated[
+        OptionalPersonaSkillIdInput,
+        Field(alias="personaSkillId", description="Optional bound Mission Persona skill ID."),
+    ]
     base_capabilities: Annotated[
         list[str],
         Field(alias="baseCapabilities", description="Reusable capability labels."),
@@ -50,6 +61,19 @@ class CreateProfileRequest(StrictSchemaModel):
         ExecutionPreferenceSchema | None,
         Field(alias="executionPreference", description="Optional reusable CLI preference."),
     ]
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_optional_fields(cls, value: JsonValue) -> JsonValue:
+        """Supply explicit None when optional personaSkillId is omitted.
+
+        Args:
+            value: Unvalidated Profile create JSON payload.
+        Return:
+            Normalized payload ready for strict validation.
+        """
+        result = fill_optional_wire_keys(value=value, defaults=_PROFILE_OPTIONAL_WIRE_KEYS)
+        return result
 
     @model_validator(mode="after")
     def validate_active_models(self) -> Self:
@@ -89,6 +113,7 @@ class CreateProfileRequest(StrictSchemaModel):
             display_name=self.display_name,
             preferred_model=self.preferred_model,
             preferred_reasoning=self.preferred_reasoning,
+            persona_skill_id=self.persona_skill_id,
             base_capabilities=tuple(self.base_capabilities),
             execution_preference=preference,
         )
@@ -115,6 +140,10 @@ class ProfileResponse(StrictSchemaModel):
     preferred_reasoning: Annotated[
         str | None,
         Field(alias="preferredReasoning", description="Preferred reasoning or null."),
+    ]
+    persona_skill_id: Annotated[
+        OptionalPersonaSkillId,
+        Field(alias="personaSkillId", description="Bound Mission Persona skill ID or null."),
     ]
     base_capabilities: Annotated[
         list[str],
@@ -145,6 +174,19 @@ class ProfileResponse(StrictSchemaModel):
         ExecutionPreferenceSchema | None,
         Field(alias="executionPreference", description="Reusable CLI preference or null."),
     ]
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_optional_fields(cls, value: JsonValue) -> JsonValue:
+        """Supply explicit None when optional personaSkillId is omitted in readbacks.
+
+        Args:
+            value: Unvalidated Profile response JSON payload.
+        Return:
+            Normalized payload ready for strict validation.
+        """
+        result = fill_optional_wire_keys(value=value, defaults=_PROFILE_OPTIONAL_WIRE_KEYS)
+        return result
 
 
 class ProfileCreateResponse(StrictSchemaModel):
@@ -199,6 +241,10 @@ class UpdateProfileConfigRequest(StrictSchemaModel):
         str | None,
         Field(alias="preferredReasoning", description="Preferred reasoning or null."),
     ]
+    persona_skill_id: Annotated[
+        OptionalPersonaSkillIdInput,
+        Field(alias="personaSkillId", description="Optional bound Mission Persona skill ID."),
+    ]
     base_capabilities: Annotated[
         list[str],
         Field(alias="baseCapabilities", description="Reusable capability labels."),
@@ -207,6 +253,19 @@ class UpdateProfileConfigRequest(StrictSchemaModel):
         ExecutionPreferenceSchema | None,
         Field(alias="executionPreference", description="Optional reusable CLI preference."),
     ]
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_optional_fields(cls, value: JsonValue) -> JsonValue:
+        """Supply explicit None when optional personaSkillId is omitted.
+
+        Args:
+            value: Unvalidated Profile update JSON payload.
+        Return:
+            Normalized payload ready for strict validation.
+        """
+        result = fill_optional_wire_keys(value=value, defaults=_PROFILE_OPTIONAL_WIRE_KEYS)
+        return result
 
     @model_validator(mode="after")
     def validate_active_models(self) -> Self:
@@ -246,6 +305,7 @@ class UpdateProfileConfigRequest(StrictSchemaModel):
             display_name=self.display_name,
             preferred_model=self.preferred_model,
             preferred_reasoning=self.preferred_reasoning,
+            persona_skill_id=self.persona_skill_id,
             base_capabilities=tuple(self.base_capabilities),
             execution_preference=preference,
         )
@@ -295,6 +355,10 @@ class ProfileConfigurationEcho(StrictSchemaModel):
     display_name: Annotated[str, Field(description="Profile display name.")]
     preferred_model: Annotated[str | None, Field(description="Preferred model or null.")]
     preferred_reasoning: Annotated[str | None, Field(description="Preferred reasoning or null.")]
+    persona_skill_id: Annotated[
+        str | None,
+        Field(description="Bound Mission Persona skill ID or null."),
+    ]
     base_capabilities: Annotated[tuple[str, ...], Field(description="Canonical capabilities.")]
     execution_preference: Annotated[
         ProfileExecutionPreferenceEcho | None,

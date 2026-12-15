@@ -36,7 +36,12 @@ from app.shared.ingredient_element.orchestration.profile_enums import (
     ProfileProviderFamilyEnum,
 )
 from app.shared.types.base_types import JsonObject
-from app.shared.types.wire_scalar_types import INT64_MAX, parse_wire_enum, parse_wire_uuid
+from app.shared.types.wire_scalar_types import (
+    INT64_MAX,
+    parse_optional_persona_skill_id,
+    parse_wire_enum,
+    parse_wire_uuid,
+)
 from app.shared.utils.wire_type_validation import (
     parse_wire_array,
     parse_wire_bool,
@@ -63,7 +68,7 @@ _PROFILE_REQUIRED_KEYS = (
     "lastUsedAtMs",
     "revision",
 )
-_PROFILE_OPTIONAL_KEYS = ("executionPreference",)
+_PROFILE_OPTIONAL_KEYS = ("executionPreference", "personaSkillId")
 _EXECUTION_PREFERENCE_REQUIRED_KEYS = (
     "cliEngine",
     "preferredModel",
@@ -253,6 +258,7 @@ def profile_configuration_from_request(
         display_name=command.display_name,
         preferred_model=command.preferred_model,
         preferred_reasoning=command.preferred_reasoning,
+        persona_skill_id=command.persona_skill_id,
         base_capabilities=tuple(sorted(command.base_capabilities)),
         execution_preference=preference,
     )
@@ -328,6 +334,7 @@ def _parse_profile(value: JsonValue) -> ProfileDto:
         value=payload.get("executionPreference"),
         parser=_parse_execution_preference,
     )
+    persona_skill_id = parse_optional_persona_skill_id(value=payload.get("personaSkillId"))
     result = ProfileDto(
         profile_id=parse_wire_uuid(value=payload["profileId"]),
         request_id=parse_wire_uuid(value=payload["requestId"]),
@@ -344,6 +351,7 @@ def _parse_profile(value: JsonValue) -> ProfileDto:
             value=payload["preferredReasoning"],
             parser=partial(parse_wire_str, label="preferredReasoning"),
         ),
+        persona_skill_id=persona_skill_id,
         base_capabilities=parse_wire_str_tuple(
             value=payload["baseCapabilities"], label="baseCapabilities"
         ),
@@ -442,6 +450,7 @@ def _profile_configuration_from_result(profile: ProfileDto) -> ProfileConfigurat
         display_name=profile.display_name,
         preferred_model=profile.preferred_model,
         preferred_reasoning=profile.preferred_reasoning,
+        persona_skill_id=profile.persona_skill_id,
         base_capabilities=profile.base_capabilities,
         execution_preference=preference,
     )

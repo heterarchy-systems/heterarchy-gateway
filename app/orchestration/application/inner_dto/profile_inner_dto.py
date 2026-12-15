@@ -35,6 +35,7 @@ class CreateProfileCommandDto:
     display_name: str
     preferred_model: str | None
     preferred_reasoning: str | None
+    persona_skill_id: str | None
     base_capabilities: tuple[str, ...]
     execution_preference: ExecutionPreferenceDto | None
 
@@ -55,6 +56,7 @@ class CreateProfileCommandDto:
             displayName=self.display_name,
             preferredModel=self.preferred_model,
             preferredReasoning=self.preferred_reasoning,
+            personaSkillId=self.persona_skill_id,
             baseCapabilities=list(self.base_capabilities),
             executionPreference=preference,
         )
@@ -70,6 +72,7 @@ class UpdateProfileConfigCommandDto:
     display_name: str
     preferred_model: str | None
     preferred_reasoning: str | None
+    persona_skill_id: str | None
     base_capabilities: tuple[str, ...]
     execution_preference: ExecutionPreferenceDto | None
 
@@ -90,6 +93,7 @@ class UpdateProfileConfigCommandDto:
             displayName=self.display_name,
             preferredModel=self.preferred_model,
             preferredReasoning=self.preferred_reasoning,
+            personaSkillId=self.persona_skill_id,
             baseCapabilities=list(self.base_capabilities),
             executionPreference=preference,
         )
@@ -129,6 +133,7 @@ class ProfileDto:
     provider_family: ProfileProviderFamilyEnum
     preferred_model: str | None
     preferred_reasoning: str | None
+    persona_skill_id: str | None
     base_capabilities: tuple[str, ...]
     lifecycle_state: ProfileLifecycleStateEnum
     creation_origin: ProfileCreationOriginEnum
@@ -159,6 +164,7 @@ class ProfileDto:
             providerFamily=self.provider_family,
             preferredModel=self.preferred_model,
             preferredReasoning=self.preferred_reasoning,
+            personaSkillId=self.persona_skill_id,
             baseCapabilities=list(self.base_capabilities),
             lifecycleState=self.lifecycle_state,
             creationOrigin=self.creation_origin,

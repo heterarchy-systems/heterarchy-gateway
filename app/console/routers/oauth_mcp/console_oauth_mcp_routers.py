@@ -7,6 +7,7 @@ from fastapi import APIRouter, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.console.application.hub.console_project_lock_registry import KeyedProjectLockRegistry
 from app.console.application.hub.console_schedule_runner import ConsoleScheduleRunner
 from app.console.application.inner_dto.console_oauth_mcp_dto import OAuthAuthorizeInput
 from app.console.application.oauth_mcp.console_oauth_mcp_app import (
@@ -15,6 +16,7 @@ from app.console.application.oauth_mcp.console_oauth_mcp_app import (
     load_configured_public_domain,
 )
 from app.console.application.oauth_mcp.console_oauth_mcp_store import access_token_is_active
+from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.exceptions.console_exceptions import CONSOLE_ERROR_RESPONSES
 from app.console.schema.oauth_mcp.console_oauth_mcp_schema import (
     McpEndpointInfoResponse,
@@ -259,6 +261,8 @@ async def mcp_info_route(
 async def mcp_rpc_route(
     request: Request,
     session: FromDishka[AsyncSession],
+    database: FromDishka[ConsoleDatabase],
+    lock_registry: FromDishka[KeyedProjectLockRegistry],
     orchestration_calling: FromDishka[OrchestrationCalling],
     forge_calling: FromDishka[ForgeCalling],
     schedule_runner: FromDishka[ConsoleScheduleRunner],
@@ -290,6 +294,8 @@ async def mcp_rpc_route(
         broker_probe_loopback_host=runtime_settings.broker_probe_loopback_host,
         forge_calling=forge_calling,
         schedule_runner=schedule_runner,
+        database=database,
+        lock_registry=lock_registry,
     ).dispatch_rpc(context=context)
     result = build_mcp_rpc_http_response(outcome=outcome)
     return result

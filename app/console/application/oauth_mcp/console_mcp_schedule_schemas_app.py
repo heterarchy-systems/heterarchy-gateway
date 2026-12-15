@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from app.console.schema.oauth_mcp.console_oauth_mcp_schema import (
+    McpToolArrayPropertySchema,
     McpToolInputSchema,
     McpToolPropertySchema,
 )
@@ -250,7 +251,7 @@ def schedule_id_only_input_schema(*, allow_request_id: bool) -> McpToolInputSche
     Return:
         McpToolInputSchema requiring schedule_id.
     """
-    props: dict[str, McpToolPropertySchema] = {
+    props: dict[str, McpToolPropertySchema | McpToolArrayPropertySchema] = {
         "schedule_id": McpToolPropertySchema(
             type="string",
             description="Target schedule identifier (e.g. 'sched-...').",

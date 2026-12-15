@@ -4,6 +4,7 @@ import os
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.console.application.hub.console_project_lock_registry import KeyedProjectLockRegistry
 from app.console.application.hub.console_schedule_runner import ConsoleScheduleRunner
 from app.console.application.inner_dto.console_oauth_mcp_dto import (
     McpHttpRequestContext,
@@ -17,6 +18,7 @@ from app.console.application.oauth_mcp.console_mcp_tools_app import (
     mcp_tool_exists,
 )
 from app.console.application.oauth_mcp.console_oauth_mcp_store import access_token_is_active
+from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.exceptions.console_exceptions import console_unauthorized_error
 from app.console.schema.oauth_mcp.console_oauth_mcp_schema import (
     MCP_PROTOCOL_VERSION,
@@ -119,6 +121,8 @@ async def _tools_call(
     broker_probe_loopback_host: str | None = None,
     forge_calling: ForgeCalling | None = None,
     schedule_runner: ConsoleScheduleRunner | None = None,
+    database: ConsoleDatabase | None = None,
+    lock_registry: KeyedProjectLockRegistry | None = None,
 ) -> McpJsonRpcResponse:
     """Execute tools/call over async ORM state and OrchestrationCaller.
 
@@ -128,8 +132,10 @@ async def _tools_call(
         session: Open async console database session.
         orchestration_calling: Shared Orchestration caller carrying pool and authorization.
         broker_probe_loopback_host: Compose-only alias for loopback Broker probes.
-        forge_calling: Optional Forge caller for DAG schedule scope lookups.
+        forge_calling: Optional Forge caller for DAG schedule and Organization scope lookups.
         schedule_runner: Optional ConsoleScheduleRunner woken on schedule mutations.
+        database: Optional application-scoped ConsoleDatabase owner for Organization creation.
+        lock_registry: Optional project/workspace lock registry for Organization creation.
     Return:
         McpJsonRpcResponse.
     """
@@ -150,6 +156,8 @@ async def _tools_call(
         broker_probe_loopback_host=broker_probe_loopback_host,
         forge_calling=forge_calling,
         schedule_runner=schedule_runner,
+        database=database,
+        lock_registry=lock_registry,
     )
     result = rpc_result_response(request_id=request_id, result_payload=tool_output)
     return result
@@ -163,6 +171,8 @@ async def _dispatch_rpc(
     broker_probe_loopback_host: str | None = None,
     forge_calling: ForgeCalling | None = None,
     schedule_runner: ConsoleScheduleRunner | None = None,
+    database: ConsoleDatabase | None = None,
+    lock_registry: KeyedProjectLockRegistry | None = None,
 ) -> McpJsonRpcResponse:
     """Dispatch one JSON-RPC request to its MCP method handler.
 
@@ -171,8 +181,10 @@ async def _dispatch_rpc(
         session: Open async console database session.
         orchestration_calling: Shared Orchestration caller carrying pool and authorization.
         broker_probe_loopback_host: Compose-only alias for loopback Broker probes.
-        forge_calling: Optional Forge caller for DAG schedule scope lookups.
+        forge_calling: Optional Forge caller for DAG schedule and Organization scope lookups.
         schedule_runner: Optional ConsoleScheduleRunner woken on schedule mutations.
+        database: Optional application-scoped ConsoleDatabase owner for Organization creation.
+        lock_registry: Optional project/workspace lock registry for Organization creation.
     Return:
         McpJsonRpcResponse.
     """
@@ -200,6 +212,8 @@ async def _dispatch_rpc(
             broker_probe_loopback_host=broker_probe_loopback_host,
             forge_calling=forge_calling,
             schedule_runner=schedule_runner,
+            database=database,
+            lock_registry=lock_registry,
         )
     result = rpc_error_response(
         request_id=request_id,
@@ -217,6 +231,8 @@ async def handle_mcp_rpc(
     broker_probe_loopback_host: str | None = None,
     forge_calling: ForgeCalling | None = None,
     schedule_runner: ConsoleScheduleRunner | None = None,
+    database: ConsoleDatabase | None = None,
+    lock_registry: KeyedProjectLockRegistry | None = None,
 ) -> McpRpcOutcome:
     """Verify OAuth when required and execute one Streamable HTTP MCP JSON-RPC request.
 
@@ -225,8 +241,10 @@ async def handle_mcp_rpc(
         context: Transport-free MCP request context carrying raw JSON body.
         orchestration_calling: Shared Orchestration caller carrying pool and authorization.
         broker_probe_loopback_host: Compose-only alias for loopback Broker probes.
-        forge_calling: Optional Forge caller for DAG schedule scope lookups.
+        forge_calling: Optional Forge caller for DAG schedule and Organization scope lookups.
         schedule_runner: Optional ConsoleScheduleRunner woken on schedule mutations.
+        database: Optional application-scoped ConsoleDatabase owner for Organization creation.
+        lock_registry: Optional project/workspace lock registry for Organization creation.
     Return:
         McpRpcOutcome carrying JSON-RPC response or notification acceptance signal.
     """
@@ -262,6 +280,8 @@ async def handle_mcp_rpc(
         broker_probe_loopback_host=broker_probe_loopback_host,
         forge_calling=forge_calling,
         schedule_runner=schedule_runner,
+        database=database,
+        lock_registry=lock_registry,
     )
     result = McpRpcOutcome(response=response, accepted_notification=False)
     return result
@@ -278,6 +298,8 @@ class ConsoleMcpRpcApplication:
         broker_probe_loopback_host: str | None = None,
         forge_calling: ForgeCalling | None = None,
         schedule_runner: ConsoleScheduleRunner | None = None,
+        database: ConsoleDatabase | None = None,
+        lock_registry: KeyedProjectLockRegistry | None = None,
     ) -> None:
         """Bind optional request-scoped session and upstream callers.
 
@@ -285,8 +307,10 @@ class ConsoleMcpRpcApplication:
             session: Open async console database session for POST /mcp.
             orchestration_calling: Shared Orchestration caller for POST /mcp.
             broker_probe_loopback_host: Compose-only alias for loopback Broker probes.
-            forge_calling: Optional Forge caller for DAG schedule scope lookups.
+            forge_calling: Optional Forge caller for DAG schedule and Organization scope lookups.
             schedule_runner: Optional ConsoleScheduleRunner woken on schedule mutations.
+            database: Optional application-scoped ConsoleDatabase owner for Organization creation.
+            lock_registry: Optional project/workspace lock registry for Organization creation.
         Return:
             None.
         """
@@ -295,6 +319,8 @@ class ConsoleMcpRpcApplication:
         self._broker_probe_loopback_host = broker_probe_loopback_host
         self._forge_calling = forge_calling
         self._schedule_runner = schedule_runner
+        self._database = database
+        self._lock_registry = lock_registry
 
     def inspect_info(self, *, context: McpHttpRequestContext) -> McpInfoOutcome:
         """Describe the Streamable HTTP MCP endpoint or signal 405 for SSE-only GET requests.
@@ -324,5 +350,7 @@ class ConsoleMcpRpcApplication:
             broker_probe_loopback_host=self._broker_probe_loopback_host,
             forge_calling=self._forge_calling,
             schedule_runner=self._schedule_runner,
+            database=self._database,
+            lock_registry=self._lock_registry,
         )
         return result

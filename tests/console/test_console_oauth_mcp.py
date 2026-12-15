@@ -46,6 +46,13 @@ _EXPECTED_TOOLS = [
     "heterarchy_get_team_governance",
     "heterarchy_get_team_motion",
     "heterarchy_get_team_successor_selection",
+    "heterarchy_list_installed_skills",
+    "heterarchy_list_agent_profiles",
+    "heterarchy_create_agent_profile",
+    "heterarchy_update_agent_profile",
+    "heterarchy_create_organization",
+    "heterarchy_create_organization_team",
+    "heterarchy_add_organization_team_member",
 ]
 _ZERO_ARG_READ_TOOLS = [
     "heterarchy_status",
@@ -54,6 +61,7 @@ _ZERO_ARG_READ_TOOLS = [
     "heterarchy_list_skill_packages",
     "heterarchy_list_schedules",
     "heterarchy_broker_status",
+    "heterarchy_list_installed_skills",
 ]
 
 
@@ -289,6 +297,16 @@ def test_mcp_initialize_tools_list_and_tools_call(client: TestClient) -> None:
     tools = listed["result"]["tools"]
     assert [tool["name"] for tool in tools] == _EXPECTED_TOOLS
     assert tools[0]["inputSchema"]["type"] == "object"
+    by_name = {tool["name"]: tool for tool in tools}
+    assert by_name["heterarchy_create_agent_profile"]["inputSchema"]["properties"][
+        "base_capabilities"
+    ]["items"] == {"type": "string"}
+    members_schema = by_name["heterarchy_create_organization_team"]["inputSchema"]["properties"][
+        "members"
+    ]
+    assert members_schema["type"] == "array"
+    assert members_schema["items"]["type"] == "object"
+    assert members_schema["items"]["required"] == ["profile_id"]
 
     teams = client.post(
         "/mcp",

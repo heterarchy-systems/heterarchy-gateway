@@ -28,6 +28,7 @@ class CreateProfileRequestDict(TypedDict, total=True, closed=True):
     displayName: str
     preferredModel: str | None
     preferredReasoning: str | None
+    personaSkillId: str | None
     baseCapabilities: list[str]
     executionPreference: ExecutionPreferenceDict | None
 
@@ -40,6 +41,7 @@ class UpdateProfileConfigRequestDict(TypedDict, total=True, closed=True):
     displayName: str
     preferredModel: str | None
     preferredReasoning: str | None
+    personaSkillId: str | None
     baseCapabilities: list[str]
     executionPreference: ExecutionPreferenceDict | None
 
@@ -61,6 +63,7 @@ class ProfileDict(TypedDict, total=True, closed=True):
     providerFamily: ProfileProviderFamilyEnum
     preferredModel: str | None
     preferredReasoning: str | None
+    personaSkillId: str | None
     baseCapabilities: list[str]
     lifecycleState: ProfileLifecycleStateEnum
     creationOrigin: ProfileCreationOriginEnum

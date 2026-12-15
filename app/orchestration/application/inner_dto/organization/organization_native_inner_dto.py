@@ -81,16 +81,21 @@ class OrganizationTeamMemberInputDto:
 
     profile_id: UUID
     role: str | None
+    persona_skill_id: str | None
 
     def to_dict(self) -> OrganizationTeamMemberInputDict:
-        """Serialize the member selection with an explicit nullable role.
+        """Serialize the member selection with explicit nullable role and personaSkillId.
 
         Args:
             None.
         Return:
             Complete camelCase member selection dictionary.
         """
-        result = OrganizationTeamMemberInputDict(profileId=str(self.profile_id), role=self.role)
+        result = OrganizationTeamMemberInputDict(
+            profileId=str(self.profile_id),
+            role=self.role,
+            personaSkillId=self.persona_skill_id,
+        )
         return result
 
 
@@ -132,6 +137,7 @@ class OrganizationTeamMemberAddCommandDto:
     expected_team_revision: PositiveTeamRevision
     profile_id: UUID
     role: str | None
+    persona_skill_id: str | None
 
     def to_dict(self) -> OrganizationTeamMemberAddRequestDict:
         """Serialize the member add command using source camelCase keys.
@@ -146,6 +152,7 @@ class OrganizationTeamMemberAddCommandDto:
             expectedTeamRevision=self.expected_team_revision,
             profileId=str(self.profile_id),
             role=self.role,
+            personaSkillId=self.persona_skill_id,
         )
         return result
 

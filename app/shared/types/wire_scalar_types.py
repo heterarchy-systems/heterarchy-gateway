@@ -1,5 +1,6 @@
 """Parse JSON UUID, integer, string, and enum scalars while retaining strict model policies."""
 
+import re
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated
@@ -8,6 +9,7 @@ from uuid import UUID
 from pydantic import AfterValidator, BeforeValidator, Field, JsonValue, TypeAdapter
 
 _UUID_ADAPTER = TypeAdapter(UUID)
+_PERSONA_SKILL_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 
 INT32_MIN = -(2**31)
 INT32_MAX = 2**31 - 1
@@ -142,8 +144,69 @@ def fill_optional_wire_keys(
     return result
 
 
+def _validate_non_null_persona_skill_id(
+    value: str,
+    *,
+    allow_blank_as_none: bool,
+) -> str | None:
+    """Validate a non-null Mission Persona skill identifier against the frozen slug grammar.
+
+    Args:
+        value: Candidate skill identifier string.
+        allow_blank_as_none: Normalize empty or whitespace-only strings to None when True.
+    Return:
+        Validated skill identifier string, or None when normalized from blank text.
+    """
+    if allow_blank_as_none and not value.strip():
+        return None
+    if _PERSONA_SKILL_ID_PATTERN.fullmatch(value) is None:
+        raise ValueError("personaSkillId must match ^[a-z0-9][a-z0-9-]{0,63}$")
+    result = value
+    return result
+
+
+def normalize_optional_persona_skill_id(value: JsonValue) -> str | None:
+    """Normalize an optional request personaSkillId (blank -> None, non-blank -> strict slug).
+
+    Args:
+        value: Incoming JSON scalar or None.
+    Return:
+        Validated persona skill identifier or None.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("personaSkillId must be a string or null")
+    result = _validate_non_null_persona_skill_id(value=value, allow_blank_as_none=True)
+    return result
+
+
+def parse_optional_persona_skill_id(value: JsonValue) -> str | None:
+    """Parse an optional response personaSkillId strictly (rejecting blank or invalid strings).
+
+    Args:
+        value: Source JSON scalar or None.
+    Return:
+        Validated persona skill identifier or None.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("personaSkillId must be a string or null")
+    result = _validate_non_null_persona_skill_id(value=value, allow_blank_as_none=False)
+    return result
+
+
 type WireUUID = Annotated[UUID, BeforeValidator(parse_wire_uuid)]
 type NonNilWireUUID = Annotated[WireUUID, AfterValidator(require_non_nil_uuid)]
+type OptionalPersonaSkillIdInput = Annotated[
+    str | None,
+    BeforeValidator(normalize_optional_persona_skill_id),
+]
+type OptionalPersonaSkillId = Annotated[
+    str | None,
+    BeforeValidator(parse_optional_persona_skill_id),
+]
 type UInt8 = Annotated[int, Field(ge=0, le=UINT8_MAX)]
 type Int64 = Annotated[int, Field(ge=INT64_MIN, le=INT64_MAX)]
 type UInt32 = Annotated[int, Field(ge=0, le=UINT32_MAX)]

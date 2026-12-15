@@ -87,6 +87,7 @@ class TeamMemberRecordDict(TypedDict, total=True, closed=True):
     profileId: str | None
     displayName: str | None
     role: str | None
+    personaSkillId: str | None
     state: str
     revision: UnsignedTeamRevision
     joinedAtMs: TimestampMs

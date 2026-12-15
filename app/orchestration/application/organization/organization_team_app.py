@@ -121,6 +121,7 @@ def to_member_record_dto(
         profile_id=member.profile_id,
         display_name=member.display_name,
         role=member.role,
+        persona_skill_id=member.persona_skill_id,
         state=TeamMembershipStateEnum(member.state),
         revision=member.revision,
         joined_at_ms=member.joined_at_ms,

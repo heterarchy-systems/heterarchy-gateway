@@ -13,6 +13,7 @@ from app.console.application.hub.console_hub_app import (
     build_console_live_status,
     read_skill_package_items,
 )
+from app.console.application.hub.console_project_lock_registry import KeyedProjectLockRegistry
 from app.console.application.hub.console_schedule_runner import ConsoleScheduleRunner
 from app.console.application.inner_dto.types.console_wire_types import (
     McpStatusSummaryWireDict,
@@ -53,6 +54,14 @@ from app.console.application.oauth_mcp.console_mcp_schedule_tools_app import (
     update_schedule_input_schema,
     update_schedule_mcp_tool,
 )
+from app.console.application.oauth_mcp.tools.console_mcp_organization_mutation_tools_app import (
+    create_organization_mcp_tool,
+)
+from app.console.application.oauth_mcp.tools.console_mcp_persona_org_registry import (
+    PERSONA_ORG_TOOL_SCHEMAS,
+    PERSONA_ORG_TOOLS,
+)
+from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.schema.oauth_mcp.console_oauth_mcp_schema import (
     McpTextContent,
     McpToolCallResult,
@@ -357,6 +366,7 @@ _TOOL_SCHEMAS: dict[HeterarchyMcpToolNameEnum, McpToolInputSchema] = {
     HeterarchyMcpToolNameEnum.GET_TEAM_GOVERNANCE: team_governance_input_schema(),
     HeterarchyMcpToolNameEnum.GET_TEAM_MOTION: team_motion_input_schema(),
     HeterarchyMcpToolNameEnum.GET_TEAM_SUCCESSOR_SELECTION: team_successor_selection_input_schema(),
+    **PERSONA_ORG_TOOL_SCHEMAS,
 }
 
 _TOOLS: tuple[tuple[HeterarchyMcpToolNameEnum, str, ToolRunner | None], ...] = (
@@ -454,6 +464,7 @@ _TOOLS: tuple[tuple[HeterarchyMcpToolNameEnum, str, ToolRunner | None], ...] = (
         GET_TEAM_SUCCESSOR_SELECTION_DESCRIPTION,
         team_successor_selection_mcp_tool,
     ),
+    *PERSONA_ORG_TOOLS,
 )
 
 MCP_TOOL_NAMES: tuple[str, ...] = tuple(name.value for name, _desc, _run in _TOOLS)
@@ -499,6 +510,8 @@ async def call_mcp_tool(
     broker_probe_loopback_host: str | None = None,
     forge_calling: ForgeCalling | None = None,
     schedule_runner: ConsoleScheduleRunner | None = None,
+    database: ConsoleDatabase | None = None,
+    lock_registry: KeyedProjectLockRegistry | None = None,
 ) -> McpToolCallResult:
     """Execute one Heterarchy MCP tool.
 
@@ -508,8 +521,10 @@ async def call_mcp_tool(
         session: Open async console database session.
         orchestration_calling: Shared Orchestration caller carrying pool and authorization.
         broker_probe_loopback_host: Compose-only alias for loopback TCP probes.
-        forge_calling: Optional Forge caller for DAG schedule scope resolution.
+        forge_calling: Optional Forge caller for DAG schedule and Organization scope resolution.
         schedule_runner: Optional ConsoleScheduleRunner to wake after schedule mutations.
+        database: Optional application-scoped ConsoleDatabase owner for Organization creation.
+        lock_registry: Optional project/workspace lock registry for Organization creation.
     Return:
         McpToolCallResult; tool failures are reported with isError instead of raising.
     """
@@ -537,6 +552,14 @@ async def call_mcp_tool(
                 arguments=arguments,
                 session=session,
                 schedule_runner=schedule_runner,
+            )
+        elif tool_enum is HeterarchyMcpToolNameEnum.CREATE_ORGANIZATION:
+            text = await create_organization_mcp_tool(
+                arguments=arguments,
+                database=database,
+                lock_registry=lock_registry,
+                forge_calling=forge_calling,
+                orchestration_calling=orchestration_calling,
             )
         elif runner is _broker_tool:
             text = await _broker_tool(

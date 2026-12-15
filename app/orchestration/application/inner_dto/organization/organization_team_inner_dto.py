@@ -224,6 +224,7 @@ class TeamMemberRecordDto:
     profile_id: UUID | None
     display_name: str | None
     role: str | None
+    persona_skill_id: str | None
     state: TeamMembershipStateEnum
     revision: UnsignedTeamRevision
     joined_at_ms: TimestampMs
@@ -244,6 +245,7 @@ class TeamMemberRecordDto:
             profileId=_optional_uuid(value=self.profile_id),
             displayName=self.display_name,
             role=self.role,
+            personaSkillId=self.persona_skill_id,
             state=self.state.value,
             revision=self.revision,
             joinedAtMs=self.joined_at_ms,

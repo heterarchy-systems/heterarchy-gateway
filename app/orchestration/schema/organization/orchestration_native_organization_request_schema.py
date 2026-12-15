@@ -3,7 +3,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from pydantic import Field
+from pydantic import Field, JsonValue, model_validator
 
 from app.orchestration.application.inner_dto.organization.organization_native_inner_dto import (
     OrganizationCreateCommandDto,
@@ -24,6 +24,12 @@ from app.orchestration.schema.types.organization_types import (
     PositiveTeamRevision,
 )
 from app.shared.base_schema import StrictSchemaModel
+from app.shared.types.wire_scalar_types import (
+    OptionalPersonaSkillIdInput,
+    fill_optional_wire_keys,
+)
+
+_MEMBER_OPTIONAL_WIRE_KEYS: tuple[tuple[str, JsonValue], ...] = (("personaSkillId", None),)
 
 
 class OrganizationCreateRequest(StrictSchemaModel):
@@ -80,6 +86,26 @@ class OrganizationTeamMemberInputSchema(StrictSchemaModel):
         OrganizationTeamRole | None,
         Field(description="Optional single-line free-text role label of 1..=64 chars."),
     ]
+    persona_skill_id: Annotated[
+        OptionalPersonaSkillIdInput,
+        Field(
+            alias="personaSkillId",
+            description="Optional per-member Mission Persona skill ID override.",
+        ),
+    ]
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_optional_fields(cls, value: JsonValue) -> JsonValue:
+        """Supply explicit None when optional personaSkillId is omitted.
+
+        Args:
+            value: Unvalidated Team member input JSON payload.
+        Return:
+            Normalized payload ready for strict validation.
+        """
+        result = fill_optional_wire_keys(value=value, defaults=_MEMBER_OPTIONAL_WIRE_KEYS)
+        return result
 
     def to_inner_dto(self) -> OrganizationTeamMemberInputDto:
         """Convert the validated member selection into an immutable DTO.
@@ -89,7 +115,11 @@ class OrganizationTeamMemberInputSchema(StrictSchemaModel):
         Return:
             Immutable member selection.
         """
-        result = OrganizationTeamMemberInputDto(profile_id=self.profile_id, role=self.role)
+        result = OrganizationTeamMemberInputDto(
+            profile_id=self.profile_id,
+            role=self.role,
+            persona_skill_id=self.persona_skill_id,
+        )
         return result
 
 
@@ -153,6 +183,26 @@ class OrganizationTeamMemberAddRequest(StrictSchemaModel):
         OrganizationTeamRole | None,
         Field(description="Optional single-line free-text role label of 1..=64 chars."),
     ]
+    persona_skill_id: Annotated[
+        OptionalPersonaSkillIdInput,
+        Field(
+            alias="personaSkillId",
+            description="Optional per-member Mission Persona skill ID override.",
+        ),
+    ]
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_optional_fields(cls, value: JsonValue) -> JsonValue:
+        """Supply explicit None when optional personaSkillId is omitted.
+
+        Args:
+            value: Unvalidated Team member add JSON payload.
+        Return:
+            Normalized payload ready for strict validation.
+        """
+        result = fill_optional_wire_keys(value=value, defaults=_MEMBER_OPTIONAL_WIRE_KEYS)
+        return result
 
     def to_inner_dto(self) -> OrganizationTeamMemberAddCommandDto:
         """Convert the validated request into an immutable command DTO.
@@ -167,6 +217,7 @@ class OrganizationTeamMemberAddRequest(StrictSchemaModel):
             expected_team_revision=self.expected_team_revision,
             profile_id=self.profile_id,
             role=self.role,
+            persona_skill_id=self.persona_skill_id,
         )
         return result
 

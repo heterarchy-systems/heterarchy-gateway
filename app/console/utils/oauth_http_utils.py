@@ -66,14 +66,19 @@ AUTH_SCHEME = "Bearer"
 JSONRPC_VERSION = "2.0"
 NO_STORE_HEADERS: dict[str, str] = {"Cache-Control": "no-store", "Pragma": "no-cache"}
 MCP_INSTRUCTIONS = (
-    "Heterarchy Gateway MCP: inspect and schedule autonomous organization workflows. Use "
-    "heterarchy_status for a live overview, heterarchy_list_teams / heterarchy_list_elections "
-    "for team governance, heterarchy_list_schedules / heterarchy_create_schedule / "
-    "heterarchy_update_schedule / heterarchy_delete_schedule / heterarchy_run_schedule_now to "
-    "schedule recurring team discussions, CLI check-ins, and autonomous DAG runs (differential "
-    "autonomy gate auto-approves routine meetings and >=60m DAGs while escalating full-access "
-    "or <60m write DAGs to CEO approval), heterarchy_list_skill_packages for Skill Packages, "
-    "and heterarchy_broker_status for Broker connectivity."
+    "Heterarchy Gateway MCP: inspect, provision, and schedule autonomous organization workflows. "
+    "Use heterarchy_status for a live overview, heterarchy_list_installed_skills for installed "
+    "persona-* and domain skills, heterarchy_list_agent_profiles / heterarchy_create_agent_profile "
+    "/ heterarchy_update_agent_profile to manage global Agent Profiles with personaSkillId, "
+    "heterarchy_create_organization / heterarchy_create_organization_team / "
+    "heterarchy_add_organization_team_member to build Native Organizations and Teams, "
+    "heterarchy_list_teams / heterarchy_list_elections for team governance, "
+    "heterarchy_list_schedules / heterarchy_create_schedule / heterarchy_update_schedule / "
+    "heterarchy_delete_schedule / heterarchy_run_schedule_now to schedule recurring team "
+    "discussions, CLI check-ins, and autonomous DAG runs (differential autonomy gate auto-approves "
+    "routine meetings and >=60m DAGs while escalating full-access or <60m write DAGs to CEO "
+    "approval), heterarchy_list_skill_packages for Skill Packages, and heterarchy_broker_status "
+    "for Broker connectivity."
 )
 
 

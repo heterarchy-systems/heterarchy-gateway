@@ -22,16 +22,21 @@ __all__ = [
     "MCP_SUPPORTED_PROTOCOL_VERSIONS",
     "McpEndpointInfoResponse",
     "McpInitializeResult",
+    "McpInstalledSkillItem",
+    "McpInstalledSkillsResult",
     "McpJsonRpcError",
     "McpJsonRpcResponse",
     "McpPingResult",
     "McpServerCapabilities",
     "McpServerInfo",
     "McpTextContent",
+    "McpToolArrayPropertySchema",
     "McpToolCallResult",
     "McpToolDefinition",
     "McpToolInputSchema",
+    "McpToolObjectArrayItemSchema",
     "McpToolPropertySchema",
+    "McpToolScalarArrayItemSchema",
     "McpToolsCapability",
     "McpToolsListResult",
     "OAuthAuthorizationServerMetadata",
@@ -152,17 +157,79 @@ class OAuthMcpStatusResponse(StrictSchemaModel):
 
 
 class McpToolPropertySchema(StrictSchemaModel):
-    """JSON Schema of one tool argument."""
+    """JSON Schema of one scalar tool argument."""
 
     type: Annotated[str, Field(description="JSON type.")]
     description: Annotated[str, Field(description="Argument description.")]
+
+
+class McpToolScalarArrayItemSchema(StrictSchemaModel):
+    """JSON Schema of scalar elements inside an array-typed MCP tool argument."""
+
+    type: Annotated[str, Field(description="JSON scalar type for each array element.")]
+
+
+class McpToolObjectArrayItemSchema(StrictSchemaModel):
+    """JSON Schema of object elements inside an array-typed MCP tool argument."""
+
+    type: Annotated[str, Field(description="Always object.")]
+    properties: Annotated[
+        dict[str, McpToolPropertySchema],
+        Field(description="Properties of each object element."),
+    ]
+    required: Annotated[list[str], Field(description="Required keys for each object element.")]
+    additional_properties: Annotated[bool, Field(serialization_alias="additionalProperties")]
+
+
+class McpToolArrayPropertySchema(StrictSchemaModel):
+    """JSON Schema of one array-typed MCP tool argument with explicit item typing."""
+
+    type: Annotated[str, Field(description="Always array.")]
+    description: Annotated[str, Field(description="Argument description.")]
+    items: Annotated[
+        McpToolScalarArrayItemSchema | McpToolObjectArrayItemSchema,
+        Field(description="JSON Schema for array elements."),
+    ]
+
+
+class McpInstalledSkillItem(StrictSchemaModel):
+    """One deduplicated skill discovered from Antigravity or Codex local skill directories."""
+
+    id: Annotated[str, Field(description="Canonical skill folder identifier.")]
+    name: Annotated[str, Field(description="Skill display name from SKILL.md frontmatter.")]
+    description: Annotated[str, Field(description="Skill summary from SKILL.md frontmatter.")]
+    clients: Annotated[
+        list[str],
+        Field(description="Sorted list of installed clients carrying this skill."),
+    ]
+    is_persona: Annotated[
+        bool,
+        Field(description="True when the skill ID starts with 'persona-'."),
+    ]
+
+
+class McpInstalledSkillsResult(StrictSchemaModel):
+    """Deduplicated inventory of installed skills returned by heterarchy_list_installed_skills."""
+
+    skills: Annotated[
+        list[McpInstalledSkillItem],
+        Field(description="Discovered installed skills (persona skills first, then alphabetical)."),
+    ]
+    total: Annotated[int, Field(description="Total number of returned skills.", ge=0)]
+    persona_count: Annotated[
+        int,
+        Field(description="Number of returned skills whose ID starts with 'persona-'.", ge=0),
+    ]
 
 
 class McpToolInputSchema(StrictSchemaModel):
     """JSON Schema of tool arguments."""
 
     type: Annotated[str, Field(description="Always object.")]
-    properties: Annotated[dict[str, McpToolPropertySchema], Field(description="Arguments.")]
+    properties: Annotated[
+        dict[str, McpToolPropertySchema | McpToolArrayPropertySchema],
+        Field(description="Arguments."),
+    ]
     required: Annotated[list[str], Field(description="Required arguments.")]
     additional_properties: Annotated[bool, Field(serialization_alias="additionalProperties")]
 

@@ -24,6 +24,8 @@ def profile_payload(
     display_name: str = "Profile create replay",
     preferred_model: str | None = None,
     preferred_reasoning: str | None = None,
+    persona_skill_id: str | None = None,
+    include_persona_skill_id: bool = False,
     base_capabilities: tuple[str, ...] = ("verification",),
     created_at_ms: int = 10,
     updated_at_ms: int | None = None,
@@ -70,6 +72,8 @@ def profile_payload(
     }
     if include_execution_preference:
         profile["executionPreference"] = execution_preference
+    if include_persona_skill_id:
+        profile["personaSkillId"] = persona_skill_id
     result: JsonValue = profile
     return result
 
@@ -79,6 +83,8 @@ def create_outcome_payload(
     created: bool,
     provider_family: str,
     profile_request_id: str = _CREATE_REQUEST_ID,
+    persona_skill_id: str | None = None,
+    include_persona_skill_id: bool = False,
     execution_preference: JsonValue | None = None,
 ) -> JsonValue:
     """Build a source create or exact replay response fixture.
@@ -86,6 +92,8 @@ def create_outcome_payload(
     Args:
         created: Whether the source created a new Profile.
         provider_family: Source Profile provider family.
+        persona_skill_id: Optional bound Mission Persona skill ID.
+        include_persona_skill_id: Whether to include personaSkillId in the fixture.
         execution_preference: Optional reusable CLI execution preference.
     Return:
         Source create outcome wrapper.
@@ -94,6 +102,8 @@ def create_outcome_payload(
         "profile": profile_payload(
             provider_family=provider_family,
             profile_request_id=profile_request_id,
+            persona_skill_id=persona_skill_id,
+            include_persona_skill_id=include_persona_skill_id,
             execution_preference=execution_preference,
             include_execution_preference=execution_preference is not None,
         ),
@@ -113,6 +123,8 @@ def mutation_payload(
     display_name: str = "Profile create replay",
     preferred_model: str | None = None,
     preferred_reasoning: str | None = None,
+    persona_skill_id: str | None = None,
+    include_persona_skill_id: bool = False,
     base_capabilities: tuple[str, ...] = ("verification",),
     execution_preference: JsonValue | None = None,
     include_execution_preference: bool = False,
@@ -129,6 +141,8 @@ def mutation_payload(
         display_name: Source Profile display name.
         preferred_model: Source preferred model or null.
         preferred_reasoning: Source preferred reasoning or null.
+        persona_skill_id: Optional bound Mission Persona skill ID.
+        include_persona_skill_id: Whether to include personaSkillId in the fixture.
         base_capabilities: Source Profile capabilities.
         execution_preference: Optional source execution preference.
         include_execution_preference: Whether to include the skip-serialized field.
@@ -146,6 +160,8 @@ def mutation_payload(
             display_name=display_name,
             preferred_model=preferred_model,
             preferred_reasoning=preferred_reasoning,
+            persona_skill_id=persona_skill_id,
+            include_persona_skill_id=include_persona_skill_id,
             base_capabilities=base_capabilities,
             execution_preference=execution_preference,
             include_execution_preference=include_execution_preference,
@@ -293,9 +309,15 @@ def test_profile_create_preserves_new_and_exact_replay_statuses() -> None:
         assert response.json()["profile"]["providerFamily"] == provider_family, case_id
         assert "executionPreference" in response.json()["profile"], case_id
         assert response.json()["profile"]["executionPreference"] == preference, case_id
+        assert response.json()["profile"]["personaSkillId"] is None, case_id
         assert len(captured) == 1, case_id
         assert captured[0].url.path == "/internal/v1/agent-profiles", case_id
-        assert decode_json(captured[0].content) == create_request_payload(preference), case_id
+        expected_forwarded = create_request_payload(preference)
+        assert isinstance(expected_forwarded, dict)
+        assert decode_json(captured[0].content) == {
+            **expected_forwarded,
+            "personaSkillId": None,
+        }, case_id
 
 
 def test_profile_list_returns_a_root_array_and_forwards_limit() -> None:
@@ -625,7 +647,12 @@ def test_profile_update_disable_and_retire_forward_source_contracts() -> None:
         assert response.json()["profile"]["profileId"] == _PROFILE_ID, kind
         assert len(captured) == 1, kind
         assert captured[0].url.path == source_path, kind
-        assert decode_json(captured[0].content) == request_body, kind
+        expected_forwarded = (
+            {**request_body, "personaSkillId": None}
+            if kind == "update" and isinstance(request_body, dict)
+            else request_body
+        )
+        assert decode_json(captured[0].content) == expected_forwarded, kind
 
 
 def test_profile_update_accepts_source_sorted_configuration_and_preference() -> None:
@@ -678,7 +705,8 @@ def test_profile_update_accepts_source_sorted_configuration_and_preference() -> 
         "read",
         "write",
     ]
-    assert decode_json(captured[0].content) == request_body
+    assert isinstance(request_body, dict)
+    assert decode_json(captured[0].content) == {**request_body, "personaSkillId": None}
 
 
 def test_profile_update_rejects_source_response_configuration_mismatches() -> None:
@@ -1023,3 +1051,133 @@ def test_profile_routes_reject_retired_models_on_write_but_preserve_historical_r
     assert read_resp.status_code == 200
     assert read_resp.json()["preferredModel"] == "gpt-5.6-sol"
     assert read_resp.json()["executionPreference"]["preferredModel"] == "gpt-6-sol"
+
+
+def test_profile_persona_skill_id_forwarding_echo_and_rejection() -> None:
+    """Validate personaSkillId forwarding, blank normalization, echo fence, and strict rejection."""
+    base_create = create_request_payload()
+    assert isinstance(base_create, dict)
+    create_cases: dict[str, tuple[JsonValue, str | None]] = {
+        "explicit_slug": (
+            {**base_create, "personaSkillId": "persona-quant-ceo"},
+            "persona-quant-ceo",
+        ),
+        "blank_normalizes_to_none": ({**base_create, "personaSkillId": "   "}, None),
+    }
+    for case_id, (request_body, expected_persona) in create_cases.items():
+        captured: list[httpx.Request] = []
+        client = make_client(
+            "POST",
+            "/internal/v1/agent-profiles",
+            201,
+            create_outcome_payload(
+                created=True,
+                provider_family="unbound",
+                persona_skill_id=expected_persona,
+                include_persona_skill_id=True,
+            ),
+            captured,
+        )
+        with client:
+            resp = client.post("/orchestrations/profiles", json=request_body)
+        assert resp.status_code == 201, (case_id, resp.text)
+        assert resp.json()["profile"]["personaSkillId"] == expected_persona, case_id
+        forwarded = decode_json(captured[0].content)
+        assert isinstance(forwarded, dict)
+        assert forwarded["personaSkillId"] == expected_persona, case_id
+
+    base_update = profile_update_request_payload(
+        display_name="Quant CEO",
+        preferred_model="gemini-4-hydrogen",
+        preferred_reasoning="extra",
+        base_capabilities=("governance",),
+        execution_preference=None,
+    )
+    assert isinstance(base_update, dict)
+    update_captured: list[httpx.Request] = []
+    update_client = make_client(
+        "PUT",
+        f"/internal/v1/agent-profiles/{_PROFILE_ID}/configuration",
+        200,
+        mutation_payload(
+            kind="update",
+            display_name="Quant CEO",
+            preferred_model="gemini-4-hydrogen",
+            preferred_reasoning="extra",
+            persona_skill_id="persona-quant-ceo",
+            include_persona_skill_id=True,
+            base_capabilities=("governance",),
+        ),
+        update_captured,
+    )
+    with update_client:
+        updated = update_client.put(
+            f"/orchestrations/profiles/{_PROFILE_ID}/configuration",
+            json={**base_update, "personaSkillId": "persona-quant-ceo"},
+        )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["profile"]["personaSkillId"] == "persona-quant-ceo"
+    update_forwarded = decode_json(update_captured[0].content)
+    assert isinstance(update_forwarded, dict)
+    assert update_forwarded["personaSkillId"] == "persona-quant-ceo"
+
+    mismatch_client = make_client(
+        "PUT",
+        f"/internal/v1/agent-profiles/{_PROFILE_ID}/configuration",
+        200,
+        mutation_payload(
+            kind="update",
+            display_name="Quant CEO",
+            preferred_model="gemini-4-hydrogen",
+            preferred_reasoning="extra",
+            persona_skill_id="persona-other",
+            include_persona_skill_id=True,
+            base_capabilities=("governance",),
+        ),
+        [],
+    )
+    with mismatch_client:
+        mismatch = mismatch_client.put(
+            f"/orchestrations/profiles/{_PROFILE_ID}/configuration",
+            json={**base_update, "personaSkillId": "persona-quant-ceo"},
+        )
+    assert mismatch.status_code == 502
+    assert mismatch.json()["code"] == "orchestration_invalid_payload"
+
+    invalid_ids: tuple[JsonValue, ...] = (
+        "UPPERCASE",
+        "-leading-dash",
+        "../traversal",
+        "a" * 65,
+        123,
+    )
+    reject_captured: list[httpx.Request] = []
+    with (
+        GatewayTestClientBuilder()
+        .with_route_table({}, on_match=reject_captured.append)
+        .build_client() as client
+    ):
+        for bad_id in invalid_ids:
+            bad_create = client.post(
+                "/orchestrations/profiles",
+                json={**base_create, "personaSkillId": bad_id},
+            )
+            assert bad_create.status_code == 422, ("create", bad_id)
+            bad_update = client.put(
+                f"/orchestrations/profiles/{_PROFILE_ID}/configuration",
+                json={**base_update, "personaSkillId": bad_id},
+            )
+            assert bad_update.status_code == 422, ("update", bad_id)
+    assert reject_captured == []
+
+    bad_source_client = make_client(
+        "GET",
+        f"/internal/v1/agent-profiles/{_PROFILE_ID}",
+        200,
+        profile_payload(persona_skill_id="INVALID_SLUG", include_persona_skill_id=True),
+        [],
+    )
+    with bad_source_client:
+        bad_source = bad_source_client.get(f"/orchestrations/profiles/{_PROFILE_ID}")
+    assert bad_source.status_code == 502
+    assert bad_source.json()["code"] == "orchestration_invalid_payload"

@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from pydantic import Field
+from pydantic import Field, JsonValue, model_validator
 
 from app.orchestration.schema.autonomy.orchestration_autonomy_scope_schema import (
     WorkspaceQueryScopeSchema,
@@ -16,6 +16,12 @@ from app.orchestration.schema.types.organization_types import (
     UnsignedTeamRevision,
 )
 from app.shared.base_schema import StrictSchemaModel
+from app.shared.types.wire_scalar_types import (
+    OptionalPersonaSkillId,
+    fill_optional_wire_keys,
+)
+
+_TEAM_MEMBER_RECORD_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (("personaSkillId", None),)
 
 
 class TeamResponse(StrictSchemaModel):
@@ -180,6 +186,13 @@ class TeamMemberRecordSchema(StrictSchemaModel):
         Field(alias="displayName", description="Optional Profile display name decoration."),
     ]
     role: Annotated[str | None, Field(description="Optional declared role inside the Team.")]
+    persona_skill_id: Annotated[
+        OptionalPersonaSkillId,
+        Field(
+            alias="personaSkillId",
+            description="Resolved or overridden Mission Persona skill ID.",
+        ),
+    ]
     state: Annotated[
         TeamMembershipState,
         Field(description="Closed Team membership lifecycle state."),
@@ -193,6 +206,19 @@ class TeamMemberRecordSchema(StrictSchemaModel):
         TimestampMs | None,
         Field(alias="leftAtMs", description="Optional membership leave time in Unix milliseconds."),
     ]
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_optional_fields(cls, value: JsonValue) -> JsonValue:
+        """Supply explicit None when optional personaSkillId is omitted in Team member records.
+
+        Args:
+            value: Unvalidated Team member record JSON payload.
+        Return:
+            Normalized payload ready for strict validation.
+        """
+        result = fill_optional_wire_keys(value=value, defaults=_TEAM_MEMBER_RECORD_OPTIONAL_KEYS)
+        return result
 
 
 class TeamMutationReceiptSchema(StrictSchemaModel):
