@@ -83,6 +83,9 @@ class CodexQuotaWindow(StrictSchemaModel):
     resets_at_sec: Annotated[
         int | None, Field(description="Reset Unix timestamp in seconds when reported.", ge=0)
     ]
+    nearing_exhaustion: Annotated[
+        bool, Field(description="Whether this Codex quota window is nearing exhaustion.")
+    ]
 
 
 class AntigravityQuotaWindow(StrictSchemaModel):
@@ -95,6 +98,9 @@ class AntigravityQuotaWindow(StrictSchemaModel):
         Field(description="Quota fraction remaining, or null for a disabled window.", ge=0, le=1),
     ]
     resets_at_sec: Annotated[int | None, Field(description="Reset time as Unix seconds.", ge=0)]
+    nearing_exhaustion: Annotated[
+        bool, Field(description="Whether this Antigravity quota window is nearing exhaustion.")
+    ]
 
 
 class AntigravityQuotas(StrictSchemaModel):
@@ -113,6 +119,9 @@ class ClaudeQuotaWindow(StrictSchemaModel):
     duration_minutes: Annotated[int, Field(description="Window duration in minutes.", gt=0)]
     used_percent: Annotated[int, Field(description="Reported usage in percent.", ge=0, le=100)]
     resets_at_sec: Annotated[int | None, Field(description="Reset time as Unix seconds.", ge=0)]
+    nearing_exhaustion: Annotated[
+        bool, Field(description="Whether this Claude Code quota window is nearing exhaustion.")
+    ]
 
 
 class ClaudeQuotas(StrictSchemaModel):

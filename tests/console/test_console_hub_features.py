@@ -1308,15 +1308,42 @@ def test_cli_quota_proxies_runner_and_degrades_gracefully(
             if mode == "unreachable":
                 raise httpx.ConnectError("runner unavailable", request=request)
             if mode == "codex_unavailable":
-                # Deliberately omits "claude" to verify roll-forward compatibility with older Runner.
+                # Deliberately omits "claude" and "nearing_exhaustion" for roll-forward compatibility.
                 return httpx.Response(
                     200,
                     json={
                         "codex_state": "unavailable",
                         "primary": None,
                         "secondary": None,
-                        "antigravity": {"state": "available", "windows": []},
+                        "antigravity": {
+                            "state": "available",
+                            "windows": [
+                                {
+                                    "group": "gemini",
+                                    "duration_minutes": 300,
+                                    "remaining_fraction": 0.5,
+                                    "resets_at_sec": None,
+                                }
+                            ],
+                        },
                         "observed_at_ms": 1700000001000,
+                    },
+                )
+            if mode == "invalid_nearing_exhaustion":
+                return httpx.Response(
+                    200,
+                    json={
+                        "codex_state": "available",
+                        "primary": {
+                            "used_percent": 50,
+                            "duration_minutes": 300,
+                            "resets_at_sec": 1795200000,
+                            "nearing_exhaustion": "yes",
+                        },
+                        "secondary": None,
+                        "antigravity": {"state": "not_configured", "windows": []},
+                        "claude": {"state": "not_configured", "windows": []},
+                        "observed_at_ms": 1700000002000,
                     },
                 )
             return httpx.Response(
@@ -1327,11 +1354,13 @@ def test_cli_quota_proxies_runner_and_degrades_gracefully(
                         "used_percent": 100,
                         "duration_minutes": 300,
                         "resets_at_sec": 1795200000,
+                        "nearing_exhaustion": True,
                     },
                     "secondary": {
                         "used_percent": 24,
                         "duration_minutes": 10080,
                         "resets_at_sec": None,
+                        "nearing_exhaustion": False,
                     },
                     "antigravity": {
                         "state": "available",
@@ -1341,24 +1370,28 @@ def test_cli_quota_proxies_runner_and_degrades_gracefully(
                                 "duration_minutes": 300,
                                 "remaining_fraction": 1,
                                 "resets_at_sec": None,
+                                "nearing_exhaustion": False,
                             },
                             {
                                 "group": "gemini",
                                 "duration_minutes": 10080,
                                 "remaining_fraction": 0.003,
                                 "resets_at_sec": 1795572307,
+                                "nearing_exhaustion": True,
                             },
                             {
                                 "group": "claude_gpt_oss",
                                 "duration_minutes": 300,
                                 "remaining_fraction": None,
                                 "resets_at_sec": None,
+                                "nearing_exhaustion": False,
                             },
                             {
                                 "group": "claude_gpt_oss",
                                 "duration_minutes": 10080,
                                 "remaining_fraction": 0,
                                 "resets_at_sec": None,
+                                "nearing_exhaustion": True,
                             },
                         ],
                     },
@@ -1370,18 +1403,21 @@ def test_cli_quota_proxies_runner_and_degrades_gracefully(
                                 "duration_minutes": 300,
                                 "used_percent": 2,
                                 "resets_at_sec": 1796155740,
+                                "nearing_exhaustion": False,
                             },
                             {
                                 "bucket": "all_models",
                                 "duration_minutes": 10080,
                                 "used_percent": 7,
                                 "resets_at_sec": 1796670000,
+                                "nearing_exhaustion": False,
                             },
                             {
                                 "bucket": "fable",
                                 "duration_minutes": 10080,
-                                "used_percent": 14,
+                                "used_percent": 96,
                                 "resets_at_sec": 1796670000,
+                                "nearing_exhaustion": True,
                             },
                         ],
                     },
@@ -1420,8 +1456,15 @@ def test_cli_quota_proxies_runner_and_degrades_gracefully(
             "used_percent": 100,
             "duration_minutes": 300,
             "resets_at_sec": 1795200000,
+            "nearing_exhaustion": True,
         }
         assert len(data["antigravity"]["windows"]) == 4
+        assert [w["nearing_exhaustion"] for w in data["antigravity"]["windows"]] == [
+            False,
+            True,
+            False,
+            True,
+        ]
         assert data["claude"] == {
             "state": "available",
             "windows": [
@@ -1430,18 +1473,21 @@ def test_cli_quota_proxies_runner_and_degrades_gracefully(
                     "duration_minutes": 300,
                     "used_percent": 2,
                     "resets_at_sec": 1796155740,
+                    "nearing_exhaustion": False,
                 },
                 {
                     "bucket": "all_models",
                     "duration_minutes": 10080,
                     "used_percent": 7,
                     "resets_at_sec": 1796670000,
+                    "nearing_exhaustion": False,
                 },
                 {
                     "bucket": "fable",
                     "duration_minutes": 10080,
-                    "used_percent": 14,
+                    "used_percent": 96,
                     "resets_at_sec": 1796670000,
+                    "nearing_exhaustion": True,
                 },
             ],
         }
@@ -1450,7 +1496,23 @@ def test_cli_quota_proxies_runner_and_degrades_gracefully(
         unavailable = test_client.get(path).json()
         assert unavailable["codex_state"] == "unavailable"
         assert unavailable["primary"] is None
+        assert unavailable["antigravity"]["windows"] == [
+            {
+                "group": "gemini",
+                "duration_minutes": 300,
+                "remaining_fraction": 0.5,
+                "resets_at_sec": None,
+                "nearing_exhaustion": False,
+            }
+        ]
         assert unavailable["claude"] is None
+
+        mode = "invalid_nearing_exhaustion"
+        invalid_res = test_client.get(path)
+        assert invalid_res.status_code == 200
+        assert invalid_res.json()["codex_state"] == "unavailable"
+        assert invalid_res.json()["antigravity"] == {"state": "unavailable", "windows": []}
+        assert invalid_res.json()["claude"] == {"state": "unavailable", "windows": []}
 
         mode = "unreachable"
         down_res = test_client.get(path)

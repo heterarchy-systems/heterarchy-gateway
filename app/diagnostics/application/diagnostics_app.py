@@ -1,5 +1,6 @@
 """Diagnostics use-case coordinator for contract catalog, trace lookup, and daemon log tails."""
 
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -24,13 +25,75 @@ from app.shared.types.base_types import JsonObject
 from app.shared.types.json_contract import encode_json
 from app.shared.utils.file_safety import read_bounded_tail_lines
 
+_DEFAULT_ORCHESTRATION_LOG_FILENAME = "orchestration.log"
+_ORCHESTRATION_LOG_FALLBACK_FILENAMES: tuple[str, ...] = (
+    _DEFAULT_ORCHESTRATION_LOG_FILENAME,
+    "orchestration-managed.err.log",
+    "orchestration-managed.log",
+)
 _SCHEMA_ADAPTER = TypeAdapter(JsonObject)
 _DAEMON_SERVICES: tuple[tuple[DaemonServiceEnum, str], ...] = (
     (DaemonServiceEnum.GATEWAY, "gateway.log"),
     (DaemonServiceEnum.FORGE, "forge.log"),
-    (DaemonServiceEnum.ORCHESTRATION, "orchestration.log"),
+    (DaemonServiceEnum.ORCHESTRATION, _DEFAULT_ORCHESTRATION_LOG_FILENAME),
     (DaemonServiceEnum.RUNNER, "runner.log"),
 )
+
+
+def _regular_file_size(*, path: Path) -> int | None:
+    """Return byte size for an existing regular non-symlink file, else None.
+
+    Args:
+        path: Candidate log file path inside the daemon log directory.
+    Return:
+        Non-negative byte size for a regular non-symlink file, or None when absent/unsafe.
+    """
+    try:
+        file_stat = path.lstat()
+    except OSError:
+        missing: int | None = None
+        return missing
+    if stat.S_ISLNK(file_stat.st_mode) or not stat.S_ISREG(file_stat.st_mode):
+        unsafe: int | None = None
+        return unsafe
+    result: int | None = max(0, file_stat.st_size)
+    return result
+
+
+def _resolve_orchestration_log_path(
+    *,
+    log_dir: Path,
+    configured_filename: str | None,
+) -> Path:
+    """Resolve the Orchestration log path with LaunchAgent managed log fallback.
+
+    Args:
+        log_dir: Base directory containing local daemon log files.
+        configured_filename: Optional explicit filename override from configuration.
+    Return:
+        Explicit log path when configured, else preferred existing non-empty or existing file.
+    """
+    if configured_filename is not None:
+        explicit = log_dir / configured_filename
+        return explicit
+
+    first_existing: Path | None = None
+    for filename in _ORCHESTRATION_LOG_FALLBACK_FILENAMES:
+        candidate = log_dir / filename
+        size_bytes = _regular_file_size(path=candidate)
+        if size_bytes is None:
+            continue
+        if size_bytes > 0:
+            return candidate
+        if first_existing is None:
+            first_existing = candidate
+
+    fallback = (
+        first_existing
+        if first_existing is not None
+        else (log_dir / _DEFAULT_ORCHESTRATION_LOG_FILENAME)
+    )
+    return fallback
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -69,6 +132,7 @@ class DiagnosticsApplication:
             None.
         """
         self._schemas = dict(catalog.schemas)
+        self._log_config = log_config
         self._log_dir = log_config.log_dir
         self._log_paths = self._build_log_paths(log_config=log_config)
         self._trace_store = trace_store
@@ -87,10 +151,10 @@ class DiagnosticsApplication:
         }
         if log_config.gateway_log_file is not None:
             log_paths[DaemonServiceEnum.GATEWAY] = log_config.gateway_log_file
-        if log_config.orchestration_log_filename is not None:
-            log_paths[DaemonServiceEnum.ORCHESTRATION] = (
-                log_config.log_dir / log_config.orchestration_log_filename
-            )
+        log_paths[DaemonServiceEnum.ORCHESTRATION] = _resolve_orchestration_log_path(
+            log_dir=log_config.log_dir,
+            configured_filename=log_config.orchestration_log_filename,
+        )
         result = log_paths
         return result
 
@@ -193,13 +257,14 @@ class DiagnosticsApplication:
         Return:
             DaemonLogsResponse containing per-daemon log tails and recent traces.
         """
+        resolved_paths = self._build_log_paths(log_config=self._log_config)
         services = [
             self._read_service_log_tail(
                 log_path=log_path,
                 service=service_name.value,
                 tail_lines=tail_lines,
             )
-            for service_name, log_path in self._log_paths.items()
+            for service_name, log_path in resolved_paths.items()
         ]
         recent_traces = self._trace_store.list_recent(
             limit=int(DiagnosticsBudgetEnum.RECENT_TRACES_LIMIT)

@@ -15,6 +15,9 @@ from app.shared.ingredient_element.orchestration.execution_contract_enums import
     ExecutionPlanKindEnum,
     StaffingPolicyKindEnum,
 )
+from app.shared.ingredient_element.orchestration.organization_collab_enums import (
+    OrganizationCollabLimitEnum,
+)
 from app.shared.types.base_types import JsonObject
 from app.shared.types.wire_scalar_types import (
     UInt32,
@@ -25,6 +28,7 @@ from app.shared.types.wire_scalar_types import (
 _MAX_PROFILE_LIST_LIMIT = 64
 MAX_DAG_RUN_LIST_SIZE = 128
 MAX_DAG_RUN_EVENTS_PAGE_SIZE = 128
+MAX_ORG_COLLAB_LIST_SIZE = int(OrganizationCollabLimitEnum.MAX_LIST_LIMIT)
 
 
 class ProfileListFilter(BaseFilter):
@@ -338,4 +342,57 @@ class ResumeDagRunOptionalFilter(BaseFilter):
     forge_session_id: Annotated[
         WireUUID | None,
         Field(alias="forgeSessionId", description="Optional Forge session UUID."),
+    ] = None
+
+
+class OrganizationCollabListFilter(BaseFilter):
+    """Optional bounded query filter for listing Organization collaboration sessions."""
+
+    limit: Annotated[
+        int | None,
+        Field(
+            description="Optional result count from 1 through 128.",
+            ge=1,
+            le=MAX_ORG_COLLAB_LIST_SIZE,
+        ),
+    ] = None
+
+
+class LaunchOrganizationCollabOptionalFilter(BaseFilter):
+    """Optional wire fields serialized without absent keys for 2-tier Organization collab launch."""
+
+    model_config = ConfigDict(strict=False, validate_by_name=True, validate_by_alias=True)
+
+    title: Annotated[
+        str | None,
+        Field(description="Optional display title for the collaboration session."),
+    ] = None
+    team_ids: Annotated[
+        list[str] | None,
+        Field(alias="teamIds", description="Optional explicit participating Team UUIDs."),
+    ] = None
+    max_peer_rejection_rounds: Annotated[
+        int | None,
+        Field(
+            alias="maxPeerRejectionRounds",
+            description="Optional peer rejection round budget (0..=4).",
+        ),
+    ] = None
+    permissions: Annotated[
+        JsonObject | None,
+        Field(description="Optional explicit execution permission flags."),
+    ] = None
+    default_worktree_path: Annotated[
+        str | None,
+        Field(
+            alias="defaultWorktreePath",
+            description="Optional default workspace worktree path.",
+        ),
+    ] = None
+    mcp_servers: Annotated[
+        list[JsonObject] | None,
+        Field(
+            alias="mcpServers",
+            description="Optional workspace-scoped R2 MCP server definitions.",
+        ),
     ] = None

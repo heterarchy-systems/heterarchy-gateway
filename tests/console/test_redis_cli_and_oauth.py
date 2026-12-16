@@ -347,7 +347,12 @@ async def test_cli_quotas_singleflight_coalesces_concurrent_requests_and_skips_d
 
     valid_quota_payload: JsonObject = {
         "codex_state": "available",
-        "primary": {"used_percent": 25, "duration_minutes": 300, "resets_at_sec": 1800000000},
+        "primary": {
+            "used_percent": 25,
+            "duration_minutes": 300,
+            "resets_at_sec": 1800000000,
+            "nearing_exhaustion": False,
+        },
         "secondary": None,
         "antigravity": {"state": "unavailable", "windows": []},
         "claude": {"state": "not_configured", "windows": []},

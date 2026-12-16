@@ -1,5 +1,6 @@
 """CLI connection registry: PostgreSQL ORM persistence, Runner detection/quotas, and Orchestration sync."""
 
+import logging
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -646,8 +647,48 @@ def _unavailable_cli_quotas() -> CliQuotasResponse:
     return result
 
 
+_LOGGER = logging.getLogger(__name__)
+
+
+def _normalize_quota_window(*, value: JsonValue) -> JsonValue:
+    """Supply explicit nearing_exhaustion=False when an older Runner omits the flag.
+
+    Args:
+        value: Raw decoded JSON value for one quota window.
+    Return:
+        Window object with an explicit nearing_exhaustion key, or original value if not a dict.
+    """
+    window = as_json_object(value=value)
+    if window is None or "nearing_exhaustion" in window:
+        return value
+    normalized: dict[str, JsonValue] = dict(window)
+    normalized["nearing_exhaustion"] = False
+    result: JsonValue = normalized
+    return result
+
+
+def _normalize_quota_section(*, value: JsonValue) -> JsonValue:
+    """Normalize every window entry inside an Antigravity or Claude quota section.
+
+    Args:
+        value: Raw decoded JSON value for a provider quota section.
+    Return:
+        Normalized section dict with window defaults filled, or original value if non-object.
+    """
+    section = as_json_object(value=value)
+    if section is None:
+        return value
+    raw_windows = section.get("windows")
+    if not isinstance(raw_windows, list):
+        return value
+    normalized: dict[str, JsonValue] = dict(section)
+    normalized["windows"] = [_normalize_quota_window(value=item) for item in raw_windows]
+    result: JsonValue = normalized
+    return result
+
+
 def _normalize_cli_quotas_payload(*, payload: JsonValue) -> JsonValue:
-    """Supply explicit claude=None when an older Runner omits the claude quota section.
+    """Fill explicit roll-forward fields omitted by older Runner quota snapshots.
 
     Args:
         payload: Raw decoded JSON value from Runner GET /v1/cli/quotas.
@@ -655,10 +696,17 @@ def _normalize_cli_quotas_payload(*, payload: JsonValue) -> JsonValue:
         Normalized payload safe for StrictSchemaModel validation without implicit defaults.
     """
     obj = as_json_object(value=payload)
-    if obj is None or "claude" in obj:
+    if obj is None:
         return payload
     normalized: dict[str, JsonValue] = dict(obj)
-    normalized["claude"] = None
+    if "claude" not in normalized:
+        normalized["claude"] = None
+    for window_key in ("primary", "secondary"):
+        if window_key in normalized:
+            normalized[window_key] = _normalize_quota_window(value=normalized[window_key])
+    for section_key in ("antigravity", "claude"):
+        if section_key in normalized:
+            normalized[section_key] = _normalize_quota_section(value=normalized[section_key])
     result: JsonValue = normalized
     return result
 
@@ -687,7 +735,15 @@ async def _fetch_live_cli_quotas(
     try:
         normalized_payload = _normalize_cli_quotas_payload(payload=exchange.payload)
         result = CliQuotasResponse.model_validate(normalized_payload)
-    except ValidationError:
+    except ValidationError as error:
+        _LOGGER.warning(
+            "Runner CLI quotas payload failed schema validation (%d errors): %s",
+            error.error_count(),
+            "; ".join(
+                f"{'.'.join(str(part) for part in item['loc'])}: {item['type']}"
+                for item in error.errors()[:5]
+            ),
+        )
         return _unavailable_cli_quotas(), False
     return result, True
 

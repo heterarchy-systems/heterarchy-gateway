@@ -136,6 +136,9 @@ class ContractName(StrEnum):
     ORCHESTRATION_OWNER_DECISION_INBOX_READ = "orchestration.owner_decision_inbox_read"
     ORCHESTRATION_WORKSPACE_SITUATION_BOARD_READ = "orchestration.workspace_situation_board_read"
     ORCHESTRATION_PROJECT_SITUATION_BOARD_READ = "orchestration.project_situation_board_read"
+    ORCHESTRATION_ORGANIZATION_COLLAB_LAUNCH = "orchestration.organization_collab_launch"
+    ORCHESTRATION_ORGANIZATION_COLLAB_LIST = "orchestration.organization_collab_list"
+    ORCHESTRATION_ORGANIZATION_COLLAB_READ = "orchestration.organization_collab_read"
     ORCHESTRATION_ORGANIZATION_ORCHESTRATOR_GOVERNANCE_READ = (
         "orchestration.organization_orchestrator_governance_read"
     )

@@ -187,3 +187,123 @@ def test_diagnostics_daemon_logs_reads_bounded_tails_rejects_symlinks_and_valida
         for bad_query in ("tailLines=0", "tailLines=501", "tailLines=2&tailLines=3", "extra=1"):
             bad = client.get(f"/diagnostics/daemon-logs?{bad_query}")
             assert bad.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
+def test_diagnostics_daemon_logs_falls_back_to_managed_orchestration_logs(
+    tmp_path: Path,
+) -> None:
+    secret_target = tmp_path / "external-secret.log"
+    secret_target.write_text("SECRET\n", encoding="utf-8")
+
+    cases: dict[
+        str,
+        tuple[str | None, dict[str, str], str | None, str, bool, list[str]],
+    ] = {
+        "empty_err_prefers_nonempty_managed_log": (
+            None,
+            {
+                "orchestration-managed.err.log": "",
+                "orchestration-managed.log": "boot-1\nboot-2\n",
+            },
+            None,
+            "orchestration-managed.log",
+            True,
+            ["boot-1", "boot-2"],
+        ),
+        "empty_default_falls_back_to_nonempty_err_log": (
+            None,
+            {
+                "orchestration.log": "",
+                "orchestration-managed.err.log": "err-line\n",
+                "orchestration-managed.log": "",
+            },
+            None,
+            "orchestration-managed.err.log",
+            True,
+            ["err-line"],
+        ),
+        "existing_empty_managed_file_preferred_over_missing_default": (
+            None,
+            {"orchestration-managed.err.log": ""},
+            None,
+            "orchestration-managed.err.log",
+            True,
+            [],
+        ),
+        "symlink_managed_file_ignored_for_real_managed_log": (
+            None,
+            {"orchestration-managed.log": "real-managed\n"},
+            "orchestration-managed.err.log",
+            "orchestration-managed.log",
+            True,
+            ["real-managed"],
+        ),
+        "explicit_filename_does_not_fall_back": (
+            "orchestration.log",
+            {"orchestration-managed.log": "managed-present\n"},
+            None,
+            "orchestration.log",
+            False,
+            [],
+        ),
+    }
+
+    settings = GatewaySettingsBuilder().build()
+    for case_name, (
+        configured_name,
+        files,
+        symlink_name,
+        expected_filename,
+        expected_available,
+        expected_lines,
+    ) in cases.items():
+        log_dir = tmp_path / case_name
+        log_dir.mkdir()
+        for filename, content in files.items():
+            (log_dir / filename).write_text(content, encoding="utf-8")
+        if symlink_name is not None:
+            (log_dir / symlink_name).symlink_to(secret_target)
+
+        container = make_async_container(
+            SharedProvider(settings),
+            _CustomLogConfigProvider(
+                log_dir=log_dir,
+                gateway_log_file=None,
+                orchestration_log_filename=configured_name,
+            ),
+            FastapiProvider(),
+        )
+        with TestClient(create_app(settings, container=container)) as client:
+            resp = client.get("/diagnostics/daemon-logs", params={"tailLines": 10})
+            assert resp.status_code == status.HTTP_200_OK, case_name
+            payload = decode_json(resp.content)
+            assert isinstance(payload, dict)
+            services_raw = payload["services"]
+            assert isinstance(services_raw, list)
+            orch_entry = next(
+                item
+                for item in services_raw
+                if isinstance(item, dict) and item.get("service") == "orchestration"
+            )
+            assert orch_entry["log_path"] == str(log_dir / expected_filename), case_name
+            assert orch_entry["available"] is expected_available, case_name
+            assert orch_entry["lines"] == expected_lines, case_name
+
+            if case_name == "existing_empty_managed_file_preferred_over_missing_default":
+                (log_dir / "orchestration-managed.log").write_text(
+                    "late-managed\n", encoding="utf-8"
+                )
+                refreshed = decode_json(
+                    client.get("/diagnostics/daemon-logs", params={"tailLines": 10}).content
+                )
+                assert isinstance(refreshed, dict)
+                refreshed_services = refreshed["services"]
+                assert isinstance(refreshed_services, list)
+                refreshed_orch = next(
+                    item
+                    for item in refreshed_services
+                    if isinstance(item, dict) and item.get("service") == "orchestration"
+                )
+                assert refreshed_orch["log_path"] == str(log_dir / "orchestration-managed.log")
+                assert refreshed_orch["available"] is True
+                assert refreshed_orch["lines"] == ["late-managed"]

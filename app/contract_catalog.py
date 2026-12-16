@@ -146,6 +146,10 @@ from app.orchestration.schema.organization.orchestration_team_schema import (
 from app.orchestration.schema.organization.orchestration_work_credit_schema import (
     WorkCreditScoreSnapshotResponse,
 )
+from app.orchestration.schema.organization_collab.orchestration_organization_collab_schema import (
+    OrganizationCollabInspectionResponse,
+    OrganizationCollabListResponse,
+)
 from app.orchestration.schema.profile.orchestration_profile_schema import (
     ProfileCreateResponse,
     ProfileListResponse,
@@ -252,6 +256,9 @@ def create_contract_catalog() -> dict[ContractName, type[BaseModel]]:
         ContractName.ORCHESTRATION_OWNER_DECISION_INBOX_READ: OwnerDecisionInboxResponse,
         ContractName.ORCHESTRATION_WORKSPACE_SITUATION_BOARD_READ: WorkspaceSituationBoardResponse,
         ContractName.ORCHESTRATION_PROJECT_SITUATION_BOARD_READ: ProjectSituationBoardResponse,
+        ContractName.ORCHESTRATION_ORGANIZATION_COLLAB_LAUNCH: OrganizationCollabInspectionResponse,
+        ContractName.ORCHESTRATION_ORGANIZATION_COLLAB_LIST: OrganizationCollabListResponse,
+        ContractName.ORCHESTRATION_ORGANIZATION_COLLAB_READ: OrganizationCollabInspectionResponse,
         ContractName.ORCHESTRATION_DAG_RUN_CREATE: CreateDagRunResponse,
         ContractName.ORCHESTRATION_DAG_RUN_FORGE_CREATE: ForgeCreateDagRunResponse,
         ContractName.ORCHESTRATION_DAG_RUN_LAUNCH: LaunchAutonomousDagRunResponse,
