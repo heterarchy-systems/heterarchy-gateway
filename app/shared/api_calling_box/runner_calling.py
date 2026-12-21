@@ -356,3 +356,36 @@ class RunnerCalling(BaseCalling):
             ),
         )
         return result
+
+    async def diagnostic_probe_mcp_server(
+        self,
+        *,
+        server_id: str,
+        workspace_id: str | None,
+        body: Mapping[str, JsonValue],
+        timeout_seconds: float = 100.0,
+    ) -> UpstreamJsonExchange:
+        """Send one scoped, registration-matched MCP diagnostic request to Runner.
+
+        Args:
+            server_id: Exact persisted MCP server identifier.
+            workspace_id: Optional selected workspace UUID for Runner scope checking.
+            body: Sanitized one-server registration payload without environment values.
+            timeout_seconds: Bounded initialization and tools/list deadline.
+        Return:
+            Runner HTTP status and its closed diagnostic response payload.
+        """
+        params = {"workspace_id": workspace_id} if workspace_id is not None else None
+        result = await self.execute_json_exchange(
+            method="POST",
+            path=f"/v1/mcp/servers/{server_id}/diagnostic-probe",
+            params=params,
+            body=body,
+            policy=UpstreamExchangePolicy(
+                max_response_bytes=_CONTROL_RESPONSE_MAX_BYTES,
+                max_request_bytes=_CONTROL_RESPONSE_MAX_BYTES,
+                timeout_seconds=timeout_seconds,
+                unbounded_read_timeout=False,
+            ),
+        )
+        return result

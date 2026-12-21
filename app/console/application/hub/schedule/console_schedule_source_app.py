@@ -39,9 +39,11 @@ from app.shared.ingredient_element.gateway.console_hub_enums import ScheduleRepo
 from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
 from app.shared.ingredient_element.orchestration.dag_run_enums import (
     DagRunDriverStatusEnum,
+    DagRunEscalationReasonCodeEnum,
     DagRunMemberStateEnum,
     DagRunStateEnum,
     DagRunTerminalDispositionEnum,
+    SettlementQualityEnum,
 )
 
 _DAG_RUN_INSPECTION_ADAPTER: TypeAdapter[DagRunInspectionResponseDict] = TypeAdapter(
@@ -286,6 +288,8 @@ async def _verify_source_execution(
                 raise console_conflict_error(
                     "Discussion source identity does not match this occurrence"
                 )
+            if requested_status == ScheduleReportStatusEnum.PARKED.value:
+                raise console_conflict_error("Parked status is only supported for DAG schedules")
             if requested_status == ScheduleReportStatusEnum.RUNNING.value and (
                 str(source.status) != DiscussionStatusEnum.RUNNING.value
             ):
@@ -332,6 +336,33 @@ async def _verify_source_execution(
                     and not delivered_completed
                 ):
                     raise console_conflict_error("DAG-run source has not reached settled status")
+            if requested_status == ScheduleReportStatusEnum.PARKED.value:
+                idle_halted = (
+                    str(run.state) == DagRunStateEnum.ACTIVE.value
+                    and inspection.driver_status == DagRunDriverStatusEnum.IDLE.value
+                    and str(inspection.terminal_disposition)
+                    in {
+                        DagRunTerminalDispositionEnum.HOLD_UNRESOLVED.value,
+                        DagRunTerminalDispositionEnum.NEEDS_USER_DECISION.value,
+                    }
+                )
+                indeterminate_source = (
+                    inspection.settlement_quality == SettlementQualityEnum.INDETERMINATE
+                    or (
+                        inspection.active_escalation is not None
+                        and str(inspection.active_escalation.reason_code)
+                        == DagRunEscalationReasonCodeEnum.EFFECTOR_INDETERMINATE.value
+                    )
+                )
+                if (
+                    str(run.state) != DagRunStateEnum.HUMAN_REVIEW.value
+                    and not idle_halted
+                    and not indeterminate_source
+                ):
+                    raise console_conflict_error(
+                        "DAG-run source is not halted awaiting human or owner review"
+                    )
+                return
             if requested_status == ScheduleReportStatusEnum.RUNNING.value:
                 has_running_member = (
                     inspection.driver_status == DagRunDriverStatusEnum.RUNNING.value

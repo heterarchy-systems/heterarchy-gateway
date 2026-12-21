@@ -12,6 +12,7 @@ from app.console.application.mcp_registry.console_mcp_runner_sync_app import (
     is_runner_sync_eligible_server,
     load_ordered_mcp_servers,
     reconcile_runner_mcp_config_if_needed,
+    require_runner_mcp_config_applied,
 )
 from app.console.application.runtime.console_runtime_settings_app import (
     build_runner_cli_config_body,
@@ -98,29 +99,6 @@ def _select_workspace_launch_mcp_servers(
     return selected
 
 
-async def load_workspace_dag_run_mcp_servers(
-    *,
-    session: AsyncSession,
-    workspace_id: UUID,
-) -> list[LaunchDagRunMcpServerSchema]:
-    """Load enabled Runner-eligible R2 MCP catalog items in scope for ``workspace_id``.
-
-    Args:
-        session: Open async console database session.
-        workspace_id: Target workspace UUID.
-    Return:
-        Bounded ordered list of LaunchDagRunMcpServerSchema entries.
-    """
-    excluded_build_root = await load_stored_excluded_build_root(session=session)
-    servers = await load_ordered_mcp_servers(session=session)
-    result = _select_workspace_launch_mcp_servers(
-        servers=servers,
-        workspace_id=workspace_id,
-        excluded_build_root=excluded_build_root,
-    )
-    return result
-
-
 async def resolve_workspace_dag_run_mcp_context(
     *,
     session: AsyncSession,
@@ -145,15 +123,13 @@ async def resolve_workspace_dag_run_mcp_context(
         servers=servers,
         excluded_build_root=excluded_build_root,
     )
-    has_enabled_runner_mcp = any(entry["enabled"] for entry in runner_mcp_payload)
-    runner_sync_body: RunnerCliConfigWireDict | None = None
-    if has_enabled_runner_mcp:
-        configured = await load_cli_paths(session=session)
-        runner_sync_body = build_runner_cli_config_body(
-            configured=configured,
-            excluded_build_root=excluded_build_root,
-            mcp_servers=runner_mcp_payload,
-        )
+    configured = await load_cli_paths(session=session)
+    runner_sync_body: RunnerCliConfigWireDict = build_runner_cli_config_body(
+        configured=configured,
+        excluded_build_root=excluded_build_root,
+        mcp_servers=runner_mcp_payload,
+        include_empty_mcp_servers=True,
+    )
     result = ResolvedWorkspaceDagRunMcpContext(
         mcp_servers=mcp_servers,
         runner_sync_body=runner_sync_body,
@@ -183,8 +159,9 @@ async def resolve_launch_mcp_servers_from_database(
             workspace_id=workspace_id,
         )
     if runner_calling is not None:
-        await reconcile_runner_mcp_config_if_needed(
+        sync_status = await reconcile_runner_mcp_config_if_needed(
             runner_calling=runner_calling,
             runner_sync_body=mcp_context.runner_sync_body,
         )
+        require_runner_mcp_config_applied(sync_status=sync_status)
     return mcp_context.mcp_servers

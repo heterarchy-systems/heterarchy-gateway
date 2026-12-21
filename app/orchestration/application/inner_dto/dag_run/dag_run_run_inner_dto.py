@@ -23,6 +23,7 @@ from app.orchestration.application.inner_dto.types.dag_run.dag_run_run_types imp
     AddDagRunMemberRequestDict,
     CreateDagRunRequestDict,
     CreateDagRunResponseDict,
+    DagRunEscalationDict,
     DagRunInspectionResponseDict,
     DagRunListResponseDict,
     ForgeCreateDagRunRequestDict,
@@ -39,9 +40,13 @@ from app.shared.filter_module.orchestration_filter import (
 )
 from app.shared.ingredient_element.orchestration.dag_run_enums import (
     DagRunDriverStatusEnum,
+    DagRunEscalationReasonCodeEnum,
     DagRunRoleKindEnum,
     DagRunTerminalDispositionEnum,
     DagRunWorkspaceModeEnum,
+    DagSettlementModeEnum,
+    EscalationLifecycleStatusEnum,
+    SettlementQualityEnum,
 )
 from app.shared.ingredient_element.orchestration.execution_contract_enums import (
     StaffingPolicyKindEnum,
@@ -262,6 +267,40 @@ class DagRunListInnerDto:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class DagRunEscalationDto:
+    """Immutable persistent escalation projection carried on inspection snapshots."""
+
+    escalation_id: UUID
+    reason_code: DagRunEscalationReasonCodeEnum
+    lifecycle_status: EscalationLifecycleStatusEnum
+    summary: str
+    failed_member_ids: tuple[UUID, ...]
+    opened_at_ms: int
+    resolved_at_ms: int | None
+    resolved_by: str | None
+
+    def to_dict(self) -> DagRunEscalationDict:
+        """Serialize one canonical DAG-run escalation record.
+
+        Args:
+            None.
+        Return:
+            Complete typed camelCase escalation dictionary.
+        """
+        result = DagRunEscalationDict(
+            escalationId=str(self.escalation_id),
+            reasonCode=self.reason_code,
+            lifecycleStatus=self.lifecycle_status,
+            summary=self.summary,
+            failedMemberIds=[str(member_id) for member_id in self.failed_member_ids],
+            openedAtMs=self.opened_at_ms,
+            resolvedAtMs=self.resolved_at_ms,
+            resolvedBy=self.resolved_by,
+        )
+        return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class DagRunInspectionInnerDto:
     """Immutable full inspection snapshot for one DAG run."""
 
@@ -273,6 +312,9 @@ class DagRunInspectionInnerDto:
     terminal_disposition: DagRunTerminalDispositionEnum | None
     terminal_summary: str | None
     acceptance_criteria: tuple[DagRunAcceptanceCriterionDto, ...]
+    settlement_mode: DagSettlementModeEnum | None
+    settlement_quality: SettlementQualityEnum | None
+    active_escalation: DagRunEscalationDto | None
 
     def to_dict(self) -> DagRunInspectionResponseDict:
         """Serialize each typed inspection record in source order.
@@ -283,6 +325,9 @@ class DagRunInspectionInnerDto:
             Complete inspection response dictionary.
         """
         panel = self.verification_panel.to_dict() if self.verification_panel is not None else None
+        escalation = (
+            self.active_escalation.to_dict() if self.active_escalation is not None else None
+        )
         result = DagRunInspectionResponseDict(
             run=self.run.to_dict(),
             members=[member.to_dict() for member in self.members],
@@ -292,6 +337,9 @@ class DagRunInspectionInnerDto:
             terminalDisposition=self.terminal_disposition,
             terminalSummary=self.terminal_summary,
             acceptanceCriteria=[criterion.to_dict() for criterion in self.acceptance_criteria],
+            settlementMode=self.settlement_mode,
+            settlementQuality=self.settlement_quality,
+            activeEscalation=escalation,
         )
         return result
 

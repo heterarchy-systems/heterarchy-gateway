@@ -95,6 +95,7 @@ def _build_runtime_client(
         GatewayTestClientBuilder()
         .with_local_auth_fallback_dir(path=state_dir)
         .with_handler(recorder.handle)
+        .with_runner_config_handler(recorder.handle)
         .build_client()
     )
 
@@ -179,6 +180,7 @@ def test_runtime_settings_lifecycle_updates_oauth_mcp_origins_and_enforces_build
             "agy_path": str(allowed_agy),
             "claude_path": str(allowed_claude),
             "excluded_build_root": expected_root,
+            "mcp_servers": [],
         }
         assert recorder.orchestration_puts[-1] == {"excludedBuildRoot": expected_root}
 
@@ -296,6 +298,7 @@ def test_runtime_settings_lifecycle_updates_oauth_mcp_origins_and_enforces_build
             "agy_path": str(allowed_agy),
             "claude_path": str(allowed_claude),
             "excluded_build_root": None,
+            "mcp_servers": [],
         }
         assert recorder.orchestration_puts[-1] == {"excludedBuildRoot": ""}
 
@@ -505,6 +508,7 @@ def test_cli_read_probe_reconciles_drift_once_without_redundant_puts_or_runner_f
         GatewayTestClientBuilder()
         .with_local_auth_fallback_dir(path=state_dir)
         .with_handler(handle)
+        .with_runner_config_handler(handle)
         .build_client()
     ) as client:
         # 1) Initial drift ("codex" -> "/opt/homebrew/bin/codex"): 0 Runner PUTs, 1 Orch PUT.

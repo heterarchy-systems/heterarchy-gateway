@@ -11,7 +11,6 @@ from app.orchestration.application.inner_dto.types.organization.organization_sit
     BackendSituationBoardUpcomingItemDict,
     GatewaySituationBoardItemDict,
     GatewaySituationBoardUpcomingItemDict,
-    ProjectSituationBoardResponseDict,
     SituationBoardBucketCountsDict,
     SituationBoardDrillDownDict,
     WorkspaceSituationBoardResponseDict,
@@ -280,42 +279,6 @@ class WorkspaceSituationBoardResponseDto:
             Complete camelCase workspace Situation Board response dictionary.
         """
         result = WorkspaceSituationBoardResponseDict(
-            workspaceId=str(self.workspace_id),
-            organizationId=optional_uuid(value=self.organization_id),
-            organizationName=self.organization_name,
-            generatedAtMs=self.generated_at_ms,
-            counts=self.counts.to_dict(),
-            items=[item.to_dict() for item in self.items],
-            upcoming=[event.to_dict() for event in self.upcoming],
-        )
-        return result
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class ProjectSituationBoardResponseDto:
-    """Immutable Gateway G7 project Situation Board response."""
-
-    project_id: str
-    project_name: str
-    workspace_id: UUID
-    organization_id: UUID | None
-    organization_name: str | None
-    generated_at_ms: TimestampMs
-    counts: SituationBoardBucketCountsDto
-    items: tuple[GatewaySituationBoardItemDto, ...]
-    upcoming: tuple[GatewaySituationBoardUpcomingItemDto, ...]
-
-    def to_dict(self) -> ProjectSituationBoardResponseDict:
-        """Serialize the Gateway G7 project Situation Board using camelCase wire keys.
-
-        Args:
-            None.
-        Return:
-            Complete camelCase project Situation Board response dictionary.
-        """
-        result = ProjectSituationBoardResponseDict(
-            projectId=self.project_id,
-            projectName=self.project_name,
             workspaceId=str(self.workspace_id),
             organizationId=optional_uuid(value=self.organization_id),
             organizationName=self.organization_name,

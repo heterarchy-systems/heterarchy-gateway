@@ -40,10 +40,6 @@ _COORDINATOR_ID = "90000000-0000-0000-0000-000000000009"
 _OVERVIEW_PATH = f"/mixed/workspaces/{_WORKSPACE_ID}/dag-runs/{_DAG_RUN_ID}/overview"
 _FORGE_SETTLEMENT_PATH = "/api/v1/commands/dag_run.settlement_get"
 _ORCHESTRATION_INSPECTION_PATH = f"/v1/workspaces/{_WORKSPACE_ID}/dag-runs/{_DAG_RUN_ID}"
-_FORGE_DAG_PATH = "/api/v1/commands/dag.read_current"
-_ORCHESTRATION_GOVERNANCE_PATH = (
-    f"/internal/v1/workspaces/{_WORKSPACE_ID}/dag-settlement-governance"
-)
 
 
 def _json_object(value: JsonValue) -> dict[str, JsonValue]:
@@ -153,79 +149,6 @@ def _settlement_error(request_id: str) -> JsonValue:
     return result
 
 
-def _dag_found_result(goal_id: str = _GOAL_ID, revision: int = 7) -> JsonValue:
-    result: JsonValue = {
-        "found": True,
-        "goal_id": goal_id,
-        "revision_id": _REVISION_ID,
-        "base_goal_revision": 4,
-        "dag_revision": revision,
-        "parent_revision": None,
-        "created_at_ms": 100,
-        "head_revision": revision,
-        "head_updated_at_ms": 120,
-        "node_count": 0,
-        "nodes": [],
-        "edges": [],
-        "lineage": [],
-    }
-    return result
-
-
-def _governance_result(goal_id: str = _GOAL_ID, revision: int = 4) -> JsonValue:
-    result: JsonValue = {
-        "workspaceId": _WORKSPACE_ID,
-        "goalId": goal_id,
-        "dagRevision": revision,
-        "migrationId": _MIGRATION_ID,
-        "sourceSequence": 11,
-        "settlementId": _SETTLEMENT_ID,
-        "coordinatorAgentId": _COORDINATOR_ID,
-        "coordinatorParticipantId": None,
-        "workspaceLeadershipRevision": 5,
-        "acceptedWorkCreditCount": 3,
-        "evaluatedAssignmentCount": 4,
-        "startedMissionPlanId": None,
-        "startedMissionPlanRevision": None,
-        "settledAtMs": 200,
-        "recallVoterFulfillmentEligible": True,
-    }
-    return result
-
-
-def _dag_request(
-    *,
-    workspace_id: str = _WORKSPACE_ID,
-    forge_goal_id: str = _GOAL_ID,
-    governance_goal_id: str = _GOAL_ID,
-    forge_request_id: str = _FORGE_REQUEST_ID,
-) -> JsonValue:
-    result: JsonValue = {
-        "forge_request": {
-            "forge_api": 1,
-            "request_id": forge_request_id,
-            "op": "dag.read_current",
-            "payload": {
-                "scope": {
-                    "workspace_id": workspace_id,
-                    "workspace_revision": 3,
-                    "locator": {
-                        "location_id": _LOCATION_ID,
-                        "expected_revision": 2,
-                        "relative_root": "projects/example",
-                    },
-                },
-                "goal_id": forge_goal_id,
-            },
-        },
-        "governance_query": {
-            "goalId": governance_goal_id,
-            "dagRevision": 4,
-        },
-    }
-    return result
-
-
 def _successful_handler(
     captured: list[httpx.Request],
     *,
@@ -242,14 +165,6 @@ def _successful_handler(
             return httpx.Response(200, json=body)
         if request.url.path == _ORCHESTRATION_INSPECTION_PATH:
             return httpx.Response(200, json=_run_inspection())
-        if request.url.path == _FORGE_DAG_PATH:
-            source_request = _json_object(decode_json(request.content))
-            request_id = source_request["request_id"]
-            if not isinstance(request_id, str):
-                raise AssertionError("Forge command request id should be text")
-            return httpx.Response(200, json=_forge_success(request_id, _dag_found_result()))
-        if request.url.path == _ORCHESTRATION_GOVERNANCE_PATH:
-            return httpx.Response(200, json=_governance_result())
         return httpx.Response(404, json={"detail": "unexpected upstream request"})
 
     return handler
@@ -393,55 +308,6 @@ def test_dag_run_overview_filter_mismatch_records_both_source_reads() -> None:
     raw = _json_object(trace["raw"])
     assert "forge" in raw and "orchestration" in raw
     assert len(captured) == 2
-
-
-def test_dag_governance_retains_independent_forge_and_settlement_revisions() -> None:
-    captured: list[httpx.Request] = []
-    with _client(_successful_handler(captured)) as client:
-        response = client.post(
-            f"/mixed/workspaces/{_WORKSPACE_ID}/dags/governance-overview",
-            json=_dag_request(),
-            headers=_headers("forge-token", "orchestration-token"),
-        )
-    assert response.status_code == 200
-    body = _json_object(decode_json(response.content))
-    assert body["workspaceId"] == _WORKSPACE_ID
-    assert body["goalId"] == _GOAL_ID
-    forge = _json_object(body["forge"])
-    forge_result = _json_object(forge["result"])
-    assert forge_result["dag_revision"] == 7
-    governance = _json_object(body["governance"])
-    assert governance["dagRevision"] == 4
-    forge_request = next(request for request in captured if request.url.path == _FORGE_DAG_PATH)
-    forwarded = _json_object(decode_json(forge_request.content))
-    assert forwarded["request_id"] == _FORGE_REQUEST_ID
-    assert (
-        forwarded["payload"]
-        == _json_object(_json_object(_dag_request())["forge_request"])["payload"]
-    )
-
-
-def test_dag_context_and_goal_mismatches_return_422_without_backend_calls() -> None:
-    cases: dict[str, JsonValue] = {
-        "workspace_scope_mismatch": _dag_request(
-            workspace_id="11000000-0000-0000-0000-000000000011"
-        ),
-        "goal_mismatch": _dag_request(forge_goal_id="51000000-0000-0000-0000-000000000015"),
-    }
-    for body in cases.values():
-        captured: list[httpx.Request] = []
-        with _client(_successful_handler(captured)) as client:
-            response = client.post(
-                f"/mixed/workspaces/{_WORKSPACE_ID}/dags/governance-overview",
-                json=body,
-                headers=_headers("forge-token", "orchestration-token"),
-            )
-        assert response.status_code == 422
-        validation = _json_object(decode_json(response.content))
-        issues = validation["detail"]
-        assert isinstance(issues, list) and issues
-        assert {"loc", "msg", "type"}.issubset(_json_object(issues[0]))
-        assert not captured
 
 
 def test_overview_query_shape_errors_return_422_without_backend_calls() -> None:

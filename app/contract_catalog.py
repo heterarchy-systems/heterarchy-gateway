@@ -28,20 +28,12 @@ from app.forge.schema.workspace.forge_workspace_inventory_schema import (
 )
 from app.forge.schema.workspace.forge_workspace_schema import ForgeWorkspaceListResponse
 from app.forge.schema.writer_lease.forge_writer_lease_schema import ForgeWriterLeaseGetResponse
-from app.mixed_module.schema.mixed_dag_governance_schema import MixedDagGovernanceResponse
 from app.mixed_module.schema.mixed_dag_run_overview_schema import MixedDagRunOverviewResponse
 from app.mixed_module.schema.mixed_workspace_skills_schema import MixedWorkspaceSkillsResponse
-from app.orchestration.schema.autonomy.orchestration_autonomy_reviewer_schema import (
-    ReviewerOperationResponse,
-)
 from app.orchestration.schema.autonomy.orchestration_autonomy_scope_schema import (
     RegisteredWorkspaceScopeResponse,
     WorkspaceScopeListResponse,
     WorkspaceScopeQueryResponse,
-)
-from app.orchestration.schema.autonomy.orchestration_autonomy_settlement_schema import (
-    DagSettlementAuthorityResponse,
-    DagSettlementGovernanceResponse,
 )
 from app.orchestration.schema.autonomy.orchestration_autonomy_snapshot_output_schema import (
     ExecutionSnapshotOutputStreamEvent,
@@ -78,6 +70,9 @@ from app.orchestration.schema.dag_run.orchestration_dag_run_turn_schema import (
     DagRunModelSwitchResponse,
     DispatchDagRunTurnResponse,
 )
+from app.orchestration.schema.dag_run.orchestration_dag_run_usage_schema import (
+    DagRunUsageResponse,
+)
 from app.orchestration.schema.execution.orchestration_execution_schema import (
     PurgeExecutionSnapshotsResponse,
 )
@@ -89,10 +84,6 @@ from app.orchestration.schema.forge_bridge.orchestration_forge_bridge_schema imp
 from app.orchestration.schema.forge_dashboard.orchestration_forge_dashboard_schema import (
     ForgeDagProgressResponse,
     ForgeGoalListResponse,
-)
-from app.orchestration.schema.organization.orchestration_leadership_schema import (
-    LeadershipViewResponse,
-    OperatorLeadershipMutationResponse,
 )
 from app.orchestration.schema.organization.orchestration_native_organization_schema import (
     OrganizationArchiveResponse,
@@ -140,11 +131,7 @@ from app.orchestration.schema.organization.orchestration_situation_board_schema 
 )
 from app.orchestration.schema.organization.orchestration_team_schema import (
     TeamMemberPageResponse,
-    TeamMutationResponse,
     TeamPageResponse,
-)
-from app.orchestration.schema.organization.orchestration_work_credit_schema import (
-    WorkCreditScoreSnapshotResponse,
 )
 from app.orchestration.schema.organization_collab.orchestration_organization_collab_schema import (
     OrganizationCollabInspectionResponse,
@@ -197,25 +184,14 @@ def create_contract_catalog() -> dict[ContractName, type[BaseModel]]:
         ContractName.ORCHESTRATION_WORKSPACE_SCOPE_GET: WorkspaceScopeQueryResponse,
         ContractName.ORCHESTRATION_FORGE_GOAL_LIST: ForgeGoalListResponse,
         ContractName.ORCHESTRATION_FORGE_DAG_PROGRESS: ForgeDagProgressResponse,
-        ContractName.ORCHESTRATION_REVIEWER_ASSIGN: ReviewerOperationResponse,
-        ContractName.ORCHESTRATION_REVIEWER_VERDICT: ReviewerOperationResponse,
-        ContractName.ORCHESTRATION_NODE_COMPLETION_GATE: ReviewerOperationResponse,
         ContractName.ORCHESTRATION_EXECUTION_SNAPSHOT_PREPARE: ExecutionSnapshotOutcomeResponse,
         ContractName.ORCHESTRATION_EXECUTION_SNAPSHOT_GET: ExecutionSnapshotQueryResponse,
         ContractName.ORCHESTRATION_EXECUTION_SNAPSHOT_OUTPUT_STREAM: (
             ExecutionSnapshotOutputStreamEvent
         ),
         ContractName.ORCHESTRATION_EXECUTION_SNAPSHOT_PURGE: PurgeExecutionSnapshotsResponse,
-        ContractName.ORCHESTRATION_DAG_SETTLEMENT_AUTHORITY: DagSettlementAuthorityResponse,
-        ContractName.ORCHESTRATION_DAG_SETTLEMENT_GOVERNANCE: DagSettlementGovernanceResponse,
         ContractName.ORCHESTRATION_TEAM_LIST: TeamPageResponse,
         ContractName.ORCHESTRATION_TEAM_MEMBER_LIST: TeamMemberPageResponse,
-        ContractName.ORCHESTRATION_TEAM_RETIRE: TeamMutationResponse,
-        ContractName.ORCHESTRATION_LEADERSHIP_GET: LeadershipViewResponse,
-        ContractName.ORCHESTRATION_LEADERSHIP_FAILOVER: OperatorLeadershipMutationResponse,
-        ContractName.ORCHESTRATION_LEADERSHIP_VACATE: OperatorLeadershipMutationResponse,
-        ContractName.ORCHESTRATION_WORK_CREDIT_SCORES: WorkCreditScoreSnapshotResponse,
-        ContractName.ORCHESTRATION_WORK_CREDIT_TEAM_SCORES: WorkCreditScoreSnapshotResponse,
         ContractName.ORCHESTRATION_ORGANIZATION_LIST: OrganizationListResponse,
         ContractName.ORCHESTRATION_ORGANIZATION_CREATE: OrganizationCreateResponse,
         ContractName.ORCHESTRATION_ORGANIZATION_ARCHIVE: OrganizationArchiveResponse,
@@ -228,6 +204,7 @@ def create_contract_catalog() -> dict[ContractName, type[BaseModel]]:
             OrganizationTeamMutationResponse
         ),
         ContractName.ORCHESTRATION_ORGANIZATION_TEAM_RETIRE: OrganizationTeamMutationResponse,
+        ContractName.ORCHESTRATION_ORGANIZATION_TEAM_DELETE: OrganizationTeamMutationResponse,
         ContractName.ORCHESTRATION_ORGANIZATION_MISSION_LIST: OrganizationMissionListResponse,
         ContractName.ORCHESTRATION_ORGANIZATION_MISSION_READ: OrganizationMissionReadResponse,
         ContractName.ORCHESTRATION_ORGANIZATION_MISSION_CREATE: OrganizationMissionMutationResponse,
@@ -266,6 +243,7 @@ def create_contract_catalog() -> dict[ContractName, type[BaseModel]]:
         ContractName.ORCHESTRATION_DAG_RUN_RESUME: DagRunDriverControlResponse,
         ContractName.ORCHESTRATION_DAG_RUN_LIST: DagRunListResponse,
         ContractName.ORCHESTRATION_DAG_RUN_GET: DagRunInspectionResponse,
+        ContractName.ORCHESTRATION_DAG_RUN_USAGE_READ: DagRunUsageResponse,
         ContractName.ORCHESTRATION_DAG_RUN_MEMBER_ADD: DagRunMemberSchema,
         ContractName.ORCHESTRATION_DAG_RUN_MEMBER_KILL: KillDagRunMemberResponse,
         ContractName.ORCHESTRATION_DAG_RUN_TURN_DISPATCH: DispatchDagRunTurnResponse,
@@ -279,7 +257,6 @@ def create_contract_catalog() -> dict[ContractName, type[BaseModel]]:
         ContractName.ORCHESTRATION_DAG_RUN_ABORT: DagRunSchema,
         ContractName.MIXED_DAG_RUN_OVERVIEW: MixedDagRunOverviewResponse,
         ContractName.MIXED_DAG_RUN_FORGE_DISPATCH: DispatchDagRunTurnResponse,
-        ContractName.MIXED_DAG_GOVERNANCE: MixedDagGovernanceResponse,
         ContractName.MIXED_WORKSPACE_SKILLS: MixedWorkspaceSkillsResponse,
         ContractName.ORCHESTRATION_DAG_RUN_FORGE_CONVERGE: ForgeConvergeDagRunResponse,
         ContractName.ORCHESTRATION_DAG_RUN_FORGE_SETTLE: ForgeSettleDagRunResponse,

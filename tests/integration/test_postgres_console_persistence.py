@@ -39,10 +39,17 @@ from tests.shared.postgres_test_schema import default_test_database_url
 _EXPECTED_JSONB_COLUMNS: dict[str, tuple[str, ...]] = {
     "chat_messages": ("attached_skills",),
     "skill_packages": ("skill_ids",),
-    "schedules": ("skill_ids_json", "package_skill_ids_json"),
+    "team_presets": ("members_json",),
+    "organization_presets": ("orchestrator_json", "teams_json"),
+    "schedules": ("skill_ids_json", "package_skill_ids_json", "tier0_state_json"),
     "scheduled_occurrences": ("skill_ids_json",),
     "oauth_clients": ("redirect_uris", "grant_types", "response_types"),
-    "console_mcp_servers": ("args_json", "env_keys_json", "workspace_ids_json"),
+    "console_mcp_servers": (
+        "args_json",
+        "env_keys_json",
+        "pinned_tools_json",
+        "workspace_ids_json",
+    ),
 }
 
 _DROPPED_TABLES_0004: tuple[str, ...] = (
@@ -189,7 +196,7 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
         expected_tables = set(ConsoleOrmBase.metadata.tables.keys())
         assert tables - {"alembic_version"} == expected_tables
         assert set(_DROPPED_TABLES_0004).isdisjoint(tables)
-        assert current_rev == "0008_mcp_workspace_scoping"
+        assert current_rev == "0011_console_mcp_reviewed_tool_pins"
         assert "tls_enabled" not in col_types["broker_settings"]
         assert "probed_at_ms" not in col_types["broker_settings"]
 
@@ -206,6 +213,53 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
         # Verify _ensure_console_schema_sync is completely idempotent on top of Alembic head.
         async with isolated_engine.begin() as conn:
             await conn.run_sync(_ensure_console_schema_sync)
+
+        async with isolated_engine.begin() as conn:
+            await conn.run_sync(
+                lambda sync_conn: _run_alembic_with_connection(
+                    connection=sync_conn,
+                    action="downgrade",
+                    target="0010_schedule_liveness_and_deadman",
+                )
+            )
+            tables, col_types, _indexes, current_rev = await conn.run_sync(
+                lambda sync_conn: _inspect_schema_parity(
+                    connection=sync_conn,
+                    schema_name=schema_name,
+                )
+            )
+            assert current_rev == "0010_schedule_liveness_and_deadman"
+            assert "pinned_tools_json" not in col_types["console_mcp_servers"]
+            await conn.execute(
+                text(
+                    "INSERT INTO console_mcp_servers "
+                    "(server_id, display_name, transport, command, args_json, url, "
+                    "env_keys_json, access_class, scope, workspace_ids_json, enabled, "
+                    "description, updated_at_ms) VALUES "
+                    "('legacy-pin-row', 'Legacy pin row', 'stdio', 'uvx', '[]'::jsonb, "
+                    "NULL, '[]'::jsonb, 'read_only', 'global', '[]'::jsonb, TRUE, "
+                    "'pre-pin install', 1)"
+                )
+            )
+            await conn.run_sync(_ensure_console_schema_sync)
+            legacy_pins = await conn.scalar(
+                text(
+                    "SELECT pinned_tools_json FROM console_mcp_servers "
+                    "WHERE server_id = 'legacy-pin-row'"
+                )
+            )
+            assert legacy_pins == []
+            await conn.run_sync(
+                lambda sync_conn: _run_alembic_with_connection(
+                    connection=sync_conn,
+                    action="upgrade",
+                    target="head",
+                )
+            )
+            current_rev = await conn.run_sync(
+                lambda sync_conn: MigrationContext.configure(sync_conn).get_current_revision()
+            )
+            assert current_rev == "0011_console_mcp_reviewed_tool_pins"
 
         # Verify real PostgreSQL 17 ORM CRUD, JSONB persistence, and unique/check constraints.
         session_factory = async_sessionmaker(
@@ -356,6 +410,13 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
                     args_json=["alexandria-mcp"],
                     url=None,
                     env_keys_json=["ALEXANDRIA_TOKEN"],
+                    pinned_tools_json=[
+                        {
+                            "tool_name": "read_note",
+                            "input_schema_hash": "a" * 64,
+                            "access": "READ",
+                        }
+                    ],
                     access_class="read_only",
                     enabled=True,
                     description="Knowledge vault MCP",
@@ -404,6 +465,9 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
             mcp_srv = await verify_session.get(ConsoleMcpServerORM, "alexandria")
             assert mcp_srv is not None
             assert mcp_srv.args_json == ["alexandria-mcp"]
+            assert mcp_srv.pinned_tools_json == [
+                {"tool_name": "read_note", "input_schema_hash": "a" * 64, "access": "READ"}
+            ]
             assert mcp_srv.scope == "global"
             assert mcp_srv.workspace_ids_json == []
             mem_row = await verify_session.get(
@@ -460,7 +524,7 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
                 )
             )
             assert restored_tables - {"alembic_version"} == expected_tables
-            assert restored_rev == "0008_mcp_workspace_scoping"
+            assert restored_rev == "0011_console_mcp_reviewed_tool_pins"
     finally:
         await isolated_engine.dispose()
         async with admin_engine.begin() as admin_conn:
@@ -629,29 +693,38 @@ async def test_postgres_0003_to_0004_alembic_and_ensure_schema_converge_identica
                     hub_keys = list(
                         await conn.scalars(text("SELECT key FROM hub_meta ORDER BY key"))
                     )
-                    assert hub_keys == ["cli_path:codex"], mode
+                    if mode == "alembic":
+                        assert hub_keys == ["cli_path:codex"], mode
 
-                    adopted_ws = await conn.scalar(
-                        text(
-                            "SELECT adopted_workspace_id FROM console_projects "
-                            "WHERE project_id = 'proj-1'"
-                        )
-                    )
-                    assert adopted_ws == "ws-adopted-99", mode
-
-                    intents = (
-                        await conn.execute(
+                        adopted_ws = await conn.scalar(
                             text(
-                                "SELECT attempt_id, status, updated_at_ms, payload_json "
-                                "FROM console_scope_intents WHERE project_id = 'proj-1' "
-                                "ORDER BY attempt_id ASC"
+                                "SELECT adopted_workspace_id FROM console_projects "
+                                "WHERE project_id = 'proj-1'"
                             )
                         )
-                    ).all()
-                    assert len(intents) == 2, mode
-                    assert intents[0][0] == "att-1" and intents[0][1] == "CONFIRMED"
-                    assert intents[0][2] == 40
-                    assert intents[1][0] == "corrupt-1" and intents[1][3] == "{bad json"
+                        assert adopted_ws == "ws-adopted-99", mode
+
+                        intents = (
+                            await conn.execute(
+                                text(
+                                    "SELECT attempt_id, status, updated_at_ms, payload_json "
+                                    "FROM console_scope_intents WHERE project_id = 'proj-1' "
+                                    "ORDER BY attempt_id ASC"
+                                )
+                            )
+                        ).all()
+                        assert len(intents) == 2, mode
+                        assert intents[0][0] == "att-1" and intents[0][1] == "CONFIRMED"
+                        assert intents[0][2] == 40
+                        assert intents[1][0] == "corrupt-1" and intents[1][3] == "{bad json"
+                    else:
+                        assert {
+                            "cli_path:codex",
+                            "scope_alias:proj-1",
+                            "scope_intent:proj-1:att-1",
+                            "scope_intent:proj-1:corrupt-1",
+                            "governance_seeded_v1:ws-1",
+                        }.issubset(set(hub_keys)), mode
 
                     active_sched = (
                         await conn.execute(

@@ -5,17 +5,268 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
+from uuid import UUID
 
 import httpx
 import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import app.console.application.mcp_registry.console_mcp_role_mount_app as mcp_role_mount_app
 from app.console.application.hub.console_schedule_runner import ConsoleScheduleRunner
+from app.console.application.mcp_registry.console_mcp_dag_launch_app import (
+    resolve_workspace_dag_run_mcp_context,
+)
+from app.console.application.mcp_registry.console_mcp_registry_app import (
+    ConsoleMcpRegistryApplication,
+)
+from app.console.application.mcp_registry.console_mcp_role_mount_app import (
+    resolve_chat_runner_mcp_mount,
+    resolve_role_mcp_mount,
+)
+from app.console.application.mcp_registry.console_mcp_runner_sync_app import (
+    build_runner_mcp_servers_payload,
+    is_forbidden_gateway_admin_mcp_url,
+)
+from app.console.application.organization.console_org_ceo_room_app import (
+    _resolve_ceo_readonly_mcp_mount,
+)
 from app.console.database.console_db_engine import ConsoleDatabase
+from app.console.database.console_mcp_registry_orm import ConsoleMcpServerORM
+from app.console.schema.mcp_registry.console_mcp_registry_schema import (
+    ConsoleMcpServerItem,
+    ResolveMcpRoleMountRequest,
+)
+from app.shared.ingredient_element.gateway.console_chat_enums import (
+    ConsoleChatApprovalModeEnum,
+)
+from app.shared.ingredient_element.gateway.console_mcp_registry_enums import (
+    McpAccessClassEnum,
+    McpRegistryTransportEnum,
+    McpRoleScopeTargetEnum,
+    McpScopeEnum,
+)
 from app.shared.types.base_types import JsonObject, JsonValue
-from tests.shared.gateway_test_builder import GatewayTestClientBuilder
+from tests.shared.gateway_test_builder import GatewaySettingsBuilder, GatewayTestClientBuilder
+from tests.shared.postgres_test_schema import IsolatedPostgresSchema
+
+
+def test_r2_role_mount_reports_only_runner_effective_mcp_servers() -> None:
+    """Keep administrative MCP entries out of the worker-effective mount projection."""
+    servers = [
+        ConsoleMcpServerItem(
+            serverId="heterarchy",
+            displayName="Heterarchy Control Plane",
+            transport=McpRegistryTransportEnum.STREAMABLE_HTTP,
+            command=None,
+            args=[],
+            url="http://127.0.0.1:7979/mcp",
+            envKeys=[],
+            pinnedTools=[],
+            accessClass=McpAccessClassEnum.READ_ONLY,
+            scope=McpScopeEnum.GLOBAL,
+            workspaceIds=[],
+            enabled=True,
+            description="",
+            updatedAtMs=1700000000000,
+        ),
+        ConsoleMcpServerItem(
+            serverId="alexandria",
+            displayName="Alexandria",
+            transport=McpRegistryTransportEnum.STREAMABLE_HTTP,
+            command=None,
+            args=[],
+            url="http://127.0.0.1:8787/mcp",
+            envKeys=[],
+            pinnedTools=[],
+            accessClass=McpAccessClassEnum.READ_ONLY,
+            scope=McpScopeEnum.GLOBAL,
+            workspaceIds=[],
+            enabled=True,
+            description="",
+            updatedAtMs=1700000000000,
+        ),
+    ]
+    result = resolve_role_mcp_mount(
+        role=McpRoleScopeTargetEnum.WORKER,
+        servers=servers,
+        requested_server_ids=["heterarchy", "alexandria"],
+    )
+    assert [item.server_id for item in result.mounted_servers] == ["alexandria"]
+    assert result.excluded_server_ids == ["heterarchy"]
+
+
+def test_mcp_registry_probe_is_workspace_scoped_and_returns_only_closed_status(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Probe only one eligible persisted registration and keep Runner details private."""
+    monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
+    workspace_id = "123e4567-e89b-12d3-a456-426614174000"
+    other_workspace_id = "123e4567-e89b-12d3-a456-426614174001"
+    probe_statuses = iter(("auth_pending", "unverified", "unavailable", "ready"))
+    runner_failure_statuses = iter((status.HTTP_409_CONFLICT, status.HTTP_502_BAD_GATEWAY))
+    runner_requests: list[str | None] = []
+
+    def runner_handler(request: httpx.Request) -> httpx.Response:
+        if request.method != "POST" or request.url.path != (
+            "/v1/mcp/servers/diagnostic-server/diagnostic-probe"
+        ):
+            return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
+        body = json.loads(request.content.decode("utf-8"))
+        assert isinstance(body, dict)
+        assert body["server_id"] == "diagnostic-server"
+        assert body["workspace_ids"] == [workspace_id]
+        assert "env" not in body
+        assert "tool_names" not in body
+        runner_requests.append(request.url.params.get("workspace_id"))
+        try:
+            probe_status = next(probe_statuses)
+        except StopIteration:
+            return httpx.Response(
+                next(runner_failure_statuses),
+                json={"detail": "private runner detail"},
+            )
+        return httpx.Response(
+            status.HTTP_200_OK,
+            json={
+                "serverId": "diagnostic-server",
+                "status": probe_status,
+                "toolsCount": 0 if probe_status == "ready" else None,
+            },
+        )
+
+    with GatewayTestClientBuilder().with_handler(runner_handler).build_client() as client:
+        server_payload = {
+            "serverId": "diagnostic-server",
+            "transport": "streamable_http",
+            "url": "https://mcp.example.invalid/mcp",
+            "accessClass": "read_only",
+            "scope": "workspace",
+            "workspaceIds": [workspace_id],
+            "enabled": True,
+        }
+        registered = client.put(
+            "/diagnostics/console/mcp-registry/diagnostic-server",
+            json=server_payload,
+        )
+        assert registered.status_code == status.HTTP_200_OK, registered.text
+        outside_scope = client.post(
+            "/diagnostics/console/mcp-registry/diagnostic-server/probe",
+            json={"workspaceId": other_workspace_id},
+        )
+        assert outside_scope.status_code == status.HTTP_200_OK, outside_scope.text
+        assert outside_scope.json() == {
+            "serverId": "diagnostic-server",
+            "status": "not_synced",
+            "toolsCount": None,
+        }
+        assert not runner_requests
+        missing = client.post(
+            "/diagnostics/console/mcp-registry/missing-server/probe",
+            json={},
+        )
+        assert missing.status_code == status.HTTP_200_OK
+        assert missing.json()["status"] == "not_synced"
+
+        disabled_registered = client.put(
+            "/diagnostics/console/mcp-registry/disabled-probe",
+            json={
+                **server_payload,
+                "serverId": "disabled-probe",
+                "enabled": False,
+            },
+        )
+        assert disabled_registered.status_code == status.HTTP_200_OK, disabled_registered.text
+        disabled_probe = client.post(
+            "/diagnostics/console/mcp-registry/disabled-probe/probe",
+            json={},
+        )
+        assert disabled_probe.status_code == status.HTTP_200_OK
+        assert disabled_probe.json()["status"] == "disabled"
+        assert not runner_requests
+
+        for expected_status in ("auth_pending", "unverified", "unavailable", "ready"):
+            probed = client.post(
+                "/diagnostics/console/mcp-registry/diagnostic-server/probe",
+                json={"workspaceId": workspace_id},
+            )
+            assert probed.status_code == status.HTTP_200_OK, probed.text
+            assert probed.json() == {
+                "serverId": "diagnostic-server",
+                "status": expected_status,
+                "toolsCount": 0 if expected_status == "ready" else None,
+            }
+            assert set(probed.json()) == {"serverId", "status", "toolsCount"}
+
+        assert len(runner_requests) == 4
+        assert runner_requests == [workspace_id] * 4
+        stale_runner_config = client.post(
+            "/diagnostics/console/mcp-registry/diagnostic-server/probe",
+            json={"workspaceId": workspace_id},
+        )
+        assert stale_runner_config.status_code == status.HTTP_200_OK
+        assert stale_runner_config.json()["status"] == "not_synced"
+        upstream_failed = client.post(
+            "/diagnostics/console/mcp-registry/diagnostic-server/probe",
+            json={"workspaceId": workspace_id},
+        )
+        assert upstream_failed.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+        assert "private runner detail" not in upstream_failed.text
+        assert len(runner_requests) == 6
+
+        admin_registered = client.put(
+            "/diagnostics/console/mcp-registry/heterarchy",
+            json={
+                "serverId": "heterarchy",
+                "transport": "streamable_http",
+                "url": "http://127.0.0.1:7979/mcp",
+                "accessClass": "read_only",
+                "enabled": True,
+            },
+        )
+        assert admin_registered.status_code == status.HTTP_200_OK, admin_registered.text
+        admin_probe = client.post(
+            "/diagnostics/console/mcp-registry/heterarchy/probe",
+            json={},
+        )
+        assert admin_probe.status_code == status.HTTP_200_OK
+        assert admin_probe.json()["status"] == "not_synced"
+        assert len(runner_requests) == 6
+
+
+@pytest.mark.asyncio
+async def test_runner_sync_does_not_clear_config_after_catalog_read_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Do not produce an empty Runner snapshot when the authoritative read fails."""
+
+    async def no_excluded_root(*, session: AsyncSession) -> None:
+        return None
+
+    async def fail_catalog_read(*, session: AsyncSession) -> list[ConsoleMcpServerItem]:
+        raise RuntimeError("controlled registry read failure")
+
+    monkeypatch.setattr(
+        mcp_role_mount_app,
+        "load_stored_excluded_build_root",
+        no_excluded_root,
+    )
+    monkeypatch.setattr(mcp_role_mount_app, "load_ordered_mcp_servers", fail_catalog_read)
+    session = AsyncSession()
+    try:
+        with pytest.raises(RuntimeError, match="controlled registry read failure"):
+            await mcp_role_mount_app.resolve_chat_runner_mcp_mount(
+                session=session,
+                workspace_id=None,
+                approval_mode=ConsoleChatApprovalModeEnum.READ_ONLY,
+                configured_cli_paths={},
+            )
+    finally:
+        await session.close()
 
 
 def test_r2_mcp_registry_validation_secret_redaction_and_role_scope_isolation(
@@ -327,6 +578,8 @@ class _McpSyncRunnerRecorder:
     cli_config_puts: list[JsonObject] = field(default_factory=list)
     run_posts: list[JsonObject] = field(default_factory=list)
     stream_posts: list[JsonObject] = field(default_factory=list)
+    mcp_config: list[JsonValue] = field(default_factory=list)
+    fail_config_puts: bool = False
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         """Handle mock Runner CLI config, settings, sync run, and SSE stream requests."""
@@ -334,6 +587,14 @@ class _McpSyncRunnerRecorder:
         body: JsonObject = raw if isinstance(raw, dict) else {}
         if request.method == "PUT" and request.url.path == "/v1/cli/config":
             self.cli_config_puts.append(body)
+            if self.fail_config_puts:
+                return httpx.Response(
+                    status.HTTP_503_SERVICE_UNAVAILABLE,
+                    json={"code": "SYNTHETIC_RUNNER_UNAVAILABLE"},
+                )
+            incoming_mcp = body.get("mcp_servers")
+            if isinstance(incoming_mcp, list):
+                self.mcp_config = list(incoming_mcp)
             return httpx.Response(status.HTTP_200_OK, json=body)
         if request.method == "GET" and request.url.path == "/v1/cli/settings":
             return httpx.Response(
@@ -446,12 +707,13 @@ def test_r2_mcp_registry_workspace_scope_validation_filtering_and_two_stage_moun
         )
         assert bad_global.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
-        for bad_ws_ids in (
+        bad_ws_id_cases: tuple[list[str], ...] = (
             [],
             ["00000000-0000-0000-0000-000000000000"],
             [ws_sky, ws_sky_upper],
             ["not-a-uuid"],
-        ):
+        )
+        for bad_ws_ids in bad_ws_id_cases:
             bad_ws = client.put(
                 "/diagnostics/console/mcp-registry/bad-ws",
                 json={
@@ -855,6 +1117,7 @@ def test_r2_mcp_runner_live_sync_preserves_servers_and_chat_forwards_scoped_moun
         GatewayTestClientBuilder()
         .with_local_auth_fallback_dir(path=state_dir)
         .with_handler(recorder.handle)
+        .with_runner_config_handler(recorder.handle)
         .build_client() as client
     ):
         assert (
@@ -1041,6 +1304,297 @@ def test_r2_mcp_runner_live_sync_preserves_servers_and_chat_forwards_scoped_moun
         assert recorder.cli_config_puts[-1].get("mcp_servers") == []
 
 
+def test_mcp_pins_round_trip_preserve_unrelated_edits_and_retry_failed_delete_sync(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state_dir = tmp_path / "state"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    (state_dir / "operator.token").write_text("Bearer test-operator-token\n", encoding="utf-8")
+    monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(state_dir))
+    monkeypatch.setenv("GATEWAY_CONSOLE_MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
+    monkeypatch.delenv("HETERARCHY_EXCLUDED_BUILD_ROOT", raising=False)
+    monkeypatch.delenv("HETERARCHY_RUST_BUILD_ROOT", raising=False)
+
+    mcp_bin = _write_executable(directory=tmp_path / "mcp_bin", name="pin-mcp")
+    recorder = _McpSyncRunnerRecorder()
+    workspace_a = "2d89ddca-c911-4263-bd0a-b3322ee6d9ef"
+    workspace_b = "33333333-3333-4333-8333-333333333333"
+    pin = {"toolName": "read_status", "inputSchemaHash": "a" * 64, "access": "READ"}
+    body: JsonObject = {
+        "serverId": "reviewed-local",
+        "transport": "stdio",
+        "command": str(mcp_bin),
+        "args": ["--serve"],
+        "accessClass": "read_only",
+        "scope": "workspace",
+        "workspaceIds": [workspace_a],
+        "enabled": True,
+        "pinnedTools": [pin],
+    }
+
+    with (
+        GatewayTestClientBuilder()
+        .with_local_auth_fallback_dir(path=state_dir)
+        .with_handler(recorder.handle)
+        .with_runner_config_handler(recorder.handle)
+        .build_client() as client
+    ):
+        created = client.put("/diagnostics/console/mcp-registry/reviewed-local", json=body)
+        assert created.status_code == status.HTTP_200_OK, created.text
+        created_item = created.json()["servers"][0]
+        assert created.json()["runnerSyncStatus"] == "applied"
+        assert created.json()["runnerSyncSnapshotHash"].startswith("sha256:")
+        assert created_item["pinnedTools"] == [pin]
+        assert recorder.mcp_config[0]["pinned_tools"] == [
+            {"tool_name": "read_status", "input_schema_hash": "a" * 64, "access": "READ"}
+        ]
+
+        moved_without_review = dict(body)
+        moved_without_review.pop("pinnedTools")
+        moved_without_review["workspaceIds"] = [workspace_b]
+        rejected = client.put(
+            "/diagnostics/console/mcp-registry/reviewed-local",
+            json=moved_without_review,
+        )
+        assert rejected.status_code == status.HTTP_409_CONFLICT
+
+        moved = dict(moved_without_review)
+        moved["pinnedTools"] = [pin]
+        moved_response = client.put(
+            "/diagnostics/console/mcp-registry/reviewed-local",
+            json=moved,
+        )
+        assert moved_response.status_code == status.HTTP_200_OK, moved_response.text
+        assert moved_response.json()["runnerSyncStatus"] == "applied"
+        assert moved_response.json()["servers"][0]["pinnedTools"] == [pin]
+        assert recorder.mcp_config[0]["workspace_ids"] == [workspace_b]
+        assert recorder.mcp_config[0]["pinned_tools"] == [
+            {"tool_name": "read_status", "input_schema_hash": "a" * 64, "access": "READ"}
+        ]
+
+        disabled = dict(moved)
+        disabled.pop("pinnedTools")
+        disabled["enabled"] = False
+        disabled_response = client.put(
+            "/diagnostics/console/mcp-registry/reviewed-local",
+            json=disabled,
+        )
+        assert disabled_response.status_code == status.HTTP_200_OK, disabled_response.text
+        assert disabled_response.json()["servers"][0]["pinnedTools"] == [pin]
+        assert recorder.mcp_config[0]["enabled"] is False
+        assert recorder.mcp_config[0]["pinned_tools"][0]["tool_name"] == "read_status"
+
+        recorder.fail_config_puts = True
+        failed_delete = client.delete("/diagnostics/console/mcp-registry/reviewed-local")
+        assert failed_delete.status_code == status.HTTP_200_OK
+        assert failed_delete.json()["runnerSyncStatus"] == "pending"
+        assert recorder.mcp_config[0]["server_id"] == "reviewed-local"
+        recorder.fail_config_puts = False
+
+        retry_delete = client.delete("/diagnostics/console/mcp-registry/reviewed-local")
+        assert retry_delete.status_code == status.HTTP_200_OK
+        assert retry_delete.json()["runnerSyncStatus"] == "applied"
+        assert retry_delete.json()["runnerSyncSnapshotHash"] is not None
+        assert recorder.mcp_config == []
+
+        catalog_read = client.get("/diagnostics/console/mcp-registry")
+        assert catalog_read.status_code == status.HTTP_200_OK
+        assert catalog_read.json()["runnerSyncStatus"] == "not_checked"
+        assert catalog_read.json()["runnerSyncSnapshotHash"] is None
+
+
+def test_mcp_pin_validation_rejects_access_duplicates_and_unsupported_https(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
+    with GatewayTestClientBuilder().build_client() as client:
+        base: JsonObject = {
+            "transport": "stdio",
+            "command": "/bin/echo",
+            "accessClass": "read_only",
+            "enabled": True,
+        }
+        write_pin = {
+            "toolName": "write_item",
+            "inputSchemaHash": "b" * 64,
+            "access": "WRITE",
+        }
+        mismatch = client.put(
+            "/diagnostics/console/mcp-registry/mcp-pin-mismatch",
+            json={"serverId": "mcp-pin-mismatch", **base, "pinnedTools": [write_pin]},
+        )
+        assert mismatch.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+        duplicate_pin = {
+            "toolName": "read_status",
+            "inputSchemaHash": "a" * 64,
+            "access": "READ",
+        }
+        duplicate = client.put(
+            "/diagnostics/console/mcp-registry/mcp-pin-duplicate",
+            json={
+                "serverId": "mcp-pin-duplicate",
+                **base,
+                "pinnedTools": [duplicate_pin, dict(duplicate_pin, inputSchemaHash="c" * 64)],
+            },
+        )
+        assert duplicate.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+        https = client.put(
+            "/diagnostics/console/mcp-registry/mcp-pin-https",
+            json={
+                "serverId": "mcp-pin-https",
+                "transport": "streamable_http",
+                "url": "https://mcp.example.test/mcp",
+                "accessClass": "read_only",
+                "enabled": True,
+                "pinnedTools": [duplicate_pin],
+            },
+        )
+        assert https.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
+@pytest.mark.parametrize(
+    ("runner_status", "runner_payload"),
+    (
+        (status.HTTP_200_OK, {"mcp_servers": []}),
+        (status.HTTP_200_OK, {"ok": True}),
+        (status.HTTP_404_NOT_FOUND, {"code": "NOT_FOUND"}),
+    ),
+)
+def test_mcp_registry_does_not_treat_wrong_runner_echo_as_applied(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    runner_status: int,
+    runner_payload: JsonObject,
+) -> None:
+    monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
+
+    def runner_config_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(runner_status, json=runner_payload)
+
+    with (
+        GatewayTestClientBuilder()
+        .with_runner_config_handler(runner_config_handler)
+        .build_client() as client
+    ):
+        response = client.put(
+            "/diagnostics/console/mcp-registry/mcp-readback-check",
+            json={
+                "serverId": "mcp-readback-check",
+                "transport": "stdio",
+                "command": "/bin/echo",
+                "accessClass": "read_only",
+                "enabled": True,
+            },
+        )
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json()["servers"][0]["serverId"] == "mcp-readback-check"
+        assert response.json()["runnerSyncStatus"] == "pending"
+        assert response.json()["runnerSyncSnapshotHash"].startswith("sha256:")
+
+
+def test_mcp_sync_failure_blocks_chat_and_stream_launches_with_stale_runner_state(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state_dir = tmp_path / "state"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    (state_dir / "operator.token").write_text("Bearer test-operator-token\n", encoding="utf-8")
+    monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(state_dir))
+    monkeypatch.setenv("GATEWAY_CONSOLE_MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
+    recorder = _McpSyncRunnerRecorder(
+        mcp_config=[
+            {
+                "server_id": "stale-runner-registration",
+                "transport": "stdio",
+                "command": "/bin/echo",
+                "args": [],
+                "access_class": "read_only",
+                "scope": "global",
+                "workspace_ids": [],
+                "enabled": True,
+            }
+        ],
+        fail_config_puts=True,
+    )
+
+    with (
+        GatewayTestClientBuilder()
+        .with_local_auth_fallback_dir(path=state_dir)
+        .with_handler(recorder.handle)
+        .with_runner_config_handler(recorder.handle)
+        .build_client() as client
+    ):
+        chat = client.post(
+            "/diagnostics/console/chat",
+            json={
+                "thread_id": "mcp-sync-failure-chat",
+                "message": "Run without a confirmed MCP snapshot",
+                "provider": "codex",
+                "model_id": "gpt-6.2-sol",
+                "effect": "high",
+            },
+        )
+        assert chat.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+        assert recorder.run_posts == []
+
+        stream = client.post(
+            "/diagnostics/console/chat/stream",
+            json={
+                "thread_id": "mcp-sync-failure-stream",
+                "message": "Stream without a confirmed MCP snapshot",
+                "provider": "codex",
+                "model_id": "gpt-6.2-sol",
+                "effect": "high",
+            },
+        )
+        assert stream.status_code == status.HTTP_200_OK
+        final_payload = json.loads(stream.text.split("data:", maxsplit=1)[1].strip())
+        assert final_payload["execution_status"] == "failed"
+        assert final_payload["error_code"] == "cli_failed"
+        assert recorder.stream_posts == []
+        assert recorder.mcp_config[0]["server_id"] == "stale-runner-registration"
+
+
+@pytest.mark.asyncio
+async def test_ceo_empty_mcp_allowlist_sends_explicit_empty_mount_and_runner_snapshot() -> None:
+    """CEO's automatic Runner MCP mount must remain empty when no allowlisted server exists."""
+    async with IsolatedPostgresSchema() as pg_schema:
+        database = ConsoleDatabase.from_settings(
+            settings=(
+                GatewaySettingsBuilder().with_database_url(pg_schema.database_url).build_database()
+            )
+        )
+        try:
+            await database.ensure_schema()
+            async with database.create_session() as session:
+                (
+                    profile_hash,
+                    mount_policy,
+                    runner_sync_body,
+                ) = await _resolve_ceo_readonly_mcp_mount(
+                    session=session,
+                    workspace_id="2d89ddca-c911-4263-bd0a-b3322ee6d9ef",
+                    configured_cli_paths={},
+                )
+            assert profile_hash is None
+            assert mount_policy == {
+                "server_ids": [],
+                "require_read_only_mcp": True,
+            }
+            assert runner_sync_body is not None
+            assert runner_sync_body["mcp_servers"] == []
+        finally:
+            await database.dispose()
+
+
 def test_r2_mcp_runner_sync_and_chat_mount_enforce_identical_32_server_cap(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1060,6 +1614,7 @@ def test_r2_mcp_runner_sync_and_chat_mount_enforce_identical_32_server_cap(
         GatewayTestClientBuilder()
         .with_local_auth_fallback_dir(path=state_dir)
         .with_handler(recorder.handle)
+        .with_runner_config_handler(recorder.handle)
         .build_client() as client
     ):
         assert (
@@ -1201,6 +1756,7 @@ def test_r2_mcp_runner_reconciles_on_cli_read_probe_and_chat_dispatch_with_zero_
         GatewayTestClientBuilder()
         .with_local_auth_fallback_dir(path=state_dir)
         .with_handler(handle)
+        .with_runner_config_handler(handle)
         .build_client() as client
     ):
         for slug, body in (
@@ -1391,3 +1947,218 @@ def test_r2_mcp_discovery_surfaces_and_prefers_local_zero_oauth_alexandria_wrapp
         imported_by_id = {item["serverId"]: item for item in imported.json()["servers"]}
         assert imported_by_id["heterarchy-alexandria"]["transport"] == "stdio"
         assert imported_by_id["heterarchy-alexandria"]["accessClass"] == "read_only"
+
+
+@pytest.mark.asyncio
+async def test_r2_runner_sync_and_dag_launch_exclude_gateway_admin_7979_mcp_urls() -> None:
+    """Expose only Runner-effective MCPs and clear stale snapshots when the catalog empties."""
+    for forbidden_url in (
+        "http://127.0.0.1:7979/mcp",
+        "http://[::ffff:127.0.0.1]:7979/mcp",
+        "http://localhost.:7979/mcp/tools",
+        "https://0.0.0.0:7979/mcp",
+        "https://[::]:7979/mcp",
+    ):
+        assert is_forbidden_gateway_admin_mcp_url(url=forbidden_url) is True, forbidden_url
+    for allowed_url in (
+        "http://127.0.0.1:8787/mcp",
+        "https://skybackcraft.store/mcp",
+        "http://127.0.0.1:7979/health",
+    ):
+        assert is_forbidden_gateway_admin_mcp_url(url=allowed_url) is False, allowed_url
+
+    workspace_id = UUID("2d89ddca-c911-4263-bd0a-b3322ee6d9ef")
+    other_workspace_id = UUID("32180a44-6f49-4f8b-8bdd-d7f50d25f571")
+    server_candidates: tuple[tuple[str, str, McpAccessClassEnum, list[str]], ...] = (
+        (
+            "gw-v4",
+            "http://127.0.0.1:7979/mcp",
+            McpAccessClassEnum.READ_ONLY,
+            [],
+        ),
+        (
+            "gw-v6-mapped",
+            "http://[::ffff:127.0.0.1]:7979/mcp",
+            McpAccessClassEnum.READ_ONLY,
+            [],
+        ),
+        (
+            "gw-localhost-dot",
+            "http://localhost.:7979/mcp/tools",
+            McpAccessClassEnum.READ_ONLY,
+            [],
+        ),
+        (
+            "local-rag",
+            "http://127.0.0.1:8787/mcp",
+            McpAccessClassEnum.READ_ONLY,
+            [],
+        ),
+        (
+            "sky-backcraft",
+            "https://skybackcraft.store/mcp",
+            McpAccessClassEnum.WRITE_CAPABLE,
+            ["UPBIT_READ_TOKEN"],
+        ),
+    )
+    candidates = [
+        ConsoleMcpServerItem(
+            serverId=server_id,
+            displayName=server_id,
+            transport=McpRegistryTransportEnum.STREAMABLE_HTTP,
+            command=None,
+            args=[],
+            url=url,
+            envKeys=env_keys,
+            pinnedTools=[],
+            accessClass=access_class,
+            scope=McpScopeEnum.GLOBAL,
+            workspaceIds=[],
+            enabled=True,
+            description="",
+            updatedAtMs=1700000000000,
+        )
+        for server_id, url, access_class, env_keys in server_candidates
+    ]
+    candidates.append(
+        ConsoleMcpServerItem(
+            serverId="workspace-only",
+            displayName="Workspace-only MCP",
+            transport=McpRegistryTransportEnum.STREAMABLE_HTTP,
+            command=None,
+            args=[],
+            url="https://workspace-mcp.example/mcp",
+            envKeys=[],
+            pinnedTools=[],
+            accessClass=McpAccessClassEnum.READ_ONLY,
+            scope=McpScopeEnum.WORKSPACE,
+            workspaceIds=[str(workspace_id)],
+            enabled=True,
+            description="",
+            updatedAtMs=1700000000000,
+        )
+    )
+    payload = build_runner_mcp_servers_payload(servers=candidates)
+    assert [entry["server_id"] for entry in payload] == [
+        "local-rag",
+        "sky-backcraft",
+        "workspace-only",
+    ]
+    assert all("env" not in entry for entry in payload)
+
+    async with IsolatedPostgresSchema() as schema:
+        db = ConsoleDatabase.from_settings(
+            settings=GatewaySettingsBuilder()
+            .with_database_url(schema.database_url)
+            .build_database()
+        )
+        try:
+            await db.ensure_schema()
+            async with db.create_session() as session:
+                for item in candidates:
+                    session.add(
+                        ConsoleMcpServerORM(
+                            server_id=item.server_id,
+                            display_name=item.server_id,
+                            transport=str(item.transport),
+                            command=None,
+                            args_json=[],
+                            url=item.url,
+                            env_keys_json=list(item.env_keys),
+                            access_class=str(item.access_class),
+                            scope=str(item.scope),
+                            workspace_ids_json=list(item.workspace_ids),
+                            enabled=True,
+                            description="",
+                            updated_at_ms=1700000000000,
+                        )
+                    )
+                await session.commit()
+            async with db.create_session() as read_session:
+                registry = ConsoleMcpRegistryApplication(session=read_session)
+                resolution = await registry.resolve_for_role(
+                    request=ResolveMcpRoleMountRequest(
+                        role=McpRoleScopeTargetEnum.WORKER,
+                        workspaceId=workspace_id,
+                        requestedServerIds=[item.server_id for item in candidates],
+                    )
+                )
+                assert [item.server_id for item in resolution.mounted_servers] == [
+                    "local-rag",
+                    "sky-backcraft",
+                    "workspace-only",
+                ]
+                assert resolution.excluded_server_ids == [
+                    "gw-v4",
+                    "gw-v6-mapped",
+                    "gw-localhost-dot",
+                ]
+
+                chat_hash, chat_policy, chat_sync_body = await resolve_chat_runner_mcp_mount(
+                    session=read_session,
+                    workspace_id=str(workspace_id),
+                    approval_mode=ConsoleChatApprovalModeEnum.READ_ONLY,
+                    configured_cli_paths={},
+                )
+                assert chat_hash is not None
+                assert chat_policy is not None
+                assert chat_policy["server_ids"] == ["local-rag", "workspace-only"]
+                assert chat_sync_body is not None
+                chat_synced = chat_sync_body["mcp_servers"]
+                assert isinstance(chat_synced, list)
+                assert [entry["server_id"] for entry in chat_synced if isinstance(entry, dict)] == [
+                    "local-rag",
+                    "sky-backcraft",
+                    "workspace-only",
+                ]
+
+                other_chat_hash, other_chat_policy, _ = await resolve_chat_runner_mcp_mount(
+                    session=read_session,
+                    workspace_id=str(other_workspace_id),
+                    approval_mode=ConsoleChatApprovalModeEnum.READ_ONLY,
+                    configured_cli_paths={},
+                )
+                assert other_chat_hash is not None
+                assert other_chat_policy is not None
+                assert other_chat_policy["server_ids"] == ["local-rag"]
+
+                ctx = await resolve_workspace_dag_run_mcp_context(
+                    session=read_session,
+                    workspace_id=workspace_id,
+                )
+            assert [srv.server_id for srv in ctx.mcp_servers] == [
+                "local-rag",
+                "sky-backcraft",
+                "workspace-only",
+            ]
+            assert ctx.runner_sync_body is not None
+            raw_synced = ctx.runner_sync_body["mcp_servers"]
+            assert isinstance(raw_synced, list)
+            assert [entry["server_id"] for entry in raw_synced if isinstance(entry, dict)] == [
+                "local-rag",
+                "sky-backcraft",
+                "workspace-only",
+            ]
+
+            async with db.create_session() as empty_session:
+                await empty_session.execute(delete(ConsoleMcpServerORM))
+                await empty_session.commit()
+            async with db.create_session() as empty_session:
+                empty_hash, empty_policy, empty_chat_sync = await resolve_chat_runner_mcp_mount(
+                    session=empty_session,
+                    workspace_id=None,
+                    approval_mode=ConsoleChatApprovalModeEnum.READ_ONLY,
+                    configured_cli_paths={},
+                )
+                empty_dag_context = await resolve_workspace_dag_run_mcp_context(
+                    session=empty_session,
+                    workspace_id=workspace_id,
+                )
+            assert empty_hash is None
+            assert empty_policy is None
+            assert empty_chat_sync is not None
+            assert empty_chat_sync["mcp_servers"] == []
+            assert empty_dag_context.runner_sync_body is not None
+            assert empty_dag_context.runner_sync_body["mcp_servers"] == []
+        finally:
+            await db.dispose()

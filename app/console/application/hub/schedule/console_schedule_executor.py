@@ -44,8 +44,23 @@ from app.console.application.hub.schedule.console_schedule_team_app import (
     apply_live_team_leader_to_chat_request,
     apply_live_team_roster_to_discussion_request,
 )
+from app.console.application.hub.schedule.liveness.console_schedule_liveness_app import (
+    build_safe_mode_tick_prompt,
+)
+from app.console.application.hub.schedule.liveness.console_schedule_tier0_triage_app import (
+    build_forced_full_audit_prompt,
+)
+from app.console.application.hub.schedule.organizer.console_schedule_organizer_app import (
+    resolve_organization_schedule_organizer,
+)
+from app.console.application.mcp_registry.console_mcp_runner_sync_app import (
+    RunnerMcpConfigPendingError,
+)
+from app.console.application.runtime.console_runtime_settings_app import load_cli_enabled_map
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.database.console_hub_orm import ScheduledOccurrenceORM
+from app.console.schema.chat.console_chat_schema import ConsoleChatRequest
+from app.console.schema.discussion.console_discussion_schema import CreateDiscussionRequest
 from app.console.schema.hub.console_schedule_schema import (
     ClaimScheduleOccurrenceRequest,
     PendingScheduleRun,
@@ -61,6 +76,7 @@ from app.shared.api_calling_box.runner_calling import RunnerCalling
 from app.shared.ingredient_element.gateway.console_chat_enums import (
     ConsoleChatErrorCodeEnum,
     ConsoleChatExecutionStatusEnum,
+    ConsoleCliProviderEnum,
 )
 from app.shared.ingredient_element.gateway.console_discussion_enums import DiscussionStatusEnum
 from app.shared.ingredient_element.gateway.console_hub_enums import (
@@ -70,7 +86,6 @@ from app.shared.ingredient_element.gateway.console_hub_enums import (
 from app.shared.settings_modules.gateway_settings import GatewayRuntimeSettings
 
 __all__ = [
-    "drain_pending_schedule_occurrences",
     "reconcile_interrupted_schedule_occurrences",
     "spawn_pending_schedule_occurrences",
 ]
@@ -125,24 +140,71 @@ async def _execute_claimed_chat(
         prior_summary=run_ctx.prior_summary,
         prior_completed_at_ms=run_ctx.prior_completed_at_ms,
     )
+    if run_ctx.safe_mode_tick:
+        effective_message = build_safe_mode_tick_prompt(base_text=effective_message)
+    if run_ctx.forced_full_audit:
+        effective_message = build_forced_full_audit_prompt(base_text=effective_message)
     merged_skills = merge_scheduled_skills(
         base_skills=action.request.attached_skills,
         extra_skills=pending.skill_ids,
     )
-    base_chat_req = action.request.model_copy(
-        update={
-            "thread_id": effective_thread_id,
-            "message": effective_message,
-            "attached_skills": tuple(merged_skills),
-        }
+    req = action.request
+    base_chat_req = ConsoleChatRequest(
+        thread_id=effective_thread_id,
+        workspace_id=req.workspace_id,
+        workspace_name=req.workspace_name,
+        workspace_path=req.workspace_path,
+        message=effective_message,
+        model_id=req.model_id,
+        provider=req.provider,
+        effect=req.effect,
+        fast_mode=req.fast_mode,
+        enable_web_search=req.enable_web_search,
+        approval_mode=req.approval_mode,
+        attached_skills=tuple(merged_skills),
+        image_paths=req.image_paths,
     )
-    # Native Organization teams never consult workspace-scoped leadership; chat keeps its model.
-    chat_request = await apply_live_team_leader_to_chat_request(
-        request=base_chat_req,
-        workspace_id=pending.workspace_id,
-        team_id=run_ctx.team_id if run_ctx.organization_id is None else None,
-        orchestration_calling=orchestration_calling,
+    native_target = parse_native_team_target(
+        organization_id=run_ctx.organization_id,
+        team_id=run_ctx.team_id,
     )
+    if native_target is not None:
+        if orchestration_calling is None:
+            raise ScheduleBlockedPreflightError(
+                "Orchestration caller is required for Organization schedule execution"
+            )
+        async with database.create_session() as cli_session:
+            enabled_map = await load_cli_enabled_map(session=cli_session)
+        organizer = await resolve_organization_schedule_organizer(
+            calling=orchestration_calling,
+            organization_id=native_target.organization_id,
+            team_id=native_target.team_id,
+            requested_organizer_profile_id=run_ctx.organizer_profile_id,
+            enabled_map=enabled_map,
+            for_preflight=True,
+        )
+        chat_request = ConsoleChatRequest(
+            thread_id=base_chat_req.thread_id,
+            workspace_id=base_chat_req.workspace_id,
+            workspace_name=base_chat_req.workspace_name,
+            workspace_path=base_chat_req.workspace_path,
+            message=base_chat_req.message,
+            model_id=organizer.model_id,
+            provider=ConsoleCliProviderEnum(organizer.provider),
+            effect=organizer.effect,
+            fast_mode=base_chat_req.fast_mode,
+            enable_web_search=base_chat_req.enable_web_search,
+            approval_mode=base_chat_req.approval_mode,
+            attached_skills=base_chat_req.attached_skills,
+            image_paths=base_chat_req.image_paths,
+        )
+    else:
+        chat_request = await apply_live_team_leader_to_chat_request(
+            request=base_chat_req,
+            workspace_id=pending.workspace_id,
+            team_id=run_ctx.team_id,
+            orchestration_calling=orchestration_calling,
+        )
     response = await run_chat_turn_with_database(
         database=database,
         request=chat_request,
@@ -218,16 +280,36 @@ async def _execute_claimed_discussion(
         prior_summary=run_ctx.prior_summary,
         prior_completed_at_ms=run_ctx.prior_completed_at_ms,
     )
+    if run_ctx.safe_mode_tick:
+        effective_goal = build_safe_mode_tick_prompt(base_text=effective_goal)
+    if run_ctx.forced_full_audit:
+        effective_goal = build_forced_full_audit_prompt(base_text=effective_goal)
     merged_skills = merge_scheduled_skills(
         base_skills=action.request.attached_skills,
         extra_skills=pending.skill_ids,
     )
-    base_disc_req = action.request.model_copy(
-        update={
-            "request_id": str(uuid4()),
-            "goal": effective_goal,
-            "attached_skills": tuple(merged_skills),
-        }
+    disc_src = action.request
+    base_disc_req = CreateDiscussionRequest(
+        requestId=str(uuid4()),
+        goal=effective_goal,
+        presetId=disc_src.preset_id,
+        contextPreset=disc_src.context_preset,
+        maxRounds=disc_src.max_rounds,
+        round1Mode=disc_src.round1_mode,
+        models=disc_src.models,
+        participants=disc_src.participants,
+        moderatorSystemPromptId=disc_src.moderator_system_prompt_id,
+        referenceScope=disc_src.reference_scope,
+        totalCallBudget=disc_src.total_call_budget,
+        maxConcurrency=disc_src.max_concurrency,
+        enableWebSearch=disc_src.enable_web_search,
+        enableUiMockups=disc_src.enable_ui_mockups,
+        attachedSkills=tuple(merged_skills),
+        workspaceId=disc_src.workspace_id,
+        workspaceName=disc_src.workspace_name,
+        workspacePath=disc_src.workspace_path,
+        personas=disc_src.personas,
+        imagePaths=disc_src.image_paths,
     )
     native_target = parse_native_team_target(
         organization_id=run_ctx.organization_id, team_id=run_ctx.team_id
@@ -244,6 +326,8 @@ async def _execute_claimed_discussion(
             request=base_disc_req,
             target=native_target,
             orchestration_calling=orchestration_calling,
+            database=database,
+            organizer_profile_id=run_ctx.organizer_profile_id,
         )
     async with database.create_session() as lookup_session:
         created = await ConsoleDiscussionApplication(
@@ -373,11 +457,19 @@ async def _execute_claimed_occurrence(
                 prior_summary=run_ctx.prior_summary,
                 prior_completed_at_ms=run_ctx.prior_completed_at_ms,
             )
+            if run_ctx.safe_mode_tick:
+                effective_prompt = build_safe_mode_tick_prompt(base_text=effective_prompt)
+            if run_ctx.forced_full_audit:
+                effective_prompt = build_forced_full_audit_prompt(base_text=effective_prompt)
             native_target = parse_native_team_target(
                 organization_id=run_ctx.organization_id, team_id=run_ctx.team_id
             )
             if native_target is not None:
-                await resolve_native_team_roster(calling=calling, target=native_target)
+                await resolve_native_team_roster(
+                    calling=calling,
+                    target=native_target,
+                    organizer_profile_id=run_ctx.organizer_profile_id,
+                )
             team_uuid = parse_canonical_non_nil_uuid(raw_value=run_ctx.team_id)
             await execute_scheduled_dag_on_backend(
                 database=database,
@@ -395,7 +487,19 @@ async def _execute_claimed_occurrence(
                 ),
                 effective_prompt=effective_prompt,
                 team_id=team_uuid,
+                organizer_profile_id=run_ctx.organizer_profile_id,
+                max_tick_duration_seconds=run_ctx.max_tick_duration_seconds,
             )
+    except RunnerMcpConfigPendingError as sync_error:
+        await report_occurrence_transition(
+            database=database,
+            orchestration_calling=calling,
+            occurrence_id=occurrence_id,
+            claim_token=claim_token,
+            report_status=ScheduleReportStatusEnum.BLOCKED,
+            execution_id=None,
+            error=sync_error.message,
+        )
     except ScheduleBlockedPreflightError as preflight_error:
         await report_occurrence_transition(
             database=database,
@@ -491,42 +595,3 @@ async def spawn_pending_schedule_occurrences(
             name=f"schedule-occ-{occurrence_id}",
         )
     return spawned
-
-
-async def drain_pending_schedule_occurrences(
-    *,
-    database: ConsoleDatabase,
-    daemon_executor_id: UUID,
-    runtime_settings: GatewayRuntimeSettings,
-    runner_calling: RunnerCalling | None,
-    lock_registry: KeyedProjectLockRegistry | None,
-    forge_caller_factory: Callable[[], ForgeCalling] | None,
-    orchestration_caller_factory: Callable[[], OrchestrationCalling] | None,
-) -> int:
-    """Claim, spawn, and synchronously await pending schedule occurrences for deterministic drains.
-
-    Args:
-        database: Application-scoped ConsoleDatabase owner.
-        daemon_executor_id: Daemon executor UUID claiming due occurrences.
-        runtime_settings: Gateway runtime settings.
-        runner_calling: Optional Runner HTTP client.
-        lock_registry: Optional project lock registry.
-        forge_caller_factory: Optional Forge caller factory.
-        orchestration_caller_factory: Optional Orchestration caller factory.
-    Return:
-        Number of pending schedule occurrences claimed and executed to completion.
-    """
-    spawned = await spawn_pending_schedule_occurrences(
-        database=database,
-        daemon_executor_id=daemon_executor_id,
-        runtime_settings=runtime_settings,
-        runner_calling=runner_calling,
-        lock_registry=lock_registry,
-        forge_caller_factory=forge_caller_factory,
-        orchestration_caller_factory=orchestration_caller_factory,
-        max_to_claim=int(ScheduleBudgetEnum.MAX_CONCURRENT_EXECUTIONS),
-        active_occurrence_ids=set(),
-    )
-    if spawned:
-        await asyncio.gather(*spawned.values())
-    return len(spawned)

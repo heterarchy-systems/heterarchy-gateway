@@ -187,6 +187,19 @@ def test_launch_dag_run_forwards_omitted_and_full_payloads_and_checks_replay_sta
             {"id": "0-docs", "text": "README documents the new flag"},
         ],
         "captureBaseline": False,
+        "scopedSource": {
+            "repositories": [
+                {
+                    "root": "repo-a",
+                    "expectedHeadCommitOid": "1" * 40,
+                    "untrackedPaths": ["repo-a/new.rs"],
+                },
+                {
+                    "root": "repo-b",
+                    "expectedHeadCommitOid": "2" * 40,
+                },
+            ],
+        },
     }
     full_reply = _launch_response_payload(replayed=True, driver_status="RUNNING")
     assert isinstance(full_reply, dict) and isinstance(full_reply["run"], dict)
@@ -233,6 +246,7 @@ def test_launch_dag_run_forwards_omitted_and_full_payloads_and_checks_replay_sta
         {"id": "0-docs", "text": "README documents the new flag"},
     ]
     assert forwarded_full["captureBaseline"] is False
+    assert forwarded_full["scopedSource"] == full_request["scopedSource"]
     assert forwarded_full["teamId"] == _TEAM_ID
     assert forwarded_full["organizationId"] == _ORGANIZATION_ID
 
@@ -292,6 +306,31 @@ def test_launch_dag_run_rejects_invalid_inputs_and_foreign_scope_before_transpor
                     "personaSkillId": "../etc/passwd",
                 }
             ],
+        ),
+        "invalid_scoped_source_head": request_with_field(
+            base,
+            "scopedSource",
+            {
+                "repositories": [
+                    {
+                        "root": "repo-a",
+                        "expectedHeadCommitOid": "A" * 40,
+                    }
+                ]
+            },
+        ),
+        "unknown_scoped_source_field": request_with_field(
+            base,
+            "scopedSource",
+            {
+                "repositories": [
+                    {
+                        "root": "repo-a",
+                        "expectedHeadCommitOid": "1" * 40,
+                        "unexpected": True,
+                    }
+                ]
+            },
         ),
         "invalid_slot_persona_overlong": request_with_field(
             base,
@@ -711,7 +750,7 @@ def test_launch_dag_run_injects_scoped_r2_mcp_servers_syncs_runner_and_validates
                     json={"detail": "runner unavailable"},
                     request=request,
                 )
-            return httpx.Response(200, json={}, request=request)
+            return httpx.Response(200, json=decoded, request=request)
         if request.method == "POST" and request.url.path == _SOURCE_LAUNCH_PATH:
             decoded = decode_json(request.content)
             assert isinstance(decoded, dict)
@@ -727,7 +766,12 @@ def test_launch_dag_run_injects_scoped_r2_mcp_servers_syncs_runner_and_validates
             request=request,
         )
 
-    with GatewayTestClientBuilder().with_handler(handler).build_client() as client:
+    with (
+        GatewayTestClientBuilder()
+        .with_handler(handler)
+        .with_runner_config_handler(handler)
+        .build_client() as client
+    ):
         for proj_id, proj_dir in ((_WORKSPACE_ID, ws_dir), (other_ws_id, other_ws_dir)):
             reg_ws = client.post(
                 "/diagnostics/console/projects",

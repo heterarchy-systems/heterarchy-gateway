@@ -24,16 +24,9 @@ BROKER_MODES: tuple[str, ...] = tuple(mode.value for mode in BrokerTopologyModeE
 
 
 class ConsoleCliBudgetEnum(IntEnum):
-    """Time and output budgets for CLI discovery and Orchestration CLI config sync."""
+    """Time budgets for Orchestration CLI config sync."""
 
-    LOGIN_SHELL_TIMEOUT_MS = 4_000
-    PROBE_TIMEOUT_MS = 6_000
     SYNC_TIMEOUT_MS = 2_000
-    PROBE_LINE_MAX_CHARS = 200
-    QUOTA_TIMEOUT_MS = 8_000
-    QUOTA_LINE_MAX_BYTES = 65_536
-    QUOTA_MAX_REPLY_LINES = 32
-    QUOTA_CLOSE_GRACE_MS = 250
 
 
 class CliQuotaStateEnum(StrEnum):
@@ -84,7 +77,30 @@ class ConsoleItemKindEnum(StrEnum):
 
     THREAD = "thread"
     DAG = "dag"
+    DISCUSSION = "discussion"
     WORKSPACE = "workspace"
+
+
+class ConsoleFolderItemKindEnum(StrEnum):
+    """Console record kinds that support user folders, drag-and-drop filing, and bulk deletion."""
+
+    DAG = "dag"
+    DISCUSSION = "discussion"
+
+
+class CeoExecutiveReportKindEnum(StrEnum):
+    """Categories of executive reports displayed in the Organization CEO Room inbox."""
+
+    EXECUTIVE_REPORT = "EXECUTIVE_REPORT"
+    CEO_ARBITRATION = "CEO_ARBITRATION"
+    DAG_SUMMARY = "DAG_SUMMARY"
+
+
+class CeoChatMessageRoleEnum(StrEnum):
+    """Message author roles in the 1:1 Organization CEO Executive Chat."""
+
+    USER = "user"
+    ASSISTANT = "assistant"
 
 
 class ConsoleExecutionModeEnum(StrEnum):
@@ -104,6 +120,7 @@ class ScheduleOccurrenceStatusEnum(StrEnum):
     COMPLETED = "completed"
     FAILED = "failed"
     BLOCKED = "blocked"
+    PARKED = "parked"
     DISPATCH_UNKNOWN = "dispatch_unknown"
     SKIPPED = "skipped"
 
@@ -116,7 +133,74 @@ class ScheduleReportStatusEnum(StrEnum):
     COMPLETED = "completed"
     FAILED = "failed"
     BLOCKED = "blocked"
+    PARKED = "parked"
     DISPATCH_UNKNOWN = "dispatch_unknown"
+
+
+class ScheduleOnParkedPolicyEnum(StrEnum):
+    """Policy governing subsequent cron ticks when an earlier occurrence is parked."""
+
+    SKIP = "skip"
+    CONTINUE = "continue"
+    SAFE_MODE_TICK = "safe_mode_tick"
+
+
+class ScheduleLivenessPromptTagEnum(StrEnum):
+    """Prompt tags that mark defensive schedule execution modes."""
+
+    SAFE_MODE_TICK = "[SAFE_MODE_TICK]"
+
+
+class ScheduleProviderUnavailableTokenEnum(StrEnum):
+    """Provider outage phrases accepted in executor occurrence failure reports."""
+
+    PROVIDER_UNAVAILABLE = "provider unavailable"
+    ALL_PROVIDERS = "all providers"
+    NO_HEALTHY_PROVIDER = "no healthy provider"
+    SUSPENDED_QUOTA = "suspended_quota"
+    QUOTA_EXHAUSTED = "quota exhausted"
+    RATE_LIMIT = "rate limit"
+    SERVICE_UNAVAILABLE = "service unavailable"
+
+
+class ScheduleTier0PromptTagEnum(StrEnum):
+    """Prompt tags for periodic audits and zero-cost schedule skips."""
+
+    FORCED_FULL_AUDIT = "[TIER0_FORCED_FULL_AUDIT]"
+    ZERO_COST_SKIP = "[TIER0_ZERO_COST_SKIP]"
+
+
+class ScheduleTier0WindowEnum(StrEnum):
+    """Time windows used by the closed Tier-0 market delta map."""
+
+    ONE_HOUR = "1h"
+    ONE_DAY = "24h"
+    ONE_WEEK = "7d"
+
+
+class ScheduleTier0StateMapEnum(StrEnum):
+    """Top-level Tier-0 schedule state maps used by triage."""
+
+    THRESHOLDS_BPS = "thresholds_bps"
+    WINDOWS_BPS = "windows_bps"
+
+
+class ScheduleTier0CompletionTokenEnum(StrEnum):
+    """Recognized no-op outcomes that satisfy a forced Tier-0 audit."""
+
+    NO_TRADE = "NO_TRADE"
+    SAFE_NO_OP = "SAFE_NO_OP"
+
+
+class ScheduleTier0TriageReasonEnum(StrEnum):
+    """Closed reasons returned by the deterministic Tier-0 schedule gate."""
+
+    FORCED_FULL_AUDIT_CADENCE = "forced_full_audit_cadence"
+    ACTIVE_ESCALATION_OR_DEADMAN = "active_escalation_or_deadman"
+    NO_TIER0_OBSERVATIONS = "no_tier0_observations"
+    INCOMPLETE_TIER0_WINDOWS = "incomplete_tier0_windows"
+    ALL_WINDOWS_BELOW_THRESHOLD = "all_windows_below_threshold"
+    WINDOW_THRESHOLD_BREACHED = "window_threshold_breached"
 
 
 class ScheduleComposerRoleEnum(StrEnum):

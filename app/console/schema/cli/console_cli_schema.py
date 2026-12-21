@@ -8,6 +8,8 @@ from app.console.schema.common.console_input_schema import ConsoleInputModel
 from app.console.schema.types.console_cli_types import (
     WireAntigravityQuotaGroup,
     WireClaudeQuotaBucket,
+    WireCliErrorCode,
+    WireCliQuotaIssue,
     WireCliQuotaState,
 )
 from app.shared.base_schema import StrictSchemaModel
@@ -88,6 +90,21 @@ class CodexQuotaWindow(StrictSchemaModel):
     ]
 
 
+class CliRateLimitDetail(StrictSchemaModel):
+    """Provider-reported rate-limit details from a passive CLI run observation."""
+
+    retry_after_sec: Annotated[
+        int | None,
+        Field(description="Retry delay in seconds when reported.", ge=0, le=9_007_199_254_740_991),
+    ]
+    resets_at_sec: Annotated[
+        int | None, Field(description="Quota reset Unix timestamp when reported.", ge=0)
+    ]
+    window_kind: Annotated[
+        str | None, Field(description="Provider-reported limit window identifier.", max_length=128)
+    ]
+
+
 class AntigravityQuotaWindow(StrictSchemaModel):
     """One reported window for an Antigravity subscription model group."""
 
@@ -110,6 +127,24 @@ class AntigravityQuotas(StrictSchemaModel):
     windows: Annotated[
         list[AntigravityQuotaWindow], Field(description="Reported quota windows.", max_length=4)
     ]
+    observed_at_ms: Annotated[
+        int | None,
+        Field(
+            description="Provider observation time in Unix milliseconds.",
+            ge=0,
+            le=253_402_300_799_000,
+        ),
+    ]
+    rate_limit: Annotated[
+        CliRateLimitDetail | None, Field(description="Passive rate-limit details when reported.")
+    ]
+    error_code: Annotated[
+        WireCliErrorCode | None, Field(description="Passive CLI error code when reported.")
+    ]
+    issue: Annotated[
+        WireCliQuotaIssue | None,
+        Field(description="Provider-local quota observation issue, if one occurred."),
+    ]
 
 
 class ClaudeQuotaWindow(StrictSchemaModel):
@@ -131,6 +166,24 @@ class ClaudeQuotas(StrictSchemaModel):
     windows: Annotated[
         list[ClaudeQuotaWindow], Field(description="Reported quota windows.", max_length=8)
     ]
+    observed_at_ms: Annotated[
+        int | None,
+        Field(
+            description="Provider observation time in Unix milliseconds.",
+            ge=0,
+            le=253_402_300_799_000,
+        ),
+    ]
+    rate_limit: Annotated[
+        CliRateLimitDetail | None, Field(description="Passive rate-limit details when reported.")
+    ]
+    error_code: Annotated[
+        WireCliErrorCode | None, Field(description="Passive CLI error code when reported.")
+    ]
+    issue: Annotated[
+        WireCliQuotaIssue | None,
+        Field(description="Provider-local quota observation issue, if one occurred."),
+    ]
 
 
 class CliQuotasResponse(StrictSchemaModel):
@@ -141,13 +194,40 @@ class CliQuotasResponse(StrictSchemaModel):
     secondary: Annotated[
         CodexQuotaWindow | None, Field(description="Codex secondary limit window.")
     ]
+    codex_observed_at_ms: Annotated[
+        int | None,
+        Field(
+            description="Codex observation time in Unix milliseconds.", ge=0, le=253_402_300_799_000
+        ),
+    ]
+    codex_account_observed_at_ms: Annotated[
+        int | None,
+        Field(
+            description="Codex numeric account-window observation time in Unix milliseconds.",
+            ge=0,
+            le=253_402_300_799_000,
+        ),
+    ]
+    codex_rate_limit: Annotated[
+        CliRateLimitDetail | None, Field(description="Passive Codex rate-limit details.")
+    ]
+    codex_error_code: Annotated[
+        WireCliErrorCode | None, Field(description="Passive Codex CLI error code.")
+    ]
+    codex_issue: Annotated[
+        WireCliQuotaIssue | None,
+        Field(description="Codex-local quota observation issue, if one occurred."),
+    ]
     antigravity: Annotated[AntigravityQuotas, Field(description="Antigravity model group limits.")]
     claude: Annotated[
         ClaudeQuotas | None,
         Field(description="Claude Code CLI subscription limits, or null when omitted upstream."),
     ]
     observed_at_ms: Annotated[
-        int, Field(description="Read completion time in Unix milliseconds.", ge=0)
+        int | None,
+        Field(
+            description="Read completion time in Unix milliseconds.", ge=0, le=253_402_300_799_000
+        ),
     ]
 
 

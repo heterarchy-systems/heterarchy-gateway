@@ -16,7 +16,10 @@ from app.console.application.hub.console_schedule_app import (
     read_schedule_items,
 )
 from app.console.application.hub.console_schedule_runner import ConsoleScheduleRunner
-from app.console.application.hub.console_scheduled_run_app import create_manual_occurrence
+from app.console.application.hub.console_scheduled_run_app import (
+    clear_prelaunch_unresolved_occurrences,
+    create_manual_occurrence,
+)
 from app.console.application.hub.schedule.console_schedule_approval_app import (
     ScheduleApprovalPolicy,
 )
@@ -28,11 +31,27 @@ from app.console.application.hub.schedule.console_schedule_intent_app import (
     require_schedule_organization_in_project,
     resolve_schedule_team_target,
 )
+from app.console.application.hub.schedule.console_schedule_native_team_app import (
+    NativeTeamTarget,
+    resolve_disabled_cli_model_ids,
+    resolve_native_team_roster,
+)
+from app.console.application.hub.schedule.console_schedule_team_app import fetch_profiles_by_id
+from app.console.application.hub.schedule.liveness.console_schedule_liveness_app import (
+    validate_max_tick_duration,
+)
+from app.console.application.hub.schedule.organizer.console_schedule_organizer_app import (
+    ResolvedScheduleOrganizer,
+    bind_organizer_model_onto_action,
+    extract_strict_profile_model,
+    resolve_dag_caller_profile_id,
+    resolve_organization_schedule_organizer,
+    resolve_standalone_schedule_organizer,
+)
 from app.console.application.oauth_mcp.console_mcp_schedule_helpers_app import (
     optional_mcp_bool,
     patch_action_for_mcp_update,
     resolve_dag_forge_scope,
-    resolve_default_active_models,
     resolve_mcp_project_binding,
     synthesize_mcp_trigger,
 )
@@ -80,7 +99,9 @@ from app.shared.ingredient_element.gateway.console_hub_enums import (
     ScheduleApprovalStateEnum,
     ScheduleComposerApprovalModeEnum,
     ScheduleCreatorKindEnum,
+    ScheduleOnParkedPolicyEnum,
 )
+from app.shared.ingredient_element.orchestration.dag_run_enums import DagSettlementModeEnum
 
 __all__ = [
     "create_schedule_input_schema",
@@ -163,9 +184,97 @@ async def create_schedule_mcp_tool(
         workspace_path=optional_non_empty_str(value=arguments.get("workspace_path")),
     )
     trigger = synthesize_mcp_trigger(arguments=arguments, existing_trigger=None, now_ms=now_ms)
-    lead_spec, seat_a_spec, seat_b_spec = await resolve_default_active_models(
-        orchestration_calling=orchestration_calling
+    enabled_map, disabled_model_ids = await resolve_disabled_cli_model_ids(
+        orchestration_calling=orchestration_calling,
+        session=session,
     )
+    raw_org_id = optional_non_empty_str(value=arguments.get("organization_id"))
+    raw_team_id = optional_non_empty_str(value=arguments.get("team_id"))
+    team_target = resolve_schedule_team_target(team_id=raw_team_id, organization_id=raw_org_id)
+    requested_organizer_pid = optional_non_empty_str(value=arguments.get("organizer_profile_id"))
+    if requested_organizer_pid is None:
+        caller_pid = await resolve_dag_caller_profile_id(
+            calling=orchestration_calling,
+            workspace_id=ws_id,
+            caller_dag_run_id=(
+                optional_non_empty_str(value=arguments.get("caller_dag_run_id"))
+                or optional_non_empty_str(value=arguments.get("source_session_id"))
+            ),
+            caller_dag_member_id=optional_non_empty_str(
+                value=arguments.get("caller_dag_member_id")
+            ),
+        )
+        if caller_pid is not None:
+            requested_organizer_pid = str(caller_pid)
+
+    resolved_organizer: ResolvedScheduleOrganizer | None = None
+    seat_a_spec: tuple[str, str, str]
+    seat_b_spec: tuple[str, str, str]
+    if team_target.organization_id is not None and team_target.team_id is not None:
+        org_uuid = UUID(team_target.organization_id)
+        team_uuid = UUID(team_target.team_id)
+        resolved_organizer = await resolve_organization_schedule_organizer(
+            calling=orchestration_calling,
+            organization_id=org_uuid,
+            team_id=team_uuid,
+            requested_organizer_profile_id=requested_organizer_pid,
+            enabled_map=enabled_map,
+            for_preflight=False,
+        )
+        lead_spec = (
+            resolved_organizer.provider,
+            resolved_organizer.model_id,
+            resolved_organizer.effect,
+        )
+        seat_a_spec = lead_spec
+        seat_b_spec = lead_spec
+        if action_kind.lower() == "discussion":
+            roster = await resolve_native_team_roster(
+                calling=orchestration_calling,
+                target=NativeTeamTarget(organization_id=org_uuid, team_id=team_uuid),
+                organizer_profile_id=str(resolved_organizer.profile_id),
+            )
+            member_pids = {seat.profile_id for seat in roster.members[:2]}
+            if member_pids:
+                member_profiles = await fetch_profiles_by_id(
+                    calling=orchestration_calling,
+                    profile_ids=member_pids,
+                )
+                extracted = [
+                    spec
+                    for seat in roster.members[:2]
+                    if (
+                        spec := extract_strict_profile_model(
+                            profile=member_profiles.get(seat.profile_id)
+                        )
+                    )
+                    is not None
+                ]
+                if len(extracted) >= 1:
+                    seat_a_spec = (
+                        extracted[0].provider,
+                        extracted[0].model_id,
+                        extracted[0].effect,
+                    )
+                if len(extracted) >= 2:
+                    seat_b_spec = (
+                        extracted[1].provider,
+                        extracted[1].model_id,
+                        extracted[1].effect,
+                    )
+                elif len(extracted) == 1:
+                    seat_b_spec = seat_a_spec
+    else:
+        lead_spec, resolved_organizer = await resolve_standalone_schedule_organizer(
+            calling=orchestration_calling,
+            requested_organizer_profile_id=requested_organizer_pid,
+            explicit_provider=optional_non_empty_str(value=arguments.get("provider")),
+            explicit_model_id=optional_non_empty_str(value=arguments.get("model_id")),
+            explicit_effect=optional_non_empty_str(value=arguments.get("effect")),
+            enabled_map=enabled_map,
+        )
+        seat_a_spec = lead_spec
+        seat_b_spec = lead_spec
     full_access = optional_mcp_bool(arguments=arguments, key="full_access", default=False)
     dag_write = optional_mcp_bool(arguments=arguments, key="dag_write_access", default=False)
     normalized_kind = action_kind.lower()
@@ -241,6 +350,31 @@ async def create_schedule_mcp_tool(
                 else ScheduleComposerApprovalModeEnum.ASK_FOR_APPROVAL
             )
         )
+        dag_excluded = [item for item in disabled_model_ids if item != lead_spec[1]]
+        raw_settlement_mode = optional_non_empty_str(value=arguments.get("settlement_mode"))
+        settlement_mode: DagSettlementModeEnum | None = None
+        if raw_settlement_mode is not None:
+            try:
+                settlement_mode = DagSettlementModeEnum(raw_settlement_mode)
+            except ValueError as err:
+                raise console_invalid_error(
+                    message=(
+                        "settlement_mode must be 'FORGE_WORKTREE_COMMIT' or "
+                        "'STRUCTURED_DECISION_RECEIPT'"
+                    )
+                ) from err
+        ceo_full_delegation = (
+            arguments["ceo_full_delegation"]
+            if "ceo_full_delegation" in arguments
+            and isinstance(arguments.get("ceo_full_delegation"), bool)
+            else None
+        )
+        allow_degraded = (
+            arguments["allow_degraded_ceo_settlement"]
+            if "allow_degraded_ceo_settlement" in arguments
+            and isinstance(arguments.get("allow_degraded_ceo_settlement"), bool)
+            else None
+        )
         action = ScheduledDagAction(
             kind="dag",
             request=ScheduledDagRequest(
@@ -253,15 +387,31 @@ async def create_schedule_mcp_tool(
                 prompt=prompt,
                 approval_mode=dag_approval,
                 agent_slots=[],
-                excluded_model_ids=[],
+                excluded_model_ids=dag_excluded,
                 workspace_host_path=ws_path,
                 staged_dag_waves=False,
                 autonomous_coordinator=True,
+                settlement_mode=settlement_mode,
+                ceo_full_delegation=ceo_full_delegation,
+                allow_degraded_ceo_settlement=allow_degraded,
             ),
         )
     else:
         raise console_invalid_error(message="action_kind must be 'discussion', 'chat', or 'dag'")
 
+    raw_on_parked = optional_non_empty_str(value=arguments.get("on_parked"))
+    if raw_on_parked is None:
+        on_parked_policy = ScheduleOnParkedPolicyEnum.SKIP
+    else:
+        try:
+            on_parked_policy = ScheduleOnParkedPolicyEnum(raw_on_parked)
+        except ValueError as err:
+            raise console_invalid_error(
+                message="on_parked must be 'skip', 'continue', or 'safe_mode_tick'"
+            ) from err
+    max_tick_duration = optional_strict_int(value=arguments.get("max_tick_duration_seconds"))
+    max_failures_arg = optional_strict_int(value=arguments.get("max_consecutive_failures"))
+    forced_audit_arg = optional_strict_int(value=arguments.get("forced_full_audit_every_k"))
     known_ids = {item.schedule_id for item in await load_schedules(session=session)}
     response = await create_schedule_entry(
         session=session,
@@ -274,9 +424,20 @@ async def create_schedule_mcp_tool(
             trigger=trigger,
             action=action,
             frequency_label=optional_non_empty_str(value=arguments.get("frequency_label")),
-            team_id=optional_non_empty_str(value=arguments.get("team_id")),
+            team_id=team_target.team_id,
             team_name=optional_non_empty_str(value=arguments.get("team_name")),
-            organization_id=optional_non_empty_str(value=arguments.get("organization_id")),
+            organization_id=team_target.organization_id,
+            organizer_profile_id=requested_organizer_pid,
+            organizer_name=(
+                resolved_organizer.display_name
+                if resolved_organizer is not None and requested_organizer_pid is not None
+                else None
+            ),
+            organizer_role=(
+                resolved_organizer.role
+                if resolved_organizer is not None and requested_organizer_pid is not None
+                else None
+            ),
             created_by_kind=ScheduleCreatorKindEnum.AGENT_MCP,
             source_session_id=optional_non_empty_str(value=arguments.get("source_session_id")),
             inject_prior_summary=optional_mcp_bool(
@@ -286,6 +447,10 @@ async def create_schedule_mcp_tool(
                 arguments=arguments, key="requires_ceo_approval", default=False
             ),
             escalation_reason=optional_non_empty_str(value=arguments.get("escalation_reason")),
+            on_parked=on_parked_policy,
+            max_tick_duration_seconds=max_tick_duration,
+            max_consecutive_failures=max_failures_arg if max_failures_arg is not None else 3,
+            forced_full_audit_every_k=forced_audit_arg,
         ),
     )
     created_item = next(
@@ -340,6 +505,36 @@ async def update_schedule_mcp_tool(
     new_action = patch_action_for_mcp_update(existing_action=existing_action, arguments=arguments)
     _validate_action_workspace(action=new_action, workspace_id=row.workspace_id)
     _, cron_expression, _, _, default_label = _trigger_values(trigger=new_trigger)
+    raw_on_parked = optional_non_empty_str(value=arguments.get("on_parked"))
+    if raw_on_parked is None:
+        effective_on_parked = row.on_parked
+    else:
+        try:
+            effective_on_parked = ScheduleOnParkedPolicyEnum(raw_on_parked).value
+        except ValueError as err:
+            raise console_invalid_error(
+                message="on_parked must be 'skip', 'continue', or 'safe_mode_tick'"
+            ) from err
+    max_tick_arg = optional_strict_int(value=arguments.get("max_tick_duration_seconds"))
+    effective_max_tick = max_tick_arg if max_tick_arg is not None else row.max_tick_duration_seconds
+    validate_max_tick_duration(
+        trigger=new_trigger,
+        max_tick_duration_seconds=effective_max_tick,
+    )
+    max_failures_arg = optional_strict_int(value=arguments.get("max_consecutive_failures"))
+    effective_max_failures = (
+        max_failures_arg if max_failures_arg is not None else row.max_consecutive_failures
+    )
+    if effective_max_failures < 0 or effective_max_failures > 100:
+        raise console_invalid_error(message="max_consecutive_failures must be between 0 and 100")
+    forced_audit_arg = optional_strict_int(value=arguments.get("forced_full_audit_every_k"))
+    effective_forced_every_k = (
+        forced_audit_arg if forced_audit_arg is not None else row.forced_full_audit_every_k
+    )
+    if effective_forced_every_k is not None and (
+        effective_forced_every_k < 1 or effective_forced_every_k > 1000
+    ):
+        raise console_invalid_error(message="forced_full_audit_every_k must be between 1 and 1000")
     requested_enabled = optional_mcp_bool(arguments=arguments, key="enabled", default=row.enabled)
     prepared = await prepare_schedule_intent(
         session=session,
@@ -403,6 +598,50 @@ async def update_schedule_mcp_tool(
         workspace_id=row.workspace_id,
         organization_id=team_target.organization_id,
     )
+    enabled_map, _ = await resolve_disabled_cli_model_ids(
+        orchestration_calling=orchestration_calling,
+        session=session,
+    )
+    requested_org_pid = (
+        optional_non_empty_str(value=arguments.get("organizer_profile_id"))
+        if "organizer_profile_id" in arguments
+        else (
+            row.organizer_profile_id if team_target.organization_id == row.organization_id else None
+        )
+    )
+    updated_organizer: ResolvedScheduleOrganizer | None = None
+    if requested_org_pid is not None:
+        if team_target.organization_id is not None and team_target.team_id is not None:
+            updated_organizer = await resolve_organization_schedule_organizer(
+                calling=orchestration_calling,
+                organization_id=UUID(team_target.organization_id),
+                team_id=UUID(team_target.team_id),
+                requested_organizer_profile_id=requested_org_pid,
+                enabled_map=enabled_map,
+                for_preflight=False,
+            )
+        else:
+            _, updated_organizer = await resolve_standalone_schedule_organizer(
+                calling=orchestration_calling,
+                requested_organizer_profile_id=requested_org_pid,
+                explicit_provider=None,
+                explicit_model_id=None,
+                explicit_effect=None,
+                enabled_map=enabled_map,
+            )
+        if updated_organizer is not None:
+            new_action = bind_organizer_model_onto_action(
+                action=new_action,
+                organizer=updated_organizer,
+            )
+            prepared = await prepare_schedule_intent(
+                session=session,
+                trigger=new_trigger,
+                action=new_action,
+                skill_package_id=row.skill_package_id,
+                now_ms=now_ms,
+                allow_past_once=not requested_enabled,
+            )
     new_team_name = (
         optional_non_empty_str(value=arguments.get("team_name"))
         if "team_name" in arguments
@@ -414,6 +653,12 @@ async def update_schedule_mcp_tool(
         default=row.inject_prior_summary,
     )
 
+    if effective_enabled:
+        await clear_prelaunch_unresolved_occurrences(
+            session=session,
+            schedule_id=schedule_id,
+            now_ms=now_ms,
+        )
     await session.execute(
         update(ScheduleORM)
         .where(ScheduleORM.schedule_id == schedule_id)
@@ -425,6 +670,13 @@ async def update_schedule_mcp_tool(
             team_id=team_target.team_id,
             team_name=new_team_name,
             organization_id=team_target.organization_id,
+            organizer_profile_id=(
+                str(updated_organizer.profile_id) if updated_organizer is not None else None
+            ),
+            organizer_name=(
+                updated_organizer.display_name if updated_organizer is not None else None
+            ),
+            organizer_role=updated_organizer.role if updated_organizer is not None else None,
             inject_prior_summary=new_inject,
             approval_state=approval_state,
             escalation_reason=escalation_reason,
@@ -436,6 +688,10 @@ async def update_schedule_mcp_tool(
             next_run_at_ms=next_run_at_ms,
             updated_at_ms=now_ms,
             admission_revision=ScheduleORM.admission_revision + 1,
+            on_parked=effective_on_parked,
+            max_tick_duration_seconds=effective_max_tick,
+            max_consecutive_failures=effective_max_failures,
+            forced_full_audit_every_k=effective_forced_every_k,
         )
         .execution_options(synchronize_session=False)
     )

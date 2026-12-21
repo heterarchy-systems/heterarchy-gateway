@@ -17,10 +17,16 @@ from app.console.application.oauth_mcp.console_oauth_mcp_store import (
     OAuthTokenKindEnum,
     exchange_refresh_token,
     issue_tokens,
+    register_client,
 )
 from app.console.database.console_db_engine import ConsoleDatabase
-from app.console.database.console_oauth_mcp_orm import OAuthTokenORM
+from app.console.database.console_oauth_mcp_orm import OAuthClientORM, OAuthTokenORM
+from app.console.schema.oauth_mcp.console_oauth_mcp_schema import OAuthClientRegistrationRequest
 from app.console.utils.time_utils import now_epoch_ms
+from app.shared.ingredient_element.gateway.oauth_mcp_enums import (
+    OAuthClientAuthMethodEnum,
+    OAuthMcpBudgetEnum,
+)
 from tests.shared.gateway_test_builder import (
     GatewaySettingsBuilder,
     GatewayTestClientBuilder,
@@ -31,7 +37,6 @@ from tests.shared.postgres_test_schema import IsolatedPostgresSchema
 _EXPECTED_TOOLS = [
     "heterarchy_status",
     "heterarchy_list_teams",
-    "heterarchy_list_elections",
     "heterarchy_list_skill_packages",
     "heterarchy_list_schedules",
     "heterarchy_create_schedule",
@@ -53,15 +58,33 @@ _EXPECTED_TOOLS = [
     "heterarchy_create_organization",
     "heterarchy_create_organization_team",
     "heterarchy_add_organization_team_member",
+    "heterarchy_delete_organization_team",
+    "heterarchy_stop_organization_team",
+    "heterarchy_stop_organization",
+    "heterarchy_list_team_presets",
+    "heterarchy_save_team_preset",
+    "heterarchy_delete_team_preset",
+    "heterarchy_apply_team_preset",
+    "heterarchy_list_dag_runs",
+    "heterarchy_stop_dag_run",
+    "heterarchy_delete_dag_runs",
+    "heterarchy_list_discussions",
+    "heterarchy_stop_discussion",
+    "heterarchy_delete_discussions",
+    "heterarchy_list_item_folders",
+    "heterarchy_create_item_folder",
+    "heterarchy_rename_item_folder",
+    "heterarchy_delete_item_folder",
+    "heterarchy_move_items_to_folder",
 ]
 _ZERO_ARG_READ_TOOLS = [
     "heterarchy_status",
     "heterarchy_list_teams",
-    "heterarchy_list_elections",
     "heterarchy_list_skill_packages",
     "heterarchy_list_schedules",
     "heterarchy_broker_status",
     "heterarchy_list_installed_skills",
+    "heterarchy_list_team_presets",
 ]
 
 
@@ -438,14 +461,110 @@ async def test_oauth_token_issue_and_refresh_prunes_expired_and_revoked_rows() -
             await database.dispose()
 
 
-def test_mcp_teams_and_elections_tools_read_live_orchestration_for_canonical_uuid(
+@pytest.mark.asyncio
+async def test_oauth_register_client_prunes_stale_unreferenced_clients() -> None:
+    """Registering a client must prune stale unreferenced clients while keeping active or fresh ones."""
+    async with IsolatedPostgresSchema() as pg_schema:
+        database = ConsoleDatabase.from_settings(
+            settings=(
+                GatewaySettingsBuilder().with_database_url(pg_schema.database_url).build_database()
+            )
+        )
+        try:
+            await database.ensure_schema()
+            now_ms = now_epoch_ms()
+            now_s = now_ms // 1000
+            stale_s = now_s - int(OAuthMcpBudgetEnum.STALE_CLIENT_TTL_SECONDS) - 60
+            fresh_s = now_s - 60
+            async with database.create_session() as session:
+                session.add_all(
+                    [
+                        OAuthClientORM(
+                            client_id="cli-stale-unused",
+                            client_name="Stale Unused",
+                            redirect_uris=["http://127.0.0.1/cb"],
+                            grant_types=["authorization_code"],
+                            response_types=["code"],
+                            token_endpoint_auth_method=OAuthClientAuthMethodEnum.NONE.value,
+                            client_secret_sha256=None,
+                            client_id_issued_at=stale_s,
+                        ),
+                        OAuthClientORM(
+                            client_id="cli-stale-active-token",
+                            client_name="Stale Active",
+                            redirect_uris=["http://127.0.0.1/cb"],
+                            grant_types=["authorization_code"],
+                            response_types=["code"],
+                            token_endpoint_auth_method=OAuthClientAuthMethodEnum.NONE.value,
+                            client_secret_sha256=None,
+                            client_id_issued_at=stale_s,
+                        ),
+                        OAuthClientORM(
+                            client_id="cli-stale-revoked-token",
+                            client_name="Stale Revoked",
+                            redirect_uris=["http://127.0.0.1/cb"],
+                            grant_types=["authorization_code"],
+                            response_types=["code"],
+                            token_endpoint_auth_method=OAuthClientAuthMethodEnum.NONE.value,
+                            client_secret_sha256=None,
+                            client_id_issued_at=stale_s,
+                        ),
+                        OAuthClientORM(
+                            client_id="cli-fresh-unused",
+                            client_name="Fresh Unused",
+                            redirect_uris=["http://127.0.0.1/cb"],
+                            grant_types=["authorization_code"],
+                            response_types=["code"],
+                            token_endpoint_auth_method=OAuthClientAuthMethodEnum.NONE.value,
+                            client_secret_sha256=None,
+                            client_id_issued_at=fresh_s,
+                        ),
+                        OAuthTokenORM(
+                            token_sha256="c" * 64,
+                            token_kind=OAuthTokenKindEnum.ACCESS.value,
+                            client_id="cli-stale-active-token",
+                            scope="mcp",
+                            expires_at_ms=now_ms + 60_000,
+                            revoked=False,
+                            created_at_ms=now_ms,
+                        ),
+                        OAuthTokenORM(
+                            token_sha256="d" * 64,
+                            token_kind=OAuthTokenKindEnum.ACCESS.value,
+                            client_id="cli-stale-revoked-token",
+                            scope="mcp",
+                            expires_at_ms=now_ms + 60_000,
+                            revoked=True,
+                            created_at_ms=now_ms,
+                        ),
+                    ]
+                )
+                await session.commit()
+
+                created = await register_client(
+                    session=session,
+                    request=OAuthClientRegistrationRequest(
+                        client_name="New Client",
+                        redirect_uris=["http://127.0.0.1/cb"],
+                    ),
+                )
+                remaining = set(await session.scalars(text("SELECT client_id FROM oauth_clients")))
+                assert "cli-stale-unused" not in remaining
+                assert "cli-stale-revoked-token" not in remaining
+                assert "cli-stale-active-token" in remaining
+                assert "cli-fresh-unused" in remaining
+                assert created.client_id in remaining
+        finally:
+            await database.dispose()
+
+
+def test_mcp_teams_tool_reads_live_orchestration_for_canonical_uuid(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """MCP teams and elections tools call Orchestration for valid UUIDs and return [] otherwise."""
+    """MCP teams tool calls Orchestration for valid UUIDs."""
     workspace_id = "00000000-0000-7000-8000-000000000101"
     team_id = "00000000-0000-7000-8000-000000000102"
-    election_id = "00000000-0000-7000-8000-000000000103"
     seen_paths: list[str] = []
 
     def record_request(request: httpx.Request) -> None:
@@ -467,35 +586,8 @@ def test_mcp_teams_and_elections_tools_read_live_orchestration_for_canonical_uui
         ],
         "truncated": False,
     }
-    leadership_payload: dict[str, JsonValue] = {
-        "leadership": {
-            "workspaceId": workspace_id,
-            "activityId": None,
-            "teamId": None,
-            "state": "electing",
-            "leadershipRevision": 2,
-            "leaderParticipationId": None,
-            "leaderProfileId": None,
-            "leaderParticipantId": None,
-            "leaderDisplayName": None,
-            "stabilizationUntilMs": None,
-            "updatedAtMs": 1_700_000_002_000,
-            "currentElection": {
-                "electionId": election_id,
-                "state": "electing",
-                "ballotDeadlineMs": 1_700_000_302_000,
-                "deadlinePassed": False,
-                "electorateSize": 4,
-                "castYes": 2,
-                "castNo": 0,
-                "castAbstain": 1,
-            },
-        },
-        "reviewHistory": {"entries": [], "nextCursor": None},
-    }
     routes: RouteResponseTable = {
         ("GET", f"/internal/v1/workspaces/{workspace_id}/teams"): (200, team_payload),
-        ("GET", f"/internal/v1/workspaces/{workspace_id}/leadership"): (200, leadership_payload),
     }
 
     monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
@@ -523,39 +615,8 @@ def test_mcp_teams_and_elections_tools_read_live_orchestration_for_canonical_uui
         assert team_id in teams_resp["result"]["content"][0]["text"]
         assert "Core Ops" in teams_resp["result"]["content"][0]["text"]
 
-        elections_resp = test_client.post(
-            "/mcp",
-            json={
-                "jsonrpc": "2.0",
-                "id": 11,
-                "method": "tools/call",
-                "params": {
-                    "name": "heterarchy_list_elections",
-                    "arguments": {"workspace_id": workspace_id},
-                },
-            },
-        ).json()
-        assert elections_resp["result"]["isError"] is False
-        assert election_id in elections_resp["result"]["content"][0]["text"]
-
-        non_uuid_elections = test_client.post(
-            "/mcp",
-            json={
-                "jsonrpc": "2.0",
-                "id": 12,
-                "method": "tools/call",
-                "params": {
-                    "name": "heterarchy_list_elections",
-                    "arguments": {"workspace_id": "workspace-0"},
-                },
-            },
-        ).json()
-        assert non_uuid_elections["result"]["isError"] is False
-        assert non_uuid_elections["result"]["content"][0]["text"] == "[]"
-
     assert seen_paths == [
         f"/internal/v1/workspaces/{workspace_id}/teams",
-        f"/internal/v1/workspaces/{workspace_id}/leadership",
     ]
 
 

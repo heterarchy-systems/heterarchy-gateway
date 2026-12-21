@@ -1,10 +1,9 @@
 """Strict response contracts for the global open owner-decision Inbox (B6 and G6)."""
 
-from functools import partial
 from typing import Annotated, Self
 from uuid import UUID
 
-from pydantic import AfterValidator, Field, model_validator
+from pydantic import Field, JsonValue, model_validator
 
 from app.orchestration.schema.organization.orchestration_native_organization_schema import (
     OrganizationSchema,
@@ -19,23 +18,28 @@ from app.orchestration.schema.organization.orchestration_organization_governance
 from app.orchestration.schema.organization.orchestration_organization_orchestrator_selection_schema import (
     OrchestratorDecisionSchema,
 )
+from app.orchestration.schema.types.dag_run_types import (
+    DagRunEscalationReasonCode,
+    EscalationLifecycleStatus,
+    NonNilCanonicalDagRunUUID,
+)
 from app.orchestration.schema.types.organization_types import (
+    NonBlankInboxText,
     NonNegativeOrganizationCount,
     NonNilCanonicalOrganizationUUID,
 )
 from app.shared.base_schema import StrictSchemaModel
+from app.shared.ingredient_element.gateway.console_hub_enums import (
+    ScheduleOccurrenceStatusEnum,
+)
+from app.shared.ingredient_element.orchestration.dag_run_enums import (
+    EscalationLifecycleStatusEnum,
+)
 from app.shared.ingredient_element.orchestration.organization_enums import (
     OrganizationOwnerDecisionKindEnum,
     OrganizationOwnerDecisionStateEnum,
     OrganizationStateEnum,
 )
-from app.shared.types.wire_scalar_types import require_non_blank_str
-
-type NonBlankInboxText = Annotated[
-    str,
-    Field(min_length=1),
-    AfterValidator(partial(require_non_blank_str, label="Inbox display text")),
-]
 
 
 def _effective_decision_id(
@@ -230,6 +234,18 @@ def _validate_inbox_invariants(*, inbox: OwnerDecisionInboxResponse) -> None:
         if entry.open_decision_count != expected:
             raise ValueError("byProject openDecisionCount must match workspace decision count")
 
+    seen_escalations: set[UUID] = set()
+    for esc in inbox.dag_run_escalations:
+        if esc.escalation_id in seen_escalations:
+            raise ValueError(f"duplicate escalationId {esc.escalation_id} in owner decision inbox")
+        seen_escalations.add(esc.escalation_id)
+
+    seen_schedules: set[str] = set()
+    for circuit in inbox.schedule_circuits:
+        if circuit.schedule_id in seen_schedules:
+            raise ValueError(f"duplicate scheduleId {circuit.schedule_id} in owner decision inbox")
+        seen_schedules.add(circuit.schedule_id)
+
 
 class OpenOwnerDecisionItemSchema(StrictSchemaModel):
     """One OPEN owner decision returned by backend B6."""
@@ -336,8 +352,8 @@ class ProjectOpenDecisionCountSchema(StrictSchemaModel):
         Field(
             alias="scheduleAttentionCount",
             description=(
-                "Per-project count of pending_ceo_approval schedules plus "
-                "dispatch_unknown occurrences."
+                "Per-project count of pending_ceo_approval schedules, parked or "
+                "dispatch_unknown occurrences, and open schedule circuits."
             ),
         ),
     ]
@@ -418,6 +434,283 @@ class GatewayOpenOwnerDecisionItemSchema(StrictSchemaModel):
         return result
 
 
+class OpenDagRunEscalationItemSchema(StrictSchemaModel):
+    """One OPEN HUMAN_REVIEW DAG-run escalation returned by Orchestration."""
+
+    workspace_id: Annotated[
+        NonNilCanonicalDagRunUUID,
+        Field(alias="workspaceId", description="Canonical Workspace UUID owning the DAG run."),
+    ]
+    dag_run_id: Annotated[
+        NonNilCanonicalDagRunUUID,
+        Field(alias="dagRunId", description="Canonical escalated DAG-run UUID."),
+    ]
+    escalation_id: Annotated[
+        NonNilCanonicalDagRunUUID,
+        Field(alias="escalationId", description="Unique canonical escalation UUID."),
+    ]
+    reason_code: Annotated[
+        DagRunEscalationReasonCode,
+        Field(alias="reasonCode", description="Machine-readable escalation reason code."),
+    ]
+    lifecycle_status: Annotated[
+        EscalationLifecycleStatus,
+        Field(alias="lifecycleStatus", description="Escalation lifecycle state (OPEN)."),
+    ]
+    summary: Annotated[
+        NonBlankInboxText,
+        Field(description="Human-readable summary of why HUMAN_REVIEW escalation opened."),
+    ]
+    failed_member_ids: Annotated[
+        list[NonNilCanonicalDagRunUUID],
+        Field(
+            alias="failedMemberIds",
+            description="Canonical member UUIDs linked to the escalation.",
+        ),
+    ]
+    opened_at_ms: Annotated[
+        int,
+        Field(alias="openedAtMs", ge=0, description="Epoch milliseconds when escalation opened."),
+    ]
+    resolved_at_ms: Annotated[
+        int | None,
+        Field(
+            alias="resolvedAtMs",
+            ge=0,
+            description="Epoch milliseconds when resolved, or null when open.",
+        ),
+    ]
+    resolved_by: Annotated[
+        str | None,
+        Field(alias="resolvedBy", description="Identity or flow that resolved the escalation."),
+    ]
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_optional_fields(cls, value: JsonValue) -> JsonValue:
+        """Supply explicit None when optional escalation resolution keys are omitted.
+
+        Args:
+            value: Unvalidated escalation payload.
+        Return:
+            Normalized escalation payload ready for strict validation.
+        """
+        if not isinstance(value, dict):
+            return value
+        normalized = dict(value)
+        normalized.setdefault("resolvedAtMs", None)
+        normalized.setdefault("resolvedBy", None)
+        result: JsonValue = normalized
+        return result
+
+    @model_validator(mode="after")
+    def validate_open_state(self) -> Self:
+        """Require open inbox escalations to carry lifecycleStatus OPEN.
+
+        Args:
+            None.
+        Return:
+            Validated open DAG-run escalation item.
+        """
+        if self.lifecycle_status != EscalationLifecycleStatusEnum.OPEN:
+            raise ValueError("open DAG-run escalation must carry lifecycleStatus OPEN")
+        result = self
+        return result
+
+
+class OpenDagRunEscalationsResponse(StrictSchemaModel):
+    """Backend internal batch read of all OPEN DAG-run escalations across workspaces."""
+
+    escalations: Annotated[
+        list[OpenDagRunEscalationItemSchema],
+        Field(description="OPEN DAG-run escalations ordered oldest first."),
+    ]
+
+    @model_validator(mode="after")
+    def validate_unique_escalations(self) -> Self:
+        """Require each escalationId to appear at most once.
+
+        Args:
+            None.
+        Return:
+            Validated open escalations response.
+        """
+        seen: set[UUID] = set()
+        for item in self.escalations:
+            if item.escalation_id in seen:
+                raise ValueError(f"duplicate escalationId {item.escalation_id} in open escalations")
+            seen.add(item.escalation_id)
+        result = self
+        return result
+
+
+class GatewayOpenDagRunEscalationItemSchema(OpenDagRunEscalationItemSchema):
+    """One OPEN DAG-run escalation enriched with resolved Console project metadata."""
+
+    project_id: Annotated[
+        str | None,
+        Field(
+            alias="projectId",
+            description="Earliest-created matching Console project id, or null if orphaned.",
+        ),
+    ]
+    project_name: Annotated[
+        str | None,
+        Field(
+            alias="projectName",
+            description="Console project display name when projectId is set, else null.",
+        ),
+    ]
+
+    @model_validator(mode="after")
+    def validate_gateway_escalation_project_pair(self) -> Self:
+        """Enforce non-empty projectId/projectName pairing.
+
+        Args:
+            None.
+        Return:
+            Validated Gateway open DAG-run escalation item.
+        """
+        _validate_gateway_project_pair(
+            project_id=self.project_id,
+            project_name=self.project_name,
+        )
+        result = self
+        return result
+
+
+class GatewayOpenScheduleCircuitItemSchema(StrictSchemaModel):
+    """One schedule with an open circuit breaker or active dead-man switch alert."""
+
+    project_id: Annotated[
+        str | None,
+        Field(
+            alias="projectId",
+            description="Earliest-created matching Console project id, or null if unmapped.",
+        ),
+    ]
+    project_name: Annotated[
+        str | None,
+        Field(
+            alias="projectName",
+            description="Console project display name when projectId is set, else null.",
+        ),
+    ]
+    schedule_id: Annotated[
+        NonBlankInboxText,
+        Field(alias="scheduleId", description="Schedule identifier whose circuit is open."),
+    ]
+    title: Annotated[
+        NonBlankInboxText,
+        Field(description="Display title of the affected schedule."),
+    ]
+    workspace_id: Annotated[
+        str | None,
+        Field(
+            alias="workspaceId", description="Workspace or project scope stored on the schedule."
+        ),
+    ]
+    circuit_open_at_ms: Annotated[
+        int | None,
+        Field(
+            alias="circuitOpenAtMs",
+            ge=0,
+            description="Epoch milliseconds when circuit opened, or null if dead-man alert only.",
+        ),
+    ]
+    consecutive_failures: Annotated[
+        NonNegativeOrganizationCount,
+        Field(alias="consecutiveFailures", description="Consecutive failures observed."),
+    ]
+    consecutive_degraded_count: Annotated[
+        NonNegativeOrganizationCount,
+        Field(
+            alias="consecutiveDegradedCount",
+            description="Consecutive degraded partial-roster completions.",
+        ),
+    ]
+    max_consecutive_failures: Annotated[
+        NonNegativeOrganizationCount,
+        Field(alias="maxConsecutiveFailures", description="Configured failure threshold."),
+    ]
+    deadman_alerted_at_ms: Annotated[
+        int | None,
+        Field(
+            alias="deadmanAlertedAtMs",
+            ge=0,
+            description="Epoch milliseconds of active dead-man switch alert, or null if clear.",
+        ),
+    ]
+    last_run_status: Annotated[
+        str | None,
+        Field(alias="lastRunStatus", description="Last recorded occurrence status, if any."),
+    ]
+    blocking_occurrence_id: Annotated[
+        str | None,
+        Field(
+            alias="blockingOccurrenceId",
+            description="Latest parked or dispatch_unknown occurrence id blocking this schedule.",
+        ),
+    ]
+    blocking_occurrence_status: Annotated[
+        ScheduleOccurrenceStatusEnum | None,
+        Field(
+            alias="blockingOccurrenceStatus",
+            description="Status of the latest blocking occurrence (parked or dispatch_unknown).",
+        ),
+    ]
+    blocking_execution_id: Annotated[
+        str | None,
+        Field(
+            alias="blockingExecutionId",
+            description="Linked execution identifier (e.g. DAG run UUID) on blocking occurrence.",
+        ),
+    ]
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_optional_liveness_fields(cls, value: JsonValue) -> JsonValue:
+        """Supply defaults when optional dead-man or degraded fields are omitted on legacy payloads.
+
+        Args:
+            value: Unvalidated schedule circuit item JSON payload.
+        Return:
+            Normalized payload with explicit degraded count and deadman timestamp keys.
+        """
+        if not isinstance(value, dict):
+            return value
+        normalized = dict(value)
+        normalized.setdefault("consecutiveDegradedCount", 0)
+        normalized.setdefault("deadmanAlertedAtMs", None)
+        result: JsonValue = normalized
+        return result
+
+    @model_validator(mode="after")
+    def validate_circuit_item(self) -> Self:
+        """Enforce project pairing and blocking occurrence pairing invariants.
+
+        Args:
+            None.
+        Return:
+            Validated open schedule circuit item.
+        """
+        _validate_gateway_project_pair(
+            project_id=self.project_id,
+            project_name=self.project_name,
+        )
+        if (self.blocking_occurrence_id is None) != (self.blocking_occurrence_status is None):
+            raise ValueError(
+                "blockingOccurrenceId and blockingOccurrenceStatus must both be set or null"
+            )
+        if self.blocking_occurrence_status is not None and self.blocking_occurrence_status not in (
+            ScheduleOccurrenceStatusEnum.PARKED,
+            ScheduleOccurrenceStatusEnum.DISPATCH_UNKNOWN,
+        ):
+            raise ValueError("blockingOccurrenceStatus must be parked or dispatch_unknown")
+        result = self
+        return result
+
+
 class OwnerDecisionInboxResponse(StrictSchemaModel):
     """Gateway G6 global owner decision inbox joined with Console projects and schedule attention."""
 
@@ -435,6 +728,20 @@ class OwnerDecisionInboxResponse(StrictSchemaModel):
     decisions: Annotated[
         list[GatewayOpenOwnerDecisionItemSchema],
         Field(description="OPEN owner decisions enriched with Console project metadata."),
+    ]
+    dag_run_escalations: Annotated[
+        list[GatewayOpenDagRunEscalationItemSchema],
+        Field(
+            alias="dagRunEscalations",
+            description="OPEN HUMAN_REVIEW DAG-run escalations enriched with Console projects.",
+        ),
+    ]
+    schedule_circuits: Annotated[
+        list[GatewayOpenScheduleCircuitItemSchema],
+        Field(
+            alias="scheduleCircuits",
+            description="Schedules with open circuit breakers blocking automated execution.",
+        ),
     ]
 
     @model_validator(mode="after")

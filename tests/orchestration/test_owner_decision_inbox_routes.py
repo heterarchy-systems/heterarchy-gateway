@@ -18,6 +18,7 @@ from app.shared.ingredient_element.gateway.console_hub_enums import (
     ScheduleExecutionKindEnum,
     ScheduleOccurrenceStatusEnum,
 )
+from tests.orchestration.test_dag_run_routes import member_payload, run_payload
 from tests.shared.gateway_test_builder import (
     GatewaySettingsBuilder,
     GatewayTestClientBuilder,
@@ -27,7 +28,6 @@ from tests.shared.organization_governance_test_builder import (
     LEADER_PARTICIPATION,
     LEADER_PROFILE,
     TEAM_ID,
-    governance_wire,
     owner_decision_wire,
     recall_review_decision_wire,
     recall_review_wire,
@@ -41,6 +41,7 @@ from tests.shared.organization_orchestrator_test_builder import (
 from tests.shared.postgres_test_schema import IsolatedPostgresSchema
 
 _B6_PATH = "/internal/v1/organizations/owner-decisions/open"
+_ESC_PATH = "/internal/v1/dag-runs/escalations/open"
 _G6_PATH = "/orchestrations/owner-decisions"
 _PROJECTS_PATH = "/diagnostics/console/projects"
 
@@ -281,14 +282,6 @@ def test_adopted_project_maps_b6_decisions_and_mcp_rejects_foreign_allowed_resol
             ),
         ]
     }
-    team_gov_path = f"/internal/v1/organizations/{ORGANIZATION_ID}/teams/{TEAM_ID}/governance"
-    bad_team_gov = governance_wire(standing="OWNER_DECISION_OPEN")
-    bad_gov_body = bad_team_gov["governance"]
-    assert isinstance(bad_gov_body, dict)
-    bad_decision = bad_gov_body["ownerDecision"]
-    assert isinstance(bad_decision, dict)
-    bad_decision["allowedResolutions"] = ["KEEP", "REPLACE"]
-
     monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.delenv("GATEWAY_MCP_REQUIRE_OAUTH", raising=False)
     monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
@@ -297,7 +290,12 @@ def test_adopted_project_maps_b6_decisions_and_mcp_rejects_foreign_allowed_resol
         builder = (
             GatewayTestClientBuilder()
             .with_database_url(pg_schema.database_url)
-            .with_route_table({("GET", _B6_PATH): (status.HTTP_200_OK, b6_payload)})
+            .with_route_table(
+                {
+                    ("GET", _B6_PATH): (status.HTTP_200_OK, b6_payload),
+                    ("GET", _ESC_PATH): (status.HTTP_200_OK, {"escalations": []}),
+                }
+            )
         )
         with builder.build_client() as client:
             _register_project(
@@ -339,28 +337,6 @@ def test_adopted_project_maps_b6_decisions_and_mcp_rejects_foreign_allowed_resol
                 "REPLACE",
             ]
 
-        # MCP emission is asserted in test_console_mcp_organization_governance_tools.
-        bad_mcp_builder = (
-            GatewayTestClientBuilder()
-            .with_database_url(pg_schema.database_url)
-            .with_test_redis()
-            .with_route_table({("GET", team_gov_path): (status.HTTP_200_OK, bad_team_gov)})
-        )
-        with bad_mcp_builder.build_client() as client:
-            bad_mcp = client.post(
-                "/mcp",
-                json={
-                    "jsonrpc": "2.0",
-                    "id": "gov-bad",
-                    "method": "tools/call",
-                    "params": {
-                        "name": "heterarchy_get_team_governance",
-                        "arguments": {"organization_id": ORGANIZATION_ID, "team_id": TEAM_ID},
-                    },
-                },
-            ).json()["result"]
-            assert bad_mcp["isError"] is True
-
 
 def test_orphan_and_shared_workspace_projects_satisfy_partition_invariant(tmp_path: Path) -> None:
     """Orphans keep null project fields and shared workspaces attribute decisions once to earliest."""
@@ -387,7 +363,12 @@ def test_orphan_and_shared_workspace_projects_satisfy_partition_invariant(tmp_pa
         builder = (
             GatewayTestClientBuilder()
             .with_database_url(pg_schema.database_url)
-            .with_route_table({("GET", _B6_PATH): (status.HTTP_200_OK, b6_payload)})
+            .with_route_table(
+                {
+                    ("GET", _B6_PATH): (status.HTTP_200_OK, b6_payload),
+                    ("GET", _ESC_PATH): (status.HTTP_200_OK, {"escalations": []}),
+                }
+            )
         )
         with builder.build_client() as client:
             _register_project(
@@ -467,7 +448,12 @@ def test_schedule_attention_count_follows_project_schedules_rule_without_touchin
         builder = (
             GatewayTestClientBuilder()
             .with_database_url(pg_schema.database_url)
-            .with_route_table({("GET", _B6_PATH): (status.HTTP_200_OK, {"decisions": []})})
+            .with_route_table(
+                {
+                    ("GET", _B6_PATH): (status.HTTP_200_OK, {"decisions": []}),
+                    ("GET", _ESC_PATH): (status.HTTP_200_OK, {"escalations": []}),
+                }
+            )
         )
         with builder.build_client() as client:
             _register_project(
@@ -635,3 +621,228 @@ def test_g6_passes_through_upstream_errors_once_and_fails_closed_on_invalid_b6_p
             reply = client.get(_G6_PATH)
         assert reply.status_code == status.HTTP_502_BAD_GATEWAY, (label, reply.text)
         assert reply.json()["code"] == "orchestration_invalid_payload", label
+
+
+def test_inbox_includes_dag_run_escalations_and_open_schedule_circuits_and_fails_closed(
+    tmp_path: Path,
+) -> None:
+    """Inbox surfaces OPEN escalations and open circuits with parked occurrences; fails closed."""
+    esc_linked_id = "11111111-1111-4111-8111-111111111111"
+    esc_orphan_id = "22222222-2222-4222-8222-222222222222"
+    run_linked_id = "33333333-3333-4333-8333-333333333333"
+    run_orphan_id = "44444444-4444-4444-8444-444444444444"
+    failed_member_id = "55555555-5555-4555-8555-555555555555"
+
+    escalations_payload: dict[str, JsonValue] = {
+        "escalations": [
+            {
+                "workspaceId": _WORKSPACE_ADOPTED_ID,
+                "dagRunId": run_linked_id,
+                "escalationId": esc_linked_id,
+                "reasonCode": "COORDINATOR_HOLD_UNRESOLVED",
+                "lifecycleStatus": "OPEN",
+                "summary": "Trading guard blocked live entry",
+                "failedMemberIds": [failed_member_id],
+                "openedAtMs": 1_700_200_000_000,
+            },
+            {
+                "workspaceId": _WORKSPACE_ORPHAN_ID,
+                "dagRunId": run_orphan_id,
+                "escalationId": esc_orphan_id,
+                "reasonCode": "GATING_SEAT_FAILED",
+                "lifecycleStatus": "OPEN",
+                "summary": "Orphan workspace escalation",
+                "failedMemberIds": [],
+                "openedAtMs": 1_700_200_010_000,
+            },
+        ]
+    }
+
+    with IsolatedPostgresSchema() as pg_schema:
+        builder = (
+            GatewayTestClientBuilder()
+            .with_database_url(pg_schema.database_url)
+            .with_route_table(
+                {
+                    ("GET", _B6_PATH): (status.HTTP_200_OK, {"decisions": []}),
+                    ("GET", _ESC_PATH): (status.HTTP_200_OK, escalations_payload),
+                }
+            )
+        )
+        with builder.build_client() as client:
+            _register_project(
+                client,
+                host_path=tmp_path / "adopted",
+                project_id=_PROJECT_ADOPTED_ID,
+                display_name="Quant Org",
+            )
+            pg_schema.execute_sync(
+                sql="UPDATE console_projects SET adopted_workspace_id = $1 WHERE project_id = $2",
+                args=(_WORKSPACE_ADOPTED_ID, _PROJECT_ADOPTED_ID),
+            )
+            _seed_schedule_and_occurrences(
+                database_url=pg_schema.database_url,
+                schedules=[
+                    ("sched-circuit-open", _WORKSPACE_ADOPTED_ID, "approved"),
+                ],
+                occurrences=[
+                    (
+                        "occ-parked-blocker",
+                        "sched-circuit-open",
+                        _WORKSPACE_ADOPTED_ID,
+                        ScheduleOccurrenceStatusEnum.PARKED.value,
+                    ),
+                ],
+            )
+            pg_schema.execute_sync(
+                sql=(
+                    "UPDATE schedules SET circuit_open_at_ms = 1700200020000, "
+                    "consecutive_failures = 3, max_consecutive_failures = 3, "
+                    "last_run_status = 'parked' WHERE schedule_id = 'sched-circuit-open'"
+                ),
+                args=(),
+            )
+            pg_schema.execute_sync(
+                sql="UPDATE scheduled_occurrences SET execution_id = $1 WHERE occurrence_id = $2",
+                args=(run_linked_id, "occ-parked-blocker"),
+            )
+            resp = client.get(_G6_PATH)
+            assert resp.status_code == status.HTTP_200_OK, resp.text
+            inbox = resp.json()
+
+        assert inbox["totalCount"] == 0
+        assert inbox["decisions"] == []
+        assert inbox["byProject"][0]["openDecisionCount"] == 0
+        assert inbox["byProject"][0]["scheduleAttentionCount"] == 2
+
+        assert len(inbox["dagRunEscalations"]) == 2
+        assert inbox["dagRunEscalations"][0]["projectId"] == _PROJECT_ADOPTED_ID
+        assert inbox["dagRunEscalations"][0]["projectName"] == "Quant Org"
+        assert inbox["dagRunEscalations"][0]["resolvedAtMs"] is None
+        assert inbox["dagRunEscalations"][1]["projectId"] is None
+        assert inbox["dagRunEscalations"][1]["projectName"] is None
+
+        assert len(inbox["scheduleCircuits"]) == 1
+        circuit = inbox["scheduleCircuits"][0]
+        assert circuit["projectId"] == _PROJECT_ADOPTED_ID
+        assert circuit["scheduleId"] == "sched-circuit-open"
+        assert circuit["consecutiveFailures"] == 3
+        assert circuit["blockingOccurrenceId"] == "occ-parked-blocker"
+        assert circuit["blockingOccurrenceStatus"] == "parked"
+        assert circuit["blockingExecutionId"] == run_linked_id
+
+        failing_builder = (
+            GatewayTestClientBuilder()
+            .with_database_url(pg_schema.database_url)
+            .with_route_table(
+                {
+                    ("GET", _B6_PATH): (status.HTTP_200_OK, {"decisions": []}),
+                    ("GET", _ESC_PATH): (
+                        status.HTTP_503_SERVICE_UNAVAILABLE,
+                        {
+                            "code": "ORCHESTRATION_UNAVAILABLE",
+                            "message": "escalation query unavailable",
+                            "retryable": True,
+                        },
+                    ),
+                }
+            )
+        )
+        with failing_builder.build_client() as fail_client:
+            fail_resp = fail_client.get(_G6_PATH)
+            assert fail_resp.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+            assert fail_resp.json()["code"] == "ORCHESTRATION_UNAVAILABLE"
+
+
+def test_resume_and_abort_dag_run_clear_linked_parked_occurrences_and_reset_circuits(
+    tmp_path: Path,
+) -> None:
+    """Resuming or aborting a DAG run clears linked parked occurrences and open circuits."""
+    ws_id = _WORKSPACE_ADOPTED_ID
+    resume_run_id = "12121212-1212-4121-8121-121212121212"
+    abort_run_id = "34343434-3434-4343-8343-343434343434"
+    request_id = "56565656-5656-4565-8565-565656565656"
+
+    resume_source_path = f"/v1/workspaces/{ws_id}/dag-runs/{resume_run_id}/resume"
+    abort_source_path = f"/v1/workspaces/{ws_id}/dag-runs/{abort_run_id}/abort"
+    resume_gateway_path = f"/orchestrations/workspaces/{ws_id}/dag-runs/{resume_run_id}/resume"
+    abort_gateway_path = f"/orchestrations/workspaces/{ws_id}/dag-runs/{abort_run_id}/abort"
+
+    resume_control: JsonValue = {
+        "run": run_payload(workspace_id=ws_id, dag_run_id=resume_run_id, state="ACTIVE"),
+        "members": [member_payload(workspace_id=ws_id, dag_run_id=resume_run_id)],
+        "driverStatus": "RUNNING",
+    }
+    abort_run_wire: JsonValue = run_payload(
+        workspace_id=ws_id, dag_run_id=abort_run_id, state="ABORTED"
+    )
+
+    with IsolatedPostgresSchema() as pg_schema:
+        _seed_schedule_and_occurrences(
+            database_url=pg_schema.database_url,
+            schedules=[
+                ("sched-resume", ws_id, "approved"),
+                ("sched-abort", ws_id, "approved"),
+            ],
+            occurrences=[
+                ("occ-resume", "sched-resume", ws_id, ScheduleOccurrenceStatusEnum.PARKED.value),
+                ("occ-abort", "sched-abort", ws_id, ScheduleOccurrenceStatusEnum.PARKED.value),
+            ],
+        )
+        pg_schema.execute_sync(
+            sql=(
+                "UPDATE schedules SET circuit_open_at_ms = 1700200030000, "
+                "consecutive_failures = 3, last_run_status = 'parked' "
+                "WHERE schedule_id IN ('sched-resume', 'sched-abort')"
+            ),
+            args=(),
+        )
+        pg_schema.execute_sync(
+            sql="UPDATE scheduled_occurrences SET execution_id = $1 WHERE occurrence_id = $2",
+            args=(resume_run_id, "occ-resume"),
+        )
+        pg_schema.execute_sync(
+            sql="UPDATE scheduled_occurrences SET execution_id = $1 WHERE occurrence_id = $2",
+            args=(abort_run_id, "occ-abort"),
+        )
+
+        builder = (
+            GatewayTestClientBuilder()
+            .with_database_url(pg_schema.database_url)
+            .with_route_table(
+                {
+                    ("POST", resume_source_path): (status.HTTP_200_OK, resume_control),
+                    ("POST", abort_source_path): (status.HTTP_200_OK, abort_run_wire),
+                }
+            )
+        )
+        with builder.build_client() as client:
+            resumed = client.post(
+                resume_gateway_path,
+                json={"requestId": request_id, "defaultWorktreePath": str(tmp_path / "ws")},
+            )
+            assert resumed.status_code == status.HTTP_200_OK, resumed.text
+            aborted = client.post(abort_gateway_path, json={})
+            assert aborted.status_code == status.HTTP_200_OK, aborted.text
+
+        async def _verify() -> None:
+            settings = (
+                GatewaySettingsBuilder().with_database_url(pg_schema.database_url).build_database()
+            )
+            database = ConsoleDatabase.from_settings(settings=settings)
+            try:
+                async with database.create_session() as session:
+                    occ_resume = await session.get(ScheduledOccurrenceORM, "occ-resume")
+                    occ_abort = await session.get(ScheduledOccurrenceORM, "occ-abort")
+                    sched_resume = await session.get(ScheduleORM, "sched-resume")
+                    sched_abort = await session.get(ScheduleORM, "sched-abort")
+                    assert occ_resume is not None and occ_resume.status == "running"
+                    assert occ_abort is not None and occ_abort.status == "failed"
+                    assert sched_resume is not None and sched_resume.circuit_open_at_ms is None
+                    assert sched_resume.consecutive_failures == 0
+                    assert sched_abort is not None and sched_abort.circuit_open_at_ms is None
+                    assert sched_abort.consecutive_failures == 0
+            finally:
+                await database.dispose()
+
+        asyncio.run(_verify())

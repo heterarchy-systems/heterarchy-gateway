@@ -32,6 +32,7 @@ class LaunchDagRunAgentSlotRequestDict(TypedDict, total=True, closed=True):
     objective: NotRequired[str]
     personaSkillId: NotRequired[str]
     writeFiles: NotRequired[list[str]]
+    seatCriticality: NotRequired[str]
 
 
 class DagRunAcceptanceCriterionRequestDict(TypedDict, total=True, closed=True):
@@ -50,6 +51,20 @@ class LaunchDagRunMcpServerRequestDict(TypedDict, total=True, closed=True):
     command: NotRequired[str]
     args: NotRequired[list[str]]
     url: NotRequired[str]
+
+
+class LaunchDagRunScopedRepositoryDict(TypedDict, total=True, closed=True):
+    """One explicit repository root forwarded to Orchestration without path normalization."""
+
+    root: str
+    expectedHeadCommitOid: str
+    untrackedPaths: NotRequired[list[str]]
+
+
+class LaunchDagRunScopedSourceDict(TypedDict, total=True, closed=True):
+    """Explicit repository roots and untracked inputs for a Forge-owned read-only baseline."""
+
+    repositories: list[LaunchDagRunScopedRepositoryDict]
 
 
 class LaunchAutonomousDagRunRequestDict(TypedDict, total=True, closed=True):
@@ -82,6 +97,10 @@ class LaunchAutonomousDagRunRequestDict(TypedDict, total=True, closed=True):
     captureBaseline: NotRequired[bool]
     taskLane: NotRequired[str]
     mcpServers: NotRequired[list[LaunchDagRunMcpServerRequestDict]]
+    settlementMode: NotRequired[str]
+    ceoFullDelegation: NotRequired[bool]
+    allowDegradedCeoSettlement: NotRequired[bool]
+    scopedSource: NotRequired[LaunchDagRunScopedSourceDict]
 
 
 class PauseAutonomousDagRunRequestDict(TypedDict, total=True, closed=True):

@@ -66,6 +66,14 @@ class RunnerMcpMountPolicyWireDict(TypedDict, total=True, closed=True):
     require_read_only_mcp: bool
 
 
+class RunnerMcpPinnedToolWireDict(TypedDict, total=True, closed=True):
+    """Explicit reviewed tool name/schema/access pin sent to Runner."""
+
+    tool_name: str
+    input_schema_hash: str
+    access: Literal["READ", "WRITE"]
+
+
 class RunnerMcpStdioServerWireDict(TypedDict, total=True, closed=True):
     """Stdio MCP server registration payload synced to heterarchy-runner PUT /v1/cli/config."""
 
@@ -77,6 +85,7 @@ class RunnerMcpStdioServerWireDict(TypedDict, total=True, closed=True):
     scope: str
     workspace_ids: list[JsonValue]
     enabled: bool
+    pinned_tools: NotRequired[list[RunnerMcpPinnedToolWireDict]]
 
 
 class RunnerMcpHttpServerWireDict(TypedDict, total=True, closed=True):
@@ -89,6 +98,7 @@ class RunnerMcpHttpServerWireDict(TypedDict, total=True, closed=True):
     scope: str
     workspace_ids: list[JsonValue]
     enabled: bool
+    pinned_tools: NotRequired[list[RunnerMcpPinnedToolWireDict]]
 
 
 type RunnerMcpServerWireDict = RunnerMcpStdioServerWireDict | RunnerMcpHttpServerWireDict

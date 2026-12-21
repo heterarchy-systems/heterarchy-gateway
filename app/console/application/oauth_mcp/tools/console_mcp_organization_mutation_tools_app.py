@@ -19,6 +19,9 @@ from app.console.application.oauth_mcp.tools.console_mcp_tool_arg_helpers import
     required_str_argument,
     resolved_uuid_argument,
 )
+from app.console.application.organization.console_org_control_app import (
+    cascade_delete_organization_team,
+)
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.schema.oauth_mcp.console_oauth_mcp_schema import (
     McpToolArrayPropertySchema,
@@ -33,6 +36,7 @@ from app.orchestration.application.organization.organization_native_app import (
 from app.orchestration.schema.organization.orchestration_native_organization_request_schema import (
     OrganizationCreateRequest,
     OrganizationTeamCreateRequest,
+    OrganizationTeamDeleteRequest,
     OrganizationTeamMemberAddRequest,
 )
 from app.orchestration.schema.organization.orchestration_native_organization_schema import (
@@ -55,6 +59,10 @@ CREATE_ORGANIZATION_TEAM_DESCRIPTION = (
 ADD_ORGANIZATION_TEAM_MEMBER_DESCRIPTION = (
     "Add (or idempotently replay) one global Agent Profile to an existing Native Organization "
     "Team at expected_team_revision, with optional role and persona_skill_id override."
+)
+DELETE_ORGANIZATION_TEAM_DESCRIPTION = (
+    "Delete (or idempotently replay) an idle Native Organization Team at expected_team_revision, "
+    "releasing its members and freeing its Organization team-cap slot."
 )
 
 _ALLOWED_MEMBER_KEYS: tuple[str, ...] = ("profile_id", "role", "persona_skill_id")
@@ -206,6 +214,31 @@ def add_organization_team_member_input_schema() -> McpToolInputSchema:
             "request_id": _REQUEST_ID_PROPERTY,
         },
         required=["organization_id", "team_id", "expected_team_revision", "profile_id"],
+        additional_properties=False,
+    )
+    return result
+
+
+def delete_organization_team_input_schema() -> McpToolInputSchema:
+    """Build input schema for heterarchy_delete_organization_team.
+
+    Args:
+        None.
+    Return:
+        McpToolInputSchema for deleting a Native Organization Team.
+    """
+    result = McpToolInputSchema(
+        type="object",
+        properties={
+            "organization_id": _ORGANIZATION_ID_PROPERTY,
+            "team_id": _TEAM_ID_PROPERTY,
+            "expected_team_revision": McpToolPropertySchema(
+                type="integer",
+                description="Expected current Team revision (>= 1).",
+            ),
+            "request_id": _REQUEST_ID_PROPERTY,
+        },
+        required=["organization_id", "team_id", "expected_team_revision"],
         additional_properties=False,
     )
     return result
@@ -376,6 +409,45 @@ async def add_organization_team_member_mcp_tool(
     }
     request = OrganizationTeamMemberAddRequest.model_validate(wire_payload)
     outcome = await OrganizationNativeApplication(calling=orchestration_calling).add_team_member(
+        organization_id=organization_id,
+        team_id=team_id,
+        request=request,
+    )
+    raise_on_orchestration_rejection(outcome=outcome)
+    result = render_mcp_json(
+        model=OrganizationTeamMutationResponse.model_validate(outcome.response)
+    )
+    return result
+
+
+async def delete_organization_team_mcp_tool(
+    arguments: ToolArguments,
+    session: AsyncSession,
+    orchestration_calling: OrchestrationCalling,
+) -> str:
+    """Abort open team DAGs, delete the Organization Team revision, and cascade-clean artifacts.
+
+    Args:
+        arguments: Tool arguments carrying organization_id, team_id, expected_team_revision.
+        session: Open async console database session.
+        orchestration_calling: Request-scoped Orchestration caller.
+    Return:
+        JSON text of OrganizationTeamMutationResponse.
+    """
+    organization_id = canonical_uuid_argument(arguments=arguments, name="organization_id")
+    team_id = canonical_uuid_argument(arguments=arguments, name="team_id")
+    expected_team_revision = required_positive_int_argument(
+        arguments=arguments, name="expected_team_revision"
+    )
+    request_id = resolved_uuid_argument(arguments=arguments, name="request_id")
+    wire_payload: JsonObject = {
+        "requestId": str(request_id),
+        "expectedTeamRevision": expected_team_revision,
+    }
+    request = OrganizationTeamDeleteRequest.model_validate(wire_payload)
+    outcome = await cascade_delete_organization_team(
+        session=session,
+        orchestration_calling=orchestration_calling,
         organization_id=organization_id,
         team_id=team_id,
         request=request,

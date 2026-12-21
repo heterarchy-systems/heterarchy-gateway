@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
 
+from fastapi import HTTPException, status
 from sqlalchemy import select
 
 from app.console.application.hub.console_schedule_receipt_app import report_schedule_occurrence
@@ -16,6 +17,9 @@ from app.console.application.hub.schedule.console_schedule_dag_scope_app import 
 )
 from app.console.application.hub.schedule.console_schedule_intent_app import (
     _resolve_explicit_workspace_root,
+)
+from app.console.application.hub.schedule.liveness.console_schedule_tier0_triage_app import (
+    is_forced_full_audit_prompt,
 )
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.database.console_hub_orm import ScheduledOccurrenceORM, ScheduleORM
@@ -29,6 +33,7 @@ from app.shared.ingredient_element.gateway.console_hub_enums import (
     ScheduleOccurrenceStatusEnum,
     ScheduleReportStatusEnum,
 )
+from app.shared.ingredient_element.orchestration.dag_run_enums import SettlementQualityEnum
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -38,10 +43,14 @@ class ScheduledRunContext:
     title: str
     team_id: str | None
     organization_id: str | None
+    organizer_profile_id: str | None
     cron_expression: str
     inject_prior_summary: bool
     prior_summary: str | None
     prior_completed_at_ms: int | None
+    safe_mode_tick: bool
+    forced_full_audit: bool
+    max_tick_duration_seconds: int | None
 
 
 def parse_canonical_non_nil_uuid(*, raw_value: str | None) -> UUID | None:
@@ -109,11 +118,22 @@ async def load_prior_occurrence_context(
     """
     async with database.create_session() as session:
         schedule = await session.get(ScheduleORM, schedule_id)
+        current_occ = await session.get(ScheduledOccurrenceORM, current_occurrence_id)
         title = schedule.title if schedule is not None else "Scheduled Run"
         team_id = schedule.team_id if schedule is not None else None
         organization_id = schedule.organization_id if schedule is not None else None
+        organizer_profile_id = schedule.organizer_profile_id if schedule is not None else None
         cron_expression = schedule.cron_expression if schedule is not None else ""
         inject_prior = schedule.inject_prior_summary if schedule is not None else False
+        safe_mode_tick = current_occ.safe_mode_tick if current_occ is not None else False
+        forced_full_audit = (
+            is_forced_full_audit_prompt(prompt_text=current_occ.prompt_text)
+            if current_occ is not None
+            else False
+        )
+        max_tick_duration_seconds = (
+            schedule.max_tick_duration_seconds if schedule is not None else None
+        )
         prior_summary: str | None = None
         prior_completed_at_ms: int | None = None
         if inject_prior:
@@ -147,10 +167,14 @@ async def load_prior_occurrence_context(
         title=title,
         team_id=team_id,
         organization_id=organization_id,
+        organizer_profile_id=organizer_profile_id,
         cron_expression=cron_expression,
         inject_prior_summary=inject_prior,
         prior_summary=prior_summary,
         prior_completed_at_ms=prior_completed_at_ms,
+        safe_mode_tick=safe_mode_tick,
+        forced_full_audit=forced_full_audit,
+        max_tick_duration_seconds=max_tick_duration_seconds,
     )
 
 
@@ -222,6 +246,7 @@ async def report_occurrence_transition(
     execution_id: str | None,
     error: str | None,
     result_summary: str | None = None,
+    settlement_quality: SettlementQualityEnum | None = None,
 ) -> None:
     """Persist one occurrence receipt report inside a short DB transaction.
 
@@ -234,24 +259,64 @@ async def report_occurrence_transition(
         execution_id: Optional upstream or chat receipt execution identifier.
         error: Optional failure or ambiguity explanation.
         result_summary: Optional bounded completion summary text.
+        settlement_quality: Optional DAG settlement completeness classification.
     Return:
         None.
     """
-    async with database.create_session() as session:
-        payload = ReportScheduleOccurrenceRequest(
-            claim_token=UUID(claim_token),
-            status=report_status,
-            execution_id=execution_id,
-            error=error,
-            result_summary=result_summary,
+    claim_id = str(UUID(claim_token))
+    payload = ReportScheduleOccurrenceRequest(
+        claim_token=UUID(claim_id),
+        status=report_status,
+        execution_id=execution_id,
+        error=error,
+        result_summary=result_summary,
+        settlement_quality=settlement_quality,
+    )
+    try:
+        async with database.create_session() as session:
+            await report_schedule_occurrence(
+                session=session,
+                occurrence_id=occurrence_id,
+                payload=payload,
+                now_ms=now_epoch_ms(),
+                orchestration_calling=orchestration_calling,
+            )
+    except HTTPException as report_error:
+        if report_error.status_code != status.HTTP_409_CONFLICT:
+            raise
+        expected_execution_id = execution_id.strip() if execution_id is not None else None
+        expected_error = error.strip()[:1_000] if error is not None else None
+        expected_summary = (
+            result_summary.strip()[: int(ScheduleBudgetEnum.RESULT_SUMMARY_MAX_CHARS)]
+            if result_summary is not None and result_summary.strip()
+            else None
         )
-        await report_schedule_occurrence(
-            session=session,
-            occurrence_id=occurrence_id,
-            payload=payload,
-            now_ms=now_epoch_ms(),
-            orchestration_calling=orchestration_calling,
-        )
+        async with database.create_session() as session:
+            current = await session.get(
+                ScheduledOccurrenceORM,
+                occurrence_id,
+                populate_existing=True,
+            )
+        if (
+            current is not None
+            and current.claim_token == claim_id
+            and expected_execution_id is not None
+            and report_status
+            in {
+                ScheduleReportStatusEnum.COMPLETED,
+                ScheduleReportStatusEnum.FAILED,
+                ScheduleReportStatusEnum.PARKED,
+            }
+            and current.execution_id == expected_execution_id
+            and current.status == report_status.value
+            and current.error == expected_error
+            and (
+                report_status != ScheduleReportStatusEnum.COMPLETED
+                or current.result_summary == expected_summary
+            )
+        ):
+            return
+        raise
 
 
 async def validate_optional_workspace_path(*, workspace_path: str | None) -> None:

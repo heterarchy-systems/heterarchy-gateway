@@ -10,6 +10,8 @@ from app.shared.ingredient_element.orchestration.dag_run_enums import (
     DagRunConvergenceTargetEnum,
     DagRunExecutionStyleEnum,
     DagRunTaskLaneEnum,
+    DagSettlementModeEnum,
+    SeatCriticalityEnum,
 )
 from app.shared.ingredient_element.orchestration.execution_contract_enums import (
     ExecutionPlanKindEnum,
@@ -191,6 +193,13 @@ class LaunchDagRunAgentSlotOptionalFilter(BaseFilter):
         list[str] | None,
         Field(alias="writeFiles", description="Optional declared worker write paths."),
     ] = None
+    seat_criticality: Annotated[
+        SeatCriticalityEnum | None,
+        Field(
+            alias="seatCriticality",
+            description="Optional explicit authority/criticality tier for this agent slot.",
+        ),
+    ] = None
 
 
 class LaunchDagRunMcpServerOptionalFilter(BaseFilter):
@@ -259,6 +268,10 @@ class LaunchDagRunOptionalFilter(BaseFilter):
         JsonObject | None,
         Field(description="Optional Workspace scope proof."),
     ] = None
+    scoped_source: Annotated[
+        JsonObject | None,
+        Field(alias="scopedSource", description="Optional explicit Forge-scoped source input."),
+    ] = None
     forge_session_id: Annotated[
         WireUUID | None,
         Field(alias="forgeSessionId", description="Optional Forge session UUID."),
@@ -308,6 +321,38 @@ class LaunchDagRunOptionalFilter(BaseFilter):
             alias="mcpServers",
             description="Optional workspace-scoped MCP server definitions forwarded to Orchestration.",
         ),
+    ] = None
+    settlement_mode: Annotated[
+        DagSettlementModeEnum | None,
+        Field(
+            alias="settlementMode",
+            description="Optional settlement lane override (forge commit vs structured receipt).",
+        ),
+    ] = None
+    ceo_full_delegation: Annotated[
+        bool | None,
+        Field(
+            alias="ceoFullDelegation",
+            description="Whether the CEO delegated bounded degraded settlement authority.",
+        ),
+    ] = None
+    allow_degraded_ceo_settlement: Annotated[
+        bool | None,
+        Field(
+            alias="allowDegradedCeoSettlement",
+            description="Whether eligible partial-roster degraded settlement is permitted.",
+        ),
+    ] = None
+
+
+class LaunchDagRunScopedRepositoryOptionalFilter(BaseFilter):
+    """Optional untracked source paths omitted when the repository declares none."""
+
+    model_config = ConfigDict(strict=False, validate_by_name=True, validate_by_alias=True)
+
+    untracked_paths: Annotated[
+        list[str] | None,
+        Field(alias="untrackedPaths", description="Explicit untracked source file paths."),
     ] = None
 
 
@@ -394,5 +439,12 @@ class LaunchOrganizationCollabOptionalFilter(BaseFilter):
         Field(
             alias="mcpServers",
             description="Optional workspace-scoped R2 MCP server definitions.",
+        ),
+    ] = None
+    candidate_intents: Annotated[
+        list[JsonObject] | None,
+        Field(
+            alias="candidateIntents",
+            description="Optional exact Forge-backed author scopes for selected Teams.",
         ),
     ] = None

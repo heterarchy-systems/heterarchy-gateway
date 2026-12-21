@@ -2,6 +2,7 @@
 
 from uuid import UUID
 
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,9 +15,12 @@ from app.console.application.mcp_registry.console_mcp_role_mount_app import (
     resolve_role_mcp_mount,
 )
 from app.console.application.mcp_registry.console_mcp_runner_sync_app import (
+    build_runner_mcp_servers_payload,
+    is_runner_sync_eligible_server,
     load_ordered_mcp_servers,
-    load_runner_sync_mcp_servers,
+    push_runner_mcp_config,
     resolve_stdio_command_path,
+    runner_mcp_config_snapshot_hash,
 )
 from app.console.application.runtime.console_runtime_settings_app import (
     build_runner_cli_config_body,
@@ -24,23 +28,32 @@ from app.console.application.runtime.console_runtime_settings_app import (
     load_stored_excluded_build_root,
 )
 from app.console.database.console_mcp_registry_orm import ConsoleMcpServerORM
-from app.console.exceptions.console_exceptions import console_bad_request_error
+from app.console.exceptions.console_exceptions import (
+    console_bad_request_error,
+    console_conflict_error,
+    console_service_unavailable_error,
+)
 from app.console.schema.mcp_registry.console_mcp_registry_schema import (
+    ConsoleMcpRegistryProbeRequest,
+    ConsoleMcpRegistryProbeResponse,
     ConsoleMcpRegistryResponse,
+    ConsoleMcpServerItem,
     ResolveMcpRoleMountRequest,
     ResolveMcpRoleMountResponse,
     UpsertMcpRegistryServerRequest,
 )
 from app.console.utils.time_utils import now_epoch_ms
 from app.shared.api_calling_box.runner_calling import RunnerCalling
-from app.shared.exception import BaseExcept
 from app.shared.ingredient_element.gateway.console_mcp_registry_enums import (
     ConsoleMcpRegistryBudgetEnum,
+    McpDiagnosticProbeStatusEnum,
     McpRegistryTransportEnum,
     McpRoleScopeTargetEnum,
+    McpRunnerSyncStatusEnum,
     McpScopeEnum,
 )
 from app.shared.types.json_contract import validate_json_object
+from app.shared.types.upstream_exchange import UpstreamJsonExchange
 
 
 async def _upsert_server_row(
@@ -76,6 +89,50 @@ async def _upsert_server_row(
     url = request.url.strip() if request.url is not None else None
     now_ms = now_epoch_ms()
     existing = await session.get(ConsoleMcpServerORM, server_id)
+    if existing is not None:
+        existing_target = (
+            existing.transport,
+            existing.command,
+            tuple(existing.args_json),
+            existing.url,
+            existing.access_class,
+            existing.scope,
+            tuple(existing.workspace_ids_json),
+        )
+        requested_target = (
+            str(request.transport),
+            command,
+            tuple(request.args),
+            url,
+            str(request.access_class),
+            str(request.scope),
+            tuple(request.workspace_ids),
+        )
+        if (
+            existing.pinned_tools_json
+            and existing_target != requested_target
+            and not request.pinned_tools
+        ):
+            raise console_conflict_error(
+                message=(
+                    "Transport, command, URL, access, or workspace scope changed. "
+                    "Submit an explicit non-empty pinnedTools review for this target."
+                )
+            )
+    pinned_tools_json: list[dict[str, str]] = (
+        [
+            {
+                "tool_name": item.tool_name,
+                "input_schema_hash": item.input_schema_hash,
+                "access": str(item.access),
+            }
+            for item in request.pinned_tools
+        ]
+        if request.pinned_tools is not None
+        else list(existing.pinned_tools_json)
+        if existing is not None
+        else []
+    )
     if existing is None:
         existing_count = len((await session.scalars(select(ConsoleMcpServerORM.server_id))).all())
         if existing_count >= int(ConsoleMcpRegistryBudgetEnum.MAX_SERVERS):
@@ -91,6 +148,7 @@ async def _upsert_server_row(
             args_json=list(request.args),
             url=url,
             env_keys_json=list(request.env_keys),
+            pinned_tools_json=pinned_tools_json,
             access_class=str(request.access_class),
             scope=str(request.scope),
             workspace_ids_json=list(request.workspace_ids),
@@ -106,6 +164,7 @@ async def _upsert_server_row(
         existing.args_json = list(request.args)
         existing.url = url
         existing.env_keys_json = list(request.env_keys)
+        existing.pinned_tools_json = pinned_tools_json
         existing.access_class = str(request.access_class)
         existing.scope = str(request.scope)
         existing.workspace_ids_json = list(request.workspace_ids)
@@ -120,33 +179,173 @@ async def _best_effort_sync_runner_mcp_servers(
     session: AsyncSession,
     runner_calling: RunnerCalling | None,
     excluded_build_root: str | None,
-) -> None:
-    """Best-effort sync CLI overrides and Runner-eligible MCP servers to PUT /v1/cli/config.
+) -> tuple[McpRunnerSyncStatusEnum, str | None]:
+    """Push the committed registry snapshot and report whether Runner applied it.
 
     Args:
         session: Open async console database session.
         runner_calling: Optional pooled heterarchy-runner caller.
         excluded_build_root: Optional active excluded build root path.
     Return:
-        None.
+        Status and the full catalog hash for the exact snapshot sent to Runner.
     """
     if runner_calling is None:
-        return
+        return McpRunnerSyncStatusEnum.NOT_CHECKED, None
     configured = await load_cli_paths(session=session)
-    mcp_servers = await load_runner_sync_mcp_servers(
-        session=session,
+    servers = await load_ordered_mcp_servers(session=session)
+    mcp_servers = build_runner_mcp_servers_payload(
+        servers=servers,
         excluded_build_root=excluded_build_root,
     )
+    snapshot_hash = runner_mcp_config_snapshot_hash(
+        servers=[validate_json_object(value=item) for item in mcp_servers]
+    )
+    if snapshot_hash is None:
+        return McpRunnerSyncStatusEnum.PENDING, None
     runner_body = build_runner_cli_config_body(
         configured=configured,
         excluded_build_root=excluded_build_root,
         mcp_servers=mcp_servers,
         include_empty_mcp_servers=True,
     )
-    try:
-        await runner_calling.update_cli_config(body=validate_json_object(value=runner_body))
-    except BaseExcept:
-        return
+    applied = await push_runner_mcp_config(
+        runner_calling=runner_calling,
+        runner_sync_body=runner_body,
+    )
+    result = McpRunnerSyncStatusEnum.APPLIED if applied else McpRunnerSyncStatusEnum.PENDING
+    return result, snapshot_hash
+
+
+def _mcp_probe_response(
+    *,
+    server_id: str,
+    probe_status: McpDiagnosticProbeStatusEnum,
+    tools_count: int | None,
+) -> ConsoleMcpRegistryProbeResponse:
+    """Build one validated diagnostic response with no upstream detail.
+
+    Args:
+        server_id: Exact persisted identifier bound to the request.
+        probe_status: Closed diagnostic result.
+        tools_count: Tool count from successful initialization and tools/list, else None.
+    Return:
+        Validated Gateway diagnostic response.
+    """
+    result = ConsoleMcpRegistryProbeResponse(
+        serverId=server_id,
+        status=probe_status,
+        toolsCount=tools_count,
+    )
+    return result
+
+
+def _persisted_mcp_probe_status(
+    *,
+    server: ConsoleMcpServerItem | None,
+    workspace_id: UUID | None,
+    excluded_build_root: str | None,
+) -> McpDiagnosticProbeStatusEnum | None:
+    """Classify persisted eligibility and workspace scope before contacting Runner.
+
+    Args:
+        server: Exact persisted catalog row, or None when the ID is not registered.
+        workspace_id: Optional selected workspace UUID.
+        excluded_build_root: Persisted exclusion used by Runner eligibility checks.
+    Return:
+        Disabled or not_synced status, or None when one Runner check is allowed.
+    """
+    if server is None:
+        result = McpDiagnosticProbeStatusEnum.NOT_SYNCED
+    elif not server.enabled:
+        result = McpDiagnosticProbeStatusEnum.DISABLED
+    elif (
+        server.scope == McpScopeEnum.WORKSPACE
+        and (
+            workspace_id is None
+            or str(workspace_id).lower() not in {item.lower() for item in server.workspace_ids}
+        )
+    ) or not is_runner_sync_eligible_server(server=server, excluded_build_root=excluded_build_root):
+        result = McpDiagnosticProbeStatusEnum.NOT_SYNCED
+    else:
+        result = None
+    return result
+
+
+def _decode_mcp_probe_exchange(
+    *,
+    server_id: str,
+    exchange: UpstreamJsonExchange,
+) -> ConsoleMcpRegistryProbeResponse:
+    """Decode the closed Runner response and map stale registrations without details.
+
+    Args:
+        server_id: Expected persisted registration identifier.
+        exchange: One bounded Runner HTTP response.
+    Return:
+        Validated Gateway diagnostic response without Runner detail.
+    """
+    if exchange.status_code in {404, 409}:
+        result = _mcp_probe_response(
+            server_id=server_id,
+            probe_status=McpDiagnosticProbeStatusEnum.NOT_SYNCED,
+            tools_count=None,
+        )
+    elif exchange.status_code != 200:
+        raise console_service_unavailable_error(message="Runner MCP diagnostic failed")
+    else:
+        try:
+            result = ConsoleMcpRegistryProbeResponse.model_validate(exchange.payload)
+        except ValidationError as error:
+            raise console_service_unavailable_error(
+                message="Runner returned an invalid MCP diagnostic response"
+            ) from error
+        if result.server_id != server_id:
+            raise console_service_unavailable_error(
+                message="Runner MCP diagnostic response ID did not match the request"
+            )
+    return result
+
+
+async def _run_persisted_mcp_probe(
+    *,
+    runner_calling: RunnerCalling | None,
+    server: ConsoleMcpServerItem,
+    server_id: str,
+    workspace_id: UUID | None,
+    excluded_build_root: str | None,
+) -> ConsoleMcpRegistryProbeResponse:
+    """Call Runner once with a sanitized payload for the exact persisted server.
+
+    Args:
+        runner_calling: Optional pooled Runner caller.
+        server: Enabled Runner-eligible persisted catalog row.
+        server_id: Validated exact server slug from the route.
+        workspace_id: Optional authorized workspace binding.
+        excluded_build_root: Persisted executable-path exclusion.
+    Return:
+        Closed status and count from the single Runner diagnostic request.
+    """
+    payloads = build_runner_mcp_servers_payload(
+        servers=[server],
+        excluded_build_root=excluded_build_root,
+    )
+    if not payloads:
+        result = _mcp_probe_response(
+            server_id=server_id,
+            probe_status=McpDiagnosticProbeStatusEnum.NOT_SYNCED,
+            tools_count=None,
+        )
+    elif runner_calling is None:
+        raise console_service_unavailable_error(message="Runner MCP diagnostic is unavailable")
+    else:
+        exchange = await runner_calling.diagnostic_probe_mcp_server(
+            server_id=server_id,
+            workspace_id=str(workspace_id) if workspace_id is not None else None,
+            body=validate_json_object(value=payloads[0]),
+            timeout_seconds=100.0,
+        )
+        result = _decode_mcp_probe_exchange(server_id=server_id, exchange=exchange)
+    return result
 
 
 class ConsoleMcpRegistryApplication:
@@ -174,16 +373,42 @@ class ConsoleMcpRegistryApplication:
         *,
         workspace_id: UUID | None = None,
         include_discovered: bool = False,
+        runner_sync_status: McpRunnerSyncStatusEnum = McpRunnerSyncStatusEnum.NOT_CHECKED,
+        runner_sync_snapshot_hash: str | None = None,
     ) -> ConsoleMcpRegistryResponse:
         """List registered MCP servers (optionally workspace-filtered) and discovered candidates.
 
         Args:
             workspace_id: Optional target workspace UUID filtering returned catalog items.
             include_discovered: When True, populate 1-click discovery candidates.
+            runner_sync_status: Current request's observed Runner config application state.
+            runner_sync_snapshot_hash: Runner payload hash for the exact sent snapshot.
         Return:
             ConsoleMcpRegistryResponse ordered deterministically by serverId.
         """
         all_servers = await load_ordered_mcp_servers(session=self._session)
+        excluded_build_root = (
+            await load_stored_excluded_build_root(session=self._session)
+            if include_discovered
+            or (
+                runner_sync_status == McpRunnerSyncStatusEnum.APPLIED
+                and runner_sync_snapshot_hash is not None
+            )
+            else None
+        )
+        if (
+            runner_sync_status == McpRunnerSyncStatusEnum.APPLIED
+            and runner_sync_snapshot_hash is not None
+        ):
+            current_runner_servers = build_runner_mcp_servers_payload(
+                servers=all_servers,
+                excluded_build_root=excluded_build_root,
+            )
+            current_snapshot_hash = runner_mcp_config_snapshot_hash(
+                servers=[validate_json_object(value=item) for item in current_runner_servers]
+            )
+            if current_snapshot_hash != runner_sync_snapshot_hash:
+                runner_sync_status = McpRunnerSyncStatusEnum.PENDING
         ws_str = str(workspace_id) if workspace_id is not None else None
         filtered_servers = (
             [
@@ -200,7 +425,7 @@ class ConsoleMcpRegistryApplication:
             await discover_mcp_candidates(
                 session=self._session,
                 registered_servers=all_servers,
-                excluded_build_root=await load_stored_excluded_build_root(session=self._session),
+                excluded_build_root=excluded_build_root,
                 workspace_id=workspace_id,
             )
             if include_discovered
@@ -210,7 +435,55 @@ class ConsoleMcpRegistryApplication:
             servers=filtered_servers,
             catalogProfileHash=profile_hash,
             discoveredCandidates=discovered,
+            runnerSyncStatus=runner_sync_status,
+            runnerSyncSnapshotHash=runner_sync_snapshot_hash,
         )
+        return result
+
+    async def probe_server(
+        self,
+        *,
+        server_id: str,
+        request: ConsoleMcpRegistryProbeRequest,
+    ) -> ConsoleMcpRegistryProbeResponse:
+        """Probe one enabled persisted MCP registration without exposing upstream detail.
+
+        Args:
+            server_id: Exact persisted MCP server identifier from the route.
+            request: Optional workspace scope for the one-server diagnostic.
+        Return:
+            Closed status and tool count for one manually requested probe.
+        """
+        normalized_server_id = require_valid_mcp_server_id(server_id=server_id)
+        servers = await load_ordered_mcp_servers(session=self._session)
+        server = next((item for item in servers if item.server_id == normalized_server_id), None)
+        excluded_build_root = await load_stored_excluded_build_root(session=self._session)
+        if server is None:
+            result = _mcp_probe_response(
+                server_id=normalized_server_id,
+                probe_status=McpDiagnosticProbeStatusEnum.NOT_SYNCED,
+                tools_count=None,
+            )
+        else:
+            probe_status = _persisted_mcp_probe_status(
+                server=server,
+                workspace_id=request.workspace_id,
+                excluded_build_root=excluded_build_root,
+            )
+            if probe_status is not None:
+                result = _mcp_probe_response(
+                    server_id=normalized_server_id,
+                    probe_status=probe_status,
+                    tools_count=None,
+                )
+            else:
+                result = await _run_persisted_mcp_probe(
+                    runner_calling=self._runner_calling,
+                    server=server,
+                    server_id=normalized_server_id,
+                    workspace_id=request.workspace_id,
+                    excluded_build_root=excluded_build_root,
+                )
         return result
 
     async def upsert_server(
@@ -241,12 +514,15 @@ class ConsoleMcpRegistryApplication:
             excluded_build_root=excluded_build_root,
         )
         await self._session.commit()
-        await _best_effort_sync_runner_mcp_servers(
+        runner_sync_status, runner_sync_snapshot_hash = await _best_effort_sync_runner_mcp_servers(
             session=self._session,
             runner_calling=self._runner_calling,
             excluded_build_root=excluded_build_root,
         )
-        result = await self.list_registry()
+        result = await self.list_registry(
+            runner_sync_status=runner_sync_status,
+            runner_sync_snapshot_hash=runner_sync_snapshot_hash,
+        )
         return result
 
     async def delete_server(self, *, server_id: str) -> ConsoleMcpRegistryResponse:
@@ -262,13 +538,16 @@ class ConsoleMcpRegistryApplication:
         if existing is not None:
             await self._session.delete(existing)
             await self._session.commit()
-            excluded_build_root = await load_stored_excluded_build_root(session=self._session)
-            await _best_effort_sync_runner_mcp_servers(
-                session=self._session,
-                runner_calling=self._runner_calling,
-                excluded_build_root=excluded_build_root,
-            )
-        result = await self.list_registry()
+        excluded_build_root = await load_stored_excluded_build_root(session=self._session)
+        runner_sync_status, runner_sync_snapshot_hash = await _best_effort_sync_runner_mcp_servers(
+            session=self._session,
+            runner_calling=self._runner_calling,
+            excluded_build_root=excluded_build_root,
+        )
+        result = await self.list_registry(
+            runner_sync_status=runner_sync_status,
+            runner_sync_snapshot_hash=runner_sync_snapshot_hash,
+        )
         return result
 
     async def resolve_for_role(
@@ -276,20 +555,22 @@ class ConsoleMcpRegistryApplication:
         *,
         request: ResolveMcpRoleMountRequest,
     ) -> ResolveMcpRoleMountResponse:
-        """Compute workspace- and role-scoped MCP mounts enforcing scope and read-only limits.
+        """Compute Runner-eligible workspace/role mounts without asserting auth or connection.
 
         Args:
             request: Target role, optional workspaceId, and optional requestedServerIds.
         Return:
-            ResolveMcpRoleMountResponse with filtered servers and runner mcpProfileHash.
+            ResolveMcpRoleMountResponse with the effective Runner set and profile hash.
         """
+        excluded_build_root = await load_stored_excluded_build_root(session=self._session)
         servers = await load_ordered_mcp_servers(session=self._session)
+        role = McpRoleScopeTargetEnum(request.role)
+        workspace_id_str = str(request.workspace_id) if request.workspace_id is not None else None
         result = resolve_role_mcp_mount(
-            role=McpRoleScopeTargetEnum(request.role),
+            role=role,
             servers=servers,
             requested_server_ids=request.requested_server_ids,
-            workspace_id_str=str(request.workspace_id)
-            if request.workspace_id is not None
-            else None,
+            workspace_id_str=workspace_id_str,
+            excluded_build_root=excluded_build_root,
         )
         return result

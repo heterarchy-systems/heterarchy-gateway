@@ -12,6 +12,8 @@ from app.console.application.mcp_registry.console_mcp_registry_app import (
 )
 from app.console.exceptions.console_exceptions import CONSOLE_ERROR_RESPONSES
 from app.console.schema.mcp_registry.console_mcp_registry_schema import (
+    ConsoleMcpRegistryProbeRequest,
+    ConsoleMcpRegistryProbeResponse,
     ConsoleMcpRegistryResponse,
     ResolveMcpRoleMountRequest,
     ResolveMcpRoleMountResponse,
@@ -52,6 +54,39 @@ async def list_mcp_registry_route(
     result = await ConsoleMcpRegistryApplication(session=session).list_registry(
         workspace_id=workspace_id,
         include_discovered=include_discovered,
+    )
+    return result
+
+
+@router.post(
+    "/mcp-registry/{server_id}/probe",
+    response_model=ConsoleMcpRegistryProbeResponse,
+    response_model_by_alias=True,
+    status_code=status.HTTP_200_OK,
+    responses=CONSOLE_ERROR_RESPONSES,
+)
+async def probe_mcp_registry_server_route(
+    server_id: str,
+    payload: ConsoleMcpRegistryProbeRequest,
+    session: FromDishka[AsyncSession],
+    runner_calling: FromDishka[RunnerCalling],
+) -> ConsoleMcpRegistryProbeResponse:
+    """Manually probe one enabled persisted MCP registration through Runner.
+
+    Args:
+        server_id: Exact persisted MCP server identifier.
+        payload: Optional target workspace binding.
+        session: Request-scoped Console database session.
+        runner_calling: Pooled local heterarchy-runner caller.
+    Return:
+        Closed diagnostic result without tool names or upstream detail.
+    """
+    result = await ConsoleMcpRegistryApplication(
+        session=session,
+        runner_calling=runner_calling,
+    ).probe_server(
+        server_id=server_id,
+        request=payload,
     )
     return result
 

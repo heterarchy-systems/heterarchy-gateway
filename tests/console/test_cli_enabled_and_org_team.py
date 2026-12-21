@@ -299,6 +299,7 @@ def _build_client(
         GatewayTestClientBuilder()
         .with_local_auth_fallback_dir(path=state_dir)
         .with_handler(backend.handle)
+        .with_runner_config_handler(backend.handle)
     )
     if database_url is not None:
         builder = builder.with_database_url(database_url)

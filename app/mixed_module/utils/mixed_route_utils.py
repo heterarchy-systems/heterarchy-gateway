@@ -17,9 +17,6 @@ from app.mixed_module.application.mixed_application_utils import (
     dependency_failure_set,
     gateway_deadline_failure,
 )
-from app.mixed_module.application.mixed_dag_governance_app import (
-    MixedDagGovernanceApplication,
-)
 from app.mixed_module.application.mixed_dag_run_dispatch_app import MixedDagRunDispatchApplication
 from app.mixed_module.application.mixed_dag_run_overview_app import (
     MixedDagRunOverviewApplication,
@@ -27,17 +24,11 @@ from app.mixed_module.application.mixed_dag_run_overview_app import (
 from app.mixed_module.exceptions.mixed_exceptions import (
     MixedDependencyFailureError,
     MixedDependencyFailureResponse,
-    MixedRequestContextError,
-)
-from app.mixed_module.schema.mixed_dag_governance_schema import (
-    MixedDagGovernanceRequest,
-    MixedDagGovernanceResponse,
 )
 from app.mixed_module.schema.mixed_dag_run_dispatch_schema import ForgeDispatchDagRunTurnRequest
 from app.mixed_module.schema.mixed_dag_run_overview_schema import (
     MixedDagRunOverviewResponse,
 )
-from app.mixed_module.schema.types.mixed_types import MixedRequestValidationIssue
 from app.orchestration.exceptions.orchestration_exceptions import (
     OrchestrationBackendErrorResponse,
 )
@@ -253,24 +244,6 @@ class MixedRouteExecutor:
         self._runtime_settings = runtime_settings
         self._trace_store = trace_store
 
-    @staticmethod
-    def _request_validation_issue(error: MixedRequestContextError) -> RequestValidationError:
-        """Convert a path/body identity mismatch into FastAPI's standard 422 body.
-
-        Args:
-            error: Typed preflight rejection raised before upstream fanout.
-        Return:
-            FastAPI validation error retaining the rejected request location.
-        """
-        issue = MixedRequestValidationIssue(
-            type="value_error",
-            loc=error.location,
-            msg=error.message,
-            input=error.rejected_value,
-        )
-        result = RequestValidationError([issue])
-        return result
-
     async def execute_dag_run_overview(
         self,
         request: Request,
@@ -352,80 +325,6 @@ class MixedRouteExecutor:
                 )
             case MixedDagRunOverviewInnerDto():
                 result = MixedDagRunOverviewResponse.model_validate(outcome.to_dict())
-                trace.record_stage(name="BFF compose", started=stage_started, status="success")
-                public_json = model_to_json_value(model=result)
-                trace.finish(
-                    status=status.HTTP_200_OK, inner_dto=public_json, public_response=public_json
-                )
-                record_mixed_trace(trace_store=self._trace_store, trace=trace)
-                return result
-
-    async def execute_dag_governance(
-        self,
-        response: Response,
-        workspace_id: UUID,
-        request: MixedDagGovernanceRequest,
-        failure_scenario: FailureScenario | None,
-    ) -> MixedDagGovernanceResponse | MixedDependencyFailureResponse:
-        """Execute the Mixed independent DAG and governance read request.
-
-        Args:
-            response: HTTP response for trace and upstream source status.
-            workspace_id: Workspace identity selected by the route path.
-            request: Caller-owned Forge context and governance key.
-            failure_scenario: Optional development failure injection.
-        Return:
-            Validated governance view or preserved dependency failures.
-        """
-        trace = start_mixed_trace(response=response)
-        enforce_failure_simulation_enabled(
-            runtime_settings=self._runtime_settings,
-            trace_store=self._trace_store,
-            failure_scenario=failure_scenario,
-            trace=trace,
-        )
-        application = MixedDagGovernanceApplication(
-            forge_calling=self._forge_calling.with_trace(
-                trace=trace, failure_scenario=failure_scenario
-            ),
-            orchestration_calling=self._orchestration_calling.with_trace(
-                trace=trace, failure_scenario=failure_scenario
-            ),
-        )
-        stage_started = perf_counter()
-        try:
-            async with asyncio.timeout(self._runtime_settings.http_timeout_seconds):
-                outcome = await application.execute(workspace_id=workspace_id, request=request)
-        except MixedRequestContextError as error:
-            validation_error = self._request_validation_issue(error=error)
-            trace.record_stage(
-                name="BFF request", started=stage_started, status="failed", error=error.message
-            )
-            trace.finish(
-                status=status.HTTP_422_UNPROCESSABLE_CONTENT, inner_dto=None, public_response=None
-            )
-            record_mixed_trace(trace_store=self._trace_store, trace=trace)
-            raise validation_error from error
-        except TimeoutError:
-            result = build_mixed_timeout_response(
-                trace_store=self._trace_store,
-                response=response,
-                trace=trace,
-                stage_started=stage_started,
-            )
-            return result
-        match outcome:
-            case MixedDependencyFailureSetDto():
-                result = build_mixed_failure_response(
-                    trace_store=self._trace_store,
-                    failure=outcome,
-                    response=response,
-                    trace=trace,
-                    stage_started=stage_started,
-                )
-                return result
-            case _:
-                result = MixedDagGovernanceResponse.model_validate(outcome.to_dict())
                 trace.record_stage(name="BFF compose", started=stage_started, status="success")
                 public_json = model_to_json_value(model=result)
                 trace.finish(

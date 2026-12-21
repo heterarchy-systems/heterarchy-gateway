@@ -62,6 +62,14 @@ def compute_mcp_profile_hash(*, scope_label: str, servers: list[ConsoleMcpServer
                 "accessClass": item.access_class,
                 "scope": item.scope,
                 "workspaceIds": item.workspace_ids,
+                "pinnedTools": [
+                    {
+                        "toolName": pin.tool_name,
+                        "inputSchemaHash": pin.input_schema_hash,
+                        "access": pin.access,
+                    }
+                    for pin in sorted(item.pinned_tools, key=lambda value: value.tool_name)
+                ],
             }
             for item in sorted(servers, key=lambda entry: entry.server_id)
             if item.enabled
@@ -185,6 +193,7 @@ def resolve_role_mcp_mount(
     requested_server_ids: list[str] | None,
     workspace_id_str: str | None = None,
     force_read_only: bool = False,
+    excluded_build_root: str | None = None,
 ) -> ResolveMcpRoleMountResponse:
     """Enforce 2-stage workspace and role-scope MCP filtering and compute Runner mcpProfileHash.
 
@@ -194,6 +203,7 @@ def resolve_role_mcp_mount(
         requested_server_ids: Optional explicit requested server ID subset.
         workspace_id_str: Optional target workspace UUID string.
         force_read_only: Optional strict read-only override (e.g. read-only chat turns).
+        excluded_build_root: Optional protected root used for Runner executable eligibility.
     Return:
         ResolveMcpRoleMountResponse with permitted servers, out-of-scope IDs, and digest.
     """
@@ -228,6 +238,17 @@ def resolve_role_mcp_mount(
                 mounted.append(item)
             else:
                 excluded.append(item.server_id)
+
+    runner_ineligible_ids = [
+        item.server_id
+        for item in mounted
+        if not is_runner_sync_eligible_server(
+            server=item,
+            excluded_build_root=excluded_build_root,
+        )
+    ]
+    mounted = [item for item in mounted if item.server_id not in runner_ineligible_ids]
+    excluded = list(dict.fromkeys([*excluded, *runner_ineligible_ids]))
 
     profile_hash = compute_mcp_profile_hash(
         scope_label=f"{role.value}:{workspace_id_str or 'global'}",
@@ -270,12 +291,22 @@ async def resolve_chat_runner_mcp_mount(
         for item in servers
         if is_runner_sync_eligible_server(server=item, excluded_build_root=excluded_build_root)
     ][: int(ConsoleMcpRegistryBudgetEnum.RUNNER_MAX_MCP_SERVERS)]
+    runner_mcp_payload = build_runner_mcp_servers_payload(
+        servers=sync_eligible,
+        excluded_build_root=excluded_build_root,
+    )
+    runner_sync_body = build_runner_cli_config_body(
+        configured=configured_cli_paths if configured_cli_paths is not None else {},
+        excluded_build_root=excluded_build_root,
+        mcp_servers=runner_mcp_payload,
+        include_empty_mcp_servers=True,
+    )
     if not any(item.enabled for item in sync_eligible):
         empty_result: tuple[
             str | None,
             RunnerMcpMountPolicyWireDict | None,
             RunnerCliConfigWireDict | None,
-        ] = (None, None, None)
+        ] = (None, None, runner_sync_body)
         return empty_result
     ws_str = parse_optional_workspace_uuid_str(workspace_id=workspace_id)
     require_read_only = approval_mode == ConsoleChatApprovalModeEnum.READ_ONLY
@@ -285,24 +316,12 @@ async def resolve_chat_runner_mcp_mount(
         requested_server_ids=None,
         workspace_id_str=ws_str,
         force_read_only=require_read_only,
+        excluded_build_root=excluded_build_root,
     )
     server_ids_wire: list[JsonValue] = [item.server_id for item in resolved.mounted_servers]
     policy = RunnerMcpMountPolicyWireDict(
         server_ids=server_ids_wire,
         require_read_only_mcp=require_read_only,
-    )
-    runner_mcp_payload = build_runner_mcp_servers_payload(
-        servers=sync_eligible,
-        excluded_build_root=excluded_build_root,
-    )
-    runner_sync_body: RunnerCliConfigWireDict | None = (
-        build_runner_cli_config_body(
-            configured=configured_cli_paths if configured_cli_paths is not None else {},
-            excluded_build_root=excluded_build_root,
-            mcp_servers=runner_mcp_payload,
-        )
-        if runner_mcp_payload
-        else None
     )
     result = (resolved.mcp_profile_hash, policy, runner_sync_body)
     return result

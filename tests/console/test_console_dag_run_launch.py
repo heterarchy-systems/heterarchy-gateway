@@ -374,7 +374,8 @@ def _build_launch_client(*, state: _DagRunLaunchMockState) -> TestClient:
             )
 
         if request.method == "PUT" and path == "/v1/cli/config":
-            return httpx.Response(status.HTTP_200_OK, json={})
+            runner_config: JsonObject = json.loads(request.content.decode("utf-8"))
+            return httpx.Response(status.HTTP_200_OK, json=runner_config)
         if request.method == "GET" and path == "/v1/cli/settings":
             return httpx.Response(
                 status.HTTP_200_OK,
@@ -444,7 +445,12 @@ def _build_launch_client(*, state: _DagRunLaunchMockState) -> TestClient:
 
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": f"unhandled {path}"})
 
-    return GatewayTestClientBuilder().with_handler(handler).build_client()
+    return (
+        GatewayTestClientBuilder()
+        .with_handler(handler)
+        .with_runner_config_handler(handler)
+        .build_client()
+    )
 
 
 def _base_launch_payload() -> JsonObject:
@@ -523,6 +529,7 @@ def test_console_dag_run_launch_happy_path_auto_registers_scope_maps_slots_and_r
 
         assert len(state.launch_bodies) == 1
         forwarded = state.launch_bodies[0]
+        assert "scopedSource" not in forwarded
         assert forwarded["requestId"] == _REQUEST_ID
         assert "title" not in forwarded
         assert "mode" not in forwarded

@@ -17,11 +17,37 @@ class McpAccessClassEnum(StrEnum):
     WRITE_CAPABLE = "write_capable"
 
 
+class McpToolAccessEnum(StrEnum):
+    """Reviewed per-tool access level matching Runner's pin contract."""
+
+    READ = "READ"
+    WRITE = "WRITE"
+
+
 class McpScopeEnum(StrEnum):
     """Closed workspace applicability tiers for pre-registered unified MCP servers."""
 
     GLOBAL = "global"
     WORKSPACE = "workspace"
+
+
+class McpRunnerSyncStatusEnum(StrEnum):
+    """Current-request status for applying the saved MCP snapshot to Runner."""
+
+    NOT_CHECKED = "not_checked"
+    APPLIED = "applied"
+    PENDING = "pending"
+
+
+class McpDiagnosticProbeStatusEnum(StrEnum):
+    """Closed result statuses for one manually requested Runner MCP probe."""
+
+    READY = "ready"
+    AUTH_PENDING = "auth_pending"
+    UNVERIFIED = "unverified"
+    UNAVAILABLE = "unavailable"
+    NOT_SYNCED = "not_synced"
+    DISABLED = "disabled"
 
 
 class McpDiscoverySourceEnum(StrEnum):
@@ -83,6 +109,8 @@ class ConsoleMcpRegistryBudgetEnum(IntEnum):
     MAX_ENV_KEY_CHARS = 128
     MAX_DESCRIPTION_CHARS = 400
     MAX_WORKSPACE_IDS = 32
+    MAX_PINNED_TOOLS = 256
+    MAX_MCP_TOOL_NAME_CHARS = 128
     MAX_DISCOVERY_CANDIDATES = 128
     MAX_SOURCE_PATH_CHARS = 1024
     RUNNER_MAX_MCP_SERVERS = 32

@@ -19,6 +19,12 @@ from app.console.application.hub.schedule.console_schedule_source_app import (
     _resolve_failure_report,
     _verify_source_execution,
 )
+from app.console.application.hub.schedule.liveness.console_schedule_liveness_app import (
+    apply_occurrence_liveness_outcome,
+)
+from app.console.application.hub.schedule.liveness.console_schedule_tier0_triage_app import (
+    record_forced_audit_completion,
+)
 from app.console.database.console_hub_orm import (
     ScheduledOccurrenceORM,
     ScheduleORM,
@@ -306,6 +312,7 @@ async def report_schedule_occurrence(
             ScheduleReportStatusEnum.RUN_CREATED.value,
             ScheduleReportStatusEnum.RUNNING.value,
             ScheduleReportStatusEnum.COMPLETED.value,
+            ScheduleReportStatusEnum.PARKED.value,
         }
         and execution_id is None
     ):
@@ -314,6 +321,7 @@ async def report_schedule_occurrence(
         ScheduleOccurrenceStatusEnum.COMPLETED.value,
         ScheduleOccurrenceStatusEnum.FAILED.value,
         ScheduleOccurrenceStatusEnum.BLOCKED.value,
+        ScheduleOccurrenceStatusEnum.PARKED.value,
     }:
         if (
             row.status == requested_status
@@ -341,6 +349,7 @@ async def report_schedule_occurrence(
             ScheduleReportStatusEnum.COMPLETED.value,
             ScheduleReportStatusEnum.FAILED.value,
             ScheduleReportStatusEnum.BLOCKED.value,
+            ScheduleReportStatusEnum.PARKED.value,
             ScheduleReportStatusEnum.DISPATCH_UNKNOWN.value,
         },
         ScheduleOccurrenceStatusEnum.RUN_CREATED.value: {
@@ -348,12 +357,14 @@ async def report_schedule_occurrence(
             ScheduleReportStatusEnum.RUNNING.value,
             ScheduleReportStatusEnum.COMPLETED.value,
             ScheduleReportStatusEnum.FAILED.value,
+            ScheduleReportStatusEnum.PARKED.value,
             ScheduleReportStatusEnum.DISPATCH_UNKNOWN.value,
         },
         ScheduleOccurrenceStatusEnum.RUNNING.value: {
             ScheduleReportStatusEnum.RUNNING.value,
             ScheduleReportStatusEnum.COMPLETED.value,
             ScheduleReportStatusEnum.FAILED.value,
+            ScheduleReportStatusEnum.PARKED.value,
             ScheduleReportStatusEnum.DISPATCH_UNKNOWN.value,
         },
         ScheduleOccurrenceStatusEnum.DISPATCH_UNKNOWN.value: {
@@ -361,6 +372,7 @@ async def report_schedule_occurrence(
             ScheduleReportStatusEnum.RUNNING.value,
             ScheduleReportStatusEnum.COMPLETED.value,
             ScheduleReportStatusEnum.FAILED.value,
+            ScheduleReportStatusEnum.PARKED.value,
             ScheduleReportStatusEnum.DISPATCH_UNKNOWN.value,
         },
     }
@@ -383,6 +395,7 @@ async def report_schedule_occurrence(
         ScheduleReportStatusEnum.RUN_CREATED.value,
         ScheduleReportStatusEnum.RUNNING.value,
         ScheduleReportStatusEnum.COMPLETED.value,
+        ScheduleReportStatusEnum.PARKED.value,
     }:
         await _verify_source_execution(
             session=session,
@@ -469,6 +482,21 @@ async def report_schedule_occurrence(
         schedule.last_run_at_ms = now_ms
         schedule.last_run_status = target_status
         schedule.updated_at_ms = now_ms
+        apply_occurrence_liveness_outcome(
+            schedule=schedule,
+            target_status=target_status,
+            error=error,
+            settlement_quality=(
+                str(payload.settlement_quality) if payload.settlement_quality is not None else None
+            ),
+            now_ms=now_ms,
+        )
+        if target_status == ScheduleOccurrenceStatusEnum.COMPLETED.value:
+            record_forced_audit_completion(
+                schedule=schedule,
+                occurrence=row,
+                result_summary=persisted_summary,
+            )
     await session.commit()
     updated = await session.get(ScheduledOccurrenceORM, occurrence_id, populate_existing=True)
     if updated is None:

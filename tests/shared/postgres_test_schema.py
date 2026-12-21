@@ -30,6 +30,111 @@ _ACTIVE_TEST_SCHEMAS: dict[tuple[str, str], None] = {}
 _CREATED_TEST_SCHEMAS: set[tuple[str, str]] = set()
 _IDLE_POOLED_SCHEMAS: dict[str, deque[str]] = {}
 _SCHEMA_LOCK = threading.Lock()
+_STARTUP_SWEEP_DONE: set[str] = set()
+_LOCK_CONN_THREAD: threading.Thread | None = None
+_LOCK_LOOP: asyncio.AbstractEventLoop | None = None
+_LOCK_CONNS: dict[str, asyncpg.Connection] = {}
+_LOCK_READY = threading.Event()
+
+
+def _ensure_lock_loop() -> asyncio.AbstractEventLoop:
+    """Start the dedicated background event loop holding schema advisory locks."""
+    global _LOCK_CONN_THREAD, _LOCK_LOOP
+    with _SCHEMA_LOCK:
+        if (
+            _LOCK_LOOP is not None
+            and _LOCK_CONN_THREAD is not None
+            and _LOCK_CONN_THREAD.is_alive()
+        ):
+            return _LOCK_LOOP
+        _LOCK_READY.clear()
+
+        def _runner() -> None:
+            global _LOCK_LOOP
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            _LOCK_LOOP = loop
+            _LOCK_READY.set()
+            loop.run_forever()
+
+        thread = threading.Thread(target=_runner, name="gw-pg-schema-locks", daemon=True)
+        thread.start()
+        _LOCK_CONN_THREAD = thread
+    _LOCK_READY.wait(timeout=5.0)
+    if _LOCK_LOOP is None:
+        raise RuntimeError("Failed to start PostgreSQL test schema lock event loop")
+    return _LOCK_LOOP
+
+
+async def _acquire_advisory_lock_on_loop(*, dsn: str, schema_name: str) -> None:
+    """Acquire a process-lifetime PostgreSQL session advisory lock for one test schema."""
+    conn = _LOCK_CONNS.get(dsn)
+    if conn is None or conn.is_closed():
+        conn = await asyncpg.connect(dsn)
+        _LOCK_CONNS[dsn] = conn
+    locked = await conn.fetchval(
+        "SELECT pg_try_advisory_lock(hashtextextended($1, 0))",
+        schema_name,
+    )
+    if not locked:
+        raise RuntimeError(f"Advisory lock already held for test schema {schema_name!r}")
+
+
+async def _release_advisory_lock_on_loop(*, dsn: str, schema_name: str) -> None:
+    """Release a previously acquired PostgreSQL session advisory lock for one test schema."""
+    conn = _LOCK_CONNS.get(dsn)
+    if conn is None or conn.is_closed():
+        return
+    await conn.fetchval(
+        "SELECT pg_advisory_unlock(hashtextextended($1, 0))",
+        schema_name,
+    )
+
+
+async def _sweep_stale_schemas_once(*, dsn: str) -> None:
+    """Drop unlocked orphaned ``t_*`` / ``gw_pg_test_*`` schemas once per process per DSN."""
+    with _SCHEMA_LOCK:
+        if dsn in _STARTUP_SWEEP_DONE:
+            return
+        _STARTUP_SWEEP_DONE.add(dsn)
+    try:
+        conn = await asyncpg.connect(dsn)
+    except Exception:
+        return
+    try:
+        rows = await conn.fetch(
+            "SELECT nspname FROM pg_catalog.pg_namespace "
+            "WHERE nspname LIKE 't\\_%' ESCAPE '\\' "
+            "   OR nspname LIKE 'gw\\_pg\\_test\\_%' ESCAPE '\\' "
+            "ORDER BY nspname LIMIT 250"
+        )
+        for row in rows:
+            schema_name = str(row["nspname"])
+            locked = await conn.fetchval(
+                "SELECT pg_try_advisory_lock(hashtextextended($1, 0))",
+                schema_name,
+            )
+            if not locked:
+                continue
+            try:
+                active_refs = await conn.fetchval(
+                    "SELECT COUNT(*) FROM pg_catalog.pg_stat_activity "
+                    "WHERE datname = current_database() "
+                    "  AND pid <> pg_backend_pid() "
+                    "  AND query LIKE $1",
+                    f"%{schema_name}%",
+                )
+                if int(active_refs or 0) == 0:
+                    await conn.execute(f'DROP SCHEMA IF EXISTS "{schema_name}" CASCADE')
+            finally:
+                await conn.fetchval(
+                    "SELECT pg_advisory_unlock(hashtextextended($1, 0))",
+                    schema_name,
+                )
+    except Exception:
+        _LOGGER.debug("Skipping PostgreSQL stale test schema sweep")
+    finally:
+        await conn.close()
 
 
 def default_test_database_url() -> str:
@@ -94,9 +199,25 @@ async def ensure_test_schema(*, database_url: str) -> str | None:
     with _SCHEMA_LOCK:
         if target in _CREATED_TEST_SCHEMAS:
             return schema_name
+    await _sweep_stale_schemas_once(dsn=dsn)
+    loop = _ensure_lock_loop()
+    await asyncio.wrap_future(
+        asyncio.run_coroutine_threadsafe(
+            _acquire_advisory_lock_on_loop(dsn=dsn, schema_name=schema_name),
+            loop,
+        )
+    )
     conn = await asyncpg.connect(dsn)
     try:
         await conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{schema_name}"')
+    except BaseException:
+        await asyncio.wrap_future(
+            asyncio.run_coroutine_threadsafe(
+                _release_advisory_lock_on_loop(dsn=dsn, schema_name=schema_name),
+                loop,
+            )
+        )
+        raise
     finally:
         await conn.close()
     with _SCHEMA_LOCK:
@@ -116,6 +237,16 @@ async def drop_test_schema(*, database_url: str) -> None:
         await conn.execute(f'DROP SCHEMA IF EXISTS "{schema_name}" CASCADE')
     finally:
         await conn.close()
+    if _LOCK_LOOP is not None and _LOCK_LOOP.is_running():
+        try:
+            await asyncio.wrap_future(
+                asyncio.run_coroutine_threadsafe(
+                    _release_advisory_lock_on_loop(dsn=dsn, schema_name=schema_name),
+                    _LOCK_LOOP,
+                )
+            )
+        except Exception:
+            _LOGGER.debug("Skipping advisory unlock for dropped schema %s", schema_name)
     with _SCHEMA_LOCK:
         _CREATED_TEST_SCHEMAS.discard(target)
         _ACTIVE_TEST_SCHEMAS.pop(target, None)

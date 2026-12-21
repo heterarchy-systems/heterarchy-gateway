@@ -7,6 +7,7 @@ from pydantic import BeforeValidator
 
 from app.shared.ingredient_element.gateway.console_mcp_registry_enums import (
     McpAccessClassEnum,
+    McpDiagnosticProbeStatusEnum,
     McpDiscoverySourceEnum,
     McpRegistryTransportEnum,
     McpRoleScopeTargetEnum,
@@ -37,4 +38,9 @@ type WireMcpScope = Annotated[
 type WireMcpDiscoverySource = Annotated[
     McpDiscoverySourceEnum,
     BeforeValidator(partial(parse_wire_enum, McpDiscoverySourceEnum)),
+]
+
+type WireMcpDiagnosticProbeStatus = Annotated[
+    McpDiagnosticProbeStatusEnum,
+    BeforeValidator(partial(parse_wire_enum, McpDiagnosticProbeStatusEnum)),
 ]

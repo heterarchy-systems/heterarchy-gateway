@@ -6,6 +6,7 @@ from typing_extensions import TypedDict
 
 from app.orchestration.application.inner_dto.types.dag_run.dag_run_driver_types import (
     LaunchDagRunMcpServerRequestDict,
+    LaunchDagRunScopedSourceDict,
 )
 from app.orchestration.application.inner_dto.types.orchestration_execution_types import (
     ExecutionPermissionsDict,
@@ -15,6 +16,24 @@ from app.orchestration.schema.types.organization_collab_types import (
     NonNegativeCollabCount,
     PositiveCollabCount,
 )
+
+
+class OrganizationCollabCandidateIntentDict(TypedDict, total=True, closed=True):
+    """Exact operator-selected author, target, lease and source scope forwarded to Orchestration."""
+
+    teamId: str
+    memberProfileId: str
+    activityId: str
+    goalId: str
+    expectedGoalRevision: int
+    dagRevision: int
+    nodeId: str
+    expectedNodeRevision: int
+    writerLeaseId: str
+    expectedWriterLeaseRevision: int
+    expectedAgentRevision: int
+    scopedSource: LaunchDagRunScopedSourceDict
+    allowedPaths: list[str]
 
 
 class OrganizationCollabLaunchRequestDict(TypedDict, total=True, closed=True):
@@ -30,6 +49,7 @@ class OrganizationCollabLaunchRequestDict(TypedDict, total=True, closed=True):
     permissions: NotRequired[ExecutionPermissionsDict]
     defaultWorktreePath: NotRequired[str]
     mcpServers: NotRequired[list[LaunchDagRunMcpServerRequestDict]]
+    candidateIntents: NotRequired[list[OrganizationCollabCandidateIntentDict]]
 
 
 class OrganizationCollabSessionDict(TypedDict, total=True, closed=True):

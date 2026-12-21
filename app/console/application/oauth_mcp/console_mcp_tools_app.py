@@ -61,6 +61,10 @@ from app.console.application.oauth_mcp.tools.console_mcp_persona_org_registry im
     PERSONA_ORG_TOOL_SCHEMAS,
     PERSONA_ORG_TOOLS,
 )
+from app.console.application.oauth_mcp.tools.console_mcp_record_folder_registry import (
+    RECORD_FOLDER_TOOL_SCHEMAS,
+    RECORD_FOLDER_TOOLS,
+)
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.schema.oauth_mcp.console_oauth_mcp_schema import (
     McpTextContent,
@@ -71,20 +75,14 @@ from app.console.schema.oauth_mcp.console_oauth_mcp_schema import (
 )
 from app.console.schema.types.console_oauth_mcp_types import ToolArguments, ToolRunner
 from app.console.utils.json_field_utils import optional_non_empty_str
-from app.orchestration.application.organization.organization_leadership_app import (
-    OrganizationLeadershipApplication,
-)
 from app.orchestration.application.organization.organization_team_app import (
     OrganizationTeamApplication,
-)
-from app.orchestration.schema.organization.orchestration_leadership_schema import (
-    LeadershipViewResponse,
 )
 from app.orchestration.schema.organization.orchestration_team_schema import TeamPageResponse
 from app.shared.api_calling_box.forge_calling import ForgeCalling
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.exception import BaseExcept, OrchestrationExcept
-from app.shared.filter_module.organization_filter import LeadershipViewFilter, TeamListFilter
+from app.shared.filter_module.organization_filter import TeamListFilter
 from app.shared.ingredient_element.gateway.oauth_mcp_enums import HeterarchyMcpToolNameEnum
 from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
 from app.shared.types.base_types import JsonValue
@@ -243,43 +241,6 @@ async def _teams_tool(
     return result
 
 
-async def _elections_tool(
-    arguments: ToolArguments,
-    _session: AsyncSession,
-    orchestration_calling: OrchestrationCalling,
-) -> str:
-    """List active or recent Orchestration leader elections of a workspace.
-
-    Args:
-        arguments: Tool arguments.
-        _session: Unused console database session.
-        orchestration_calling: Request-scoped Orchestration caller.
-    Return:
-        JSON text containing active/recent elections, or [] for non-UUID defaults.
-    """
-    workspace_id = _workspace_arg(arguments=arguments)
-    parsed_workspace_id = _parse_canonical_workspace_uuid(workspace_id=workspace_id)
-    if parsed_workspace_id is None:
-        empty = _dump(value=[])
-        return empty
-    outcome = await OrganizationLeadershipApplication(
-        calling=orchestration_calling
-    ).fetch_leadership(
-        workspace_id=parsed_workspace_id,
-        filters=LeadershipViewFilter(),
-    )
-    if outcome.body_kind is not UpstreamReplyKind.RESULT:
-        raise RuntimeError(f"Orchestration rejected leadership lookup ({outcome.status_code})")
-    view = LeadershipViewResponse.model_validate(outcome.response)
-    elections: list[BaseModel] = (
-        [view.leadership.current_election]
-        if view.leadership is not None and view.leadership.current_election is not None
-        else []
-    )
-    result = _dump(value=elections)
-    return result
-
-
 async def _skill_packages_tool(
     _arguments: ToolArguments,
     session: AsyncSession,
@@ -347,7 +308,6 @@ async def _broker_tool(
 _TOOL_SCHEMAS: dict[HeterarchyMcpToolNameEnum, McpToolInputSchema] = {
     HeterarchyMcpToolNameEnum.STATUS: _workspace_schema(),
     HeterarchyMcpToolNameEnum.LIST_TEAMS: _workspace_schema(),
-    HeterarchyMcpToolNameEnum.LIST_ELECTIONS: _workspace_schema(),
     HeterarchyMcpToolNameEnum.LIST_SKILL_PACKAGES: _empty_schema(),
     HeterarchyMcpToolNameEnum.LIST_SCHEDULES: list_schedules_input_schema(),
     HeterarchyMcpToolNameEnum.CREATE_SCHEDULE: create_schedule_input_schema(),
@@ -367,6 +327,7 @@ _TOOL_SCHEMAS: dict[HeterarchyMcpToolNameEnum, McpToolInputSchema] = {
     HeterarchyMcpToolNameEnum.GET_TEAM_MOTION: team_motion_input_schema(),
     HeterarchyMcpToolNameEnum.GET_TEAM_SUCCESSOR_SELECTION: team_successor_selection_input_schema(),
     **PERSONA_ORG_TOOL_SCHEMAS,
+    **RECORD_FOLDER_TOOL_SCHEMAS,
 }
 
 _TOOLS: tuple[tuple[HeterarchyMcpToolNameEnum, str, ToolRunner | None], ...] = (
@@ -380,12 +341,6 @@ _TOOLS: tuple[tuple[HeterarchyMcpToolNameEnum, str, ToolRunner | None], ...] = (
         HeterarchyMcpToolNameEnum.LIST_TEAMS,
         "List organization teams with members, roles, voter eligibility and elected leaders.",
         _teams_tool,
-    ),
-    (
-        HeterarchyMcpToolNameEnum.LIST_ELECTIONS,
-        "List 5-minute SLA leader elections with candidates, ballots and frozen electorate "
-        "digests.",
-        _elections_tool,
     ),
     (
         HeterarchyMcpToolNameEnum.LIST_SKILL_PACKAGES,
@@ -465,6 +420,7 @@ _TOOLS: tuple[tuple[HeterarchyMcpToolNameEnum, str, ToolRunner | None], ...] = (
         team_successor_selection_mcp_tool,
     ),
     *PERSONA_ORG_TOOLS,
+    *RECORD_FOLDER_TOOLS,
 )
 
 MCP_TOOL_NAMES: tuple[str, ...] = tuple(name.value for name, _desc, _run in _TOOLS)

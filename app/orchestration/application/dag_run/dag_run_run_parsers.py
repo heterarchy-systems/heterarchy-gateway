@@ -17,6 +17,7 @@ from app.orchestration.application.dag_run.dag_run_verification_parsers import (
 )
 from app.orchestration.application.inner_dto.dag_run.dag_run_run_inner_dto import (
     CreateDagRunInnerDto,
+    DagRunEscalationDto,
     DagRunInspectionInnerDto,
     DagRunListInnerDto,
     ForgeCreateDagRunInnerDto,
@@ -50,17 +51,65 @@ from app.shared.exception import OrchestrationExcept
 from app.shared.ingredient_element.orchestration.dag_run_enums import (
     MAX_DAG_RUN_TERMINAL_SUMMARY_CHARS,
     DagRunDriverStatusEnum,
+    DagRunEscalationReasonCodeEnum,
     DagRunTerminalDispositionEnum,
+    DagSettlementModeEnum,
+    EscalationLifecycleStatusEnum,
+    SettlementQualityEnum,
 )
 from app.shared.ingredient_element.orchestration.principal_enums import PrincipalKindEnum
 from app.shared.types.threaded_mapping import threaded_map
-from app.shared.types.wire_scalar_types import parse_wire_enum
+from app.shared.types.wire_scalar_types import parse_wire_enum, parse_wire_uuid
 from app.shared.utils.wire_type_validation import (
     parse_wire_array,
+    parse_wire_int,
     parse_wire_str,
     require_wire_object,
     wire_optional,
 )
+
+
+def parse_dag_run_escalation(value: JsonValue) -> DagRunEscalationDto:
+    """Parse one persistent HUMAN_REVIEW escalation record from Orchestration wire JSON.
+
+    Args:
+        value: Decoded JSON object for ``activeEscalation``.
+    Return:
+        Typed immutable DagRunEscalationDto.
+    """
+    payload = require_wire_object(
+        payload=value,
+        required_keys=(
+            "escalationId",
+            "reasonCode",
+            "lifecycleStatus",
+            "summary",
+            "failedMemberIds",
+            "openedAtMs",
+        ),
+        optional_keys=("resolvedAtMs", "resolvedBy"),
+        label="DAG-run escalation",
+    )
+    failed_member_ids = tuple(
+        parse_wire_uuid(item)
+        for item in parse_wire_array(value=payload["failedMemberIds"], label="failedMemberIds")
+    )
+    return DagRunEscalationDto(
+        escalation_id=parse_wire_uuid(payload["escalationId"]),
+        reason_code=parse_wire_enum(DagRunEscalationReasonCodeEnum, payload["reasonCode"]),
+        lifecycle_status=parse_wire_enum(EscalationLifecycleStatusEnum, payload["lifecycleStatus"]),
+        summary=parse_wire_str(value=payload["summary"], label="summary"),
+        failed_member_ids=failed_member_ids,
+        opened_at_ms=parse_wire_int(value=payload["openedAtMs"], minimum=0, label="openedAtMs"),
+        resolved_at_ms=wire_optional(
+            value=payload.get("resolvedAtMs"),
+            parser=partial(parse_wire_int, minimum=0, label="resolvedAtMs"),
+        ),
+        resolved_by=wire_optional(
+            value=payload.get("resolvedBy"),
+            parser=partial(parse_wire_str, label="resolvedBy"),
+        ),
+    )
 
 
 def parse_dag_run_terminal_summary(value: JsonValue) -> str:
@@ -219,6 +268,9 @@ def parse_dag_run_inspection(
             "driverStatus",
             "terminalDisposition",
             "terminalSummary",
+            "settlementMode",
+            "settlementQuality",
+            "activeEscalation",
         ),
     )
     run = parse_dag_run(value=payload["run"])
@@ -277,6 +329,18 @@ def parse_dag_run_inspection(
             value=payload["acceptanceCriteria"], label="acceptanceCriteria"
         )
     )
+    settlement_mode = wire_optional(
+        value=payload.get("settlementMode"),
+        parser=partial(parse_wire_enum, DagSettlementModeEnum),
+    )
+    settlement_quality = wire_optional(
+        value=payload.get("settlementQuality"),
+        parser=partial(parse_wire_enum, SettlementQualityEnum),
+    )
+    active_escalation = wire_optional(
+        value=payload.get("activeEscalation"),
+        parser=parse_dag_run_escalation,
+    )
     result = DagRunInspectionInnerDto(
         run=run,
         members=members,
@@ -286,6 +350,9 @@ def parse_dag_run_inspection(
         terminal_disposition=terminal_disposition,
         terminal_summary=terminal_summary,
         acceptance_criteria=acceptance_criteria,
+        settlement_mode=settlement_mode,
+        settlement_quality=settlement_quality,
+        active_escalation=active_escalation,
     ).to_dict()
     return result
 

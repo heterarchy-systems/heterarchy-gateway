@@ -7,6 +7,9 @@ from uuid import UUID
 from fastapi import status
 from pydantic import JsonValue
 
+from app.console.application.hub.schedule.console_schedule_approval_app import (
+    clear_parked_schedule_occurrences_for_dag_run,
+)
 from app.console.application.mcp_registry.console_mcp_dag_launch_app import (
     resolve_launch_mcp_servers_from_database,
 )
@@ -50,6 +53,7 @@ from app.orchestration.schema.dag_run.orchestration_dag_run_run_schema import (
 )
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.api_calling_box.runner_calling import RunnerCalling
+from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
 from app.shared.ingredient_element.orchestration.dag_run_enums import (
     DagRunDriverStatusEnum,
     DagRunTerminalDispositionEnum,
@@ -341,6 +345,8 @@ class DagRunDriverApplication:
         workspace_id: UUID,
         dag_run_id: UUID,
         request: ResumeAutonomousDagRunRequest,
+        *,
+        database: ConsoleDatabase | None = None,
     ) -> OrchestrationOutcomeDto[DagRunDriverControlResponseDict]:
         """Resume a paused or idle active autonomous DAG run.
 
@@ -348,6 +354,7 @@ class DagRunDriverApplication:
             workspace_id: Workspace selected by the Gateway path.
             dag_run_id: DAG run selected by the Gateway path.
             request: Strict public resume request.
+            database: Optional ConsoleDatabase for clearing linked parked schedule occurrences.
         Return:
             Source status and typed control result or backend rejection.
         """
@@ -367,4 +374,10 @@ class DagRunDriverApplication:
             workspace_id=workspace_id,
             exchange_policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
         )
+        if database is not None and result.body_kind is UpstreamReplyKind.RESULT:
+            await clear_parked_schedule_occurrences_for_dag_run(
+                database=database,
+                dag_run_id=dag_run_id,
+                aborted=False,
+            )
         return result

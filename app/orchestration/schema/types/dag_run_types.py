@@ -19,6 +19,7 @@ from app.shared.ingredient_element.orchestration.dag_run_enums import (
     DagRunCircuitTrippedKindEnum,
     DagRunConvergenceTargetEnum,
     DagRunDriverStatusEnum,
+    DagRunEscalationReasonCodeEnum,
     DagRunEventAuthorKindEnum,
     DagRunExecutionStyleEnum,
     DagRunLaunchSlotProviderEnum,
@@ -33,6 +34,10 @@ from app.shared.ingredient_element.orchestration.dag_run_enums import (
     DagRunVerdictOutcomeEnum,
     DagRunVerifierOutcomeEnum,
     DagRunWorkspaceModeEnum,
+    DagSettlementModeEnum,
+    EscalationLifecycleStatusEnum,
+    SeatCriticalityEnum,
+    SettlementQualityEnum,
 )
 from app.shared.ingredient_element.orchestration.execution_contract_enums import (
     ExecutionPlanKindEnum,
@@ -47,6 +52,7 @@ from app.shared.types.wire_scalar_types import (
     parse_wire_enum,
     parse_wire_uuid,
     reject_control_chars,
+    require_non_blank_str,
     require_non_nil_uuid,
 )
 
@@ -134,6 +140,26 @@ type DagRunVerifierOutcome = Annotated[
 type DagRunCircuitTrippedKind = Annotated[
     DagRunCircuitTrippedKindEnum,
     BeforeValidator(partial(parse_wire_enum, DagRunCircuitTrippedKindEnum)),
+]
+type DagSettlementMode = Annotated[
+    DagSettlementModeEnum,
+    BeforeValidator(partial(parse_wire_enum, DagSettlementModeEnum)),
+]
+type SeatCriticality = Annotated[
+    SeatCriticalityEnum,
+    BeforeValidator(partial(parse_wire_enum, SeatCriticalityEnum)),
+]
+type SettlementQuality = Annotated[
+    SettlementQualityEnum,
+    BeforeValidator(partial(parse_wire_enum, SettlementQualityEnum)),
+]
+type DagRunEscalationReasonCode = Annotated[
+    DagRunEscalationReasonCodeEnum,
+    BeforeValidator(partial(parse_wire_enum, DagRunEscalationReasonCodeEnum)),
+]
+type EscalationLifecycleStatus = Annotated[
+    EscalationLifecycleStatusEnum,
+    BeforeValidator(partial(parse_wire_enum, EscalationLifecycleStatusEnum)),
 ]
 
 
@@ -318,4 +344,16 @@ type DagRunMcpTransport = Annotated[
 type DagRunMcpAccessClass = Annotated[
     McpAccessClassEnum,
     BeforeValidator(partial(parse_wire_enum, McpAccessClassEnum)),
+]
+type NonBlankDagRunDriverText = Annotated[
+    str,
+    AfterValidator(partial(require_non_blank_str, label="DAG-run driver field")),
+]
+type NonBlankDagRunTitle = Annotated[
+    str,
+    AfterValidator(partial(require_non_blank_str, label="DAG-run title")),
+]
+type NonBlankDagRunRosterName = Annotated[
+    str,
+    AfterValidator(partial(require_non_blank_str, label="DAG-run member roster name")),
 ]

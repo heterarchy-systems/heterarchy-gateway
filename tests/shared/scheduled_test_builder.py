@@ -1,7 +1,9 @@
 """Isolated fixtures for durable scheduled execution contracts."""
 
+import json
 from pathlib import Path
 
+from fastapi import status
 from fastapi.testclient import TestClient
 
 from app.console.application.console_chat_app import persist_chat_result
@@ -9,11 +11,13 @@ from app.console.application.hub.console_scheduled_run_app import admit_due_sche
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.database.console_hub_orm import ScheduleORM
 from app.console.schema.chat.console_chat_schema import ConsoleChatRequest
+from app.console.schema.hub.console_schedule_schema import SchedulesResponse
 from app.shared.ingredient_element.gateway.console_chat_enums import (
     ConsoleChatErrorCodeEnum,
     ConsoleChatExecutionStatusEnum,
 )
-from app.shared.types.base_types import JsonValue
+from app.shared.ingredient_element.gateway.console_hub_enums import ScheduleOnParkedPolicyEnum
+from app.shared.types.base_types import JsonObject, JsonValue
 from tests.shared.gateway_test_builder import (
     GatewaySettingsBuilder,
     GatewayTestClientBuilder,
@@ -32,14 +36,21 @@ class ScheduledTestBuilder:
     def client(self) -> TestClient:
         return GatewayTestClientBuilder().with_database_url(value=self.database_url).build_client()
 
-    def daemon_client(self, *, handler: RequestHandler) -> TestClient:
-        return (
+    def daemon_client(
+        self,
+        *,
+        handler: RequestHandler,
+        runner_config_handler: RequestHandler | None = None,
+    ) -> TestClient:
+        builder = (
             GatewayTestClientBuilder()
             .with_database_url(value=self.database_url)
             .with_schedule_daemon_execution(enabled=True)
             .with_handler(handler=handler)
-            .build_client()
         )
+        if runner_config_handler is not None:
+            builder.with_runner_config_handler(runner_config_handler)
+        return builder.build_client()
 
     def database(self) -> ConsoleDatabase:
         settings = (
@@ -147,3 +158,82 @@ class ScheduledTestBuilder:
                 await session.commit()
         finally:
             await database.dispose()
+
+
+def create_cron_chat_schedule(
+    *,
+    client: TestClient,
+    builder: ScheduledTestBuilder,
+    on_parked: ScheduleOnParkedPolicyEnum,
+    base_now_ms: int,
+    schedules_path: str = "/diagnostics/console/schedules",
+    cron_expression: str = "*/5 * * * *",
+    max_consecutive_failures: int = 3,
+    max_tick_duration_seconds: int | None = None,
+) -> str:
+    """Create one cron chat schedule through the HTTP API and return its schedule_id."""
+    payload = builder.request(due_ms=base_now_ms)
+    payload["trigger"] = {
+        "kind": "cron",
+        "cron_expression": cron_expression,
+        "timezone": "UTC",
+    }
+    payload["on_parked"] = on_parked.value
+    payload["max_consecutive_failures"] = max_consecutive_failures
+    if max_tick_duration_seconds is not None:
+        payload["max_tick_duration_seconds"] = max_tick_duration_seconds
+    created = client.post(schedules_path, json=payload)
+    assert created.status_code == status.HTTP_200_OK, created.text
+    parsed = SchedulesResponse.model_validate_json(created.content)
+    return parsed.schedules[0].schedule_id
+
+
+def build_dag_action_json(
+    *,
+    workspace_id: str,
+    schedule_prompt: str = "Review quant portfolio",
+    workspace_host_path: str = "/workspace/herterarchy-test-workspace",
+) -> str:
+    """Serialize one minimal valid ScheduledDagAction JSON string for direct ORM setup."""
+    location_id = "00000000-0000-0000-0000-000000000003"
+    action: JsonObject = {
+        "kind": "dag",
+        "request": {
+            "scope": {
+                "workspace_id": workspace_id,
+                "workspace_revision": 1,
+                "locator": {
+                    "location_id": location_id,
+                    "expected_revision": 1,
+                    "relative_root": "repo",
+                },
+            },
+            "authority": None,
+            "count": 3,
+            "provider": "claude",
+            "model_id": "claude-sonnet-5-5",
+            "effect": "high",
+            "prompt": schedule_prompt,
+            "approval_mode": "ask_for_approval",
+            "agent_slots": [
+                {
+                    "slotIndex": 0,
+                    "rosterName": "coordinator",
+                    "role": "COORDINATOR",
+                    "provider": "claude",
+                    "modelId": "claude-sonnet-5-5",
+                    "effect": "high",
+                    "selectionMode": "manual",
+                    "selectionReason": None,
+                    "writeFiles": None,
+                    "objective": "Lead check",
+                    "allowSubagents": False,
+                },
+            ],
+            "excluded_model_ids": [],
+            "workspace_host_path": workspace_host_path,
+            "staged_dag_waves": False,
+            "autonomous_coordinator": True,
+        },
+    }
+    return json.dumps(action)

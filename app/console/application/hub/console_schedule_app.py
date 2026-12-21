@@ -8,7 +8,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.hub.console_project_app import resolve_project_lock_keys
 from app.console.application.hub.console_project_lock_registry import KeyedProjectLockRegistry
-from app.console.application.hub.console_scheduled_run_app import create_manual_occurrence
+from app.console.application.hub.console_scheduled_run_app import (
+    clear_prelaunch_unresolved_occurrences,
+    create_manual_occurrence,
+)
 from app.console.application.hub.schedule.console_schedule_approval_app import (
     ScheduleApprovalPolicy,
     update_schedule_entry,
@@ -24,6 +27,19 @@ from app.console.application.hub.schedule.console_schedule_intent_app import (
 from app.console.application.hub.schedule.console_schedule_projection_app import (
     load_schedules_for_response,
 )
+from app.console.application.hub.schedule.liveness.console_schedule_liveness_app import (
+    validate_max_tick_duration,
+)
+from app.console.application.hub.schedule.liveness.console_schedule_tier0_triage_app import (
+    merge_tier0_state_json,
+)
+from app.console.application.hub.schedule.organizer.console_schedule_organizer_app import (
+    ResolvedScheduleOrganizer,
+    bind_organizer_model_onto_action,
+    resolve_organization_schedule_organizer,
+    resolve_standalone_schedule_organizer,
+)
+from app.console.application.runtime.console_runtime_settings_app import load_cli_enabled_map
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.database.console_hub_orm import (
     ConsoleItemMetaORM,
@@ -93,6 +109,38 @@ async def create_schedule_entry(
         workspace_id=payload.workspace_id,
         organization_id=team_target.organization_id,
     )
+    enabled_map = await load_cli_enabled_map(session=session)
+    resolved_organizer: ResolvedScheduleOrganizer | None = None
+    effective_action = payload.action
+    cleaned_org_pid = (
+        payload.organizer_profile_id.strip()
+        if payload.organizer_profile_id is not None and payload.organizer_profile_id.strip()
+        else None
+    )
+    if cleaned_org_pid is not None:
+        if team_target.organization_id is not None and team_target.team_id is not None:
+            resolved_organizer = await resolve_organization_schedule_organizer(
+                calling=orchestration_calling,
+                organization_id=UUID(team_target.organization_id),
+                team_id=UUID(team_target.team_id),
+                requested_organizer_profile_id=cleaned_org_pid,
+                enabled_map=enabled_map,
+                for_preflight=False,
+            )
+        else:
+            _, resolved_organizer = await resolve_standalone_schedule_organizer(
+                calling=orchestration_calling,
+                requested_organizer_profile_id=cleaned_org_pid,
+                explicit_provider=None,
+                explicit_model_id=None,
+                explicit_effect=None,
+                enabled_map=enabled_map,
+            )
+        if resolved_organizer is not None:
+            effective_action = bind_organizer_model_onto_action(
+                action=effective_action,
+                organizer=resolved_organizer,
+            )
     now_ms = now_epoch_ms()
     existing = await load_schedules(session=session)
     created_at_ms = next_monotonic_epoch_ms(
@@ -100,6 +148,10 @@ async def create_schedule_entry(
         existing_timestamps=[item.created_at_ms for item in existing],
     )
     _, cron_expression, _, _, default_frequency_label = _trigger_values(trigger=payload.trigger)
+    validate_max_tick_duration(
+        trigger=payload.trigger,
+        max_tick_duration_seconds=payload.max_tick_duration_seconds,
+    )
     frequency_label = (
         payload.frequency_label.strip()
         if payload.frequency_label is not None and payload.frequency_label.strip()
@@ -108,7 +160,7 @@ async def create_schedule_entry(
     prepared = await prepare_schedule_intent(
         session=session,
         trigger=payload.trigger,
-        action=payload.action,
+        action=effective_action,
         skill_package_id=payload.skill_package_id,
         now_ms=now_ms,
     )
@@ -116,7 +168,7 @@ async def create_schedule_entry(
     approval = ScheduleApprovalPolicy.evaluate(
         created_by_kind=creator_kind,
         trigger=payload.trigger,
-        action=payload.action,
+        action=effective_action,
         requires_ceo_approval=payload.requires_ceo_approval,
         escalation_reason=payload.escalation_reason,
         now_ms=now_ms,
@@ -129,7 +181,7 @@ async def create_schedule_entry(
             title=payload.title.strip(),
             workspace_id=payload.workspace_id.strip() if payload.workspace_id else None,
             workspace_name=payload.workspace_name.strip(),
-            prompt_text=_prompt_text(action=payload.action).strip(),
+            prompt_text=_prompt_text(action=effective_action).strip(),
             cron_expression=cron_expression,
             frequency_label=frequency_label,
             skill_package_id=payload.skill_package_id,
@@ -145,6 +197,13 @@ async def create_schedule_entry(
                 else None
             ),
             organization_id=team_target.organization_id,
+            organizer_profile_id=(
+                str(resolved_organizer.profile_id) if resolved_organizer is not None else None
+            ),
+            organizer_name=(
+                resolved_organizer.display_name if resolved_organizer is not None else None
+            ),
+            organizer_role=(resolved_organizer.role if resolved_organizer is not None else None),
             created_by_kind=creator_kind.value,
             source_session_id=(
                 payload.source_session_id.strip()
@@ -160,6 +219,26 @@ async def create_schedule_entry(
             package_skill_ids_json=list(prepared.package_skill_ids_json),
             next_run_at_ms=next_run_at_ms,
             admission_revision=1,
+            on_parked=str(payload.on_parked),
+            last_healthy_at_ms=None,
+            deadman_alerted_at_ms=None,
+            consecutive_failures=0,
+            consecutive_degraded_count=0,
+            max_consecutive_failures=payload.max_consecutive_failures,
+            circuit_open_at_ms=None,
+            max_tick_duration_seconds=payload.max_tick_duration_seconds,
+            forced_full_audit_every_k=payload.forced_full_audit_every_k,
+            tier0_tick_count=0,
+            tier0_scout_miss_count=0,
+            tier0_state_json=merge_tier0_state_json(
+                existing=None,
+                thresholds_bps=(
+                    payload.tier0_thresholds_bps.model_dump(by_alias=True)
+                    if payload.tier0_thresholds_bps is not None
+                    else None
+                ),
+                incoming_state=payload.tier0_state,
+            ),
         )
     )
     await session.commit()
@@ -207,17 +286,37 @@ async def toggle_schedule_entry(
                     timezone=trigger.timezone,
                     after_ms=now_ms,
                 )
-        await session.execute(
-            update(ScheduleORM)
-            .where(ScheduleORM.schedule_id == schedule_id)
-            .values(
-                enabled=payload.enabled,
-                next_run_at_ms=next_run_at_ms,
-                updated_at_ms=now_ms,
-                admission_revision=ScheduleORM.admission_revision + 1,
+        if payload.enabled:
+            await clear_prelaunch_unresolved_occurrences(
+                session=session,
+                schedule_id=schedule_id,
+                now_ms=now_ms,
             )
-            .execution_options(synchronize_session=False)
-        )
+            await session.execute(
+                update(ScheduleORM)
+                .where(ScheduleORM.schedule_id == schedule_id)
+                .values(
+                    enabled=payload.enabled,
+                    next_run_at_ms=next_run_at_ms,
+                    last_healthy_at_ms=now_ms,
+                    deadman_alerted_at_ms=None,
+                    updated_at_ms=now_ms,
+                    admission_revision=ScheduleORM.admission_revision + 1,
+                )
+                .execution_options(synchronize_session=False)
+            )
+        else:
+            await session.execute(
+                update(ScheduleORM)
+                .where(ScheduleORM.schedule_id == schedule_id)
+                .values(
+                    enabled=payload.enabled,
+                    next_run_at_ms=next_run_at_ms,
+                    updated_at_ms=now_ms,
+                    admission_revision=ScheduleORM.admission_revision + 1,
+                )
+                .execution_options(synchronize_session=False)
+            )
         await session.commit()
     result = SchedulesResponse(schedules=await load_schedules(session=session))
     return result

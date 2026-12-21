@@ -399,7 +399,7 @@ async def resolve_schedule_run_route(
     payload: ResolveScheduleOccurrenceRequest,
     session: FromDishka[AsyncSession],
 ) -> SchedulesResponse:
-    """Resolve an interrupted dispatch_unknown occurrence as failed or completed."""
+    """Resolve an interrupted dispatch_unknown or parked occurrence as failed or completed."""
     ensure_local_cli_chat_request(request=request)
     result = await resolve_schedule_occurrence_entry(
         session=session,

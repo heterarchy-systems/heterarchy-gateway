@@ -7,6 +7,8 @@ from pydantic import JsonValue
 
 from app.console.application.hub.console_project_organization_app import (
     ConsoleProjectInboxEntryDto,
+    OpenScheduleCircuitDto,
+    load_open_schedule_circuits,
     load_project_inbox_entries,
 )
 from app.console.database.console_db_engine import ConsoleDatabase
@@ -14,12 +16,19 @@ from app.orchestration.application.inner_dto.orchestration_outcome_dto import (
     OrchestrationOutcomeDto,
 )
 from app.orchestration.application.inner_dto.organization.organization_owner_decision_inbox_inner_dto import (
+    GatewayOpenScheduleCircuitItemDto,
+    OpenDagRunEscalationItemDto,
+    OpenDagRunEscalationsResponseDto,
     OpenOwnerDecisionItemDto,
     OpenOwnerDecisionsResponseDto,
     ProjectOpenDecisionCountDto,
 )
 from app.orchestration.application.inner_dto.types.organization.organization_owner_decision_inbox_types import (
+    GatewayOpenDagRunEscalationItemDict,
     GatewayOpenOwnerDecisionItemDict,
+    GatewayOpenScheduleCircuitItemDict,
+    OpenDagRunEscalationItemDict,
+    OpenDagRunEscalationsResponseDict,
     OpenOwnerDecisionItemDict,
     OpenOwnerDecisionsResponseDict,
     OwnerDecisionInboxResponseDict,
@@ -42,12 +51,15 @@ from app.orchestration.application.organization.organization_orchestrator_record
     to_orchestrator_decision_dto,
 )
 from app.orchestration.schema.organization.orchestration_owner_decision_inbox_schema import (
+    OpenDagRunEscalationItemSchema,
+    OpenDagRunEscalationsResponse,
     OpenOwnerDecisionItemSchema,
     OpenOwnerDecisionsResponse,
 )
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 
 _OPEN_OWNER_DECISIONS_PATH = "/internal/v1/organizations/owner-decisions/open"
+_OPEN_DAG_RUN_ESCALATIONS_PATH = "/internal/v1/dag-runs/escalations/open"
 
 
 def _to_open_owner_decision_item_dto(
@@ -100,6 +112,72 @@ def _parse_open_owner_decisions(payload: JsonValue) -> OpenOwnerDecisionsRespons
     return result
 
 
+def _to_open_dag_run_escalation_item_dto(
+    *,
+    item: OpenDagRunEscalationItemSchema,
+) -> OpenDagRunEscalationItemDto:
+    """Convert one validated open DAG-run escalation item into its immutable DTO.
+
+    Args:
+        item: Strictly validated open DAG-run escalation item.
+    Return:
+        Immutable open DAG-run escalation item DTO.
+    """
+    result = OpenDagRunEscalationItemDto(
+        workspace_id=item.workspace_id,
+        dag_run_id=item.dag_run_id,
+        escalation_id=item.escalation_id,
+        reason_code=item.reason_code,
+        lifecycle_status=item.lifecycle_status,
+        summary=item.summary,
+        failed_member_ids=tuple(item.failed_member_ids),
+        opened_at_ms=item.opened_at_ms,
+        resolved_at_ms=item.resolved_at_ms,
+        resolved_by=item.resolved_by,
+    )
+    return result
+
+
+def _parse_open_dag_run_escalations(payload: JsonValue) -> OpenDagRunEscalationsResponseDict:
+    """Validate and convert a raw open DAG-run escalations JSON payload into wire dicts.
+
+    Args:
+        payload: Raw decoded JSON value from /internal/v1/dag-runs/escalations/open.
+    Return:
+        Validated open DAG-run escalations response dictionary.
+    """
+    schema = OpenDagRunEscalationsResponse.model_validate(payload)
+    result = OpenDagRunEscalationsResponseDto(
+        escalations=tuple(
+            _to_open_dag_run_escalation_item_dto(item=item) for item in schema.escalations
+        ),
+    ).to_dict()
+    return result
+
+
+def _primary_projects_by_key(
+    *,
+    entries: tuple[ConsoleProjectInboxEntryDto, ...],
+) -> dict[str, ConsoleProjectInboxEntryDto]:
+    """Select the earliest-created Console project for each workspace or project key.
+
+    Args:
+        entries: Loaded Console project inbox entries.
+    Return:
+        Mapping from workspace_id or project_id string to earliest-created project entry.
+    """
+    primary: dict[str, ConsoleProjectInboxEntryDto] = {}
+    for entry in entries:
+        for key in (entry.workspace_id, entry.project_id):
+            current = primary.get(key)
+            if current is None or (entry.created_at_ms, entry.project_id) < (
+                current.created_at_ms,
+                current.project_id,
+            ):
+                primary[key] = entry
+    return primary
+
+
 def _primary_projects_by_workspace(
     *,
     entries: tuple[ConsoleProjectInboxEntryDto, ...],
@@ -149,20 +227,112 @@ def _to_gateway_decision_item(
     return result
 
 
+def _to_gateway_escalation_item(
+    *,
+    item: OpenDagRunEscalationItemDict,
+    primary_project: ConsoleProjectInboxEntryDto | None,
+) -> GatewayOpenDagRunEscalationItemDict:
+    """Attach the resolved Console project (or null when orphaned) to one escalation item.
+
+    Args:
+        item: Validated open DAG-run escalation dictionary.
+        primary_project: Earliest-created Console project for the workspace, or None if orphaned.
+    Return:
+        Complete Gateway open DAG-run escalation item dictionary.
+    """
+    result = GatewayOpenDagRunEscalationItemDict(
+        projectId=primary_project.project_id if primary_project is not None else None,
+        projectName=primary_project.display_name if primary_project is not None else None,
+        workspaceId=item["workspaceId"],
+        dagRunId=item["dagRunId"],
+        escalationId=item["escalationId"],
+        reasonCode=item["reasonCode"],
+        lifecycleStatus=item["lifecycleStatus"],
+        summary=item["summary"],
+        failedMemberIds=item["failedMemberIds"],
+        openedAtMs=item["openedAtMs"],
+        resolvedAtMs=item["resolvedAtMs"],
+        resolvedBy=item["resolvedBy"],
+    )
+    return result
+
+
+def _to_gateway_circuit_item(
+    *,
+    circuit: OpenScheduleCircuitDto,
+    primary_project: ConsoleProjectInboxEntryDto | None,
+) -> GatewayOpenScheduleCircuitItemDict:
+    """Attach the resolved Console project (or null when unmapped) to one open schedule circuit.
+
+    Args:
+        circuit: Open schedule circuit DTO loaded from ConsoleDatabase.
+        primary_project: Earliest-created matching Console project, or None if unmapped.
+    Return:
+        Complete Gateway open schedule circuit item dictionary.
+    """
+    result = GatewayOpenScheduleCircuitItemDto(
+        project_id=primary_project.project_id if primary_project is not None else None,
+        project_name=primary_project.display_name if primary_project is not None else None,
+        schedule_id=circuit.schedule_id,
+        title=circuit.title,
+        workspace_id=circuit.workspace_id,
+        circuit_open_at_ms=circuit.circuit_open_at_ms,
+        consecutive_failures=circuit.consecutive_failures,
+        consecutive_degraded_count=circuit.consecutive_degraded_count,
+        max_consecutive_failures=circuit.max_consecutive_failures,
+        deadman_alerted_at_ms=circuit.deadman_alerted_at_ms,
+        last_run_status=circuit.last_run_status,
+        blocking_occurrence_id=circuit.blocking_occurrence_id,
+        blocking_occurrence_status=circuit.blocking_occurrence_status,
+        blocking_execution_id=circuit.blocking_execution_id,
+    ).to_dict()
+    return result
+
+
+def _resolve_circuit_project(
+    *,
+    workspace_id: str | None,
+    primary_by_key: dict[str, ConsoleProjectInboxEntryDto],
+) -> ConsoleProjectInboxEntryDto | None:
+    """Resolve the matching Console project for a ScheduleORM.workspace_id value.
+
+    Args:
+        workspace_id: ScheduleORM.workspace_id value (workspace UUID or project id).
+        primary_by_key: Lookup table keyed by canonical workspace_id and project_id.
+    Return:
+        Matching earliest-created project entry, or None if unmapped.
+    """
+    if workspace_id is None:
+        return None
+    direct = primary_by_key.get(workspace_id)
+    if direct is not None:
+        return direct
+    try:
+        canonical = str(UUID(workspace_id))
+    except ValueError:
+        return None
+    return primary_by_key.get(canonical)
+
+
 def _build_inbox_response(
     *,
     project_entries: tuple[ConsoleProjectInboxEntryDto, ...],
     decisions: list[OpenOwnerDecisionItemDict],
+    escalations: list[OpenDagRunEscalationItemDict],
+    schedule_circuits: tuple[OpenScheduleCircuitDto, ...],
 ) -> OwnerDecisionInboxResponseDict:
-    """Join B6 open decisions with Console projects, workspace counts, and schedule attention.
+    """Join B6 decisions, open DAG-run escalations, and schedule circuits with Console projects.
 
     Args:
         project_entries: Live Console project entries ordered by updated_at_ms DESC, project_id ASC.
         decisions: Validated B6 open owner decision items in upstream order.
+        escalations: Validated open DAG-run escalation items in upstream order.
+        schedule_circuits: Open schedule circuit breaker entries from ConsoleDatabase.
     Return:
         Joined G6 owner decision inbox response dictionary.
     """
     primary_by_workspace = _primary_projects_by_workspace(entries=project_entries)
+    primary_by_key = _primary_projects_by_key(entries=project_entries)
     open_counts_by_workspace: dict[str, int] = {}
     gateway_decisions: list[GatewayOpenOwnerDecisionItemDict] = []
 
@@ -174,6 +344,24 @@ def _build_inbox_response(
         open_counts_by_workspace[ws_str] = open_counts_by_workspace.get(ws_str, 0) + 1
         primary = primary_by_workspace.get(ws_str)
         gateway_decisions.append(_to_gateway_decision_item(item=item, primary_project=primary))
+
+    gateway_escalations = [
+        _to_gateway_escalation_item(
+            item=esc,
+            primary_project=primary_by_workspace.get(str(UUID(esc["workspaceId"]))),
+        )
+        for esc in escalations
+    ]
+    gateway_circuits = [
+        _to_gateway_circuit_item(
+            circuit=circuit,
+            primary_project=_resolve_circuit_project(
+                workspace_id=circuit.workspace_id,
+                primary_by_key=primary_by_key,
+            ),
+        )
+        for circuit in schedule_circuits
+    ]
 
     by_project: list[ProjectOpenDecisionCountDict] = [
         ProjectOpenDecisionCountDto(
@@ -188,6 +376,8 @@ def _build_inbox_response(
         totalCount=len(gateway_decisions),
         byProject=by_project,
         decisions=gateway_decisions,
+        dagRunEscalations=gateway_escalations,
+        scheduleCircuits=gateway_circuits,
     )
     return result
 
@@ -224,6 +414,25 @@ class OrganizationOwnerDecisionInboxApplication:
         )
         return result
 
+    async def fetch_open_dag_run_escalations(
+        self,
+    ) -> OrchestrationOutcomeDto[OpenDagRunEscalationsResponseDict]:
+        """Read all OPEN HUMAN_REVIEW DAG-run escalations across all workspaces once.
+
+        Args:
+            None.
+        Return:
+            Original source HTTP status and typed open escalations or backend error.
+        """
+        result = await execute_orchestration_operation(
+            calling=self._calling,
+            method="GET",
+            path=_OPEN_DAG_RUN_ESCALATIONS_PATH,
+            parse_result=_parse_open_dag_run_escalations,
+            result_statuses=(status.HTTP_200_OK,),
+        )
+        return result
+
 
 async def read_owner_decision_inbox(
     *,
@@ -239,9 +448,8 @@ async def read_owner_decision_inbox(
         Original B6 HTTP status with joined inbox response or backend error passthrough.
     """
     project_entries = await load_project_inbox_entries(database=database)
-    outcome = await OrganizationOwnerDecisionInboxApplication(
-        calling=orchestration_calling
-    ).fetch_open_owner_decisions()
+    inbox_app = OrganizationOwnerDecisionInboxApplication(calling=orchestration_calling)
+    outcome = await inbox_app.fetch_open_owner_decisions()
     read = outcome.response
     if "decisions" not in read:
         error_result = OrchestrationOutcomeDto[OwnerDecisionInboxResponseDict](
@@ -250,9 +458,21 @@ async def read_owner_decision_inbox(
             response=read,
         )
         return error_result
+    escalations_outcome = await inbox_app.fetch_open_dag_run_escalations()
+    escalations_read = escalations_outcome.response
+    if "escalations" not in escalations_read:
+        escalations_error = OrchestrationOutcomeDto[OwnerDecisionInboxResponseDict](
+            status_code=escalations_outcome.status_code,
+            body_kind=escalations_outcome.body_kind,
+            response=escalations_read,
+        )
+        return escalations_error
+    schedule_circuits = await load_open_schedule_circuits(database=database)
     inbox = _build_inbox_response(
         project_entries=project_entries,
         decisions=read["decisions"],
+        escalations=escalations_read["escalations"],
+        schedule_circuits=schedule_circuits,
     )
     result = OrchestrationOutcomeDto[OwnerDecisionInboxResponseDict](
         status_code=outcome.status_code,

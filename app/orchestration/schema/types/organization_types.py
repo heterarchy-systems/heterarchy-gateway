@@ -131,3 +131,8 @@ type OrganizationTeamRole = Annotated[
         partial(reject_control_chars, allow_newlines=False, label="Organization Team role")
     ),
 ]
+type NonBlankInboxText = Annotated[
+    str,
+    Field(min_length=1),
+    AfterValidator(partial(require_non_blank_str, label="Inbox display text")),
+]

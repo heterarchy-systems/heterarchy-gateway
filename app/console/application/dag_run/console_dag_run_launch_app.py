@@ -35,6 +35,7 @@ from app.console.application.mcp_registry.console_mcp_dag_launch_app import (
 )
 from app.console.application.mcp_registry.console_mcp_runner_sync_app import (
     reconcile_runner_mcp_config_if_needed,
+    require_runner_mcp_config_applied,
 )
 from app.console.application.runtime.console_runtime_settings_app import (
     assert_cli_providers_enabled,
@@ -383,6 +384,7 @@ def _build_orchestration_launch_request(
             verified_root_path=verified_root_path,
         ),
         scope=query_scope,
+        scopedSource=None,
         forgeSessionId=forge_session_id,
         participantId=participant_id,
         startFromWaveIndex=request.start_from_wave_index,
@@ -394,6 +396,9 @@ def _build_orchestration_launch_request(
         captureBaseline=request.capture_baseline,
         taskLane=request.task_lane,
         mcpServers=mcp_servers,
+        settlementMode=request.settlement_mode,
+        ceoFullDelegation=request.ceo_full_delegation,
+        allowDegradedCeoSettlement=request.allow_degraded_ceo_settlement,
     )
 
 
@@ -420,10 +425,11 @@ async def _resolve_console_launch_mcp_servers(
         session=session,
         workspace_id=workspace_id,
     )
-    await reconcile_runner_mcp_config_if_needed(
+    sync_status = await reconcile_runner_mcp_config_if_needed(
         runner_calling=runner_calling,
         runner_sync_body=mcp_context.runner_sync_body,
     )
+    require_runner_mcp_config_applied(sync_status=sync_status)
     return mcp_context.mcp_servers or None
 
 

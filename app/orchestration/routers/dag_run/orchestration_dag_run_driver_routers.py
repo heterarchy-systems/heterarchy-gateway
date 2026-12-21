@@ -158,6 +158,7 @@ async def resume_dag_run_route(
     payload: ResumeAutonomousDagRunRequest,
     response: Response,
     calling: FromDishka[OrchestrationCalling],
+    database: FromDishka[ConsoleDatabase],
 ) -> DagRunDriverControlResponse | OrchestrationBackendErrorResponse:
     """Resume a paused or idle active autonomous DAG run.
 
@@ -167,6 +168,7 @@ async def resume_dag_run_route(
         payload: Strict autonomous resume command.
         response: HTTP response carrying the original source status.
         calling: Request-scoped authenticated Orchestration caller.
+        database: Application-scoped ConsoleDatabase owner for clearing parked occurrences.
     Return:
         Typed control response or backend rejection.
     """
@@ -174,6 +176,7 @@ async def resume_dag_run_route(
         workspace_id=workspace_id,
         dag_run_id=dag_run_id,
         request=payload,
+        database=database,
     )
     result = orchestration_http_response(
         outcome=outcome,

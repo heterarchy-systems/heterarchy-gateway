@@ -68,6 +68,24 @@ class ConsoleProjectInboxEntryDto:
     schedule_attention_count: int
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class OpenScheduleCircuitDto:
+    """Immutable open schedule circuit breaker summary joined with latest blocking occurrence."""
+
+    schedule_id: str
+    title: str
+    workspace_id: str | None
+    circuit_open_at_ms: int | None
+    consecutive_failures: int
+    consecutive_degraded_count: int
+    max_consecutive_failures: int
+    deadman_alerted_at_ms: int | None
+    last_run_status: str | None
+    blocking_occurrence_id: str | None
+    blocking_occurrence_status: ScheduleOccurrenceStatusEnum | None
+    blocking_execution_id: str | None
+
+
 def resolve_project_workspace_uuid(row: ConsoleProjectORM) -> UUID:
     """Resolve one project's Orchestration workspace UUID (adopted id, else project id).
 
@@ -85,7 +103,7 @@ async def _load_schedule_attention_by_key(
     session: AsyncSession,
     keys: set[str],
 ) -> dict[str, int]:
-    """Count pending CEO approvals and dispatch_unknown occurrences by ScheduleORM.workspace_id.
+    """Count pending CEO approvals, unresolved blocking occurrences, and open schedule circuits.
 
     Args:
         session: Open async console database session.
@@ -109,23 +127,130 @@ async def _load_schedule_attention_by_key(
     for workspace_id, count in pending_rows:
         if workspace_id is not None:
             counts[workspace_id] = counts.get(workspace_id, 0) + count
-    unknown_rows = (
+    blocking_rows = (
         await session.execute(
             select(ScheduleORM.workspace_id, func.count())
             .select_from(ScheduledOccurrenceORM)
             .join(ScheduleORM, ScheduledOccurrenceORM.schedule_id == ScheduleORM.schedule_id)
             .where(
                 ScheduleORM.workspace_id.in_(keys),
-                ScheduledOccurrenceORM.status
-                == ScheduleOccurrenceStatusEnum.DISPATCH_UNKNOWN.value,
+                ScheduledOccurrenceORM.status.in_(
+                    (
+                        ScheduleOccurrenceStatusEnum.DISPATCH_UNKNOWN.value,
+                        ScheduleOccurrenceStatusEnum.PARKED.value,
+                    )
+                ),
             )
             .group_by(ScheduleORM.workspace_id)
         )
     ).all()
-    for workspace_id, count in unknown_rows:
+    for workspace_id, count in blocking_rows:
+        if workspace_id is not None:
+            counts[workspace_id] = counts.get(workspace_id, 0) + count
+    circuit_rows = (
+        await session.execute(
+            select(ScheduleORM.workspace_id, func.count())
+            .where(
+                ScheduleORM.workspace_id.in_(keys),
+                or_(
+                    ScheduleORM.circuit_open_at_ms.is_not(None),
+                    ScheduleORM.deadman_alerted_at_ms.is_not(None),
+                ),
+            )
+            .group_by(ScheduleORM.workspace_id)
+        )
+    ).all()
+    for workspace_id, count in circuit_rows:
         if workspace_id is not None:
             counts[workspace_id] = counts.get(workspace_id, 0) + count
     return counts
+
+
+async def load_open_schedule_circuits(
+    *,
+    database: ConsoleDatabase,
+) -> tuple[OpenScheduleCircuitDto, ...]:
+    """Load schedules with an open circuit breaker or active dead-man alert.
+
+    Args:
+        database: Application-scoped ConsoleDatabase owner.
+    Return:
+        Immutable tuple ordered oldest circuit-open/dead-man alert first, then schedule_id ASC.
+    """
+    await database.ensure_schema()
+    session = database.create_session()
+    try:
+        open_schedules = list(
+            await session.scalars(
+                select(ScheduleORM)
+                .where(
+                    or_(
+                        ScheduleORM.circuit_open_at_ms.is_not(None),
+                        ScheduleORM.deadman_alerted_at_ms.is_not(None),
+                    )
+                )
+                .order_by(
+                    func.coalesce(
+                        ScheduleORM.circuit_open_at_ms,
+                        ScheduleORM.deadman_alerted_at_ms,
+                    ).asc(),
+                    ScheduleORM.schedule_id.asc(),
+                )
+            )
+        )
+        if not open_schedules:
+            return ()
+        schedule_ids = [row.schedule_id for row in open_schedules]
+        blocking_rows = list(
+            await session.scalars(
+                select(ScheduledOccurrenceORM)
+                .where(
+                    ScheduledOccurrenceORM.schedule_id.in_(schedule_ids),
+                    ScheduledOccurrenceORM.status.in_(
+                        (
+                            ScheduleOccurrenceStatusEnum.PARKED.value,
+                            ScheduleOccurrenceStatusEnum.DISPATCH_UNKNOWN.value,
+                        )
+                    ),
+                )
+                .order_by(
+                    ScheduledOccurrenceORM.created_at_ms.desc(),
+                    ScheduledOccurrenceORM.occurrence_id.desc(),
+                )
+            )
+        )
+    finally:
+        await session.close()
+
+    latest_blocking_by_schedule: dict[str, ScheduledOccurrenceORM] = {}
+    for occ in blocking_rows:
+        if occ.schedule_id not in latest_blocking_by_schedule:
+            latest_blocking_by_schedule[occ.schedule_id] = occ
+
+    items: list[OpenScheduleCircuitDto] = []
+    for row in open_schedules:
+        blocking = latest_blocking_by_schedule.get(row.schedule_id)
+        blocking_status = (
+            ScheduleOccurrenceStatusEnum(blocking.status) if blocking is not None else None
+        )
+        items.append(
+            OpenScheduleCircuitDto(
+                schedule_id=row.schedule_id,
+                title=row.title,
+                workspace_id=row.workspace_id,
+                circuit_open_at_ms=row.circuit_open_at_ms,
+                consecutive_failures=row.consecutive_failures,
+                consecutive_degraded_count=row.consecutive_degraded_count,
+                max_consecutive_failures=row.max_consecutive_failures,
+                deadman_alerted_at_ms=row.deadman_alerted_at_ms,
+                last_run_status=row.last_run_status,
+                blocking_occurrence_id=blocking.occurrence_id if blocking is not None else None,
+                blocking_occurrence_status=blocking_status,
+                blocking_execution_id=blocking.execution_id if blocking is not None else None,
+            )
+        )
+    result = tuple(items)
+    return result
 
 
 async def load_project_inbox_entries(
@@ -178,7 +303,14 @@ async def load_project_inbox_entries(
 
 
 async def _require_project_workspace_id(*, database: ConsoleDatabase, project_id: str) -> UUID:
-    """Resolve a project's workspace (adopted id, else project id); 404 unless the id is exact."""
+    """Resolve a project's workspace (adopted id, else project id); 404 unless the id is exact.
+
+    Args:
+        database: Application-scoped ConsoleDatabase owner.
+        project_id: Exact Console project identifier.
+    Return:
+        Canonical workspace UUID bound to the project.
+    """
     await database.ensure_schema()
     session = database.create_session()
     try:
@@ -202,7 +334,15 @@ async def _refuse_shared_workspace(
     project_id: str,
     workspace_id: UUID,
 ) -> None:
-    """Refuse when another live project resolves to the same workspace (a copied folder)."""
+    """Refuse when another live project resolves to the same workspace (a copied folder).
+
+    Args:
+        database: Application-scoped ConsoleDatabase owner.
+        project_id: Console project identifier initiating provisioning.
+        workspace_id: Candidate workspace UUID to verify uniqueness.
+    Return:
+        None when no other project shares workspace_id.
+    """
     session = database.create_session()
     try:
         other = await session.scalar(
@@ -228,7 +368,13 @@ async def _refuse_shared_workspace(
 
 
 async def _provisioned[ResultT](step: Awaitable[ResultT]) -> ResultT:
-    """Run one provisioning step, reporting any failure as PROJECT_SCOPE_UNAVAILABLE."""
+    """Run one provisioning step, reporting any failure as PROJECT_SCOPE_UNAVAILABLE.
+
+    Args:
+        step: Awaitable provisioning operation.
+    Return:
+        Result produced by step.
+    """
     try:
         result = await step
     except _PROVISIONING_ERRORS as error:
@@ -296,6 +442,14 @@ async def _create_in_scope(
 
     The workspace G1 reads (``adopted ?? project_id``) and the scope just provisioned must be
     the same one; otherwise the Organization would be created where the project cannot see it.
+
+    Args:
+        database: Application-scoped ConsoleDatabase owner.
+        orchestration_calling: Request-scoped Orchestration caller.
+        phase_one: Completed phase-one Forge provisioning result.
+        request: Validated Organization create request.
+    Return:
+        Original source HTTP status and typed create response or backend error.
     """
     await _provisioned(
         _execute_phase_two_under_lock(

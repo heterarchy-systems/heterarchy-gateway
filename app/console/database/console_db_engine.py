@@ -19,7 +19,6 @@ from app.console.database import (  # noqa: F401 - register ORM tables on Consol
     console_memory_orm,
     console_oauth_mcp_orm,
 )
-from app.console.database.console_hub_meta_migration import promote_legacy_hub_meta_rows_sync
 from app.console.database.console_orm_base import ConsoleOrmBase
 from app.shared.settings_modules.database_settings import DatabaseSettings
 
@@ -35,6 +34,10 @@ _CONSOLE_ITEM_METADATA_COLUMN_MIGRATIONS: tuple[tuple[str, TextClause], ...] = (
         text(
             "ALTER TABLE console_item_metadata ADD COLUMN IF NOT EXISTS execution_mode VARCHAR(32)"
         ),
+    ),
+    (
+        "folder_id",
+        text("ALTER TABLE console_item_metadata ADD COLUMN IF NOT EXISTS folder_id VARCHAR(64)"),
     ),
 )
 
@@ -94,6 +97,18 @@ _SCHEDULE_MERGED_COLUMN_MIGRATIONS: tuple[tuple[str, tuple[TextClause, ...]], ..
         (text("ALTER TABLE schedules ADD COLUMN IF NOT EXISTS organization_id VARCHAR(128)"),),
     ),
     (
+        "organizer_profile_id",
+        (text("ALTER TABLE schedules ADD COLUMN IF NOT EXISTS organizer_profile_id VARCHAR(128)"),),
+    ),
+    (
+        "organizer_name",
+        (text("ALTER TABLE schedules ADD COLUMN IF NOT EXISTS organizer_name VARCHAR(255)"),),
+    ),
+    (
+        "organizer_role",
+        (text("ALTER TABLE schedules ADD COLUMN IF NOT EXISTS organizer_role VARCHAR(128)"),),
+    ),
+    (
         "created_by_kind",
         (
             text(
@@ -142,6 +157,84 @@ _SCHEDULE_MERGED_COLUMN_MIGRATIONS: tuple[tuple[str, tuple[TextClause, ...]], ..
             text("ALTER TABLE schedules ALTER COLUMN updated_at_ms DROP DEFAULT"),
         ),
     ),
+    (
+        "on_parked",
+        (
+            text(
+                "ALTER TABLE schedules "
+                "ADD COLUMN IF NOT EXISTS on_parked VARCHAR(32) NOT NULL DEFAULT 'skip'"
+            ),
+        ),
+    ),
+    (
+        "last_healthy_at_ms",
+        (text("ALTER TABLE schedules ADD COLUMN IF NOT EXISTS last_healthy_at_ms BIGINT"),),
+    ),
+    (
+        "deadman_alerted_at_ms",
+        (text("ALTER TABLE schedules ADD COLUMN IF NOT EXISTS deadman_alerted_at_ms BIGINT"),),
+    ),
+    (
+        "consecutive_failures",
+        (
+            text(
+                "ALTER TABLE schedules "
+                "ADD COLUMN IF NOT EXISTS consecutive_failures BIGINT NOT NULL DEFAULT 0"
+            ),
+        ),
+    ),
+    (
+        "consecutive_degraded_count",
+        (
+            text(
+                "ALTER TABLE schedules "
+                "ADD COLUMN IF NOT EXISTS consecutive_degraded_count BIGINT NOT NULL DEFAULT 0"
+            ),
+        ),
+    ),
+    (
+        "max_consecutive_failures",
+        (
+            text(
+                "ALTER TABLE schedules "
+                "ADD COLUMN IF NOT EXISTS max_consecutive_failures BIGINT NOT NULL DEFAULT 3"
+            ),
+        ),
+    ),
+    (
+        "circuit_open_at_ms",
+        (text("ALTER TABLE schedules ADD COLUMN IF NOT EXISTS circuit_open_at_ms BIGINT"),),
+    ),
+    (
+        "max_tick_duration_seconds",
+        (text("ALTER TABLE schedules ADD COLUMN IF NOT EXISTS max_tick_duration_seconds BIGINT"),),
+    ),
+    (
+        "forced_full_audit_every_k",
+        (text("ALTER TABLE schedules ADD COLUMN IF NOT EXISTS forced_full_audit_every_k INTEGER"),),
+    ),
+    (
+        "tier0_tick_count",
+        (
+            text(
+                "ALTER TABLE schedules "
+                "ADD COLUMN IF NOT EXISTS tier0_tick_count INTEGER NOT NULL DEFAULT 0"
+            ),
+        ),
+    ),
+    (
+        "tier0_scout_miss_count",
+        (
+            text(
+                "ALTER TABLE schedules "
+                "ADD COLUMN IF NOT EXISTS tier0_scout_miss_count INTEGER NOT NULL DEFAULT 0"
+            ),
+        ),
+    ),
+    (
+        "tier0_state_json",
+        (text("ALTER TABLE schedules ADD COLUMN IF NOT EXISTS tier0_state_json JSONB"),),
+    ),
 )
 
 _OBSOLETE_DROP_TABLE_STATEMENTS: tuple[tuple[str, TextClause], ...] = (
@@ -166,6 +259,13 @@ _CONSOLE_MCP_SERVERS_COLUMN_MIGRATIONS: tuple[tuple[str, TextClause], ...] = (
             "ADD COLUMN IF NOT EXISTS workspace_ids_json JSONB NOT NULL DEFAULT '[]'::jsonb"
         ),
     ),
+    (
+        "pinned_tools_json",
+        text(
+            "ALTER TABLE console_mcp_servers "
+            "ADD COLUMN IF NOT EXISTS pinned_tools_json JSONB NOT NULL DEFAULT '[]'::jsonb"
+        ),
+    ),
 )
 
 
@@ -188,6 +288,18 @@ def _migrate_console_projects_and_schedules_sync(
     for column_name, pg_ddl in _CONSOLE_ITEM_METADATA_COLUMN_MIGRATIONS:
         if column_name not in existing_meta_cols:
             connection.execute(pg_ddl)
+    meta_indexes = {
+        index["name"]
+        for index in inspector.get_indexes("console_item_metadata")
+        if index["name"] is not None
+    }
+    if "ix_console_item_metadata_folder_id" not in meta_indexes:
+        connection.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_console_item_metadata_folder_id "
+                "ON console_item_metadata (folder_id)"
+            )
+        )
 
     existing_project_cols = {col["name"] for col in inspector.get_columns("console_projects")}
     if "adopted_workspace_id" not in existing_project_cols:
@@ -236,6 +348,13 @@ def _migrate_console_projects_and_schedules_sync(
     if "result_summary" not in existing_occurrence_cols:
         connection.execute(
             text("ALTER TABLE scheduled_occurrences ADD COLUMN IF NOT EXISTS result_summary TEXT")
+        )
+    if "safe_mode_tick" not in existing_occurrence_cols:
+        connection.execute(
+            text(
+                "ALTER TABLE scheduled_occurrences "
+                "ADD COLUMN IF NOT EXISTS safe_mode_tick BOOLEAN NOT NULL DEFAULT false"
+            )
         )
 
     if "schedule_configs" in existing_tables:
@@ -289,7 +408,6 @@ def _ensure_console_schema_sync(connection: Connection) -> None:
         inspector=inspector,
         existing_tables=existing_tables,
     )
-    promote_legacy_hub_meta_rows_sync(connection=connection)
     for table_name, drop_stmt in _OBSOLETE_DROP_TABLE_STATEMENTS:
         if table_name in existing_tables:
             connection.execute(drop_stmt)

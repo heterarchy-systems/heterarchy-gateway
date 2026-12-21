@@ -5,6 +5,7 @@ from typing import Annotated
 from dishka.integrations.fastapi import DishkaRoute, FromDishka
 from fastapi import APIRouter, Query, Request, Response, status
 
+from app.console.database.console_db_engine import ConsoleDatabase
 from app.orchestration.application.dag_run.dag_run_event_app import (
     DagRunConvergenceApplication,
     DagRunEventApplication,
@@ -222,6 +223,7 @@ async def converge_dag_run_route(
     payload: ConvergeDagRunRequest,
     response: Response,
     calling: FromDishka[OrchestrationCalling],
+    database: FromDishka[ConsoleDatabase],
 ) -> ConvergeDagRunResponse | OrchestrationBackendErrorResponse | OrchestrationErrorResponse:
     """Record a converged candidate and validate its run response.
 
@@ -231,6 +233,7 @@ async def converge_dag_run_route(
         payload: Strictly validated convergence command.
         response: FastAPI response carrying source status.
         calling: Request-scoped Orchestration caller.
+        database: Application-scoped ConsoleDatabase owner for clearing parked occurrences.
     Return:
         Typed convergence response or declared Orchestration error.
     """
@@ -238,6 +241,7 @@ async def converge_dag_run_route(
         workspace_id=workspace_id,
         dag_run_id=dag_run_id,
         request=payload,
+        database=database,
     )
     result = orchestration_http_response(
         outcome=outcome,
@@ -261,6 +265,7 @@ async def settle_dag_run_route(
     payload: SettleDagRunRequest,
     response: Response,
     calling: FromDishka[OrchestrationCalling],
+    database: FromDishka[ConsoleDatabase],
 ) -> ConvergeDagRunResponse | OrchestrationBackendErrorResponse | OrchestrationErrorResponse:
     """Settle an already-staged candidate run.
 
@@ -270,6 +275,7 @@ async def settle_dag_run_route(
         payload: Strictly validated settlement request.
         response: FastAPI response carrying source status.
         calling: Request-scoped Orchestration caller.
+        database: Application-scoped ConsoleDatabase owner for clearing parked occurrences.
     Return:
         Typed settled run response or declared Orchestration error.
     """
@@ -277,6 +283,7 @@ async def settle_dag_run_route(
         workspace_id=workspace_id,
         dag_run_id=dag_run_id,
         request=payload,
+        database=database,
     )
     result = orchestration_http_response(
         outcome=outcome,
@@ -298,6 +305,7 @@ async def abort_dag_run_route(
     payload: AbortDagRunRequest,
     response: Response,
     calling: FromDishka[OrchestrationCalling],
+    database: FromDishka[ConsoleDatabase],
 ) -> DagRunSchema | OrchestrationBackendErrorResponse | OrchestrationErrorResponse:
     """Abort a run with an explicit empty request body.
 
@@ -307,6 +315,7 @@ async def abort_dag_run_route(
         payload: Empty validated abort request.
         response: FastAPI response carrying source status.
         calling: Request-scoped Orchestration caller.
+        database: Application-scoped ConsoleDatabase owner for clearing parked occurrences.
     Return:
         Typed aborted run or declared Orchestration error.
     """
@@ -314,6 +323,7 @@ async def abort_dag_run_route(
         workspace_id=workspace_id,
         dag_run_id=dag_run_id,
         request=payload,
+        database=database,
     )
     result = orchestration_http_response(
         outcome=outcome,

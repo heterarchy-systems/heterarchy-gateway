@@ -9,7 +9,6 @@ from uuid import UUID, uuid4
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.console.application.console_model_catalog_app import ConsoleModelCatalogApplication
 from app.console.application.hub.schedule.console_schedule_continuity_app import (
     parse_canonical_non_nil_uuid,
 )
@@ -51,11 +50,10 @@ from app.shared.ingredient_element.forge.forge_enums import (
 )
 from app.shared.ingredient_element.gateway.console_chat_enums import (
     ConsoleChatApprovalModeEnum,
-    ConsoleCliProviderEnum,
 )
 from app.shared.ingredient_element.gateway.console_hub_enums import ScheduleComposerApprovalModeEnum
 from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
-from app.shared.utils.model_policy import is_retired_model
+from app.shared.ingredient_element.orchestration.dag_run_enums import DagSettlementModeEnum
 
 
 def optional_mcp_bool(*, arguments: ToolArguments, key: str, default: bool) -> bool:
@@ -141,43 +139,6 @@ async def resolve_mcp_project_binding(
         workspace_name or (workspace_id or "General"),
         workspace_path,
     )
-
-
-async def resolve_default_active_models(
-    *,
-    orchestration_calling: OrchestrationCalling,
-) -> tuple[tuple[str, str, str], tuple[str, str, str], tuple[str, str, str]]:
-    """Return three active (provider, model_id, effect) tuples for Moderator/Lead, Seat A, Seat B.
-
-    Args:
-        orchestration_calling: Authenticated Orchestration caller for model catalog lookup.
-    Return:
-        Three (provider, model_id, effect) tuples derived from SSOT model catalog or safe defaults.
-    """
-    fallbacks = (
-        ("codex", "gpt-6.2-astra", "high"),
-        ("codex", "gpt-6.2-sol", "high"),
-        ("codex", "gpt-6.1-terra", "high"),
-    )
-    try:
-        catalog = await ConsoleModelCatalogApplication(
-            orchestration_calling=orchestration_calling
-        ).read_catalog()
-    except BaseExcept, RuntimeError, ValueError:
-        return fallbacks
-    picked: list[tuple[str, str, str]] = []
-    valid_providers = {item.value for item in ConsoleCliProviderEnum}
-    for entry in catalog.models:
-        if entry.provider in valid_providers and not is_retired_model(model=entry.id):
-            effect = entry.default_effect if entry.default_effect else "high"
-            picked.append((str(entry.provider), entry.id, effect))
-            if len(picked) == 3:
-                break
-    if not picked:
-        return fallbacks
-    while len(picked) < 3:
-        picked.append(picked[-1])
-    return (picked[0], picked[1], picked[2])
 
 
 async def resolve_dag_forge_scope(
@@ -378,17 +339,45 @@ def patch_action_for_mcp_update(
             if has_full
             else req.approval_mode
         )
-        updated_chat: ConsoleChatRequest = req.model_copy(
-            update={
-                "message": new_prompt or req.message,
-                "approval_mode": chat_approval,
-            }
+        updated_chat = ConsoleChatRequest(
+            thread_id=req.thread_id,
+            workspace_id=req.workspace_id,
+            workspace_name=req.workspace_name,
+            workspace_path=req.workspace_path,
+            message=new_prompt or req.message,
+            model_id=req.model_id,
+            provider=req.provider,
+            effect=req.effect,
+            fast_mode=req.fast_mode,
+            enable_web_search=req.enable_web_search,
+            approval_mode=chat_approval,
+            attached_skills=req.attached_skills,
+            image_paths=req.image_paths,
         )
         return ScheduledChatAction(kind="chat", request=updated_chat)
     if isinstance(existing_action, ScheduledDiscussionAction):
         req_disc = existing_action.request
-        updated_disc: CreateDiscussionRequest = req_disc.model_copy(
-            update={"goal": new_prompt or req_disc.goal}
+        updated_disc = CreateDiscussionRequest(
+            requestId=req_disc.request_id,
+            goal=new_prompt or req_disc.goal,
+            presetId=req_disc.preset_id,
+            contextPreset=req_disc.context_preset,
+            maxRounds=req_disc.max_rounds,
+            round1Mode=req_disc.round1_mode,
+            models=req_disc.models,
+            participants=req_disc.participants,
+            moderatorSystemPromptId=req_disc.moderator_system_prompt_id,
+            referenceScope=req_disc.reference_scope,
+            totalCallBudget=req_disc.total_call_budget,
+            maxConcurrency=req_disc.max_concurrency,
+            enableWebSearch=req_disc.enable_web_search,
+            enableUiMockups=req_disc.enable_ui_mockups,
+            attachedSkills=req_disc.attached_skills,
+            workspaceId=req_disc.workspace_id,
+            workspaceName=req_disc.workspace_name,
+            workspacePath=req_disc.workspace_path,
+            personas=req_disc.personas,
+            imagePaths=req_disc.image_paths,
         )
         return ScheduledDiscussionAction(kind="discussion", request=updated_disc)
     req_dag = existing_action.request
@@ -404,10 +393,47 @@ def patch_action_for_mcp_update(
         )
     else:
         dag_approval = req_dag.approval_mode
-    updated_dag: ScheduledDagRequest = req_dag.model_copy(
-        update={
-            "prompt": new_prompt or req_dag.prompt,
-            "approval_mode": dag_approval,
-        }
+    raw_settlement = optional_non_empty_str(value=arguments.get("settlement_mode"))
+    if raw_settlement is None:
+        updated_settlement: DagSettlementModeEnum | None = req_dag.settlement_mode
+    else:
+        try:
+            updated_settlement = DagSettlementModeEnum(raw_settlement)
+        except ValueError as err:
+            raise console_invalid_error(
+                message=(
+                    "settlement_mode must be 'FORGE_WORKTREE_COMMIT' or "
+                    "'STRUCTURED_DECISION_RECEIPT'"
+                )
+            ) from err
+    updated_ceo_delegation = (
+        arguments["ceo_full_delegation"]
+        if "ceo_full_delegation" in arguments
+        and isinstance(arguments.get("ceo_full_delegation"), bool)
+        else req_dag.ceo_full_delegation
+    )
+    updated_allow_degraded = (
+        arguments["allow_degraded_ceo_settlement"]
+        if "allow_degraded_ceo_settlement" in arguments
+        and isinstance(arguments.get("allow_degraded_ceo_settlement"), bool)
+        else req_dag.allow_degraded_ceo_settlement
+    )
+    updated_dag = ScheduledDagRequest(
+        scope=req_dag.scope,
+        authority=req_dag.authority,
+        count=req_dag.count,
+        provider=req_dag.provider,
+        model_id=req_dag.model_id,
+        effect=req_dag.effect,
+        prompt=new_prompt or req_dag.prompt,
+        approval_mode=dag_approval,
+        agent_slots=req_dag.agent_slots,
+        excluded_model_ids=req_dag.excluded_model_ids,
+        workspace_host_path=req_dag.workspace_host_path,
+        staged_dag_waves=req_dag.staged_dag_waves,
+        autonomous_coordinator=req_dag.autonomous_coordinator,
+        settlement_mode=updated_settlement,
+        ceo_full_delegation=updated_ceo_delegation,
+        allow_degraded_ceo_settlement=updated_allow_degraded,
     )
     return ScheduledDagAction(kind="dag", request=updated_dag)

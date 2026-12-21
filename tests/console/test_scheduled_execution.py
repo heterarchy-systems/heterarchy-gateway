@@ -16,7 +16,6 @@ from sqlalchemy import text
 
 from app.console.application.hub.schedule.console_schedule_dag_executor import (
     _format_launch_prompt,
-    _resolve_terminal_report,
 )
 from app.console.application.hub.schedule.console_schedule_dag_scope_app import (
     expected_forge_locator,
@@ -518,7 +517,7 @@ def _wait_for_terminal_occurrence(
     timeout_seconds: float = 4.0,
 ) -> ScheduledOccurrenceItem:
     deadline = time.monotonic() + timeout_seconds
-    terminal = {"completed", "failed", "blocked", "dispatch_unknown", "skipped"}
+    terminal = {"completed", "failed", "blocked", "parked", "dispatch_unknown", "skipped"}
     while time.monotonic() < deadline:
         rows = SchedulesResponse.model_validate_json(client.get(_SCHEDULES).content).schedules
         if rows and rows[0].last_occurrence is not None:
@@ -954,7 +953,7 @@ def test_daemon_executes_lease_free_readonly_dag_and_blocks_conflicting_write_le
             "IDLE",
             "HOLD_UNRESOLVED",
             "AUTONOMOUS",
-            "dispatch_unknown",
+            "parked",
         ),
         (
             "active_idle_needs_decision_not_completed",
@@ -964,7 +963,7 @@ def test_daemon_executes_lease_free_readonly_dag_and_blocks_conflicting_write_le
             "IDLE",
             "NEEDS_USER_DECISION",
             "AUTONOMOUS",
-            "dispatch_unknown",
+            "parked",
         ),
     ],
 )
@@ -1175,6 +1174,7 @@ def test_thin_scheduled_dag_executor_maps_styles_slots_and_terminal_states(
 
     assert len(captured_launches) == 1
     launched = captured_launches[0]
+    assert "scopedSource" not in launched
     assert launched["executionStyle"] == expected_style
     assert launched["coordinatorProvider"] == "claude"
     assert launched["coordinatorModelId"] == "claude-sonnet-5-5"
@@ -1198,47 +1198,6 @@ def test_thin_scheduled_dag_executor_maps_styles_slots_and_terminal_states(
             "writeFiles": ["src/main.py"],
         },
     ]
-
-
-def test_resolve_terminal_report_rejects_derived_unresolved_dispositions_after_idle() -> None:
-    """Verify derived HOLD_UNRESOLVED / NEEDS_USER_DECISION never falsely report COMPLETED."""
-    cases: dict[str, tuple[str, str | None, str | None, str]] = {
-        "idle_hold_unresolved": (
-            "ACTIVE",
-            "IDLE",
-            "HOLD_UNRESOLVED",
-            "dispatch_unknown",
-        ),
-        "idle_needs_decision": (
-            "ACTIVE",
-            "IDLE",
-            "NEEDS_USER_DECISION",
-            "dispatch_unknown",
-        ),
-        "idle_none_disposition": (
-            "ACTIVE",
-            "IDLE",
-            None,
-            "dispatch_unknown",
-        ),
-        "idle_delivered": (
-            "ACTIVE",
-            "IDLE",
-            "DELIVERED",
-            "completed",
-        ),
-    }
-    for case_id, (run_state, driver_status, disposition, expected) in cases.items():
-        report_status, detail = _resolve_terminal_report(
-            run_state=run_state,
-            driver_status=driver_status,
-            terminal_disposition=disposition,
-        )
-        assert report_status.value == expected, case_id
-        if expected == "dispatch_unknown":
-            assert detail is not None and f"terminalDisposition={disposition}" in detail, case_id
-        else:
-            assert detail is None, case_id
 
 
 def test_delete_schedule_prunes_dependent_occurrences_without_touching_others(

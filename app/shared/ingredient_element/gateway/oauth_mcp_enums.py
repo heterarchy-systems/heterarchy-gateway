@@ -8,6 +8,7 @@ class OAuthMcpBudgetEnum(IntEnum):
 
     ACCESS_TOKEN_TTL_SECONDS = 86_400
     REFRESH_TOKEN_TTL_SECONDS = 30 * 86_400
+    STALE_CLIENT_TTL_SECONDS = 7 * 86_400
     AUTH_CODE_TTL_SECONDS = 600
     AUTH_CODE_TTL_MS = 600_000
     CLIENT_ID_TOKEN_BYTES = 16
@@ -126,7 +127,6 @@ class HeterarchyMcpToolNameEnum(StrEnum):
 
     STATUS = "heterarchy_status"
     LIST_TEAMS = "heterarchy_list_teams"
-    LIST_ELECTIONS = "heterarchy_list_elections"
     LIST_SKILL_PACKAGES = "heterarchy_list_skill_packages"
     LIST_SCHEDULES = "heterarchy_list_schedules"
     CREATE_SCHEDULE = "heterarchy_create_schedule"
@@ -148,3 +148,21 @@ class HeterarchyMcpToolNameEnum(StrEnum):
     CREATE_ORGANIZATION = "heterarchy_create_organization"
     CREATE_ORGANIZATION_TEAM = "heterarchy_create_organization_team"
     ADD_ORGANIZATION_TEAM_MEMBER = "heterarchy_add_organization_team_member"
+    DELETE_ORGANIZATION_TEAM = "heterarchy_delete_organization_team"
+    STOP_ORGANIZATION_TEAM = "heterarchy_stop_organization_team"
+    STOP_ORGANIZATION = "heterarchy_stop_organization"
+    LIST_TEAM_PRESETS = "heterarchy_list_team_presets"
+    SAVE_TEAM_PRESET = "heterarchy_save_team_preset"
+    DELETE_TEAM_PRESET = "heterarchy_delete_team_preset"
+    APPLY_TEAM_PRESET = "heterarchy_apply_team_preset"
+    LIST_DAG_RUN_RECORDS = "heterarchy_list_dag_runs"
+    STOP_DAG_RUN = "heterarchy_stop_dag_run"
+    DELETE_DAG_RUN_RECORDS = "heterarchy_delete_dag_runs"
+    LIST_DISCUSSION_RECORDS = "heterarchy_list_discussions"
+    STOP_DISCUSSION = "heterarchy_stop_discussion"
+    DELETE_DISCUSSION_RECORDS = "heterarchy_delete_discussions"
+    LIST_ITEM_FOLDERS = "heterarchy_list_item_folders"
+    CREATE_ITEM_FOLDER = "heterarchy_create_item_folder"
+    RENAME_ITEM_FOLDER = "heterarchy_rename_item_folder"
+    DELETE_ITEM_FOLDER = "heterarchy_delete_item_folder"
+    MOVE_ITEMS_TO_FOLDER = "heterarchy_move_items_to_folder"

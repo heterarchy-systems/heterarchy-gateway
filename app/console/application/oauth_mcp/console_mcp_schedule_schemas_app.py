@@ -113,8 +113,47 @@ def create_schedule_input_schema() -> McpToolInputSchema:
                 type="string",
                 description=(
                     "Optional native Organization UUID owning team_id (requires team_id); the "
-                    "Organization ledger then supplies the roster and coordinator."
+                    "Organization ledger supplies the team roster and organizer."
                 ),
+            ),
+            "organizer_profile_id": McpToolPropertySchema(
+                type="string",
+                description=(
+                    "Agent Profile UUID of the party placing or hosting this schedule (e.g. CEO "
+                    "orchestrator or calling team member). Recorded and convened as organizer (주최자)."
+                ),
+            ),
+            "caller_dag_run_id": McpToolPropertySchema(
+                type="string",
+                description=(
+                    "Optional originating DAG run UUID to auto-resolve the calling member's "
+                    "profileId as organizer_profile_id."
+                ),
+            ),
+            "caller_dag_member_id": McpToolPropertySchema(
+                type="string",
+                description=(
+                    "Optional originating DAG member UUID or rosterName (e.g. 'coordinator', "
+                    "'worker-1') paired with caller_dag_run_id."
+                ),
+            ),
+            "provider": McpToolPropertySchema(
+                type="string",
+                description=(
+                    "Explicit CLI provider ('claude', 'agy', or 'codex') when scheduling outside "
+                    "an organization without organizer_profile_id (no default model exists)."
+                ),
+            ),
+            "model_id": McpToolPropertySchema(
+                type="string",
+                description=(
+                    "Explicit active model identifier when scheduling outside an organization "
+                    "without organizer_profile_id (no default model exists)."
+                ),
+            ),
+            "effect": McpToolPropertySchema(
+                type="string",
+                description="Optional reasoning effort slug (e.g. 'high', 'medium', 'extra') for explicit model_id.",
             ),
             "skill_package_id": McpToolPropertySchema(
                 type="string",
@@ -147,6 +186,34 @@ def create_schedule_input_schema() -> McpToolInputSchema:
             "source_session_id": McpToolPropertySchema(
                 type="string",
                 description="Optional originating Discussion or chat session ID.",
+            ),
+            "on_parked": McpToolPropertySchema(
+                type="string",
+                description="Behavior when an earlier occurrence is parked: skip, continue, or safe_mode_tick.",
+            ),
+            "max_tick_duration_seconds": McpToolPropertySchema(
+                type="integer",
+                description="Optional per-tick runtime cap in seconds (<= 85% min cron interval).",
+            ),
+            "max_consecutive_failures": McpToolPropertySchema(
+                type="integer",
+                description="Consecutive failure/degraded cap opening circuit breaker (0..100, 0 disables).",
+            ),
+            "settlement_mode": McpToolPropertySchema(
+                type="string",
+                description="Optional DAG settlement mode: FORGE_WORKTREE_COMMIT or STRUCTURED_DECISION_RECEIPT.",
+            ),
+            "ceo_full_delegation": McpToolPropertySchema(
+                type="boolean",
+                description="Whether the CEO delegated bounded degraded DAG settlement authority.",
+            ),
+            "allow_degraded_ceo_settlement": McpToolPropertySchema(
+                type="boolean",
+                description="Whether eligible partial-roster degraded DAG settlement is permitted.",
+            ),
+            "forced_full_audit_every_k": McpToolPropertySchema(
+                type="integer",
+                description="Optional cadence K (1..1000) forcing full LLM audit every K ticks.",
             ),
         },
         required=["title", "action_kind", "prompt"],
@@ -213,6 +280,12 @@ def update_schedule_input_schema() -> McpToolInputSchema:
                     "team_id)."
                 ),
             ),
+            "organizer_profile_id": McpToolPropertySchema(
+                type="string",
+                description=(
+                    "Optional updated Agent Profile UUID of the schedule organizer (주최자)."
+                ),
+            ),
             "enabled": McpToolPropertySchema(
                 type="boolean",
                 description="Optional enabled toggle (cannot self-approve pending/rejected schedules).",
@@ -236,6 +309,34 @@ def update_schedule_input_schema() -> McpToolInputSchema:
             "escalation_reason": McpToolPropertySchema(
                 type="string",
                 description="Optional updated escalation reason.",
+            ),
+            "on_parked": McpToolPropertySchema(
+                type="string",
+                description="Optional updated parked policy: skip, continue, or safe_mode_tick.",
+            ),
+            "max_tick_duration_seconds": McpToolPropertySchema(
+                type="integer",
+                description="Optional updated per-tick runtime cap in seconds (<= 85% min cron interval).",
+            ),
+            "max_consecutive_failures": McpToolPropertySchema(
+                type="integer",
+                description="Optional updated circuit breaker threshold (0..100, 0 disables).",
+            ),
+            "settlement_mode": McpToolPropertySchema(
+                type="string",
+                description="Optional updated DAG settlement mode: FORGE_WORKTREE_COMMIT or STRUCTURED_DECISION_RECEIPT.",
+            ),
+            "ceo_full_delegation": McpToolPropertySchema(
+                type="boolean",
+                description="Optional updated CEO full delegation flag for DAG schedules.",
+            ),
+            "allow_degraded_ceo_settlement": McpToolPropertySchema(
+                type="boolean",
+                description="Optional updated degraded CEO settlement flag for DAG schedules.",
+            ),
+            "forced_full_audit_every_k": McpToolPropertySchema(
+                type="integer",
+                description="Optional updated cadence K (1..1000) forcing full LLM audit every K ticks.",
             ),
         },
         required=["schedule_id"],

@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import time
 from collections.abc import Callable
 from uuid import uuid4
 
@@ -12,6 +13,12 @@ from app.console.application.hub.console_scheduled_run_app import admit_due_sche
 from app.console.application.hub.schedule.console_schedule_executor import (
     reconcile_interrupted_schedule_occurrences,
     spawn_pending_schedule_occurrences,
+)
+from app.console.application.hub.schedule.console_schedule_reconciler_app import (
+    reattach_orphaned_running_schedule_occurrences,
+)
+from app.console.application.hub.schedule.liveness.console_schedule_liveness_app import (
+    scan_deadman_switches,
 )
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.utils.time_utils import now_epoch_ms
@@ -139,6 +146,22 @@ async def _cancel_and_join_all_tasks(
             _LOGGER.warning("Suppressed error while cancelling in-flight schedule task")
 
 
+async def _scan_deadman_if_due(*, database: ConsoleDatabase, last_scan_mono: float) -> float:
+    """Trigger throttled dead-man switch evaluation at most once per 30 seconds.
+
+    Args:
+        database: Application-scoped ConsoleDatabase owner.
+        last_scan_mono: Monotonic timestamp of the prior dead-man scan.
+    Return:
+        Updated monotonic timestamp after scanning, or previous value when throttled.
+    """
+    now_mono = time.monotonic()
+    if now_mono - last_scan_mono < 30.0:
+        return last_scan_mono
+    await scan_deadman_switches(database=database, now_ms=now_epoch_ms())
+    return now_mono
+
+
 class ConsoleScheduleRunner:
     """Own the Gateway lifespan timer that admits and concurrently executes due schedules."""
 
@@ -173,6 +196,7 @@ class ConsoleScheduleRunner:
         self._executor_id = uuid4()
         self._wake_event = asyncio.Event()
         self._reconciled = False
+        self._last_deadman_scan_mono = 0.0
         self._task: asyncio.Task[None] | None = None
         self._in_flight_tasks: dict[str, asyncio.Task[None]] = {}
 
@@ -260,7 +284,23 @@ class ConsoleScheduleRunner:
                 wake_event=self._wake_event,
             )
             self._reconciled = True
+        else:
+            orphans = await reattach_orphaned_running_schedule_occurrences(
+                database=self._database,
+                orchestration_caller_factory=self._orchestration_caller_factory,
+                active_occurrence_ids=set(self._in_flight_tasks.keys()),
+                timeout_floor_seconds=timeout_floor,
+            )
+            _register_tracked_tasks(
+                in_flight=self._in_flight_tasks,
+                new_tasks=orphans,
+                wake_event=self._wake_event,
+            )
         await _admit_due_once(database=self._database)
+        self._last_deadman_scan_mono = await _scan_deadman_if_due(
+            database=self._database,
+            last_scan_mono=self._last_deadman_scan_mono,
+        )
         _prune_finished_tasks(in_flight=self._in_flight_tasks)
         if settings is not None and settings.schedule_daemon_execution_enabled:
             available = int(ScheduleBudgetEnum.MAX_CONCURRENT_EXECUTIONS) - len(

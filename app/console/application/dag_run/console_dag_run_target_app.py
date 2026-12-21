@@ -299,6 +299,7 @@ def _map_console_slots(
                 personaSkillId=slot.persona_skill_id,
                 allowSubagents=effective_allow_subagents,
                 writeFiles=normalized_write_files,
+                seatCriticality=slot.seat_criticality,
             )
         )
     return mapped

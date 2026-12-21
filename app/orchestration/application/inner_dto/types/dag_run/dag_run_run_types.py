@@ -22,7 +22,11 @@ from app.orchestration.schema.types.dag_run_types import DagRunUInt8
 from app.orchestration.schema.types.orchestration_types import UInt32, UInt64
 from app.shared.ingredient_element.orchestration.dag_run_enums import (
     DagRunDriverStatusEnum,
+    DagRunEscalationReasonCodeEnum,
     DagRunTerminalDispositionEnum,
+    DagSettlementModeEnum,
+    EscalationLifecycleStatusEnum,
+    SettlementQualityEnum,
 )
 
 
@@ -93,6 +97,19 @@ class DagRunListResponseDict(TypedDict, total=True, closed=True):
     runs: list[DagRunDict]
 
 
+class DagRunEscalationDict(TypedDict, total=True, closed=True):
+    """Typed persistent escalation projection carried on inspection snapshots."""
+
+    escalationId: str
+    reasonCode: DagRunEscalationReasonCodeEnum
+    lifecycleStatus: EscalationLifecycleStatusEnum
+    summary: str
+    failedMemberIds: list[str]
+    openedAtMs: int
+    resolvedAtMs: int | None
+    resolvedBy: str | None
+
+
 class DagRunInspectionResponseDict(TypedDict, total=True, closed=True):
     """Complete typed inspection snapshot for one DAG run."""
 
@@ -104,6 +121,9 @@ class DagRunInspectionResponseDict(TypedDict, total=True, closed=True):
     terminalDisposition: DagRunTerminalDispositionEnum | None
     terminalSummary: str | None
     acceptanceCriteria: list[DagRunAcceptanceCriterionDict]
+    settlementMode: DagSettlementModeEnum | None
+    settlementQuality: SettlementQualityEnum | None
+    activeEscalation: DagRunEscalationDict | None
 
 
 class KillDagRunMemberResponseDict(TypedDict, total=True, closed=True):

@@ -22,7 +22,7 @@ from app.orchestration.schema.types.orchestration_types import (
 from app.shared.base_schema import StrictSchemaModel
 from app.shared.ingredient_element.orchestration.principal_enums import PrincipalKindEnum
 from app.shared.ingredient_element.orchestration.profile_enums import CliEngineEnum
-from app.shared.types.wire_scalar_types import NonNilWireUUID
+from app.shared.types.wire_scalar_types import NonNilWireUUID, WireUUID
 
 
 class ExecutionPreferenceSchema(StrictSchemaModel):
@@ -228,6 +228,23 @@ type PurgeExecutionSnapshotsRequest = (
     | PurgeExecutionSnapshotsByIdsRequest
     | PurgeExecutionSnapshotsByDagRunRequest
 )
+
+
+class ExecutionAuthorSchema(StrictSchemaModel):
+    """Identify one executor, assigning leader, or submitted reviewer."""
+
+    profile_id: Annotated[
+        WireUUID,
+        Field(description="Agent Profile identity.", alias="profileId"),
+    ]
+    participant_id: Annotated[
+        WireUUID,
+        Field(description="Workspace participant identity.", alias="participantId"),
+    ]
+    principal: Annotated[
+        PrincipalIdentitySchema,
+        Field(description="Authenticated principal identity."),
+    ]
 
 
 class PurgeExecutionSnapshotsResponse(StrictSchemaModel):

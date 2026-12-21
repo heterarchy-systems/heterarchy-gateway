@@ -8,15 +8,10 @@ from fastapi import APIRouter, Header, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.mixed_module.exceptions.mixed_exceptions import (
-    MIXED_DAG_GOVERNANCE_RESPONSES,
     MIXED_DAG_RUN_OVERVIEW_RESPONSES,
     MIXED_FORGE_DISPATCH_RESPONSES,
     MIXED_WORKSPACE_SKILLS_RESPONSES,
     MixedDependencyFailureResponse,
-)
-from app.mixed_module.schema.mixed_dag_governance_schema import (
-    MixedDagGovernanceRequest,
-    MixedDagGovernanceResponse,
 )
 from app.mixed_module.schema.mixed_dag_run_dispatch_schema import ForgeDispatchDagRunTurnRequest
 from app.mixed_module.schema.mixed_dag_run_overview_schema import (
@@ -122,48 +117,6 @@ async def mixed_dag_run_overview_route(
         workspace_id=workspace_id,
         dag_run_id=dag_run_id,
         filters=filters,
-        failure_scenario=failure_scenario,
-    )
-    return result
-
-
-@router.post(
-    "/workspaces/{workspace_id}/dags/governance-overview",
-    response_model=MixedDagGovernanceResponse | MixedDependencyFailureResponse,
-    status_code=status.HTTP_200_OK,
-    responses=MIXED_DAG_GOVERNANCE_RESPONSES,
-)
-async def mixed_dag_governance_route(
-    workspace_id: UUID,
-    request: MixedDagGovernanceRequest,
-    response: Response,
-    forge_authorization: Annotated[
-        str,
-        Header(alias="X-Forge-Authorization", min_length=1),
-    ],
-    orchestration_authorization: Annotated[
-        str,
-        Header(alias="X-Orchestration-Authorization", min_length=1),
-    ],
-    forge_calling: FromDishka[ForgeCalling],
-    orchestration_calling: FromDishka[OrchestrationCalling],
-    runtime_settings: FromDishka[GatewayRuntimeSettings],
-    trace_store: FromDishka[TraceStore],
-    failure_scenario: Annotated[
-        FailureScenario | None,
-        Header(alias="X-BFF-Failure"),
-    ] = None,
-) -> MixedDagGovernanceResponse | MixedDependencyFailureResponse:
-    """Return current Forge DAG and selected Orchestration governance reads."""
-    result = await MixedRouteExecutor(
-        forge_calling=forge_calling,
-        orchestration_calling=orchestration_calling,
-        runtime_settings=runtime_settings,
-        trace_store=trace_store,
-    ).execute_dag_governance(
-        response=response,
-        workspace_id=workspace_id,
-        request=request,
         failure_scenario=failure_scenario,
     )
     return result

@@ -1,10 +1,9 @@
 """Strict request and response contracts for autonomous DAG-run launch operations."""
 
-from functools import partial
 from typing import Annotated, Self
 from uuid import UUID
 
-from pydantic import AfterValidator, Field, JsonValue, field_validator, model_validator
+from pydantic import Field, JsonValue, field_validator, model_validator
 
 from app.orchestration.application.inner_dto.autonomy.autonomy_scope_inner_dto import (
     WorkspaceQueryScopeDto,
@@ -13,6 +12,8 @@ from app.orchestration.application.inner_dto.dag_run.dag_run_driver_inner_dto im
     DagRunAcceptanceCriterionInputDto,
     LaunchAutonomousDagRunCommandDto,
     LaunchDagRunAgentSlotDto,
+    LaunchDagRunScopedRepositoryDto,
+    LaunchDagRunScopedSourceDto,
 )
 from app.orchestration.schema.autonomy.orchestration_autonomy_scope_schema import (
     WorkspaceQueryScopeSchema,
@@ -43,7 +44,10 @@ from app.orchestration.schema.types.dag_run_types import (
     DagRunLaunchSlotRole,
     DagRunStaffingPolicyKind,
     DagRunTaskLane,
+    DagSettlementMode,
+    NonBlankDagRunDriverText,
     NonNilCanonicalDagRunUUID,
+    SeatCriticality,
 )
 from app.orchestration.schema.types.orchestration_types import UInt32
 from app.shared.base_schema import StrictSchemaModel
@@ -51,10 +55,14 @@ from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleChat
 from app.shared.ingredient_element.orchestration.dag_run_enums import (
     MAX_DAG_RUN_ACCEPTANCE_CRITERIA,
     MAX_DAG_RUN_MCP_SERVERS,
+    MAX_DAG_RUN_SCOPED_REPOSITORIES,
+    MAX_DAG_RUN_SCOPED_UNTRACKED_PATHS,
     DagRunExecutionStyleEnum,
     DagRunLaunchSlotProviderEnum,
     DagRunLaunchSlotRoleEnum,
     DagRunTaskLaneEnum,
+    DagSettlementModeEnum,
+    SeatCriticalityEnum,
 )
 from app.shared.ingredient_element.orchestration.execution_contract_enums import (
     ExecutionPlanKindEnum,
@@ -64,20 +72,16 @@ from app.shared.ingredient_element.orchestration.profile_enums import CliEngineE
 from app.shared.types.wire_scalar_types import (
     OptionalPersonaSkillIdInput,
     fill_optional_wire_keys,
-    require_non_blank_str,
 )
-
-type NonBlankDagRunDriverText = Annotated[
-    str,
-    AfterValidator(partial(require_non_blank_str, label="DAG-run driver field")),
-]
 
 _SLOT_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
     ("objective", None),
     ("personaSkillId", None),
     ("allowSubagents", False),
     ("writeFiles", None),
+    ("seatCriticality", None),
 )
+_SCOPED_REPOSITORY_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (("untrackedPaths", None),)
 _LAUNCH_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
     ("title", None),
     ("executionStyle", None),
@@ -88,6 +92,7 @@ _LAUNCH_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
     ("approvalMode", None),
     ("permissions", None),
     ("scope", None),
+    ("scopedSource", None),
     ("forgeSessionId", None),
     ("participantId", None),
     ("startFromWaveIndex", None),
@@ -99,6 +104,9 @@ _LAUNCH_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
     ("captureBaseline", None),
     ("taskLane", None),
     ("mcpServers", None),
+    ("settlementMode", None),
+    ("ceoFullDelegation", None),
+    ("allowDegradedCeoSettlement", None),
 )
 _READ_ONLY_SLOT_ROLES: tuple[DagRunLaunchSlotRoleEnum, ...] = (
     DagRunLaunchSlotRoleEnum.RESEARCHER,
@@ -271,6 +279,13 @@ class LaunchDagRunAgentSlotSchema(StrictSchemaModel):
             description="Optional declared write file paths owned by this slot.",
         ),
     ]
+    seat_criticality: Annotated[
+        SeatCriticality | None,
+        Field(
+            alias="seatCriticality",
+            description="Optional explicit criticality tier for this agent slot.",
+        ),
+    ]
 
     @model_validator(mode="before")
     @classmethod
@@ -336,6 +351,98 @@ class LaunchDagRunAgentSlotSchema(StrictSchemaModel):
             persona_skill_id=self.persona_skill_id,
             allow_subagents=self.allow_subagents,
             write_files=write_files,
+            seat_criticality=(
+                SeatCriticalityEnum(self.seat_criticality)
+                if self.seat_criticality is not None
+                else None
+            ),
+        )
+        return result
+
+
+class LaunchDagRunScopedRepositorySchema(StrictSchemaModel):
+    """One Workspace-relative repository root and explicitly selected untracked files."""
+
+    root: Annotated[
+        NonBlankDagRunDriverText,
+        Field(
+            description="Workspace-relative Git repository root validated by Forge.",
+            max_length=4096,
+        ),
+    ]
+    expected_head_commit_oid: Annotated[
+        str,
+        Field(
+            alias="expectedHeadCommitOid",
+            description="Canonical lowercase SHA-1 HEAD observed for the repository.",
+            pattern=r"^[0-9a-f]{40}$",
+        ),
+    ]
+    untracked_paths: Annotated[
+        list[Annotated[NonBlankDagRunDriverText, Field(max_length=4096)]] | None,
+        Field(
+            alias="untrackedPaths",
+            description="Explicit Workspace-relative untracked source paths, if any.",
+            max_length=MAX_DAG_RUN_SCOPED_UNTRACKED_PATHS,
+        ),
+    ]
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_optional_fields(cls, value: JsonValue) -> JsonValue:
+        """Normalize omitted untrackedPaths without changing the source list.
+
+        Args:
+            value: Unvalidated scoped repository JSON payload.
+        Return:
+            Payload with the optional wire key explicitly represented.
+        """
+        result = fill_optional_wire_keys(
+            value=value,
+            defaults=_SCOPED_REPOSITORY_OPTIONAL_KEYS,
+        )
+        return result
+
+    def to_inner_dto(self) -> LaunchDagRunScopedRepositoryDto:
+        """Convert the validated repository source into an immutable DTO.
+
+        Args:
+            None.
+        Return:
+            Typed repository scope for the Orchestration wire adapter.
+        """
+        result = LaunchDagRunScopedRepositoryDto(
+            root=self.root,
+            expected_head_commit_oid=self.expected_head_commit_oid,
+            untracked_paths=(
+                tuple(self.untracked_paths) if self.untracked_paths is not None else None
+            ),
+        )
+        return result
+
+
+class LaunchDagRunScopedSourceSchema(StrictSchemaModel):
+    """Bounded explicit multi-repository source intent forwarded to Forge."""
+
+    repositories: Annotated[
+        list[LaunchDagRunScopedRepositorySchema],
+        Field(
+            description="Exact repository roots to snapshot from the registered Workspace.",
+            min_length=1,
+            max_length=MAX_DAG_RUN_SCOPED_REPOSITORIES,
+        ),
+    ]
+
+    def to_inner_dto(self) -> LaunchDagRunScopedSourceDto:
+        """Convert the validated source intent into an immutable DTO.
+
+        Args:
+            None.
+        Return:
+            Typed scoped source for the Orchestration wire adapter.
+        """
+        result = LaunchDagRunScopedSourceDto(
+            repositories=tuple(repository.to_inner_dto() for repository in self.repositories),
         )
         return result
 
@@ -429,6 +536,13 @@ class LaunchAutonomousDagRunRequest(StrictSchemaModel):
         WorkspaceQueryScopeSchema | None,
         Field(description="Optional operator-owned Workspace scope proof."),
     ]
+    scoped_source: Annotated[
+        LaunchDagRunScopedSourceSchema | None,
+        Field(
+            alias="scopedSource",
+            description="Optional explicit read-only Forge source snapshot scope.",
+        ),
+    ]
     forge_session_id: Annotated[
         NonNilCanonicalDagRunUUID | None,
         Field(alias="forgeSessionId", description="Optional canonical non-nil Forge session UUID."),
@@ -500,6 +614,27 @@ class LaunchAutonomousDagRunRequest(StrictSchemaModel):
             alias="mcpServers",
             max_length=MAX_DAG_RUN_MCP_SERVERS,
             description="Optional workspace-scoped R2 MCP server definitions (at most 16).",
+        ),
+    ]
+    settlement_mode: Annotated[
+        DagSettlementMode | None,
+        Field(
+            alias="settlementMode",
+            description="Optional settlement lane override (forge commit vs structured receipt).",
+        ),
+    ]
+    ceo_full_delegation: Annotated[
+        bool | None,
+        Field(
+            alias="ceoFullDelegation",
+            description="Whether the CEO delegated bounded degraded settlement authority.",
+        ),
+    ]
+    allow_degraded_ceo_settlement: Annotated[
+        bool | None,
+        Field(
+            alias="allowDegradedCeoSettlement",
+            description="Whether eligible partial-roster degraded settlement is permitted.",
         ),
     ]
 
@@ -612,6 +747,9 @@ class LaunchAutonomousDagRunRequest(StrictSchemaModel):
             if scope is not None
             else None
         )
+        scoped_source_dto = (
+            self.scoped_source.to_inner_dto() if self.scoped_source is not None else None
+        )
         slots_dto = (
             tuple(slot.to_inner_dto() for slot in self.agent_slots)
             if self.agent_slots is not None
@@ -653,6 +791,7 @@ class LaunchAutonomousDagRunRequest(StrictSchemaModel):
             permissions=permissions_dto,
             default_worktree_path=self.default_worktree_path,
             scope=scope_dto,
+            scoped_source=scoped_source_dto,
             forge_session_id=self.forge_session_id,
             participant_id=self.participant_id,
             start_from_wave_index=self.start_from_wave_index,
@@ -675,6 +814,13 @@ class LaunchAutonomousDagRunRequest(StrictSchemaModel):
                 if self.mcp_servers is not None
                 else None
             ),
+            settlement_mode=(
+                DagSettlementModeEnum(self.settlement_mode)
+                if self.settlement_mode is not None
+                else None
+            ),
+            ceo_full_delegation=self.ceo_full_delegation,
+            allow_degraded_ceo_settlement=self.allow_degraded_ceo_settlement,
         )
         return result
 

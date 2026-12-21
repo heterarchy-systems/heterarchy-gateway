@@ -22,6 +22,8 @@ from app.orchestration.application.inner_dto.types.dag_run.dag_run_driver_types 
     LaunchAutonomousDagRunResponseDict,
     LaunchDagRunAgentSlotRequestDict,
     LaunchDagRunMcpServerRequestDict,
+    LaunchDagRunScopedRepositoryDict,
+    LaunchDagRunScopedSourceDict,
     PauseAutonomousDagRunRequestDict,
     ResumeAutonomousDagRunRequestDict,
 )
@@ -30,6 +32,7 @@ from app.shared.filter_module.orchestration_filter import (
     LaunchDagRunAgentSlotOptionalFilter,
     LaunchDagRunMcpServerOptionalFilter,
     LaunchDagRunOptionalFilter,
+    LaunchDagRunScopedRepositoryOptionalFilter,
     PauseDagRunOptionalFilter,
     ResumeDagRunOptionalFilter,
 )
@@ -45,6 +48,8 @@ from app.shared.ingredient_element.orchestration.dag_run_enums import (
     DagRunLaunchSlotRoleEnum,
     DagRunTaskLaneEnum,
     DagRunTerminalDispositionEnum,
+    DagSettlementModeEnum,
+    SeatCriticalityEnum,
 )
 from app.shared.ingredient_element.orchestration.execution_contract_enums import (
     ExecutionPlanKindEnum,
@@ -56,6 +61,8 @@ from app.shared.types.json_contract import validate_json_object
 
 _LAUNCH_SLOT_REQUEST_ADAPTER = TypeAdapter(LaunchDagRunAgentSlotRequestDict)
 _LAUNCH_MCP_SERVER_REQUEST_ADAPTER = TypeAdapter(LaunchDagRunMcpServerRequestDict)
+_LAUNCH_SCOPED_REPOSITORY_ADAPTER = TypeAdapter(LaunchDagRunScopedRepositoryDict)
+_LAUNCH_SCOPED_SOURCE_ADAPTER = TypeAdapter(LaunchDagRunScopedSourceDict)
 _LAUNCH_DAG_RUN_REQUEST_ADAPTER = TypeAdapter(LaunchAutonomousDagRunRequestDict)
 _PAUSE_DAG_RUN_REQUEST_ADAPTER = TypeAdapter(PauseAutonomousDagRunRequestDict)
 _RESUME_DAG_RUN_REQUEST_ADAPTER = TypeAdapter(ResumeAutonomousDagRunRequestDict)
@@ -73,6 +80,7 @@ class LaunchDagRunAgentSlotDto:
     persona_skill_id: str | None
     allow_subagents: bool
     write_files: tuple[str, ...] | None
+    seat_criticality: SeatCriticalityEnum | None
 
     def to_dict(self) -> LaunchDagRunAgentSlotRequestDict:
         """Serialize one launch slot while omitting unset optional keys.
@@ -93,6 +101,7 @@ class LaunchDagRunAgentSlotDto:
             objective=self.objective,
             persona_skill_id=self.persona_skill_id,
             write_files=list(self.write_files) if self.write_files is not None else None,
+            seat_criticality=self.seat_criticality,
         ).to_body()
         result = _LAUNCH_SLOT_REQUEST_ADAPTER.validate_python(
             {**base, **optional_fields},
@@ -157,6 +166,59 @@ class LaunchDagRunMcpServerDto:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class LaunchDagRunScopedRepositoryDto:
+    """Immutable repository scope forwarded to Forge for exact source validation."""
+
+    root: str
+    expected_head_commit_oid: str
+    untracked_paths: tuple[str, ...] | None
+
+    def to_dict(self) -> LaunchDagRunScopedRepositoryDict:
+        """Serialize a repository source scope without rewriting paths.
+
+        Args:
+            None.
+        Return:
+            Typed camelCase scoped repository dictionary.
+        """
+        base = LaunchDagRunScopedRepositoryDict(
+            root=self.root,
+            expectedHeadCommitOid=self.expected_head_commit_oid,
+        )
+        optional_fields = LaunchDagRunScopedRepositoryOptionalFilter(
+            untracked_paths=(
+                list(self.untracked_paths) if self.untracked_paths is not None else None
+            ),
+        ).to_body()
+        result = _LAUNCH_SCOPED_REPOSITORY_ADAPTER.validate_python(
+            {**base, **optional_fields},
+            strict=True,
+        )
+        return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LaunchDagRunScopedSourceDto:
+    """Immutable explicit multi-repository source intent."""
+
+    repositories: tuple[LaunchDagRunScopedRepositoryDto, ...]
+
+    def to_dict(self) -> LaunchDagRunScopedSourceDict:
+        """Serialize the complete typed repository scope.
+
+        Args:
+            None.
+        Return:
+            Typed camelCase scoped source dictionary.
+        """
+        value = LaunchDagRunScopedSourceDict(
+            repositories=[repository.to_dict() for repository in self.repositories],
+        )
+        result = _LAUNCH_SCOPED_SOURCE_ADAPTER.validate_python(value, strict=True)
+        return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class LaunchAutonomousDagRunCommandDto:
     """Immutable source command for launching an autonomous DAG run."""
 
@@ -176,6 +238,7 @@ class LaunchAutonomousDagRunCommandDto:
     permissions: ExecutionPermissionsDto | None
     default_worktree_path: str
     scope: WorkspaceQueryScopeDto | None
+    scoped_source: LaunchDagRunScopedSourceDto | None
     forge_session_id: UUID | None
     participant_id: UUID | None
     start_from_wave_index: UInt32 | None
@@ -187,6 +250,9 @@ class LaunchAutonomousDagRunCommandDto:
     capture_baseline: bool | None
     task_lane: DagRunTaskLaneEnum | None
     mcp_servers: tuple[LaunchDagRunMcpServerDto, ...] | None
+    settlement_mode: DagSettlementModeEnum | None
+    ceo_full_delegation: bool | None
+    allow_degraded_ceo_settlement: bool | None
 
     def to_dict(self) -> LaunchAutonomousDagRunRequestDict:
         """Serialize the launch command while omitting None optional wire keys.
@@ -218,6 +284,11 @@ class LaunchAutonomousDagRunCommandDto:
         scope_payload: JsonObject | None = (
             validate_json_object(value=self.scope.to_dict()) if self.scope is not None else None
         )
+        scoped_source_payload: JsonObject | None = (
+            validate_json_object(value=self.scoped_source.to_dict())
+            if self.scoped_source is not None
+            else None
+        )
         criteria_payloads: list[JsonObject] | None = (
             [
                 validate_json_object(value=criterion.to_dict())
@@ -243,6 +314,7 @@ class LaunchAutonomousDagRunCommandDto:
             approval_mode=self.approval_mode,
             permissions=permissions_payload,
             scope=scope_payload,
+            scoped_source=scoped_source_payload,
             forge_session_id=self.forge_session_id,
             participant_id=self.participant_id,
             start_from_wave_index=self.start_from_wave_index,
@@ -256,6 +328,9 @@ class LaunchAutonomousDagRunCommandDto:
             capture_baseline=self.capture_baseline,
             task_lane=self.task_lane,
             mcp_servers=mcp_server_payloads,
+            settlement_mode=self.settlement_mode,
+            ceo_full_delegation=self.ceo_full_delegation,
+            allow_degraded_ceo_settlement=self.allow_degraded_ceo_settlement,
         ).to_body()
         result = _LAUNCH_DAG_RUN_REQUEST_ADAPTER.validate_python(
             {**base, **optional_fields},

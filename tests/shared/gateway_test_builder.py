@@ -1,5 +1,6 @@
 """Typed builders and mock transport providers for Gateway HTTP route tests."""
 
+import json
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Literal, Self
@@ -34,6 +35,23 @@ from tests.shared.postgres_test_schema import (
 
 type RequestHandler = Callable[[httpx.Request], httpx.Response]
 type RouteResponseTable = dict[tuple[str, str], tuple[int, JsonValue]]
+
+
+def runner_config_echoing_handler(handler: RequestHandler) -> RequestHandler:
+    """Model a healthy Runner config PUT while forwarding other upstream requests."""
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.method == "PUT" and request.url.path == "/v1/cli/config":
+            try:
+                payload: JsonValue = json.loads(request.content.decode("utf-8"))
+            except UnicodeDecodeError, json.JSONDecodeError:
+                return httpx.Response(400, json={"code": "INVALID_SYNTHETIC_RUNNER_CONFIG"})
+            if not isinstance(payload, dict):
+                return httpx.Response(400, json={"code": "INVALID_SYNTHETIC_RUNNER_CONFIG"})
+            return httpx.Response(200, json=payload)
+        return handler(request)
+
+    return handle
 
 
 def _default_handler(_request: httpx.Request) -> httpx.Response:
@@ -301,6 +319,7 @@ class GatewayTestClientBuilder:
         self._redis_key_prefix = f"test:{uuid4().hex}:"
         self._owns_database_schema = True
         self._handler: RequestHandler = _default_handler
+        self._runner_config_handler: RequestHandler | None = None
 
     def with_failure_simulation(self, *, enabled: bool) -> Self:
         self._settings_builder.with_failure_simulation(enabled=enabled)
@@ -354,6 +373,11 @@ class GatewayTestClientBuilder:
         self._handler = handler
         return self
 
+    def with_runner_config_handler(self, handler: RequestHandler) -> Self:
+        """Override the shared fake Runner config endpoint for explicit failure contracts."""
+        self._runner_config_handler = handler
+        return self
+
     def with_route_table(
         self,
         routes: RouteResponseTable,
@@ -374,10 +398,25 @@ class GatewayTestClientBuilder:
 
     def build_app(self) -> FastAPI:
         settings = self._settings_builder.build()
+
+        def handle_upstream_request(request: httpx.Request) -> httpx.Response:
+            is_runner_config_put = request.method == "PUT" and request.url.path == "/v1/cli/config"
+            if not is_runner_config_put:
+                return self._handler(request)
+            if self._runner_config_handler is not None:
+                return self._runner_config_handler(request)
+            try:
+                decoded: JsonValue = json.loads(request.content.decode("utf-8"))
+            except UnicodeDecodeError, json.JSONDecodeError:
+                return httpx.Response(400, json={"code": "INVALID_SYNTHETIC_RUNNER_CONFIG"})
+            if not isinstance(decoded, dict):
+                return httpx.Response(400, json={"code": "INVALID_SYNTHETIC_RUNNER_CONFIG"})
+            return httpx.Response(200, json=decoded)
+
         container = make_async_container(
             SharedProvider(settings),
             _MockHttpProvider(
-                self._handler,
+                handle_upstream_request,
                 redis_key_prefix=self._redis_key_prefix,
                 redis_enabled=self._redis_enabled,
                 owns_database_schema=self._owns_database_schema,

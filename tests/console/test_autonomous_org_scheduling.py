@@ -18,7 +18,8 @@ from sqlalchemy import select, update
 from app.console.application.hub.schedule.console_schedule_dag_scope_app import (
     expected_forge_locator,
 )
-from app.console.database.console_hub_orm import ScheduledOccurrenceORM
+from app.console.database.console_db_engine import ConsoleDatabase
+from app.console.database.console_hub_orm import HubMetaORM, ScheduledOccurrenceORM
 from app.console.schema.discussion.console_discussion_handoff_schema import (
     DiscussionScheduleHandoffResponse,
 )
@@ -28,12 +29,14 @@ from app.console.schema.hub.console_schedule_schema import (
     ScheduledOccurrenceItem,
     SchedulesResponse,
 )
+from app.console.utils import cli_utils
 from app.console.utils.time_utils import now_epoch_ms
 from app.forge.schema.envelope.forge_envelope_schema import ForgeWorkspaceScope
 from app.shared.ingredient_element.gateway.console_chat_enums import (
     ConsoleChatErrorCodeEnum,
     ConsoleChatExecutionStatusEnum,
 )
+from app.shared.settings_modules.database_settings import DatabaseSettings
 from app.shared.types.base_types import JsonObject, JsonValue
 from tests.console.test_discussion_v02_contracts import _minimal_session_response
 from tests.orchestration.test_dag_run_routes import member_payload, run_payload
@@ -48,6 +51,24 @@ def _find_schedule(*, client: TestClient, schedule_id: str) -> ScheduledJobItem:
     """Read schedules list and return the exact ScheduledJobItem matching schedule_id."""
     parsed = SchedulesResponse.model_validate_json(client.get(_SCHEDULES).content)
     return next(item for item in parsed.schedules if item.schedule_id == schedule_id)
+
+
+async def _set_cli_tool_enabled(*, database_url: str, tool: str, enabled: bool) -> None:
+    """Upsert a CLI enabled flag in hub_meta for schedule preflight tests."""
+    db = ConsoleDatabase.from_settings(settings=DatabaseSettings(database_url=database_url))
+    await db.ensure_schema()
+    try:
+        key = f"{cli_utils.CLI_ENABLED_META_KEY_PREFIX}{tool}"
+        async with db.create_session() as session:
+            existing = await session.get(HubMetaORM, key)
+            val = "true" if enabled else "false"
+            if existing is None:
+                session.add(HubMetaORM(key=key, value=val))
+            else:
+                existing.value = val
+            await session.commit()
+    finally:
+        await db.dispose()
 
 
 def _wait_for_schedule_occurrence(
@@ -547,10 +568,19 @@ def test_team_roster_resolution_prior_summary_continuity_and_fail_closed_blockin
     dag_created_ms = [0]
     chat_runs: list[JsonObject] = []
     dag_launches: list[JsonObject] = []
+    runner_config_fail = [False]
 
     def handler(request: httpx.Request) -> httpx.Response:
         now_ms = now_epoch_ms()
         path = request.url.path
+        if request.method == "PUT" and path == "/v1/cli/config" and runner_config_fail[0]:
+            return httpx.Response(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                json={"code": "SYNTHETIC_RUNNER_CONFIG_UNAVAILABLE"},
+            )
+        if request.method == "PUT" and path == "/v1/cli/config":
+            runner_config: JsonObject = json.loads(request.content.decode("utf-8"))
+            return httpx.Response(status.HTTP_200_OK, json=runner_config)
         if request.method == "GET" and path == f"/internal/v1/workspaces/{ws_id}/teams":
             return httpx.Response(
                 status.HTTP_200_OK,
@@ -617,27 +647,6 @@ def test_team_roster_resolution_prior_summary_continuity_and_fail_closed_blockin
                         },
                     ],
                     "truncated": False,
-                },
-            )
-        if request.method == "GET" and path == f"/internal/v1/workspaces/{ws_id}/leadership":
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json={
-                    "leadership": {
-                        "workspaceId": ws_id,
-                        "activityId": None,
-                        "teamId": team_id,
-                        "state": "active",
-                        "leadershipRevision": 2,
-                        "leaderParticipationId": leader_part_id,
-                        "leaderProfileId": leader_prof_id,
-                        "leaderParticipantId": None,
-                        "leaderDisplayName": "Chief Architect",
-                        "stabilizationUntilMs": None,
-                        "updatedAtMs": now_ms,
-                        "currentElection": None,
-                    },
-                    "reviewHistory": {"entries": [], "nextCursor": None},
                 },
             )
         if request.method == "GET" and path.startswith("/internal/v1/agent-profiles/"):
@@ -845,7 +854,7 @@ def test_team_roster_resolution_prior_summary_continuity_and_fail_closed_blockin
             )
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": f"unhandled {path}"})
 
-    with builder.daemon_client(handler=handler) as client:
+    with builder.daemon_client(handler=handler, runner_config_handler=handler) as client:
         disc_resp = client.post(
             _SCHEDULES,
             json={
@@ -985,8 +994,8 @@ def test_team_roster_resolution_prior_summary_continuity_and_fail_closed_blockin
         )
         assert str(chat_done1.status) == "completed"
         assert chat_done1.result_summary == "Leader chat summary #1: green across all nodes."
-        assert chat_runs[0]["model_id"] == "claude-opus-4-7"
-        assert chat_runs[0]["provider"] == "claude"
+        assert chat_runs[0]["model_id"] == "gpt-6.2-astra"
+        assert chat_runs[0]["provider"] == "codex"
 
         client.post(f"{_SCHEDULES}/{chat_sched_id}/run-now", json={"request_id": str(uuid4())})
         chat_occ2 = _find_schedule(client=client, schedule_id=chat_sched_id).last_occurrence
@@ -998,6 +1007,28 @@ def test_team_roster_resolution_prior_summary_continuity_and_fail_closed_blockin
         )
         assert str(chat_done2.status) == "completed"
         assert "Leader chat summary #1: green across all nodes." in str(chat_runs[1]["prompt"])
+
+        runs_before_sync_failure = len(chat_runs)
+        runner_config_fail[0] = True
+        client.post(f"{_SCHEDULES}/{chat_sched_id}/run-now", json={"request_id": str(uuid4())})
+        blocked_sync_occurrence = _find_schedule(
+            client=client,
+            schedule_id=chat_sched_id,
+        ).last_occurrence
+        assert blocked_sync_occurrence is not None
+        blocked_sync = _wait_for_schedule_occurrence(
+            client=client,
+            schedule_id=chat_sched_id,
+            expected_occurrence_id=blocked_sync_occurrence.occurrence_id,
+        )
+        assert str(blocked_sync.status) == "blocked"
+        assert blocked_sync.execution_id is None
+        assert (
+            blocked_sync.error is not None and "No execution was dispatched" in blocked_sync.error
+        )
+        assert len(chat_runs) == runs_before_sync_failure
+        runner_config_fail[0] = False
+
         suffixed_h1 = client.get(
             f"/diagnostics/console/chat/leader-standup-{chat_occ1.occurrence_id[-8:]}"
         )
@@ -1493,6 +1524,60 @@ def test_native_organization_team_schedules_resolve_from_ledger_without_fallback
         assert str(dag_done.status) == "completed", dag_done.error
         assert (dag_launches[0]["organizationId"], dag_launches[0]["teamId"]) == (org_id, team_id)
 
+        # Specific team member placing a DAG schedule becomes its coordinator (주최자)
+        member_dag_created = client.post(
+            _SCHEDULES,
+            json={
+                "title": "Member-Organized Security DAG",
+                "workspace_id": ws_id,
+                "workspace_name": "Core Workspace",
+                "skill_package_id": None,
+                "team_id": team_id,
+                "organization_id": org_id,
+                "organizer_profile_id": member_a_prof,
+                "created_by_kind": "agent_mcp",
+                "trigger": {
+                    "kind": "once",
+                    "run_at_ms": now_epoch_ms() + 86_400_000,
+                    "timezone": "Asia/Seoul",
+                },
+                "action": _dag_action_payload(
+                    workspace_id=ws_id,
+                    location_id=loc_id,
+                    host_path=str(tmp_path),
+                    approval_mode="ask_for_approval",
+                ),
+            },
+        )
+        assert member_dag_created.status_code == status.HTTP_200_OK, member_dag_created.text
+        member_dag_item = next(
+            item
+            for item in SchedulesResponse.model_validate_json(member_dag_created.content).schedules
+            if item.title == "Member-Organized Security DAG"
+        )
+        assert member_dag_item.organizer_profile_id == member_a_prof
+        assert member_dag_item.organizer_name == "Security Auditor"
+        assert member_dag_item.organizer_role == "Reviewer"
+        member_dag_done = run_and_wait(client=client, schedule_id=member_dag_item.schedule_id)
+        assert str(member_dag_done.status) == "completed", member_dag_done.error
+        assert dag_launches[1]["coordinatorModelId"] == "gpt-6.2-sol"
+        assert dag_launches[1]["coordinatorProvider"] == "codex"
+
+        # Disabling the organizer's CLI provider fails closed (blocked) instead of substituting a model
+        asyncio.run(
+            _set_cli_tool_enabled(
+                database_url=builder.database_url,
+                tool="codex",
+                enabled=False,
+            )
+        )
+        blocked_occ = run_and_wait(client=client, schedule_id=member_dag_item.schedule_id)
+        assert str(blocked_occ.status) == "blocked"
+        assert (
+            blocked_occ.error is not None and "blocked_organizer_cli_disabled" in blocked_occ.error
+        )
+        assert len(dag_launches) == 2
+
 
 def test_concurrent_non_blocking_runner_startup_reattach_and_unknown_resolution(
     tmp_path: Path,
@@ -1923,6 +2008,7 @@ def test_discussion_schedule_handoff_route_and_mcp_schedule_tools(tmp_path: Path
     builder = ScheduledTestBuilder(root=tmp_path)
     ws_id, loc_id, team_id = str(uuid4()), str(uuid4()), str(uuid4())
     native_org_id, native_team_id = str(uuid4()), str(uuid4())
+    ceo_profile_id, member_profile_id = str(uuid4()), str(uuid4())
     scope_dict = {
         "workspace_id": ws_id,
         "workspace_revision": 1,
@@ -1934,6 +2020,10 @@ def test_discussion_schedule_handoff_route_and_mcp_schedule_tools(tmp_path: Path
     }
     locator = expected_forge_locator(scope=ForgeWorkspaceScope.model_validate(scope_dict))
     handoff_calls: list[JsonObject] = []
+    mcp_profiles = {
+        ceo_profile_id: ("Team-Orchestrator", "claude", "claude-fable-5-2"),
+        member_profile_id: ("Alpha Architect", "agy", "gemini-4-neon"),
+    }
 
     def handler(request: httpx.Request) -> httpx.Response:
         now_ms = now_epoch_ms()
@@ -1943,6 +2033,34 @@ def test_discussion_schedule_handoff_route_and_mcp_schedule_tools(tmp_path: Path
                 workspace_id=ws_id, organization_id=native_org_id
             )
             return httpx.Response(reply_status, json=reply)
+        if request.method == "GET" and path == f"/internal/v1/organizations/{native_org_id}/ledger":
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json=_native_ledger_payload(
+                    organization_id=native_org_id,
+                    workspace_id=ws_id,
+                    orchestrator_profile_id=ceo_profile_id,
+                    team_id=native_team_id,
+                    team_state="active",
+                    leadership_state="LEADERLESS",
+                    leader=None,
+                    members=[(str(uuid4()), member_profile_id, "Alpha Strategy")],
+                ),
+            )
+        if request.method == "GET" and path.startswith("/internal/v1/agent-profiles/"):
+            prof_id = path.rsplit("/", 1)[-1]
+            if prof_id in mcp_profiles:
+                name, engine, model = mcp_profiles[prof_id]
+                return httpx.Response(
+                    status.HTTP_200_OK,
+                    json=_profile_payload(
+                        profile_id=prof_id,
+                        display_name=name,
+                        cli_engine=engine,
+                        preferred_model=model,
+                        now_ms=now_ms,
+                    ),
+                )
         if request.method == "POST" and path == "/v1/discussions/disc-handoff-99/schedule-handoff":
             body: JsonObject = (
                 json.loads(request.content.decode("utf-8")) if request.content else {}
@@ -2036,14 +2154,6 @@ def test_discussion_schedule_handoff_route_and_mcp_schedule_tools(tmp_path: Path
                     "truncated": False,
                 },
             )
-        if request.method == "GET" and path == f"/internal/v1/workspaces/{ws_id}/leadership":
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json={
-                    "leadership": None,
-                    "reviewHistory": {"entries": [], "nextCursor": None},
-                },
-            )
         if request.method == "POST" and path == "/v1/discussions":
             doc = _minimal_session_response(session_id="disc-mcp-executed")
             doc["workspaceId"] = ws_id
@@ -2076,6 +2186,21 @@ def test_discussion_schedule_handoff_route_and_mcp_schedule_tools(tmp_path: Path
 
         mcp_headers = _issue_mcp_bearer_headers(client=client)
 
+        # Standalone schedule without organizer_profile_id or explicit model MUST fail closed
+        is_err_no_model, no_model_msg = _call_mcp_tool(
+            client=client,
+            headers=mcp_headers,
+            name="heterarchy_create_schedule",
+            arguments={
+                "title": "Missing Model Standalone",
+                "action_kind": "chat",
+                "prompt": "Should fail closed without default model",
+                "offset_minutes": 30,
+            },
+        )
+        assert is_err_no_model
+        assert "기본 모델이 없습니다" in no_model_msg
+
         is_err, disc_json = _call_mcp_tool(
             client=client,
             headers=mcp_headers,
@@ -2091,6 +2216,9 @@ def test_discussion_schedule_handoff_route_and_mcp_schedule_tools(tmp_path: Path
                 "team_id": team_id,
                 "team_name": "Core Team",
                 "source_session_id": "disc-handoff-99",
+                "provider": "claude",
+                "model_id": "claude-sonnet-5-5",
+                "effect": "high",
             },
         )
         assert not is_err, disc_json
@@ -2113,6 +2241,9 @@ def test_discussion_schedule_handoff_route_and_mcp_schedule_tools(tmp_path: Path
                 "workspace_id": ws_id,
                 "workspace_path": str(tmp_path),
                 "dag_write_access": True,
+                "provider": "claude",
+                "model_id": "claude-sonnet-5-5",
+                "effect": "high",
             },
         )
         assert not is_err_dag, dag_json
@@ -2130,6 +2261,9 @@ def test_discussion_schedule_handoff_route_and_mcp_schedule_tools(tmp_path: Path
                 "prompt": "Inspect system sockets",
                 "offset_minutes": 30,
                 "full_access": True,
+                "provider": "claude",
+                "model_id": "claude-sonnet-5-5",
+                "effect": "high",
             },
         )
         assert not is_err_esc, esc_json
@@ -2209,6 +2343,51 @@ def test_discussion_schedule_handoff_route_and_mcp_schedule_tools(tmp_path: Path
         assert (mcp_native.organization_id, mcp_native.team_id) == (native_org_id, native_team_id)
         assert str(mcp_native.approval_state) == "pending_ceo_approval"
         assert mcp_native.enabled is False
+
+        # Team member placing a schedule becomes the pinned organizer (주최자) with their own model
+        is_err_member_org, member_org_json = _call_mcp_tool(
+            client=client,
+            headers=mcp_headers,
+            name="heterarchy_create_schedule",
+            arguments={
+                "title": "MCP Member-Hosted Alpha Check",
+                "workspace_id": ws_id,
+                "action_kind": "chat",
+                "prompt": "Check 1m alpha signal",
+                "offset_minutes": 45,
+                "team_id": native_team_id,
+                "organization_id": native_org_id,
+                "organizer_profile_id": member_profile_id,
+            },
+        )
+        assert not is_err_member_org, member_org_json
+        mcp_member_org = ScheduledJobItem.model_validate_json(member_org_json)
+        assert mcp_member_org.organizer_profile_id == member_profile_id
+        assert mcp_member_org.organizer_name == "Alpha Architect"
+        assert mcp_member_org.organizer_role == "Alpha Strategy"
+        assert mcp_member_org.action is not None and mcp_member_org.action.kind == "chat"
+        assert mcp_member_org.action.request.model_id == "gemini-4-neon"
+        assert str(mcp_member_org.action.request.provider) == "agy"
+
+        # Outsider organizer_profile_id not in the Organization is rejected fail-closed
+        is_err_outsider, outsider_msg = _call_mcp_tool(
+            client=client,
+            headers=mcp_headers,
+            name="heterarchy_create_schedule",
+            arguments={
+                "title": "Outsider Schedule Attempt",
+                "workspace_id": ws_id,
+                "action_kind": "chat",
+                "prompt": "Should fail",
+                "offset_minutes": 45,
+                "team_id": native_team_id,
+                "organization_id": native_org_id,
+                "organizer_profile_id": str(uuid4()),
+            },
+        )
+        assert is_err_outsider
+        assert "blocked_organizer_not_in_org" in outsider_msg
+
         is_err_org_list, org_list_json = _call_mcp_tool(
             client=client,
             headers=mcp_headers,
@@ -2216,9 +2395,10 @@ def test_discussion_schedule_handoff_route_and_mcp_schedule_tools(tmp_path: Path
             arguments={"organization_id": native_org_id},
         )
         assert not is_err_org_list, org_list_json
-        assert [item["schedule_id"] for item in json.loads(org_list_json)] == [
-            mcp_native.schedule_id
-        ]
+        assert {item["schedule_id"] for item in json.loads(org_list_json)} == {
+            mcp_native.schedule_id,
+            mcp_member_org.schedule_id,
+        }
         is_err_clear_team, _ = _call_mcp_tool(
             client=client,
             headers=mcp_headers,

@@ -484,6 +484,7 @@ async def _best_effort_sync_excluded_build_root(
             configured=cli_overrides,
             excluded_build_root=excluded_build_root,
             mcp_servers=mcp_servers,
+            include_empty_mcp_servers=True,
         )
         try:
             await runner_calling.update_cli_config(body=validate_json_object(value=runner_body))

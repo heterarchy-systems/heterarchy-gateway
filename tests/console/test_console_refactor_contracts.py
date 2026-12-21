@@ -353,6 +353,15 @@ class _AsyncCallbackTransport(httpx.AsyncBaseTransport):
 
     @override
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if request.method == "PUT" and request.url.path == "/v1/cli/config":
+            payload = json.loads(request.content)
+            if isinstance(payload, dict):
+                return httpx.Response(status.HTTP_200_OK, json=payload, request=request)
+            return httpx.Response(
+                status.HTTP_400_BAD_REQUEST,
+                json={"code": "INVALID_SYNTHETIC_RUNNER_CONFIG"},
+                request=request,
+            )
         return await self._handler(request)
 
 

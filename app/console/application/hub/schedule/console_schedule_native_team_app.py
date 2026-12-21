@@ -5,6 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from uuid import UUID
 
+from pydantic import ValidationError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.console.application.console_model_catalog_app import ConsoleModelCatalogApplication
 from app.console.application.hub.schedule.console_schedule_continuity_app import (
     parse_canonical_non_nil_uuid,
 )
@@ -12,20 +16,26 @@ from app.console.application.hub.schedule.console_schedule_dag_scope_app import 
     ScheduleBlockedPreflightError,
 )
 from app.console.application.hub.schedule.console_schedule_team_app import (
-    configured_discussion_seats,
     discussion_request_with_seats,
-    extract_profile_model,
     fetch_profiles_by_id,
 )
+from app.console.application.hub.schedule.organizer.console_schedule_organizer_app import (
+    extract_strict_profile_model,
+    resolve_organization_schedule_organizer,
+)
+from app.console.application.runtime.console_runtime_settings_app import load_cli_enabled_map
+from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.schema.discussion.console_discussion_schema import (
     CreateDiscussionRequest,
     DiscussionSeatSpecInputSchema,
 )
+from app.console.schema.hub.console_schedule_schema import ScheduledDagRequest
 from app.orchestration.application.organization.organization_native_app import (
     OrganizationNativeApplication,
 )
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.exception.base_exception import BaseExcept
+from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleCliProviderEnum
 from app.shared.ingredient_element.gateway.console_discussion_enums import (
     DiscussionSeatProviderEnum,
 )
@@ -34,6 +44,8 @@ from app.shared.ingredient_element.orchestration.organization_enums import (
     OrganizationTeamLeadershipStateEnum,
     TeamStateEnum,
 )
+from app.shared.ingredient_element.orchestration.profile_enums import CliEngineEnum
+from app.shared.utils.model_policy import is_retired_model
 
 _SEAT_LABEL_MAX_CHARS = 120
 
@@ -108,16 +120,18 @@ async def resolve_native_team_roster(
     *,
     calling: OrchestrationCalling,
     target: NativeTeamTarget,
+    organizer_profile_id: str | None = None,
 ) -> NativeTeamRoster:
-    """Read the Organization ledger and resolve one active native Team's roster and coordinator.
+    """Read the Organization ledger and resolve one active native Team's roster and organizer.
 
     The ledger is the only authority: no workspace-scoped lookups and no fallback seats.
 
     Args:
         calling: Authenticated Orchestration caller.
         target: Native Organization and Team bound on the schedule.
+        organizer_profile_id: Optional bound organizer Agent Profile UUID hosting this schedule.
     Return:
-        NativeTeamRoster whose coordinator is the ACTIVE leader, else the Orchestrator.
+        NativeTeamRoster whose coordinator is the bound organizer, else ACTIVE leader, else CEO.
     """
     try:
         outcome = await OrganizationNativeApplication(calling=calling).fetch_ledger(
@@ -158,13 +172,56 @@ async def resolve_native_team_roster(
         raise ScheduleBlockedPreflightError(
             f"blocked_team_empty: native team '{team_name}' has 0 joined members"
         )
+    orchestrator = ledger["organization"]["orchestrator"]
+    orch_uuid = UUID(orchestrator["profileId"])
+    if organizer_profile_id is not None and organizer_profile_id.strip():
+        req_uuid = parse_canonical_non_nil_uuid(raw_value=organizer_profile_id)
+        if req_uuid is None:
+            raise ScheduleBlockedPreflightError(
+                "blocked_organizer_invalid: bound organizer_profile_id is not a canonical UUID"
+            )
+        if req_uuid == orch_uuid:
+            return NativeTeamRoster(
+                team_name=team_name,
+                coordinator=NativeTeamSeat(
+                    profile_id=orch_uuid,
+                    display_name=orchestrator["displayName"],
+                    role="CEO · 오케스트레이터",
+                ),
+                members=members,
+            )
+        in_target = next((seat for seat in members if seat.profile_id == req_uuid), None)
+        if in_target is not None:
+            return NativeTeamRoster(
+                team_name=team_name,
+                coordinator=in_target,
+                members=tuple(seat for seat in members if seat.profile_id != req_uuid),
+            )
+        for other_team in ledger["teams"]:
+            if other_team["team"]["state"] != TeamStateEnum.ACTIVE.value:
+                continue
+            for member in other_team["members"]:
+                if member["profileId"] == str(req_uuid):
+                    return NativeTeamRoster(
+                        team_name=team_name,
+                        coordinator=NativeTeamSeat(
+                            profile_id=req_uuid,
+                            display_name=member["displayName"],
+                            role=member["role"] or other_team["team"]["name"],
+                        ),
+                        members=members,
+                    )
+        raise ScheduleBlockedPreflightError(
+            f"blocked_organizer_not_in_org: scheduled organizer '{req_uuid}' is no longer in "
+            f"Organization '{ledger['organization']['displayName']}'"
+        )
+
     leadership = team["leadership"]
     if leadership["state"] != OrganizationTeamLeadershipStateEnum.ACTIVE.value:
-        orchestrator = ledger["organization"]["orchestrator"]
         result = NativeTeamRoster(
             team_name=team_name,
             coordinator=NativeTeamSeat(
-                profile_id=UUID(orchestrator["profileId"]),
+                profile_id=orch_uuid,
                 display_name=orchestrator["displayName"],
                 role="Orchestrator",
             ),
@@ -212,38 +269,50 @@ async def apply_native_team_roster_to_discussion_request(
     request: CreateDiscussionRequest,
     target: NativeTeamTarget,
     orchestration_calling: OrchestrationCalling,
+    database: ConsoleDatabase | None = None,
+    organizer_profile_id: str | None = None,
 ) -> CreateDiscussionRequest:
-    """Seat the native Team coordinator as Moderator and its other JOINED members as debaters.
+    """Seat the bound schedule organizer (or team leader/CEO) as Moderator and members as debaters.
 
     Args:
         request: Base CreateDiscussionRequest configured on the schedule.
         target: Native Organization and Team bound on the schedule.
         orchestration_calling: Authenticated Orchestration caller.
+        database: Optional ConsoleDatabase owner for CLI enabled check.
+        organizer_profile_id: Optional bound organizer Agent Profile UUID hosting this schedule.
     Return:
-        CreateDiscussionRequest staffed exclusively from the Organization ledger roster.
+        CreateDiscussionRequest staffed exclusively from the Organization ledger without fallbacks.
     """
-    roster = await resolve_native_team_roster(calling=orchestration_calling, target=target)
+    enabled_map, _ = await resolve_disabled_cli_model_ids(
+        orchestration_calling=orchestration_calling,
+        database=database,
+    )
+    roster = await resolve_native_team_roster(
+        calling=orchestration_calling,
+        target=target,
+        organizer_profile_id=organizer_profile_id,
+    )
     if len(roster.members) < 2:
         raise ScheduleBlockedPreflightError(
             f"blocked_team_roster_insufficient: native team '{roster.team_name}' has "
-            f"{len(roster.members)} debater(s) besides its coordinator; a Discussion needs 2"
+            f"{len(roster.members)} debater(s) besides its organizer; a Discussion needs 2"
         )
     seats = (roster.coordinator, *roster.members)
     profiles = await fetch_profiles_by_id(
         calling=orchestration_calling, profile_ids={seat.profile_id for seat in seats}
     )
-    configured_moderator, _ = configured_discussion_seats(request=request)
     resolved_seats: list[DiscussionSeatSpecInputSchema] = []
     for seat in seats:
-        resolved = extract_profile_model(
-            profile=profiles.get(seat.profile_id),
-            fallback_provider=str(configured_moderator.provider),
-            fallback_effect=configured_moderator.effect,
-        )
+        resolved = extract_strict_profile_model(profile=profiles.get(seat.profile_id))
         if resolved is None:
             raise ScheduleBlockedPreflightError(
                 f"blocked_team_profile_unresolved: Agent Profile '{seat.profile_id}' of native "
                 f"team '{roster.team_name}' has no active model"
+            )
+        if not enabled_map.get(resolved.provider, True):
+            raise ScheduleBlockedPreflightError(
+                f"blocked_organizer_cli_disabled: Agent Profile '{resolved.display_name}' uses "
+                f"disabled CLI provider '{resolved.provider}'"
             )
         resolved_seats.append(
             DiscussionSeatSpecInputSchema(
@@ -261,3 +330,140 @@ async def apply_native_team_roster_to_discussion_request(
         request=request, moderator_seat=resolved_seats[0], debater_seats=resolved_seats[1:]
     )
     return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ResolvedScheduledDagLaunchModelConfig:
+    """Resolved coordinator model specification and merged excluded models for a scheduled DAG."""
+
+    coordinator_provider: CliEngineEnum
+    coordinator_model_id: str
+    coordinator_effect: str
+    excluded_models: list[str] | None
+
+
+async def resolve_disabled_cli_model_ids(
+    *,
+    orchestration_calling: OrchestrationCalling,
+    database: ConsoleDatabase | None = None,
+    session: AsyncSession | None = None,
+) -> tuple[dict[str, bool], tuple[str, ...]]:
+    """Load CLI enabled flags and collect active catalog model IDs for disabled CLI providers.
+
+    Args:
+        orchestration_calling: Authenticated Orchestration caller for model catalog lookup.
+        database: Optional ConsoleDatabase owner used when no session is supplied.
+        session: Optional open async console database session.
+    Return:
+        Tuple of ``(enabled_map, disabled_model_ids)``.
+    """
+    enabled_map: dict[str, bool]
+    if session is not None:
+        enabled_map = await load_cli_enabled_map(session=session)
+    elif database is not None:
+        async with database.create_session() as db_session:
+            enabled_map = await load_cli_enabled_map(session=db_session)
+    else:
+        enabled_map = {provider.value: True for provider in ConsoleCliProviderEnum}
+
+    if all(enabled_map.values()):
+        return (enabled_map, ())
+    try:
+        catalog = await ConsoleModelCatalogApplication(
+            orchestration_calling=orchestration_calling
+        ).read_catalog()
+    except BaseExcept, RuntimeError, ValueError, ValidationError:
+        return (enabled_map, ())
+    disabled_ids = tuple(
+        dict.fromkeys(
+            entry.id
+            for entry in catalog.models
+            if not enabled_map.get(str(entry.provider), True)
+            and not is_retired_model(model=entry.id)
+        )
+    )
+    return (enabled_map, disabled_ids)
+
+
+async def resolve_scheduled_dag_launch_model_config(
+    *,
+    database: ConsoleDatabase,
+    orchestration_calling: OrchestrationCalling,
+    request: ScheduledDagRequest,
+    organization_id: UUID | None,
+    team_id: UUID | None = None,
+    organizer_profile_id: str | None = None,
+) -> ResolvedScheduledDagLaunchModelConfig:
+    """Resolve the bound organizer's live coordinator model for a scheduled DAG without fallbacks.
+
+    If the bound organizer or configured model uses a disabled CLI provider, execution fails closed
+    with ScheduleBlockedPreflightError instead of silently substituting another model.
+
+    Args:
+        database: Application-scoped ConsoleDatabase owner.
+        orchestration_calling: Authenticated Orchestration caller.
+        request: Stored ScheduledDagRequest snapshot.
+        organization_id: Optional Native Organization UUID owning the scheduled team.
+        team_id: Optional Native Organization Team UUID bound on the schedule.
+        organizer_profile_id: Optional Agent Profile UUID of the party who placed/hosts the schedule.
+    Return:
+        ResolvedScheduledDagLaunchModelConfig with verified coordinator and merged exclusions.
+    """
+    enabled_map, disabled_models = await resolve_disabled_cli_model_ids(
+        orchestration_calling=orchestration_calling,
+        database=database,
+    )
+    provider = str(request.provider)
+    model_id = request.model_id
+    effect = request.effect
+
+    if organization_id is not None and team_id is not None:
+        organizer = await resolve_organization_schedule_organizer(
+            calling=orchestration_calling,
+            organization_id=organization_id,
+            team_id=team_id,
+            requested_organizer_profile_id=organizer_profile_id,
+            enabled_map=enabled_map,
+            for_preflight=True,
+        )
+        provider = organizer.provider
+        model_id = organizer.model_id
+        effect = organizer.effect
+    elif organizer_profile_id is not None and organizer_profile_id.strip():
+        org_pid = parse_canonical_non_nil_uuid(raw_value=organizer_profile_id)
+        if org_pid is None:
+            raise ScheduleBlockedPreflightError(
+                "blocked_organizer_invalid: scheduled organizer_profile_id is not a canonical UUID"
+            )
+        profiles = await fetch_profiles_by_id(calling=orchestration_calling, profile_ids={org_pid})
+        strict_model = extract_strict_profile_model(profile=profiles.get(org_pid))
+        if strict_model is None:
+            raise ScheduleBlockedPreflightError(
+                f"blocked_organizer_profile_unresolved: Organizer Agent Profile '{org_pid}' has "
+                "no active model configured"
+            )
+        provider = strict_model.provider
+        model_id = strict_model.model_id
+        effect = strict_model.effect
+
+    if is_retired_model(model=model_id):
+        raise ScheduleBlockedPreflightError(
+            f"blocked_organizer_model_retired: Scheduled model '{model_id}' is retired"
+        )
+    if not enabled_map.get(provider, True):
+        raise ScheduleBlockedPreflightError(
+            f"blocked_organizer_cli_disabled: CLI provider '{provider}' for scheduled organizer "
+            f"model '{model_id}' is disabled"
+        )
+
+    merged_excluded = [
+        item
+        for item in dict.fromkeys((*request.excluded_model_ids, *disabled_models))
+        if item != model_id
+    ]
+    return ResolvedScheduledDagLaunchModelConfig(
+        coordinator_provider=CliEngineEnum(provider),
+        coordinator_model_id=model_id,
+        coordinator_effect=effect,
+        excluded_models=merged_excluded or None,
+    )

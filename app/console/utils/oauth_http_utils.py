@@ -72,7 +72,7 @@ MCP_INSTRUCTIONS = (
     "/ heterarchy_update_agent_profile to manage global Agent Profiles with personaSkillId, "
     "heterarchy_create_organization / heterarchy_create_organization_team / "
     "heterarchy_add_organization_team_member to build Native Organizations and Teams, "
-    "heterarchy_list_teams / heterarchy_list_elections for team governance, "
+    "heterarchy_list_teams for team inspection, "
     "heterarchy_list_schedules / heterarchy_create_schedule / heterarchy_update_schedule / "
     "heterarchy_delete_schedule / heterarchy_run_schedule_now to schedule recurring team "
     "discussions, CLI check-ins, and autonomous DAG runs (differential autonomy gate auto-approves "

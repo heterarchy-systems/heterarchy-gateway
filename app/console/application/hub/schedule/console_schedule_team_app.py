@@ -1,4 +1,4 @@
-"""Dynamic Organization Team and Leadership roster resolution for scheduled executions."""
+"""Dynamic Organization Team roster resolution for scheduled executions."""
 
 from __future__ import annotations
 
@@ -22,17 +22,10 @@ from app.console.schema.discussion.console_discussion_schema import (
     DiscussionModelsInputSchema,
     DiscussionSeatSpecInputSchema,
 )
-from app.orchestration.application.organization.organization_leadership_app import (
-    OrganizationLeadershipApplication,
-)
 from app.orchestration.application.organization.organization_team_app import (
     OrganizationTeamApplication,
 )
 from app.orchestration.application.profile_app import ProfileApplication
-from app.orchestration.schema.organization.orchestration_leadership_schema import (
-    LeadershipSummarySchema,
-    LeadershipViewResponse,
-)
 from app.orchestration.schema.organization.orchestration_team_schema import (
     TeamMemberPageResponse,
     TeamMemberSummarySchema,
@@ -42,7 +35,6 @@ from app.orchestration.schema.profile.orchestration_profile_schema import Profil
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.exception import BaseExcept
 from app.shared.filter_module.organization_filter import (
-    LeadershipViewFilter,
     TeamListFilter,
     TeamMemberListFilter,
 )
@@ -53,17 +45,12 @@ from app.shared.ingredient_element.gateway.console_discussion_enums import (
 )
 from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
 from app.shared.ingredient_element.orchestration.organization_enums import (
-    LeadershipStateEnum,
     TeamMembershipStateEnum,
     TeamStateEnum,
 )
 from app.shared.ingredient_element.orchestration.profile_enums import ProfileLifecycleStateEnum
 from app.shared.utils.model_policy import is_retired_model, is_valid_effect_key
 
-_CONFIRMED_LEADERSHIP_STATES = {
-    LeadershipStateEnum.ACTIVE.value,
-    LeadershipStateEnum.STABILIZING.value,
-}
 _LEADER_ROLE_HINTS = {"leader", "moderator", "coordinator", "lead"}
 _VALID_CLI_PROVIDERS = {item.value for item in ConsoleCliProviderEnum}
 
@@ -148,40 +135,6 @@ def extract_profile_model(
     )
 
 
-async def _fetch_confirmed_leadership(
-    *,
-    calling: OrchestrationCalling,
-    workspace_id: UUID,
-    team_id: UUID,
-) -> LeadershipSummarySchema | None:
-    """Query team-scoped then workspace-scoped leadership for an active/stabilizing leader.
-
-    Args:
-        calling: Authenticated Orchestration caller.
-        workspace_id: Target workspace UUID.
-        team_id: Target Organization Team UUID.
-    Return:
-        Active or stabilizing LeadershipSummarySchema when confirmed, else None.
-    """
-    app = OrganizationLeadershipApplication(calling=calling)
-    team_filter = LeadershipViewFilter.model_validate({"teamId": str(team_id)})
-    for filters in (team_filter, LeadershipViewFilter()):
-        try:
-            outcome = await app.fetch_leadership(workspace_id=workspace_id, filters=filters)
-        except BaseExcept, RuntimeError, ValueError:
-            continue
-        if outcome.body_kind is not UpstreamReplyKind.RESULT:
-            continue
-        lead = LeadershipViewResponse.model_validate(outcome.response).leadership
-        if (
-            lead is not None
-            and str(lead.state) in _CONFIRMED_LEADERSHIP_STATES
-            and (lead.leader_participation_id is not None or lead.leader_profile_id is not None)
-        ):
-            return lead
-    return None
-
-
 async def fetch_profiles_by_id(
     *,
     calling: OrchestrationCalling,
@@ -214,58 +167,18 @@ async def apply_live_team_leader_to_chat_request(
     team_id: str | None,
     orchestration_calling: OrchestrationCalling | None,
 ) -> ConsoleChatRequest:
-    """Prefer the live team/workspace leader's preferred_model and cli_engine for scheduled chat.
+    """Return the configured scheduled chat request unchanged.
 
     Args:
         request: Base ConsoleChatRequest configured on the schedule.
-        workspace_id: Optional workspace UUID string.
-        team_id: Optional assigned Organization Team UUID string.
-        orchestration_calling: Optional Orchestration caller for live leadership lookup.
+        workspace_id: Unused legacy workspace UUID string retained for call compatibility.
+        team_id: Unused legacy team UUID string retained for call compatibility.
+        orchestration_calling: Unused legacy Orchestration caller retained for call compatibility.
     Return:
-        Updated ConsoleChatRequest using the live leader model when resolved, else original request.
+        Original ConsoleChatRequest without legacy workspace-leadership lookup.
     """
-    ws_uuid = parse_canonical_non_nil_uuid(raw_value=workspace_id)
-    team_uuid = parse_canonical_non_nil_uuid(raw_value=team_id)
-    if ws_uuid is None or team_uuid is None or orchestration_calling is None:
-        return request
-    leadership = await _fetch_confirmed_leadership(
-        calling=orchestration_calling,
-        workspace_id=ws_uuid,
-        team_id=team_uuid,
-    )
-    leader_profile_id = leadership.leader_profile_id if leadership is not None else None
-    if leader_profile_id is None and leadership is not None and leadership.leader_participation_id:
-        try:
-            team_app = OrganizationTeamApplication(calling=orchestration_calling)
-            m_out = await team_app.list_team_members(
-                workspace_id=ws_uuid, team_id=team_uuid, filters=TeamMemberListFilter()
-            )
-            if m_out.body_kind is UpstreamReplyKind.RESULT:
-                items = TeamMemberPageResponse.model_validate(m_out.response).items
-                target_pid = leadership.leader_participation_id
-                leader_profile_id = next(
-                    (it.profile_id for it in items if it.participation_id == target_pid), None
-                )
-        except BaseExcept, RuntimeError, ValueError, ValidationError:
-            leader_profile_id = None
-    if leader_profile_id is None:
-        return request
-    profiles = await fetch_profiles_by_id(
-        calling=orchestration_calling, profile_ids={leader_profile_id}
-    )
-    resolved = extract_profile_model(
-        profile=profiles.get(leader_profile_id),
-        fallback_provider=request.provider.value,
-        fallback_effect=request.effect,
-    )
-    if resolved is None:
-        return request
-    updates = {
-        "model_id": resolved.model_id,
-        "provider": ConsoleCliProviderEnum(resolved.provider),
-        "effect": resolved.effect,
-    }
-    return request.model_copy(update=updates)
+    _ = (workspace_id, team_id, orchestration_calling)
+    return request
 
 
 def _default_codex_seat(*, model_id: str) -> DiscussionSeatSpecInputSchema:
@@ -374,33 +287,14 @@ def _seat_from_profile_or_fallback(
 def _select_leader_and_debaters(
     *,
     active_members: list[TeamMemberSummarySchema],
-    leadership: LeadershipSummarySchema | None,
 ) -> tuple[UUID | None, list[TeamMemberSummarySchema]]:
     """Partition active team members into moderator profile_id and ordered debater members.
 
     Args:
         active_members: Active joined members of the Organization Team.
-        leadership: Optional confirmed team or workspace LeadershipSummarySchema.
     Return:
         Tuple of moderator profile UUID (if known) and remaining debater member summaries.
     """
-    if leadership is not None:
-        l_part, l_prof = leadership.leader_participation_id, leadership.leader_profile_id
-        matched = next(
-            (
-                m
-                for m in active_members
-                if (l_part is not None and m.participation_id == l_part)
-                or (l_prof is not None and m.profile_id == l_prof)
-            ),
-            None,
-        )
-        if matched is not None:
-            others = [m for m in active_members if m.participation_id != matched.participation_id]
-            return (matched.profile_id or l_prof, others)
-        if l_prof is not None:
-            return (l_prof, list(active_members))
-
     hinted = next(
         (
             m
@@ -474,11 +368,8 @@ async def apply_live_team_roster_to_discussion_request(
             f"blocked_team_empty: assigned team '{team.name}' has 0 active members"
         )
 
-    leadership = await _fetch_confirmed_leadership(
-        calling=orchestration_calling, workspace_id=ws_uuid, team_id=team_uuid
-    )
     leader_pid, debater_members = _select_leader_and_debaters(
-        active_members=active_members, leadership=leadership
+        active_members=active_members,
     )
     profile_ids = {m.profile_id for m in active_members if m.profile_id is not None}
     if leader_pid is not None:
@@ -486,11 +377,7 @@ async def apply_live_team_roster_to_discussion_request(
     profiles = await fetch_profiles_by_id(calling=orchestration_calling, profile_ids=profile_ids)
 
     fallback_mod, fallback_debaters = configured_discussion_seats(request=request)
-    leader_label = (
-        leadership.leader_display_name
-        if leadership is not None and leadership.leader_display_name
-        else "Team Leader"
-    )
+    leader_label = "Team Leader"
     moderator_seat = _seat_from_profile_or_fallback(
         profile=profiles.get(leader_pid) if leader_pid is not None else None,
         fallback=fallback_mod,

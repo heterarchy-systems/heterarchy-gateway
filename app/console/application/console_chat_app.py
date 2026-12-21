@@ -22,6 +22,7 @@ from app.console.application.mcp_registry.console_mcp_role_mount_app import (
 )
 from app.console.application.mcp_registry.console_mcp_runner_sync_app import (
     reconcile_runner_mcp_config_if_needed,
+    require_runner_mcp_config_applied,
 )
 from app.console.application.runtime.console_runtime_settings_app import (
     assert_cli_providers_enabled,
@@ -525,10 +526,11 @@ async def run_chat_turn(
         timeout_seconds=timeout_seconds,
         runner_effect=runner_effect,
     )
-    await reconcile_runner_mcp_config_if_needed(
+    sync_status = await reconcile_runner_mcp_config_if_needed(
         runner_calling=runner_calling,
         runner_sync_body=dispatch_context.runner_sync_body,
     )
+    require_runner_mcp_config_applied(sync_status=sync_status)
     runner_result, unreachable_url = await _invoke_runner_run(
         runner_calling=runner_calling,
         runner_url=runner_url,
@@ -586,10 +588,11 @@ async def run_chat_turn_with_database(
             timeout_seconds=timeout_seconds,
             runner_effect=runner_effect,
         )
-    await reconcile_runner_mcp_config_if_needed(
+    sync_status = await reconcile_runner_mcp_config_if_needed(
         runner_calling=runner_calling,
         runner_sync_body=dispatch_context.runner_sync_body,
     )
+    require_runner_mcp_config_applied(sync_status=sync_status)
     runner_result, unreachable_url = await _invoke_runner_run(
         runner_calling=runner_calling,
         runner_url=runner_url,

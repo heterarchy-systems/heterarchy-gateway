@@ -2,7 +2,11 @@
 
 from dishka.integrations.fastapi import DishkaRoute, FromDishka
 from fastapi import APIRouter, Response, status
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.console.application.organization.console_org_control_app import (
+    cascade_delete_organization_team,
+)
 from app.orchestration.application.organization.organization_native_app import (
     OrganizationNativeApplication,
 )
@@ -12,6 +16,7 @@ from app.orchestration.exceptions.orchestration_exceptions import (
 )
 from app.orchestration.schema.organization.orchestration_native_organization_request_schema import (
     OrganizationTeamCreateRequest,
+    OrganizationTeamDeleteRequest,
     OrganizationTeamMemberAddRequest,
     OrganizationTeamMemberRemoveRequest,
     OrganizationTeamRetireRequest,
@@ -148,6 +153,36 @@ async def retire_organization_team_route(
 ) -> OrganizationTeamMutationResponse | OrchestrationBackendErrorResponse:
     """Retire or replay one exact native Organization Team revision."""
     outcome = await OrganizationNativeApplication(calling=calling).retire_team(
+        organization_id=organization_id,
+        team_id=team_id,
+        request=payload,
+    )
+    result = orchestration_http_response(
+        outcome=outcome,
+        response=response,
+        response_model=OrganizationTeamMutationResponse,
+    )
+    return result
+
+
+@router.post(
+    "/{organization_id}/teams/{team_id}/delete",
+    response_model=OrganizationTeamMutationResponse | OrchestrationBackendErrorResponse,
+    responses=ORCHESTRATION_ERROR_RESPONSES,
+    status_code=status.HTTP_200_OK,
+)
+async def delete_organization_team_route(
+    organization_id: NonNilCanonicalOrganizationUUID,
+    team_id: NonNilCanonicalOrganizationUUID,
+    payload: OrganizationTeamDeleteRequest,
+    response: Response,
+    calling: FromDishka[OrchestrationCalling],
+    session: FromDishka[AsyncSession],
+) -> OrganizationTeamMutationResponse | OrchestrationBackendErrorResponse:
+    """Abort active team DAGs, delete the Organization Team revision, and cascade-clean artifacts."""
+    outcome = await cascade_delete_organization_team(
+        session=session,
+        orchestration_calling=calling,
         organization_id=organization_id,
         team_id=team_id,
         request=payload,

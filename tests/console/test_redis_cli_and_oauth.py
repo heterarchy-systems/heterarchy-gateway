@@ -358,6 +358,38 @@ async def test_cli_quotas_singleflight_coalesces_concurrent_requests_and_skips_d
         "claude": {"state": "not_configured", "windows": []},
         "observed_at_ms": 1700000001234,
     }
+    expected_gateway_quota_payload: JsonObject = {
+        "codex_state": "available",
+        "primary": {
+            "used_percent": 25,
+            "duration_minutes": 300,
+            "resets_at_sec": 1800000000,
+            "nearing_exhaustion": False,
+        },
+        "secondary": None,
+        "codex_observed_at_ms": None,
+        "codex_account_observed_at_ms": None,
+        "codex_rate_limit": None,
+        "codex_error_code": None,
+        "codex_issue": None,
+        "antigravity": {
+            "state": "unavailable",
+            "windows": [],
+            "observed_at_ms": None,
+            "rate_limit": None,
+            "error_code": None,
+            "issue": None,
+        },
+        "claude": {
+            "state": "not_configured",
+            "windows": [],
+            "observed_at_ms": None,
+            "rate_limit": None,
+            "error_code": None,
+            "issue": None,
+        },
+        "observed_at_ms": 1700000001234,
+    }
 
     async def handle_upstream(request: httpx.Request) -> httpx.Response:
         nonlocal runner_quota_calls
@@ -413,7 +445,7 @@ async def test_cli_quotas_singleflight_coalesces_concurrent_requests_and_skips_d
             release_leader.set()
             responses = await asyncio.wait_for(asyncio.gather(*tasks), timeout=3.0)
             assert [res.status_code for res in responses] == [status.HTTP_200_OK] * 5
-            assert [res.json() for res in responses] == [valid_quota_payload] * 5
+            assert [res.json() for res in responses] == [expected_gateway_quota_payload] * 5
             assert runner_quota_calls == 1
 
             cached_keys = [
@@ -432,7 +464,7 @@ async def test_cli_quotas_singleflight_coalesces_concurrent_requests_and_skips_d
                 "/diagnostics/console/cli/quotas", headers=_LOOPBACK_HEADERS
             )
             assert cached_res.status_code == status.HTTP_200_OK
-            assert cached_res.json() == valid_quota_payload
+            assert cached_res.json() == expected_gateway_quota_payload
             assert runner_quota_calls == 1
 
 
@@ -517,6 +549,7 @@ async def test_cli_settings_caches_clean_sync_only_and_invalidates_on_path_and_r
             .with_redis_key_prefix(prefix)
             .with_local_auth_fallback_dir(path=state_dir)
             .with_handler(handle_sync)
+            .with_runner_config_handler(handle_sync)
             .build_app()
         )
         async with (

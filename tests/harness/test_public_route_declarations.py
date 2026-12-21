@@ -151,28 +151,3 @@ def test_shared_error_response_definitions_match_openapi_status_models() -> None
         "#/components/schemas/MixedDependencyFailureResponse",
         "#/components/schemas/MixedHttpDetailResponse",
     }
-
-    mixed_post_path = "/mixed/workspaces/{workspace_id}/dags/governance-overview"
-    mixed_post_404 = _response_schema(document, mixed_post_path, "post", "404")
-    assert mixed_post_404["$ref"] == "#/components/schemas/MixedDependencyFailureResponse"
-    mixed_422 = _response_schema(document, mixed_post_path, "post", "422")
-    validation_schemas = mixed_422["anyOf"]
-    assert isinstance(validation_schemas, list)
-    validation_refs = {
-        schema["$ref"]
-        for schema in validation_schemas
-        if isinstance(schema, dict) and "$ref" in schema
-    }
-    assert "#/components/schemas/MixedDependencyFailureResponse" in validation_refs
-    fastapi_validation = next(
-        schema
-        for schema in validation_schemas
-        if isinstance(schema, dict) and schema.get("title") == "HTTPValidationError"
-    )
-    detail = fastapi_validation["properties"]["detail"]
-    assert isinstance(detail, dict)
-    validation_issue = detail["items"]
-    assert isinstance(validation_issue, dict)
-    assert {"input", "ctx"}.issubset(validation_issue["properties"])
-    mixed_default = _response_schema(document, mixed_post_path, "post", "default")
-    assert mixed_default["$ref"] == "#/components/schemas/MixedDependencyFailureResponse"

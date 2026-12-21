@@ -1,4 +1,4 @@
-"""Typed Workspace scope, review, snapshot, and governance HTTP contracts."""
+"""Typed Workspace scope and execution snapshot HTTP contracts."""
 
 from typing import Annotated
 from uuid import UUID
@@ -7,11 +7,7 @@ from dishka.integrations.fastapi import DishkaRoute, FromDishka
 from fastapi import APIRouter, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
 
-from app.orchestration.application.autonomy.autonomy_reviewer_app import AutonomyReviewerApplication
 from app.orchestration.application.autonomy.autonomy_scope_app import AutonomyScopeApplication
-from app.orchestration.application.autonomy.autonomy_settlement_app import (
-    AutonomySettlementApplication,
-)
 from app.orchestration.application.autonomy.autonomy_snapshot_app import AutonomySnapshotApplication
 from app.orchestration.exceptions.orchestration_exceptions import (
     ORCHESTRATION_ERROR_RESPONSES,
@@ -23,22 +19,11 @@ from app.orchestration.realtime.snapshot_output_sse import (
     SnapshotOutputStreamingResponse,
     open_snapshot_output_stream,
 )
-from app.orchestration.schema.autonomy.orchestration_autonomy_reviewer_schema import (
-    AssignReviewerRequest,
-    RecordReviewVerdictRequest,
-    ReviewerOperationResponse,
-    VerifyNodeCompletionGateRequest,
-)
 from app.orchestration.schema.autonomy.orchestration_autonomy_scope_schema import (
     RegisteredWorkspaceScopeResponse,
     WorkspaceScopeListResponse,
     WorkspaceScopeQueryResponse,
     WorkspaceScopeRegisterRequest,
-)
-from app.orchestration.schema.autonomy.orchestration_autonomy_settlement_schema import (
-    DagSettlementAuthorityRequest,
-    DagSettlementAuthorityResponse,
-    DagSettlementGovernanceResponse,
 )
 from app.orchestration.schema.autonomy.orchestration_autonomy_snapshot_schema import (
     ExecutionSnapshotOutcomeResponse,
@@ -53,7 +38,6 @@ from app.orchestration.schema.types.autonomy_types import SnapshotUUID
 from app.orchestration.utils.orchestration_route_utils import orchestration_http_response
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.filter_module.autonomy_filter import (
-    DagSettlementGovernanceFilter,
     ExecutionSnapshotFilter,
     ExecutionSnapshotOutputStreamFilter,
 )
@@ -68,17 +52,6 @@ router = APIRouter(
     prefix="/workspaces",
     tags=["orchestration-autonomy"],
     route_class=DishkaRoute,
-)
-_REVIEWER_OPERATION_RESPONSES: ResponseModels = (
-    ORCHESTRATION_ERROR_RESPONSES
-    | build_response_models(
-        definitions=(
-            ResponseModelDefinition(
-                status_code=status.HTTP_409_CONFLICT,
-                model=ReviewerOperationResponse | OrchestrationBackendErrorResponse,
-            ),
-        )
-    )
 )
 _EXECUTION_SNAPSHOT_RESPONSES: ResponseModels = (
     ORCHESTRATION_ERROR_RESPONSES
@@ -148,75 +121,6 @@ async def fetch_workspace_scope_route(
         outcome=outcome,
         response=response,
         response_model=WorkspaceScopeQueryResponse,
-        workspace_id=workspace_id,
-    )
-    return result
-
-
-@router.post(
-    "/{workspace_id}/reviewer-assignments",
-    response_model=ReviewerOperationResponse | OrchestrationBackendErrorResponse,
-    responses=_REVIEWER_OPERATION_RESPONSES,
-)
-async def assign_reviewer_route(
-    workspace_id: UUID,
-    payload: AssignReviewerRequest,
-    response: Response,
-    calling: FromDishka[OrchestrationCalling],
-) -> ReviewerOperationResponse | OrchestrationBackendErrorResponse:
-    outcome = await AutonomyReviewerApplication(orchestration_calling=calling).assign_reviewer(
-        workspace_id=workspace_id, request=payload
-    )
-    result = orchestration_http_response(
-        outcome=outcome,
-        response=response,
-        response_model=ReviewerOperationResponse,
-        workspace_id=workspace_id,
-    )
-    return result
-
-
-@router.post(
-    "/{workspace_id}/reviewer-verdicts",
-    response_model=ReviewerOperationResponse | OrchestrationBackendErrorResponse,
-    responses=_REVIEWER_OPERATION_RESPONSES,
-)
-async def record_reviewer_verdict_route(
-    workspace_id: UUID,
-    payload: RecordReviewVerdictRequest,
-    response: Response,
-    calling: FromDishka[OrchestrationCalling],
-) -> ReviewerOperationResponse | OrchestrationBackendErrorResponse:
-    outcome = await AutonomyReviewerApplication(
-        orchestration_calling=calling
-    ).record_reviewer_verdict(workspace_id=workspace_id, request=payload)
-    result = orchestration_http_response(
-        outcome=outcome,
-        response=response,
-        response_model=ReviewerOperationResponse,
-        workspace_id=workspace_id,
-    )
-    return result
-
-
-@router.post(
-    "/{workspace_id}/node-completion-gate",
-    response_model=ReviewerOperationResponse | OrchestrationBackendErrorResponse,
-    responses=_REVIEWER_OPERATION_RESPONSES,
-)
-async def verify_node_completion_gate_route(
-    workspace_id: UUID,
-    payload: VerifyNodeCompletionGateRequest,
-    response: Response,
-    calling: FromDishka[OrchestrationCalling],
-) -> ReviewerOperationResponse | OrchestrationBackendErrorResponse:
-    outcome = await AutonomyReviewerApplication(
-        orchestration_calling=calling
-    ).verify_node_completion_gate(workspace_id=workspace_id, request=payload)
-    result = orchestration_http_response(
-        outcome=outcome,
-        response=response,
-        response_model=ReviewerOperationResponse,
         workspace_id=workspace_id,
     )
     return result
@@ -336,54 +240,6 @@ async def purge_execution_snapshots_route(
         outcome=outcome,
         response=response,
         response_model=PurgeExecutionSnapshotsResponse,
-        workspace_id=workspace_id,
-    )
-    return result
-
-
-@router.post(
-    "/{workspace_id}/dag-settlement-authority",
-    response_model=DagSettlementAuthorityResponse | OrchestrationBackendErrorResponse,
-    responses=ORCHESTRATION_ERROR_RESPONSES,
-)
-async def check_dag_settlement_authority_route(
-    workspace_id: UUID,
-    payload: DagSettlementAuthorityRequest,
-    response: Response,
-    calling: FromDishka[OrchestrationCalling],
-) -> DagSettlementAuthorityResponse | OrchestrationBackendErrorResponse:
-    outcome = await AutonomySettlementApplication(
-        orchestration_calling=calling
-    ).check_dag_settlement_authority(workspace_id=workspace_id, request=payload)
-    result = orchestration_http_response(
-        outcome=outcome,
-        response=response,
-        response_model=DagSettlementAuthorityResponse,
-        workspace_id=workspace_id,
-    )
-    return result
-
-
-@router.get(
-    "/{workspace_id}/dag-settlement-governance",
-    response_model=DagSettlementGovernanceResponse | OrchestrationBackendErrorResponse,
-    responses=ORCHESTRATION_ERROR_RESPONSES,
-)
-async def fetch_dag_settlement_governance_route(
-    workspace_id: UUID,
-    request: Request,
-    filters: Annotated[DagSettlementGovernanceFilter, Query()],
-    response: Response,
-    calling: FromDishka[OrchestrationCalling],
-) -> DagSettlementGovernanceResponse | OrchestrationBackendErrorResponse:
-    query = checked_query_filter(request=request, filters=filters)
-    outcome = await AutonomySettlementApplication(
-        orchestration_calling=calling
-    ).fetch_dag_settlement_governance(workspace_id=workspace_id, filters=query)
-    result = orchestration_http_response(
-        outcome=outcome,
-        response=response,
-        response_model=DagSettlementGovernanceResponse,
         workspace_id=workspace_id,
     )
     return result

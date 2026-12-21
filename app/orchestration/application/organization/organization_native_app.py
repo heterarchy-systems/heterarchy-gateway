@@ -42,6 +42,7 @@ from app.orchestration.application.organization.organization_team_app import (
 from app.orchestration.schema.organization.orchestration_native_organization_request_schema import (
     OrganizationCreateRequest,
     OrganizationTeamCreateRequest,
+    OrganizationTeamDeleteRequest,
     OrganizationTeamMemberAddRequest,
     OrganizationTeamMemberRemoveRequest,
     OrganizationTeamRetireRequest,
@@ -98,6 +99,13 @@ def to_organization_dto(organization: OrganizationSchema) -> OrganizationDto:
 
 
 def _to_capacity_dto(capacity: OrganizationCapacitySchema) -> OrganizationCapacityDto:
+    """Convert one validated Organization capacity schema into its immutable DTO.
+
+    Args:
+        capacity: Validated OrganizationCapacitySchema payload.
+    Return:
+        Immutable OrganizationCapacityDto instance.
+    """
     result = OrganizationCapacityDto(
         teams_used=capacity.teams_used,
         teams_limit=capacity.teams_limit,
@@ -114,7 +122,15 @@ def _to_team_dto(
     organization_id: UUID,
     expected_team_id: UUID | None,
 ) -> OrganizationTeamDto:
-    """Fence one Organization Team to its Organization, optional path Team and JOINED members."""
+    """Fence one Organization Team to its Organization, optional path Team and JOINED members.
+
+    Args:
+        team: Validated OrganizationTeamSchema record.
+        organization_id: Owning Organization UUID.
+        expected_team_id: Optional expected Team UUID for mutations.
+    Return:
+        Immutable OrganizationTeamDto fenced to organization_id.
+    """
     record = team.team
     if record.workspace_id != organization_id:
         raise ValueError("Organization Team escaped its Organization")
@@ -147,6 +163,13 @@ def _to_team_dto(
 
 
 def _parse_organization_list(payload: JsonValue) -> OrganizationListResponseDict:
+    """Parse and convert a native Organization list payload.
+
+    Args:
+        payload: Raw JSON payload from Orchestration.
+    Return:
+        Validated OrganizationListResponseDict.
+    """
     schema = OrganizationListResponse.model_validate(payload)
     result = OrganizationListResponseDto(
         organizations=tuple(to_organization_dto(organization=item) for item in schema.organizations)
@@ -159,6 +182,14 @@ def _parse_organization_create(
     *,
     command: OrganizationCreateCommandDto,
 ) -> OrganizationCreateResponseDict:
+    """Parse and fence a native Organization creation response against its command.
+
+    Args:
+        payload: Raw JSON payload from Orchestration.
+        command: Submitted OrganizationCreateCommandDto.
+    Return:
+        Validated OrganizationCreateResponseDict.
+    """
     schema = OrganizationCreateResponse.model_validate(payload)
     organization = schema.organization
     if organization.organization_id != command.organization_id:
@@ -185,6 +216,14 @@ def _parse_workspace_read(
     *,
     workspace_id: UUID,
 ) -> WorkspaceOrganizationResponseDict:
+    """Parse and fence a workspace Organization lookup response.
+
+    Args:
+        payload: Raw JSON payload from Orchestration.
+        workspace_id: Expected workspace UUID.
+    Return:
+        Validated WorkspaceOrganizationResponseDict.
+    """
     schema = WorkspaceOrganizationResponse.model_validate(payload)
     if schema.workspace_id != workspace_id:
         raise ValueError("Workspace Organization read answered a different workspace")
@@ -211,6 +250,14 @@ def _parse_workspace_read(
 
 
 def _parse_organization_archive(payload: JsonValue, *, organization_id: UUID) -> OrganizationDict:
+    """Parse and verify a native Organization archive response.
+
+    Args:
+        payload: Raw JSON payload from Orchestration.
+        organization_id: Expected Organization UUID.
+    Return:
+        Validated archived OrganizationDict.
+    """
     schema = OrganizationArchiveResponse.model_validate(payload)
     organization = schema.organization
     if organization.organization_id != organization_id:
@@ -226,6 +273,14 @@ def _parse_organization_ledger(
     *,
     organization_id: UUID,
 ) -> OrganizationLedgerResponseDict:
+    """Parse and fence a native Organization ledger response.
+
+    Args:
+        payload: Raw JSON payload from Orchestration.
+        organization_id: Expected Organization UUID.
+    Return:
+        Validated OrganizationLedgerResponseDict.
+    """
     schema = OrganizationLedgerResponse.model_validate(payload)
     if schema.organization.organization_id != organization_id:
         raise ValueError("Organization ledger answered a different Organization")
@@ -246,6 +301,15 @@ def _parse_team_mutation(
     organization_id: UUID,
     team_id: UUID,
 ) -> OrganizationTeamMutationResponseDict:
+    """Parse and fence a native Organization Team mutation response.
+
+    Args:
+        payload: Raw JSON payload from Orchestration.
+        organization_id: Expected Organization UUID.
+        team_id: Expected Team UUID.
+    Return:
+        Validated OrganizationTeamMutationResponseDict.
+    """
     schema = OrganizationTeamMutationResponse.model_validate(payload)
     result = OrganizationTeamMutationResponseDto(
         team=_to_team_dto(
@@ -482,6 +546,34 @@ class OrganizationNativeApplication:
             calling=self._calling,
             method="POST",
             path=f"{_ORGANIZATIONS_PATH}/{organization_id}/teams/{team_id}/retire",
+            parse_result=partial(
+                _parse_team_mutation, organization_id=organization_id, team_id=team_id
+            ),
+            body=request.to_inner_dto().to_dict(),
+            result_statuses=_MUTATION_RESULT_STATUSES,
+        )
+        return result
+
+    async def delete_team(
+        self,
+        *,
+        organization_id: UUID,
+        team_id: UUID,
+        request: OrganizationTeamDeleteRequest,
+    ) -> OrchestrationOutcomeDto[OrganizationTeamMutationResponseDict]:
+        """Delete (or replay) one exact native Organization Team revision and free its team slot.
+
+        Args:
+            organization_id: Canonical Organization UUID from the public route.
+            team_id: Canonical Team UUID from the public route.
+            request: Strictly validated Team delete command.
+        Return:
+            Original source HTTP status and typed Team mutation result or backend error.
+        """
+        result = await execute_orchestration_operation(
+            calling=self._calling,
+            method="POST",
+            path=f"{_ORGANIZATIONS_PATH}/{organization_id}/teams/{team_id}/delete",
             parse_result=partial(
                 _parse_team_mutation, organization_id=organization_id, team_id=team_id
             ),

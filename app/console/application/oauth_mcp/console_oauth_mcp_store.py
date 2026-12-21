@@ -4,7 +4,7 @@ import secrets
 from typing import Annotated
 
 from pydantic import Field, ValidationError
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.inner_dto.console_oauth_mcp_dto import (
@@ -194,6 +194,19 @@ async def register_client(
             message="client_credentials grant requires confidential client authentication"
         )
     response_types = list(request.response_types) or ["code"]
+    stale_cutoff = issued_at - int(OAuthMcpBudgetEnum.STALE_CLIENT_TTL_SECONDS)
+    active_token_exists = exists(
+        select(1).where(
+            OAuthTokenORM.client_id == OAuthClientORM.client_id,
+            OAuthTokenORM.revoked.is_(False),
+        )
+    )
+    await session.execute(
+        delete(OAuthClientORM).where(
+            OAuthClientORM.client_id_issued_at < stale_cutoff,
+            ~active_token_exists,
+        )
+    )
     session.add(
         OAuthClientORM(
             client_id=client_id,

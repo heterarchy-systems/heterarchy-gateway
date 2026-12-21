@@ -18,12 +18,15 @@ from app.console.database.console_hub_orm import (
 from app.console.schema.hub.console_schedule_schema import (
     ScheduledJobItem,
     ScheduledOccurrenceItem,
+    ScheduleLivenessProjection,
     ScheduleTrigger,
 )
 from app.shared.ingredient_element.gateway.console_hub_enums import (
     ScheduleApprovalStateEnum,
     ScheduleBudgetEnum,
     ScheduleCreatorKindEnum,
+    ScheduleOccurrenceStatusEnum,
+    ScheduleOnParkedPolicyEnum,
 )
 
 
@@ -54,7 +57,9 @@ async def load_schedules_for_response(*, session: AsyncSession) -> list[Schedule
             order_by=(
                 case(
                     (
-                        ScheduledOccurrenceORM.status.in_(_UNRESOLVED_STATUSES),
+                        ScheduledOccurrenceORM.status.in_(
+                            (*_UNRESOLVED_STATUSES, ScheduleOccurrenceStatusEnum.PARKED.value)
+                        ),
                         0,
                     ),
                     else_=1,
@@ -139,6 +144,9 @@ async def load_schedules_for_response(*, session: AsyncSession) -> list[Schedule
                 team_id=schedule.team_id,
                 team_name=schedule.team_name,
                 organization_id=schedule.organization_id,
+                organizer_profile_id=schedule.organizer_profile_id,
+                organizer_name=schedule.organizer_name,
+                organizer_role=schedule.organizer_role,
                 created_by_kind=ScheduleCreatorKindEnum(schedule.created_by_kind),
                 source_session_id=schedule.source_session_id,
                 approval_state=ScheduleApprovalStateEnum(schedule.approval_state),
@@ -149,6 +157,20 @@ async def load_schedules_for_response(*, session: AsyncSession) -> list[Schedule
                 next_run_at_ms=next_run_at_ms,
                 last_occurrence=_occurrence_item(row=latest) if latest is not None else None,
                 recent_occurrences=recent_by_schedule.get(schedule.schedule_id, []),
+                on_parked=ScheduleOnParkedPolicyEnum(schedule.on_parked),
+                max_tick_duration_seconds=schedule.max_tick_duration_seconds,
+                max_consecutive_failures=schedule.max_consecutive_failures,
+                liveness=ScheduleLivenessProjection(
+                    consecutive_failures=schedule.consecutive_failures,
+                    consecutive_degraded_count=schedule.consecutive_degraded_count,
+                    max_consecutive_failures=schedule.max_consecutive_failures,
+                    circuit_open_at_ms=schedule.circuit_open_at_ms,
+                    last_healthy_at_ms=schedule.last_healthy_at_ms,
+                    deadman_alerted_at_ms=schedule.deadman_alerted_at_ms,
+                    forced_full_audit_every_k=schedule.forced_full_audit_every_k,
+                    tier0_tick_count=schedule.tier0_tick_count,
+                    tier0_scout_miss_count=schedule.tier0_scout_miss_count,
+                ),
             )
         )
     return result

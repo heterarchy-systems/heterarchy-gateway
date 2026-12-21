@@ -7,11 +7,13 @@ from pydantic import TypeAdapter
 
 from app.orchestration.application.inner_dto.dag_run.dag_run_driver_inner_dto import (
     LaunchDagRunMcpServerDto,
+    LaunchDagRunScopedSourceDto,
 )
 from app.orchestration.application.inner_dto.orchestration_execution_dto import (
     ExecutionPermissionsDto,
 )
 from app.orchestration.application.inner_dto.types.organization_collab.organization_collab_types import (
+    OrganizationCollabCandidateIntentDict,
     OrganizationCollabDelegatedReceiptDict,
     OrganizationCollabInspectionResponseDict,
     OrganizationCollabLaunchRequestDict,
@@ -40,6 +42,50 @@ from app.shared.types.json_contract import validate_json_object
 _LAUNCH_COLLAB_REQUEST_ADAPTER = TypeAdapter(OrganizationCollabLaunchRequestDict)
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class OrganizationCollabCandidateIntentDto:
+    """Immutable exact author, Forge target, lease and path scope for one selected Team."""
+
+    team_id: UUID
+    member_profile_id: UUID
+    activity_id: UUID
+    goal_id: UUID
+    expected_goal_revision: PositiveCollabCount
+    dag_revision: PositiveCollabCount
+    node_id: UUID
+    expected_node_revision: PositiveCollabCount
+    writer_lease_id: UUID
+    expected_writer_lease_revision: PositiveCollabCount
+    expected_agent_revision: PositiveCollabCount
+    scoped_source: LaunchDagRunScopedSourceDto
+    allowed_paths: tuple[str, ...]
+
+    def to_dict(self) -> OrganizationCollabCandidateIntentDict:
+        """Serialize the exact candidate-author wire fields.
+
+        Args:
+            None.
+        Return:
+            Closed camelCase candidate intent dictionary.
+        """
+        result = OrganizationCollabCandidateIntentDict(
+            teamId=str(self.team_id),
+            memberProfileId=str(self.member_profile_id),
+            activityId=str(self.activity_id),
+            goalId=str(self.goal_id),
+            expectedGoalRevision=self.expected_goal_revision,
+            dagRevision=self.dag_revision,
+            nodeId=str(self.node_id),
+            expectedNodeRevision=self.expected_node_revision,
+            writerLeaseId=str(self.writer_lease_id),
+            expectedWriterLeaseRevision=self.expected_writer_lease_revision,
+            expectedAgentRevision=self.expected_agent_revision,
+            scopedSource=self.scoped_source.to_dict(),
+            allowedPaths=list(self.allowed_paths),
+        )
+        return result
+
+
 def _optional_uuid(value: UUID | None) -> str | None:
     """Convert an optional UUID to canonical string form or None.
 
@@ -66,6 +112,7 @@ class OrganizationCollabLaunchCommandDto:
     permissions: ExecutionPermissionsDto | None
     default_worktree_path: str | None
     mcp_servers: tuple[LaunchDagRunMcpServerDto, ...] | None
+    candidate_intents: tuple[OrganizationCollabCandidateIntentDto, ...] | None
 
     def to_dict(self) -> OrganizationCollabLaunchRequestDict:
         """Serialize the launch command omitting unset optional wire keys.
@@ -86,9 +133,18 @@ class OrganizationCollabLaunchCommandDto:
             if self.permissions is not None
             else None
         )
-        mcp_server_payloads: list[JsonObject] | None = (
-            [validate_json_object(value=server.to_dict()) for server in self.mcp_servers]
-            if self.mcp_servers
+        mcp_server_payloads: list[JsonObject] | None
+        if self.mcp_servers:
+            mcp_server_payloads = [
+                validate_json_object(value=server.to_dict()) for server in self.mcp_servers
+            ]
+        elif self.candidate_intents:
+            mcp_server_payloads = []
+        else:
+            mcp_server_payloads = None
+        candidate_intent_payloads: list[JsonObject] | None = (
+            [validate_json_object(value=intent.to_dict()) for intent in self.candidate_intents]
+            if self.candidate_intents is not None
             else None
         )
         optional_fields = LaunchOrganizationCollabOptionalFilter(
@@ -100,6 +156,7 @@ class OrganizationCollabLaunchCommandDto:
             permissions=permissions_payload,
             default_worktree_path=self.default_worktree_path,
             mcp_servers=mcp_server_payloads,
+            candidate_intents=candidate_intent_payloads,
         ).to_body()
         result = _LAUNCH_COLLAB_REQUEST_ADAPTER.validate_python(
             {**base, **optional_fields},

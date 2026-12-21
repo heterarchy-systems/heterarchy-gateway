@@ -15,7 +15,6 @@ from app.orchestration.schema.autonomy.orchestration_autonomy_scope_schema impor
 )
 from app.orchestration.schema.dag_run.orchestration_dag_run_driver_schema import (
     DagRunAcceptanceCriterionInputSchema,
-    NonBlankDagRunDriverText,
     require_team_for_organization,
     require_unique_acceptance_criterion_ids,
 )
@@ -39,7 +38,10 @@ from app.orchestration.schema.types.dag_run_types import (
     DagRunLaunchSlotProvider,
     DagRunStaffingPolicyKind,
     DagRunTaskLane,
+    DagSettlementMode,
+    NonBlankDagRunDriverText,
     NonNilCanonicalDagRunUUID,
+    SeatCriticality,
 )
 from app.orchestration.schema.types.orchestration_types import UInt32
 from app.shared.base_schema import StrictSchemaModel
@@ -63,6 +65,7 @@ _CONSOLE_SLOT_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
     ("personaSkillId", None),
     ("allowSubagents", False),
     ("writeFiles", None),
+    ("seatCriticality", None),
 )
 _CONSOLE_LAUNCH_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
     ("title", None),
@@ -88,6 +91,9 @@ _CONSOLE_LAUNCH_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
     ("includeTurnContextPack", False),
     ("turnContextPackOptions", None),
     ("mcpServers", None),
+    ("settlementMode", None),
+    ("ceoFullDelegation", None),
+    ("allowDegradedCeoSettlement", None),
 )
 
 
@@ -229,6 +235,13 @@ class ConsoleLaunchAgentSlotSchema(StrictSchemaModel):
         Field(
             alias="writeFiles",
             description="Optional declared write file paths validated by Orchestration.",
+        ),
+    ]
+    seat_criticality: Annotated[
+        SeatCriticality | None,
+        Field(
+            alias="seatCriticality",
+            description="Optional explicit criticality tier for this agent slot.",
         ),
     ]
 
@@ -422,6 +435,27 @@ class ConsoleLaunchDagRunRequest(StrictSchemaModel):
             alias="mcpServers",
             max_length=MAX_DAG_RUN_MCP_SERVERS,
             description="Optional explicit MCP server override forwarded to Orchestration.",
+        ),
+    ]
+    settlement_mode: Annotated[
+        DagSettlementMode | None,
+        Field(
+            alias="settlementMode",
+            description="Optional settlement lane override forwarded to Orchestration.",
+        ),
+    ]
+    ceo_full_delegation: Annotated[
+        bool | None,
+        Field(
+            alias="ceoFullDelegation",
+            description="Whether the CEO delegated bounded degraded settlement authority.",
+        ),
+    ]
+    allow_degraded_ceo_settlement: Annotated[
+        bool | None,
+        Field(
+            alias="allowDegradedCeoSettlement",
+            description="Whether eligible partial-roster degraded settlement is permitted.",
         ),
     ]
 

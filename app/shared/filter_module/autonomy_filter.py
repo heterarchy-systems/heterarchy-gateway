@@ -56,24 +56,6 @@ class ExecutionSnapshotFilter(BaseFilter):
     ]
 
 
-class DagSettlementGovernanceFilter(BaseFilter):
-    """Select one durable settlement governance link by its exact key."""
-
-    goal_id: Annotated[
-        WireUUID,
-        Field(description="Settled Goal identity.", alias="goalId"),
-    ]
-    dag_revision: Annotated[
-        int,
-        Field(
-            description="Positive settled DAG revision.",
-            ge=1,
-            le=INT64_MAX,
-            alias="dagRevision",
-        ),
-    ]
-
-
 class ExecutionSnapshotOutputStreamFilter(ExecutionSnapshotFilter):
     """Select one verified execution snapshot attempt and its catch-up byte offset."""
 

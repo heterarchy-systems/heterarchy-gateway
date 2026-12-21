@@ -60,6 +60,7 @@ from app.shared.ingredient_element.gateway.console_chat_enums import (
     ConsoleChatSseEventEnum,
     ConsoleCliProviderEnum,
 )
+from app.shared.ingredient_element.gateway.console_mcp_registry_enums import McpRunnerSyncStatusEnum
 from app.shared.sse.sse_streaming import SSE_KEEPALIVE_BYTES, DeadlineStreamingResponse
 from app.shared.types.http_types import is_http_2xx_success
 from app.shared.types.json_contract import decode_json, validate_json_object
@@ -753,10 +754,20 @@ async def stream_chat_turn_sse(
     reached_final = False
     should_cancel_remote = False
     try:
-        await reconcile_runner_mcp_config_if_needed(
+        sync_status = await reconcile_runner_mcp_config_if_needed(
             runner_calling=runner_calling,
             runner_sync_body=dispatch_context.runner_sync_body,
         )
+        if sync_status != McpRunnerSyncStatusEnum.APPLIED:
+            yield await _persist_failure_frame(
+                database=database,
+                request=request,
+                error_code=ConsoleChatErrorCodeEnum.CLI_FAILED,
+                execution_status=ConsoleChatExecutionStatusEnum.FAILED,
+                started=started,
+                raw_error_code="MCP_CONFIG_SYNC_PENDING",
+            )
+            return
         should_cancel_remote = True
         response, failure_frame, open_requires_cancel = await _open_runner_stream_or_failure(
             runner_stream_calling=runner_stream_calling,

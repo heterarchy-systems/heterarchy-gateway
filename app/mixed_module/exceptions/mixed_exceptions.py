@@ -303,10 +303,6 @@ MIXED_DAG_RUN_OVERVIEW_RESPONSES: ResponseModels = _mixed_error_responses(
     not_found_model=MixedDependencyFailureResponse | MixedHttpDetailResponse,
 )
 
-MIXED_DAG_GOVERNANCE_RESPONSES: ResponseModels = _mixed_error_responses(
-    not_found_model=MixedDependencyFailureResponse,
-)
-
 MIXED_FORGE_DISPATCH_RESPONSES: ResponseModels = merge_response_models(
     ORCHESTRATION_ERROR_RESPONSES,
     build_response_models(

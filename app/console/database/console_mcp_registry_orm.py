@@ -18,6 +18,12 @@ class ConsoleMcpServerORM(ConsoleOrmBase):
     args_json: Mapped[list[str]] = mapped_column(JSON_COLUMN_TYPE, nullable=False)
     url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     env_keys_json: Mapped[list[str]] = mapped_column(JSON_COLUMN_TYPE, nullable=False)
+    pinned_tools_json: Mapped[list[dict[str, str]]] = mapped_column(
+        JSON_COLUMN_TYPE,
+        nullable=False,
+        default=list,
+        server_default=text("'[]'::jsonb"),
+    )
     access_class: Mapped[str] = mapped_column(String(32), nullable=False)
     scope: Mapped[str] = mapped_column(
         String(16),

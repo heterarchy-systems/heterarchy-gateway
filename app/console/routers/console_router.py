@@ -15,6 +15,10 @@ from app.console.routers.discussion.console_discussion_persona_routers import (
 )
 from app.console.routers.discussion.console_discussion_routers import router as discussion_router
 from app.console.routers.hub.console_hub_routers import router as hub_router
+from app.console.routers.hub.console_item_folder_routers import router as item_folder_router
+from app.console.routers.hub.console_org_control_routers import router as org_control_router
+from app.console.routers.hub.console_org_preset_routers import router as org_preset_router
+from app.console.routers.hub.console_team_preset_routers import router as team_preset_router
 from app.console.routers.mcp_registry.console_mcp_registry_routers import (
     router as mcp_registry_router,
 )
@@ -33,6 +37,10 @@ from app.console.routers.system_health.console_system_health_routers import (
 
 router = APIRouter(tags=["console"], route_class=DishkaRoute)
 router.include_router(hub_router)
+router.include_router(item_folder_router)
+router.include_router(org_control_router)
+router.include_router(org_preset_router)
+router.include_router(team_preset_router)
 router.include_router(chat_router)
 router.include_router(media_router)
 router.include_router(model_catalog_router)

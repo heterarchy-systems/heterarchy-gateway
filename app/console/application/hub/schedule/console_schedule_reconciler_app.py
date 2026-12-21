@@ -7,7 +7,7 @@ import logging
 from collections.abc import Callable
 from uuid import UUID
 
-from fastapi import status
+from fastapi import HTTPException, status
 from sqlalchemy import select, update
 
 from app.console.application.console_discussion_app import ConsoleDiscussionApplication
@@ -16,7 +16,11 @@ from app.console.application.hub.schedule.console_schedule_continuity_app import
     report_occurrence_transition,
 )
 from app.console.application.hub.schedule.console_schedule_dag_executor import (
+    _resolve_terminal_report,
     build_dag_result_summary,
+    extract_inspection_escalation_details,
+    extract_inspection_settlement_quality,
+    inspect_dag_run_with_backoff,
     monitor_scheduled_dag_until_terminal,
 )
 from app.console.application.hub.schedule.console_schedule_source_app import _action_from_json
@@ -42,7 +46,6 @@ from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamR
 from app.shared.ingredient_element.orchestration.dag_run_enums import (
     DagRunDriverStatusEnum,
     DagRunStateEnum,
-    DagRunTerminalDispositionEnum,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -242,8 +245,11 @@ async def _run_reattached_dag_task(
     claim_token: str,
     initial_run_state: str,
     initial_driver_status: str | None,
+    initial_terminal_disposition: str | None,
+    initial_terminal_summary: str | None,
     initially_reported_running: bool,
     timeout_floor_seconds: float,
+    max_tick_duration_seconds: int | None = None,
 ) -> None:
     """Monitor a re-attached active DAG run after Gateway restart and capture unexpected errors.
 
@@ -256,8 +262,11 @@ async def _run_reattached_dag_task(
         claim_token: Persisted occurrence claim UUID string.
         initial_run_state: Observed Orchestration DAG-run state.
         initial_driver_status: Observed driver status.
+        initial_terminal_disposition: Observed terminal disposition.
+        initial_terminal_summary: Observed terminal summary.
         initially_reported_running: Whether occurrence was already marked RUNNING.
         timeout_floor_seconds: Baseline observation timeout floor in seconds.
+        max_tick_duration_seconds: Optional per-schedule hard runtime timebox in seconds.
     Return:
         None.
     """
@@ -271,10 +280,11 @@ async def _run_reattached_dag_task(
             claim_token=claim_token,
             initial_run_state=initial_run_state,
             initial_driver_status=initial_driver_status,
-            initial_terminal_disposition=None,
-            initial_terminal_summary=None,
+            initial_terminal_disposition=initial_terminal_disposition,
+            initial_terminal_summary=initial_terminal_summary,
             initially_reported_running=initially_reported_running,
             timeout_floor_seconds=timeout_floor_seconds,
+            max_tick_duration_seconds=max_tick_duration_seconds,
         )
     except asyncio.CancelledError:
         raise
@@ -400,7 +410,8 @@ async def reconcile_interrupted_schedule_occurrences(
                 and calling is not None
                 and row.workspace_id is not None
             ):
-                inspected = await DagRunApplication(calling=calling).inspect_dag_run(
+                inspected = await inspect_dag_run_with_backoff(
+                    run_app=DagRunApplication(calling=calling),
                     workspace_id=UUID(row.workspace_id),
                     dag_run_id=UUID(row.execution_id),
                 )
@@ -416,48 +427,60 @@ async def reconcile_interrupted_schedule_occurrences(
                     raw_disp = resp["terminalDisposition"]
                     terminal_disposition = str(raw_disp) if raw_disp is not None else None
                     terminal_summary = resp["terminalSummary"]
-                    delivered = (
-                        run_state == DagRunStateEnum.ACTIVE.value
-                        and driver_status == DagRunDriverStatusEnum.IDLE.value
-                        and terminal_disposition == DagRunTerminalDispositionEnum.DELIVERED.value
-                    )
-                    if (
-                        run_state
-                        in {DagRunStateEnum.SETTLED.value, DagRunStateEnum.CANDIDATE_READY.value}
-                        or delivered
-                    ):
-                        await report_occurrence_transition(
-                            database=database,
-                            orchestration_calling=calling,
-                            occurrence_id=row.occurrence_id,
-                            claim_token=row.claim_token,
-                            report_status=ScheduleReportStatusEnum.COMPLETED,
-                            execution_id=row.execution_id,
-                            error=None,
-                            result_summary=build_dag_result_summary(
-                                dag_run_id=row.execution_id,
-                                run_state=run_state,
-                                terminal_disposition=terminal_disposition,
-                                terminal_summary=terminal_summary,
-                            ),
-                        )
-                        continue
-                    if run_state == DagRunStateEnum.ABORTED.value:
-                        await report_occurrence_transition(
-                            database=database,
-                            orchestration_calling=calling,
-                            occurrence_id=row.occurrence_id,
-                            claim_token=row.claim_token,
-                            report_status=ScheduleReportStatusEnum.FAILED,
-                            execution_id=row.execution_id,
-                            error="DAG run aborted",
-                        )
-                        continue
+                    esc_code, esc_summary = extract_inspection_escalation_details(response=resp)
+                    quality = extract_inspection_settlement_quality(response=resp)
                     active_dag = (
                         run_state in _ACTIVE_DAG_STATES
                         and driver_status not in _HALTED_DRIVER_STATES
                     )
+                    if not active_dag:
+                        report_status, report_error = _resolve_terminal_report(
+                            run_state=run_state,
+                            driver_status=driver_status,
+                            terminal_disposition=terminal_disposition,
+                            escalation_reason_code=esc_code,
+                            escalation_summary=esc_summary,
+                            settlement_quality=quality,
+                        )
+                        if report_status in {
+                            ScheduleReportStatusEnum.COMPLETED,
+                            ScheduleReportStatusEnum.FAILED,
+                            ScheduleReportStatusEnum.PARKED,
+                        }:
+                            summary = (
+                                build_dag_result_summary(
+                                    dag_run_id=row.execution_id,
+                                    run_state=run_state,
+                                    terminal_disposition=terminal_disposition,
+                                    terminal_summary=terminal_summary,
+                                )
+                                if report_status == ScheduleReportStatusEnum.COMPLETED
+                                else None
+                            )
+                            await report_occurrence_transition(
+                                database=database,
+                                orchestration_calling=calling,
+                                occurrence_id=row.occurrence_id,
+                                claim_token=row.claim_token,
+                                report_status=report_status,
+                                execution_id=row.execution_id,
+                                error=report_error,
+                                result_summary=summary,
+                                settlement_quality=(
+                                    quality
+                                    if report_status == ScheduleReportStatusEnum.COMPLETED
+                                    else None
+                                ),
+                            )
+                            continue
                     if spawn_reattached and active_dag:
+                        async with database.create_session() as sched_session:
+                            sched_row = await sched_session.get(ScheduleORM, row.schedule_id)
+                            max_tick_seconds = (
+                                sched_row.max_tick_duration_seconds
+                                if sched_row is not None
+                                else None
+                            )
                         task_caller = (
                             orchestration_caller_factory()
                             if orchestration_caller_factory is not None
@@ -473,19 +496,166 @@ async def reconcile_interrupted_schedule_occurrences(
                                 claim_token=row.claim_token,
                                 initial_run_state=run_state,
                                 initial_driver_status=driver_status,
+                                initial_terminal_disposition=terminal_disposition,
+                                initial_terminal_summary=terminal_summary,
                                 initially_reported_running=(
                                     row.status == ScheduleOccurrenceStatusEnum.RUNNING.value
                                 ),
                                 timeout_floor_seconds=timeout_floor_seconds,
+                                max_tick_duration_seconds=max_tick_seconds,
                             ),
                             name=f"schedule-reattach-dag-{row.occurrence_id}",
                         )
                         continue
-        except BaseExcept, RuntimeError, ValueError, OSError:
+        except BaseExcept, HTTPException, RuntimeError, ValueError, OSError:
             _LOGGER.warning("Could not read back interrupted occurrence %s", row.occurrence_id)
         await mark_interrupted_unknown(
             database=database,
             occurrence_id=row.occurrence_id,
             detail="Gateway restarted before scheduled source reached a terminal state",
         )
+    return reattached
+
+
+async def reattach_orphaned_running_schedule_occurrences(
+    *,
+    database: ConsoleDatabase,
+    orchestration_caller_factory: Callable[[], OrchestrationCalling] | None,
+    active_occurrence_ids: set[str],
+    timeout_floor_seconds: float = 10.0,
+) -> dict[str, asyncio.Task[None]]:
+    """Attach live monitors to RUNNING/RUN_CREATED DAG occurrences missing an in-flight task.
+
+    Args:
+        database: Application-scoped ConsoleDatabase owner.
+        orchestration_caller_factory: Optional factory producing local-auth Orchestration callers.
+        active_occurrence_ids: Occurrence identifiers already monitored in this runner process.
+        timeout_floor_seconds: Baseline runtime timeout floor for re-attached DAG monitors.
+    Return:
+        Mapping of newly re-attached occurrence_id to background asyncio.Task.
+    """
+    reattached: dict[str, asyncio.Task[None]] = {}
+    if orchestration_caller_factory is None:
+        return reattached
+    query = select(ScheduledOccurrenceORM).where(
+        ScheduledOccurrenceORM.status.in_(
+            (
+                ScheduleOccurrenceStatusEnum.RUNNING.value,
+                ScheduleOccurrenceStatusEnum.RUN_CREATED.value,
+            )
+        ),
+        ScheduledOccurrenceORM.execution_id.is_not(None),
+    )
+    if active_occurrence_ids:
+        query = query.where(ScheduledOccurrenceORM.occurrence_id.notin_(active_occurrence_ids))
+    async with database.create_session() as session:
+        rows = list(await session.scalars(query))
+    if not rows:
+        return reattached
+    calling = orchestration_caller_factory()
+    run_app = DagRunApplication(calling=calling)
+    for row in rows:
+        if row.execution_id is None or row.claim_token is None or row.workspace_id is None:
+            continue
+        try:
+            action = _action_from_json(action_json=row.action_json)
+            if not isinstance(action, ScheduledDagAction):
+                continue
+            inspected = await inspect_dag_run_with_backoff(
+                run_app=run_app,
+                workspace_id=UUID(row.workspace_id),
+                dag_run_id=UUID(row.execution_id),
+            )
+            resp = inspected.response
+            if (
+                inspected.status_code != status.HTTP_200_OK
+                or inspected.body_kind is not UpstreamReplyKind.RESULT
+                or "run" not in resp
+            ):
+                continue
+            run_state = str(resp["run"]["state"])
+            raw_driver = resp["driverStatus"]
+            driver_status = str(raw_driver) if raw_driver is not None else None
+            raw_disp = resp["terminalDisposition"]
+            terminal_disposition = str(raw_disp) if raw_disp is not None else None
+            terminal_summary = resp["terminalSummary"]
+            esc_code, esc_summary = extract_inspection_escalation_details(response=resp)
+            quality = extract_inspection_settlement_quality(response=resp)
+            active_dag = (
+                run_state in _ACTIVE_DAG_STATES and driver_status not in _HALTED_DRIVER_STATES
+            )
+            if not active_dag:
+                report_status, report_error = _resolve_terminal_report(
+                    run_state=run_state,
+                    driver_status=driver_status,
+                    terminal_disposition=terminal_disposition,
+                    escalation_reason_code=esc_code,
+                    escalation_summary=esc_summary,
+                    settlement_quality=quality,
+                )
+                if report_status in {
+                    ScheduleReportStatusEnum.COMPLETED,
+                    ScheduleReportStatusEnum.FAILED,
+                    ScheduleReportStatusEnum.PARKED,
+                }:
+                    summary = (
+                        build_dag_result_summary(
+                            dag_run_id=row.execution_id,
+                            run_state=run_state,
+                            terminal_disposition=terminal_disposition,
+                            terminal_summary=terminal_summary,
+                        )
+                        if report_status == ScheduleReportStatusEnum.COMPLETED
+                        else None
+                    )
+                    await report_occurrence_transition(
+                        database=database,
+                        orchestration_calling=calling,
+                        occurrence_id=row.occurrence_id,
+                        claim_token=row.claim_token,
+                        report_status=report_status,
+                        execution_id=row.execution_id,
+                        error=report_error,
+                        result_summary=summary,
+                        settlement_quality=(
+                            quality if report_status == ScheduleReportStatusEnum.COMPLETED else None
+                        ),
+                    )
+                continue
+            async with database.create_session() as sched_session:
+                sched_row = await sched_session.get(ScheduleORM, row.schedule_id)
+                max_tick_seconds = (
+                    sched_row.max_tick_duration_seconds if sched_row is not None else None
+                )
+            reattached[row.occurrence_id] = asyncio.create_task(
+                _run_reattached_dag_task(
+                    database=database,
+                    orchestration_calling=orchestration_caller_factory(),
+                    workspace_id=UUID(row.workspace_id),
+                    dag_run_id=UUID(row.execution_id),
+                    occurrence_id=row.occurrence_id,
+                    claim_token=row.claim_token,
+                    initial_run_state=run_state,
+                    initial_driver_status=driver_status,
+                    initial_terminal_disposition=terminal_disposition,
+                    initial_terminal_summary=terminal_summary,
+                    initially_reported_running=(
+                        row.status == ScheduleOccurrenceStatusEnum.RUNNING.value
+                    ),
+                    timeout_floor_seconds=timeout_floor_seconds,
+                    max_tick_duration_seconds=max_tick_seconds,
+                ),
+                name=f"schedule-reattach-dag-{row.occurrence_id}",
+            )
+        except HTTPException as report_error:
+            _LOGGER.warning(
+                "Could not re-attach orphaned running occurrence %s after HTTP %s",
+                row.occurrence_id,
+                report_error.status_code,
+            )
+        except BaseExcept, RuntimeError, ValueError, OSError:
+            _LOGGER.warning(
+                "Could not re-attach orphaned running occurrence %s",
+                row.occurrence_id,
+            )
     return reattached

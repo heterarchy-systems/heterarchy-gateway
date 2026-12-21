@@ -1,9 +1,8 @@
 """Strict request and response contracts for Orchestration DAG-run operations."""
 
-from functools import partial
 from typing import Annotated, Self
 
-from pydantic import AfterValidator, Field, JsonValue, field_validator, model_validator
+from pydantic import Field, JsonValue, field_validator, model_validator
 
 from app.orchestration.application.inner_dto.autonomy.autonomy_scope_inner_dto import (
     WorkspaceQueryScopeDto,
@@ -17,9 +16,6 @@ from app.orchestration.application.inner_dto.dag_run.dag_run_run_inner_dto impor
 from app.orchestration.application.inner_dto.dag_run.dag_run_state_inner_dto import (
     DagRunMemberIdentityDto,
 )
-from app.orchestration.schema.autonomy.orchestration_autonomy_reviewer_schema import (
-    ExecutionAuthorSchema,
-)
 from app.orchestration.schema.autonomy.orchestration_autonomy_scope_schema import (
     WorkspaceQueryScopeSchema,
 )
@@ -31,19 +27,26 @@ from app.orchestration.schema.dag_run.orchestration_dag_run_state_schema import 
     DagRunVerificationPanelSchema,
 )
 from app.orchestration.schema.execution.orchestration_execution_schema import (
+    ExecutionAuthorSchema,
     PrincipalIdentitySchema,
 )
 from app.orchestration.schema.types.dag_run_types import (
     DagRunCommitOid,
     DagRunDriverStatus,
+    DagRunEscalationReasonCode,
     DagRunRoleKindInput,
     DagRunStaffingPolicyKind,
     DagRunTerminalDisposition,
     DagRunUInt8,
     DagRunUUID,
     DagRunWorkspaceModeInput,
+    DagSettlementMode,
+    EscalationLifecycleStatus,
+    NonBlankDagRunRosterName,
+    NonBlankDagRunTitle,
     NonNilCanonicalDagRunUUID,
     NonZeroDigestHex,
+    SettlementQuality,
     parse_canonical_dag_run_uuid,
 )
 from app.orchestration.schema.types.orchestration_types import UInt32, UInt64
@@ -57,16 +60,6 @@ from app.shared.ingredient_element.orchestration.execution_contract_enums import
     StaffingPolicyKindEnum,
 )
 from app.shared.ingredient_element.orchestration.principal_enums import PrincipalKindEnum
-from app.shared.types.wire_scalar_types import require_non_blank_str
-
-type _NonBlankDagRunTitle = Annotated[
-    str,
-    AfterValidator(partial(require_non_blank_str, label="DAG-run title")),
-]
-type _NonBlankDagRunRosterName = Annotated[
-    str,
-    AfterValidator(partial(require_non_blank_str, label="DAG-run member roster name")),
-]
 
 MAX_DAG_RUN_MEMBERS = 12
 
@@ -178,7 +171,7 @@ class CreateDagRunRequest(StrictSchemaModel):
         Field(alias="requestId", description="Canonical non-nil request UUID."),
     ]
     title: Annotated[
-        _NonBlankDagRunTitle,
+        NonBlankDagRunTitle,
         Field(description="Nonblank display title for the DAG run.", min_length=1),
     ]
     max_members: Annotated[
@@ -309,7 +302,7 @@ class ForgeCreateDagRunRequest(StrictSchemaModel):
         Field(alias="requestId", description="Canonical non-nil request UUID."),
     ]
     title: Annotated[
-        _NonBlankDagRunTitle,
+        NonBlankDagRunTitle,
         Field(description="Nonblank display title for the DAG run.", min_length=1),
     ]
     max_members: Annotated[
@@ -435,7 +428,7 @@ class AddDagRunMemberRequest(StrictSchemaModel):
         Field(alias="memberId", description="Canonical non-nil member UUID."),
     ]
     roster_name: Annotated[
-        _NonBlankDagRunRosterName,
+        NonBlankDagRunRosterName,
         Field(alias="rosterName", description="Nonblank stable member roster name.", min_length=1),
     ]
     role_kind: Annotated[
@@ -542,6 +535,64 @@ class DagRunListResponse(StrictSchemaModel):
     runs: Annotated[list[DagRunSchema], Field(description="Canonical DAG-run records.")]
 
 
+class DagRunEscalationSchema(StrictSchemaModel):
+    """First-class persistent HUMAN_REVIEW escalation record on DAG-run inspection."""
+
+    escalation_id: Annotated[
+        NonNilCanonicalDagRunUUID,
+        Field(alias="escalationId", description="Unique canonical escalation UUID."),
+    ]
+    reason_code: Annotated[
+        DagRunEscalationReasonCode,
+        Field(alias="reasonCode", description="Machine-readable escalation reason code."),
+    ]
+    lifecycle_status: Annotated[
+        EscalationLifecycleStatus,
+        Field(alias="lifecycleStatus", description="Escalation resolution lifecycle state."),
+    ]
+    summary: Annotated[str, Field(description="Human-readable summary of why escalation opened.")]
+    failed_member_ids: Annotated[
+        list[NonNilCanonicalDagRunUUID],
+        Field(
+            alias="failedMemberIds",
+            description="Canonical member UUIDs linked to the escalation.",
+        ),
+    ]
+    opened_at_ms: Annotated[
+        int,
+        Field(alias="openedAtMs", ge=0, description="Epoch milliseconds when escalation opened."),
+    ]
+    resolved_at_ms: Annotated[
+        int | None,
+        Field(
+            alias="resolvedAtMs",
+            description="Epoch milliseconds when resolved, or null when open.",
+        ),
+    ]
+    resolved_by: Annotated[
+        str | None,
+        Field(alias="resolvedBy", description="Identity or flow that resolved the escalation."),
+    ]
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_optional_fields(cls, value: JsonValue) -> JsonValue:
+        """Supply explicit None when optional escalation resolution keys are omitted.
+
+        Args:
+            value: Unvalidated escalation payload.
+        Return:
+            Normalized escalation payload ready for strict validation.
+        """
+        if not isinstance(value, dict):
+            return value
+        normalized = dict(value)
+        normalized.setdefault("resolvedAtMs", None)
+        normalized.setdefault("resolvedBy", None)
+        result: JsonValue = normalized
+        return result
+
+
 class DagRunInspectionResponse(StrictSchemaModel):
     """Canonical DAG-run snapshot, roster members, verification panel, verdicts, and driver state."""
 
@@ -584,6 +635,27 @@ class DagRunInspectionResponse(StrictSchemaModel):
             description="Declared acceptance criteria with evaluation status; empty when none.",
         ),
     ]
+    settlement_mode: Annotated[
+        DagSettlementMode | None,
+        Field(
+            alias="settlementMode",
+            description="Configured settlement lane for this DAG run, or null if legacy.",
+        ),
+    ]
+    settlement_quality: Annotated[
+        SettlementQuality | None,
+        Field(
+            alias="settlementQuality",
+            description="Observed settlement completeness quality, or null when unsettled.",
+        ),
+    ]
+    active_escalation: Annotated[
+        DagRunEscalationSchema | None,
+        Field(
+            alias="activeEscalation",
+            description="Open HUMAN_REVIEW escalation details, or null when none is open.",
+        ),
+    ]
 
     @model_validator(mode="before")
     @classmethod
@@ -602,6 +674,9 @@ class DagRunInspectionResponse(StrictSchemaModel):
         normalized.setdefault("driverStatus", None)
         normalized.setdefault("terminalDisposition", None)
         normalized.setdefault("terminalSummary", None)
+        normalized.setdefault("settlementMode", None)
+        normalized.setdefault("settlementQuality", None)
+        normalized.setdefault("activeEscalation", None)
         result: JsonValue = normalized
         return result
 

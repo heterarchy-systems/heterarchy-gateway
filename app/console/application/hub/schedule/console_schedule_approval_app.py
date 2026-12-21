@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from uuid import UUID
 
 from pydantic import TypeAdapter
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.console.application.hub.console_scheduled_run_app import (
+    clear_prelaunch_unresolved_occurrences,
+)
 from app.console.application.hub.schedule.console_schedule_intent_app import (
     _prompt_text,
     _trigger_values,
@@ -19,6 +23,20 @@ from app.console.application.hub.schedule.console_schedule_intent_app import (
 from app.console.application.hub.schedule.console_schedule_projection_app import (
     load_schedules_for_response,
 )
+from app.console.application.hub.schedule.liveness.console_schedule_liveness_app import (
+    validate_max_tick_duration,
+)
+from app.console.application.hub.schedule.liveness.console_schedule_tier0_triage_app import (
+    merge_tier0_state_json,
+)
+from app.console.application.hub.schedule.organizer.console_schedule_organizer_app import (
+    ResolvedScheduleOrganizer,
+    bind_organizer_model_onto_action,
+    resolve_organization_schedule_organizer,
+    resolve_standalone_schedule_organizer,
+)
+from app.console.application.runtime.console_runtime_settings_app import load_cli_enabled_map
+from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.database.console_hub_orm import ScheduledOccurrenceORM, ScheduleORM
 from app.console.exceptions.console_exceptions import (
     console_conflict_error,
@@ -282,11 +300,72 @@ async def update_schedule_entry(
         workspace_id=payload.workspace_id,
         organization_id=team_target.organization_id,
     )
+    enabled_map = await load_cli_enabled_map(session=session)
+    resolved_organizer: ResolvedScheduleOrganizer | None = None
+    effective_action = payload.action
+    cleaned_org_pid = (
+        payload.organizer_profile_id.strip()
+        if payload.organizer_profile_id is not None and payload.organizer_profile_id.strip()
+        else None
+    )
+    if cleaned_org_pid is not None:
+        if team_target.organization_id is not None and team_target.team_id is not None:
+            resolved_organizer = await resolve_organization_schedule_organizer(
+                calling=orchestration_calling,
+                organization_id=UUID(team_target.organization_id),
+                team_id=UUID(team_target.team_id),
+                requested_organizer_profile_id=cleaned_org_pid,
+                enabled_map=enabled_map,
+                for_preflight=False,
+            )
+        else:
+            _, resolved_organizer = await resolve_standalone_schedule_organizer(
+                calling=orchestration_calling,
+                requested_organizer_profile_id=cleaned_org_pid,
+                explicit_provider=None,
+                explicit_model_id=None,
+                explicit_effect=None,
+                enabled_map=enabled_map,
+            )
+        if resolved_organizer is not None:
+            effective_action = bind_organizer_model_onto_action(
+                action=effective_action,
+                organizer=resolved_organizer,
+            )
     _, cron_expression, _, _, default_label = _trigger_values(trigger=payload.trigger)
+    effective_max_tick = (
+        payload.max_tick_duration_seconds
+        if payload.max_tick_duration_seconds is not None
+        else row.max_tick_duration_seconds
+    )
+    validate_max_tick_duration(
+        trigger=payload.trigger,
+        max_tick_duration_seconds=effective_max_tick,
+    )
+    effective_on_parked = str(payload.on_parked) if payload.on_parked is not None else row.on_parked
+    effective_max_failures = (
+        payload.max_consecutive_failures
+        if payload.max_consecutive_failures is not None
+        else row.max_consecutive_failures
+    )
+    effective_forced_every_k = (
+        payload.forced_full_audit_every_k
+        if payload.forced_full_audit_every_k is not None
+        else row.forced_full_audit_every_k
+    )
+    effective_tier0_state = merge_tier0_state_json(
+        existing=row.tier0_state_json,
+        thresholds_bps=(
+            payload.tier0_thresholds_bps.model_dump(by_alias=True)
+            if payload.tier0_thresholds_bps is not None
+            else None
+        ),
+        incoming_state=payload.tier0_state,
+    )
     prepared = await prepare_schedule_intent(
         session=session,
         trigger=payload.trigger,
-        action=payload.action,
+        action=effective_action,
         skill_package_id=payload.skill_package_id,
         now_ms=now_ms,
         allow_past_once=not payload.enabled,
@@ -301,6 +380,12 @@ async def update_schedule_entry(
         payload.enabled and approval_state == ScheduleApprovalStateEnum.APPROVED.value
     )
     next_run_at_ms = prepared.next_run_at_ms if effective_enabled else None
+    if effective_enabled:
+        await clear_prelaunch_unresolved_occurrences(
+            session=session,
+            schedule_id=schedule_id,
+            now_ms=now_ms,
+        )
     await session.execute(
         update(ScheduleORM)
         .where(ScheduleORM.schedule_id == schedule_id)
@@ -308,13 +393,20 @@ async def update_schedule_entry(
             title=payload.title.strip(),
             workspace_id=payload.workspace_id.strip() if payload.workspace_id else None,
             workspace_name=payload.workspace_name.strip(),
-            prompt_text=_prompt_text(action=payload.action).strip(),
+            prompt_text=_prompt_text(action=effective_action).strip(),
             cron_expression=cron_expression,
             frequency_label=frequency_label,
             skill_package_id=payload.skill_package_id,
             team_id=team_target.team_id,
             team_name=_clean_optional_text(value=payload.team_name, max_chars=255),
             organization_id=team_target.organization_id,
+            organizer_profile_id=(
+                str(resolved_organizer.profile_id) if resolved_organizer is not None else None
+            ),
+            organizer_name=(
+                resolved_organizer.display_name if resolved_organizer is not None else None
+            ),
+            organizer_role=(resolved_organizer.role if resolved_organizer is not None else None),
             inject_prior_summary=payload.inject_prior_summary,
             approval_state=approval_state,
             enabled=effective_enabled,
@@ -325,6 +417,11 @@ async def update_schedule_entry(
             next_run_at_ms=next_run_at_ms,
             updated_at_ms=now_ms,
             admission_revision=ScheduleORM.admission_revision + 1,
+            on_parked=effective_on_parked,
+            max_tick_duration_seconds=effective_max_tick,
+            max_consecutive_failures=effective_max_failures,
+            forced_full_audit_every_k=effective_forced_every_k,
+            tier0_state_json=effective_tier0_state,
         )
         .execution_options(synchronize_session=False)
     )
@@ -365,18 +462,39 @@ async def decide_schedule_approval_entry(
         next_run_at_ms = None
         target_state = ScheduleApprovalStateEnum.REJECTED.value
         enabled = False
-    await session.execute(
-        update(ScheduleORM)
-        .where(ScheduleORM.schedule_id == schedule_id)
-        .values(
-            approval_state=target_state,
-            enabled=enabled,
-            next_run_at_ms=next_run_at_ms,
-            updated_at_ms=now_ms,
-            admission_revision=ScheduleORM.admission_revision + 1,
+    if enabled:
+        await clear_prelaunch_unresolved_occurrences(
+            session=session,
+            schedule_id=schedule_id,
+            now_ms=now_ms,
         )
-        .execution_options(synchronize_session=False)
-    )
+        await session.execute(
+            update(ScheduleORM)
+            .where(ScheduleORM.schedule_id == schedule_id)
+            .values(
+                approval_state=target_state,
+                enabled=enabled,
+                next_run_at_ms=next_run_at_ms,
+                last_healthy_at_ms=now_ms,
+                deadman_alerted_at_ms=None,
+                updated_at_ms=now_ms,
+                admission_revision=ScheduleORM.admission_revision + 1,
+            )
+            .execution_options(synchronize_session=False)
+        )
+    else:
+        await session.execute(
+            update(ScheduleORM)
+            .where(ScheduleORM.schedule_id == schedule_id)
+            .values(
+                approval_state=target_state,
+                enabled=enabled,
+                next_run_at_ms=next_run_at_ms,
+                updated_at_ms=now_ms,
+                admission_revision=ScheduleORM.admission_revision + 1,
+            )
+            .execution_options(synchronize_session=False)
+        )
     await session.commit()
     schedules = await load_schedules_for_response(session=session)
     return SchedulesResponse(schedules=schedules)
@@ -388,7 +506,7 @@ async def resolve_schedule_occurrence_entry(
     occurrence_id: str,
     payload: ResolveScheduleOccurrenceRequest,
 ) -> SchedulesResponse:
-    """Resolve an occurrence in dispatch_unknown to failed or completed under operator review.
+    """Resolve an occurrence in dispatch_unknown or parked to failed or completed under review.
 
     Args:
         session: Open async console database session.
@@ -402,9 +520,13 @@ async def resolve_schedule_occurrence_entry(
         raise console_not_found_error(
             message=f"Schedule occurrence '{occurrence_id}' was not found"
         )
-    if row.status != ScheduleOccurrenceStatusEnum.DISPATCH_UNKNOWN.value:
+    resolvable_statuses = (
+        ScheduleOccurrenceStatusEnum.DISPATCH_UNKNOWN.value,
+        ScheduleOccurrenceStatusEnum.PARKED.value,
+    )
+    if row.status not in resolvable_statuses:
         raise console_conflict_error(
-            message="Only occurrences in dispatch_unknown state can be manually resolved"
+            message="Only occurrences in dispatch_unknown or parked state can be manually resolved"
         )
     now_ms = now_epoch_ms()
     cleaned_note = _clean_optional_text(value=payload.note, max_chars=500)
@@ -420,7 +542,7 @@ async def resolve_schedule_occurrence_entry(
         update(ScheduledOccurrenceORM)
         .where(
             ScheduledOccurrenceORM.occurrence_id == occurrence_id,
-            ScheduledOccurrenceORM.status == ScheduleOccurrenceStatusEnum.DISPATCH_UNKNOWN.value,
+            ScheduledOccurrenceORM.status.in_(resolvable_statuses),
             ScheduledOccurrenceORM.revision == row.revision,
         )
         .values(
@@ -437,15 +559,134 @@ async def resolve_schedule_occurrence_entry(
         raise console_conflict_error(
             message="Schedule occurrence state changed concurrently; reload and retry"
         )
-    await session.execute(
-        update(ScheduleORM)
-        .where(ScheduleORM.schedule_id == row.schedule_id)
-        .values(
-            last_run_status=target_status,
-            updated_at_ms=now_ms,
+    if target_status == ScheduleOccurrenceStatusEnum.COMPLETED.value:
+        await session.execute(
+            update(ScheduleORM)
+            .where(ScheduleORM.schedule_id == row.schedule_id)
+            .values(
+                last_run_status=target_status,
+                updated_at_ms=now_ms,
+                circuit_open_at_ms=None,
+                consecutive_failures=0,
+                consecutive_degraded_count=0,
+                last_healthy_at_ms=now_ms,
+                deadman_alerted_at_ms=None,
+            )
+            .execution_options(synchronize_session=False)
         )
-        .execution_options(synchronize_session=False)
-    )
+    else:
+        await session.execute(
+            update(ScheduleORM)
+            .where(ScheduleORM.schedule_id == row.schedule_id)
+            .values(
+                last_run_status=target_status,
+                updated_at_ms=now_ms,
+                circuit_open_at_ms=None,
+                consecutive_failures=0,
+                consecutive_degraded_count=0,
+            )
+            .execution_options(synchronize_session=False)
+        )
     await session.commit()
     schedules = await load_schedules_for_response(session=session)
     return SchedulesResponse(schedules=schedules)
+
+
+async def clear_parked_schedule_occurrences_in_session(
+    *,
+    session: AsyncSession,
+    dag_run_id: UUID,
+    aborted: bool,
+) -> int:
+    """Clear linked parked schedule occurrences inside an existing Console DB session.
+
+    Args:
+        session: Open async console database session.
+        dag_run_id: Resumed or aborted DAG-run UUID matched against execution_id.
+        aborted: True when the run was aborted (transitions to failed), else running.
+    Return:
+        Number of parked occurrences transitioned.
+    """
+    dag_run_key = str(dag_run_id)
+    now_ms = now_epoch_ms()
+    target_status = (
+        ScheduleOccurrenceStatusEnum.FAILED.value
+        if aborted
+        else ScheduleOccurrenceStatusEnum.RUNNING.value
+    )
+    parked_rows = list(
+        await session.scalars(
+            select(ScheduledOccurrenceORM).where(
+                ScheduledOccurrenceORM.execution_id == dag_run_key,
+                ScheduledOccurrenceORM.status == ScheduleOccurrenceStatusEnum.PARKED.value,
+            )
+        )
+    )
+    if not parked_rows:
+        return 0
+    updated_count = 0
+    touched_schedule_ids: set[str] = set()
+    for occ_row in parked_rows:
+        changed_id = await session.scalar(
+            update(ScheduledOccurrenceORM)
+            .where(
+                ScheduledOccurrenceORM.occurrence_id == occ_row.occurrence_id,
+                ScheduledOccurrenceORM.status == ScheduleOccurrenceStatusEnum.PARKED.value,
+                ScheduledOccurrenceORM.revision == occ_row.revision,
+            )
+            .values(
+                status=target_status,
+                error="DAG run aborted via owner review" if aborted else None,
+                dispatch_started_at_ms=occ_row.dispatch_started_at_ms,
+                updated_at_ms=now_ms,
+                revision=ScheduledOccurrenceORM.revision + 1,
+            )
+            .returning(ScheduledOccurrenceORM.occurrence_id)
+            .execution_options(synchronize_session=False)
+        )
+        if changed_id is not None:
+            updated_count += 1
+            touched_schedule_ids.add(occ_row.schedule_id)
+    for schedule_id in touched_schedule_ids:
+        await session.execute(
+            update(ScheduleORM)
+            .where(ScheduleORM.schedule_id == schedule_id)
+            .values(
+                last_run_status=target_status,
+                updated_at_ms=now_ms,
+                circuit_open_at_ms=None,
+                consecutive_failures=0,
+                consecutive_degraded_count=0,
+            )
+            .execution_options(synchronize_session=False)
+        )
+    await session.commit()
+    return updated_count
+
+
+async def clear_parked_schedule_occurrences_for_dag_run(
+    *,
+    database: ConsoleDatabase,
+    dag_run_id: UUID,
+    aborted: bool,
+) -> int:
+    """Clear linked parked schedule occurrences and reset open circuits on owner resume/abort.
+
+    Args:
+        database: Application-scoped ConsoleDatabase owner.
+        dag_run_id: Resumed or aborted DAG-run UUID matched against execution_id.
+        aborted: True when the run was aborted (transitions to failed), else running.
+    Return:
+        Number of parked occurrences transitioned.
+    """
+    await database.ensure_schema()
+    session = database.create_session()
+    try:
+        result = await clear_parked_schedule_occurrences_in_session(
+            session=session,
+            dag_run_id=dag_run_id,
+            aborted=aborted,
+        )
+    finally:
+        await session.close()
+    return result

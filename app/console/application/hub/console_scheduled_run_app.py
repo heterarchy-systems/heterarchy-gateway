@@ -13,6 +13,10 @@ from app.console.application.hub.schedule.console_schedule_intent_app import (
     _preflight_schedule_skills,
     _schedule_action,
 )
+from app.console.application.hub.schedule.liveness.console_schedule_tier0_triage_app import (
+    build_forced_full_audit_prompt,
+    evaluate_tier0_tick,
+)
 from app.console.database.console_hub_orm import (
     ScheduledOccurrenceORM,
     ScheduleORM,
@@ -33,6 +37,8 @@ from app.shared.ingredient_element.gateway.console_hub_enums import (
     ScheduleApprovalStateEnum,
     ScheduleExecutionKindEnum,
     ScheduleOccurrenceStatusEnum,
+    ScheduleOnParkedPolicyEnum,
+    ScheduleTier0PromptTagEnum,
 )
 
 _UNRESOLVED_STATUSES = (
@@ -198,18 +204,54 @@ async def admit_due_schedule_occurrences(
             )
             .limit(1)
         )
-        status_value = (
-            ScheduleOccurrenceStatusEnum.SKIPPED.value
-            if unresolved_id is not None
-            else (
-                ScheduleOccurrenceStatusEnum.BLOCKED.value
-                if skill_error is not None
-                else ScheduleOccurrenceStatusEnum.WAITING_EXECUTOR.value
+        parked_id = await session.scalar(
+            select(ScheduledOccurrenceORM.occurrence_id)
+            .where(
+                ScheduledOccurrenceORM.schedule_id == schedule.schedule_id,
+                ScheduledOccurrenceORM.status == ScheduleOccurrenceStatusEnum.PARKED.value,
             )
+            .limit(1)
         )
-        error = (
-            "Previous occurrence is still unresolved" if unresolved_id is not None else skill_error
-        )
+        safe_mode_tick = False
+        occurrence_prompt = schedule.prompt_text
+        result_summary: str | None = None
+        next_tier0_tick = schedule.tier0_tick_count
+        reset_healthy = False
+        if schedule.circuit_open_at_ms is not None:
+            status_value = ScheduleOccurrenceStatusEnum.SKIPPED.value
+            error: str | None = "Schedule circuit breaker is open; resolve an occurrence to resume"
+        elif unresolved_id is not None:
+            status_value = ScheduleOccurrenceStatusEnum.SKIPPED.value
+            error = "Previous occurrence is still unresolved"
+        elif parked_id is not None and schedule.on_parked == ScheduleOnParkedPolicyEnum.SKIP.value:
+            status_value = ScheduleOccurrenceStatusEnum.SKIPPED.value
+            error = "Previous occurrence is parked awaiting review"
+        elif skill_error is not None:
+            status_value = ScheduleOccurrenceStatusEnum.BLOCKED.value
+            error = skill_error
+        else:
+            next_tier0_tick = schedule.tier0_tick_count + 1
+            decision = evaluate_tier0_tick(
+                schedule=schedule,
+                next_tick_count=next_tier0_tick,
+                has_active_escalation=(parked_id is not None),
+            )
+            if decision.skip_zero_cost:
+                status_value = ScheduleOccurrenceStatusEnum.COMPLETED.value
+                error = None
+                result_summary = f"{ScheduleTier0PromptTagEnum.ZERO_COST_SKIP.value} All 1h/24h/7d deltas below threshold; 0 LLM cost"
+                reset_healthy = True
+            else:
+                status_value = ScheduleOccurrenceStatusEnum.WAITING_EXECUTOR.value
+                error = None
+                safe_mode_tick = (
+                    parked_id is not None
+                    and schedule.on_parked == ScheduleOnParkedPolicyEnum.SAFE_MODE_TICK.value
+                )
+                if decision.forced_full_audit:
+                    occurrence_prompt = build_forced_full_audit_prompt(
+                        base_text=schedule.prompt_text
+                    )
         occurrence = ScheduledOccurrenceORM(
             occurrence_id=f"occ-{uuid4().hex}",
             schedule_id=schedule.schedule_id,
@@ -217,7 +259,7 @@ async def admit_due_schedule_occurrences(
             action_json=schedule.action_json,
             workspace_id=schedule.workspace_id,
             workspace_name=schedule.workspace_name,
-            prompt_text=schedule.prompt_text,
+            prompt_text=occurrence_prompt,
             skill_ids_json=skill_ids,
             execution_kind=action.kind,
             status=status_value,
@@ -230,19 +272,38 @@ async def admit_due_schedule_occurrences(
             dispatch_started_at_ms=None,
             execution_id=None,
             error=error,
-            result_summary=None,
+            result_summary=result_summary,
+            safe_mode_tick=safe_mode_tick,
         )
         session.add(occurrence)
-        await session.execute(
-            update(ScheduleORM)
-            .where(ScheduleORM.schedule_id == schedule.schedule_id)
-            .values(
-                last_run_at_ms=now_ms,
-                last_run_status=status_value,
-                updated_at_ms=now_ms,
+        if reset_healthy:
+            await session.execute(
+                update(ScheduleORM)
+                .where(ScheduleORM.schedule_id == schedule.schedule_id)
+                .values(
+                    last_run_at_ms=now_ms,
+                    last_run_status=status_value,
+                    updated_at_ms=now_ms,
+                    tier0_tick_count=next_tier0_tick,
+                    last_healthy_at_ms=now_ms,
+                    deadman_alerted_at_ms=None,
+                    consecutive_failures=0,
+                    consecutive_degraded_count=0,
+                )
+                .execution_options(synchronize_session=False)
             )
-            .execution_options(synchronize_session=False)
-        )
+        else:
+            await session.execute(
+                update(ScheduleORM)
+                .where(ScheduleORM.schedule_id == schedule.schedule_id)
+                .values(
+                    last_run_at_ms=now_ms,
+                    last_run_status=status_value,
+                    updated_at_ms=now_ms,
+                    tier0_tick_count=next_tier0_tick,
+                )
+                .execution_options(synchronize_session=False)
+            )
         admitted += 1
     await session.commit()
     return admitted
@@ -284,6 +345,42 @@ async def _disable_invalid_schedule(
         .returning(ScheduleORM.schedule_id)
         .execution_options(synchronize_session=False)
     )
+
+
+async def clear_prelaunch_unresolved_occurrences(
+    *,
+    session: AsyncSession,
+    schedule_id: str,
+    now_ms: int,
+) -> int:
+    """Resolve stuck pre-launch dispatch_unknown occurrences that never created an upstream run.
+
+    Args:
+        session: Open async console database session.
+        schedule_id: Target schedule identifier.
+        now_ms: Current Unix epoch timestamp in milliseconds.
+    Return:
+        Number of pre-launch unresolved occurrence rows transitioned to failed.
+    """
+    cleared_ids = list(
+        await session.scalars(
+            update(ScheduledOccurrenceORM)
+            .where(
+                ScheduledOccurrenceORM.schedule_id == schedule_id,
+                ScheduledOccurrenceORM.status
+                == ScheduleOccurrenceStatusEnum.DISPATCH_UNKNOWN.value,
+                ScheduledOccurrenceORM.execution_id.is_(None),
+            )
+            .values(
+                status=ScheduleOccurrenceStatusEnum.FAILED.value,
+                updated_at_ms=now_ms,
+                revision=ScheduledOccurrenceORM.revision + 1,
+            )
+            .returning(ScheduledOccurrenceORM.occurrence_id)
+            .execution_options(synchronize_session=False)
+        )
+    )
+    return len(cleared_ids)
 
 
 async def create_manual_occurrence(
@@ -342,6 +439,11 @@ async def create_manual_occurrence(
     if existing is not None:
         await session.commit()
         return _occurrence_item(row=existing)
+    await clear_prelaunch_unresolved_occurrences(
+        session=session,
+        schedule_id=schedule_id,
+        now_ms=now_ms,
+    )
     unresolved_id = await session.scalar(
         select(ScheduledOccurrenceORM.occurrence_id)
         .where(
@@ -350,8 +452,24 @@ async def create_manual_occurrence(
         )
         .limit(1)
     )
+    if schedule.circuit_open_at_ms is not None:
+        raise console_conflict_error(
+            message="Schedule circuit breaker is open; resolve an occurrence to resume"
+        )
     if unresolved_id is not None:
         raise console_conflict_error(message="A previous schedule occurrence is still unresolved")
+    parked_id = await session.scalar(
+        select(ScheduledOccurrenceORM.occurrence_id)
+        .where(
+            ScheduledOccurrenceORM.schedule_id == schedule_id,
+            ScheduledOccurrenceORM.status == ScheduleOccurrenceStatusEnum.PARKED.value,
+        )
+        .limit(1)
+    )
+    safe_mode_tick = (
+        parked_id is not None
+        and schedule.on_parked == ScheduleOnParkedPolicyEnum.SAFE_MODE_TICK.value
+    )
     action = _schedule_action(schedule=schedule)
     occurrence = ScheduledOccurrenceORM(
         occurrence_id=f"occ-{uuid4().hex}",
@@ -374,6 +492,7 @@ async def create_manual_occurrence(
         execution_id=None,
         error=None,
         result_summary=None,
+        safe_mode_tick=safe_mode_tick,
     )
     session.add(occurrence)
     schedule.last_run_at_ms = now_ms

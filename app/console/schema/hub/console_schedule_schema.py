@@ -1,34 +1,53 @@
 """Strict schedule triggers, actions, and occurrence receipts for the Console Hub."""
 
-from functools import partial
 from typing import Annotated, Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BeforeValidator, Field, JsonValue, field_validator, model_validator
+from pydantic import Field, JsonValue, field_validator, model_validator
 
 from app.console.schema.chat.console_chat_schema import ConsoleChatRequest
 from app.console.schema.common.console_input_schema import ConsoleInputModel
 from app.console.schema.discussion.console_discussion_schema import CreateDiscussionRequest
+from app.console.schema.types.console_schedule_types import (
+    WireScheduleApprovalDecision,
+    WireScheduleApprovalMode,
+    WireScheduleCliProvider,
+    WireScheduleComposerRole,
+    WireScheduleCreatorKind,
+    WireScheduleOccurrenceResolution,
+    WireScheduleSlotSelectionMode,
+)
 from app.forge.schema.envelope.forge_envelope_schema import ForgeWorkspaceScope
-from app.orchestration.schema.types.dag_run_types import NonNilCanonicalDagRunUUID
+from app.orchestration.schema.types.dag_run_types import (
+    DagSettlementMode,
+    NonNilCanonicalDagRunUUID,
+    SeatCriticality,
+)
 from app.shared.base_schema import StrictSchemaModel
 from app.shared.filter_module.base_filter import BaseFilter
-from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleCliProviderEnum
 from app.shared.ingredient_element.gateway.console_hub_enums import (
-    ScheduleApprovalDecisionEnum,
     ScheduleApprovalStateEnum,
     ScheduleBudgetEnum,
-    ScheduleComposerApprovalModeEnum,
-    ScheduleComposerRoleEnum,
     ScheduleCreatorKindEnum,
     ScheduleExecutionKindEnum,
-    ScheduleOccurrenceResolutionEnum,
     ScheduleOccurrenceStatusEnum,
+    ScheduleOnParkedPolicyEnum,
     ScheduleReportStatusEnum,
-    ScheduleSlotSelectionModeEnum,
 )
-from app.shared.types.wire_scalar_types import parse_wire_enum
+from app.shared.ingredient_element.orchestration.dag_run_enums import (
+    SettlementQualityEnum,
+)
+from app.shared.types.base_types import JsonObject
+from app.shared.types.wire_scalar_types import fill_optional_wire_keys
+
+_SCHEDULE_SLOT_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (("seatCriticality", None),)
+_SCHEDULE_DAG_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
+    ("authority", None),
+    ("settlement_mode", None),
+    ("ceo_full_delegation", None),
+    ("allow_degraded_ceo_settlement", None),
+)
 
 
 def _validate_timezone(value: str) -> str:
@@ -44,33 +63,6 @@ def _validate_timezone(value: str) -> str:
     except (ZoneInfoNotFoundError, ValueError) as error:
         raise ValueError("timezone must be a valid IANA timezone") from error
     return value
-
-
-type WireScheduleComposerRole = Annotated[
-    ScheduleComposerRoleEnum, BeforeValidator(partial(parse_wire_enum, ScheduleComposerRoleEnum))
-]
-type WireScheduleSlotSelectionMode = Annotated[
-    ScheduleSlotSelectionModeEnum,
-    BeforeValidator(partial(parse_wire_enum, ScheduleSlotSelectionModeEnum)),
-]
-type WireScheduleApprovalMode = Annotated[
-    ScheduleComposerApprovalModeEnum,
-    BeforeValidator(partial(parse_wire_enum, ScheduleComposerApprovalModeEnum)),
-]
-type WireScheduleCliProvider = Annotated[
-    ConsoleCliProviderEnum, BeforeValidator(partial(parse_wire_enum, ConsoleCliProviderEnum))
-]
-type WireScheduleCreatorKind = Annotated[
-    ScheduleCreatorKindEnum, BeforeValidator(partial(parse_wire_enum, ScheduleCreatorKindEnum))
-]
-type WireScheduleApprovalDecision = Annotated[
-    ScheduleApprovalDecisionEnum,
-    BeforeValidator(partial(parse_wire_enum, ScheduleApprovalDecisionEnum)),
-]
-type WireScheduleOccurrenceResolution = Annotated[
-    ScheduleOccurrenceResolutionEnum,
-    BeforeValidator(partial(parse_wire_enum, ScheduleOccurrenceResolutionEnum)),
-]
 
 
 class ScheduleOnceTrigger(StrictSchemaModel):
@@ -175,6 +167,26 @@ class ScheduledAgentSlot(StrictSchemaModel):
         bool | None,
         Field(alias="allowSubagents", description="Optional bounded subagent permission."),
     ]
+    seat_criticality: Annotated[
+        SeatCriticality | None,
+        Field(
+            alias="seatCriticality",
+            description="Optional criticality tier forwarded to Orchestration launch.",
+        ),
+    ]
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_optional_slot_fields(cls, value: JsonValue) -> JsonValue:
+        """Supply explicit None when seatCriticality is omitted from legacy schedule slots.
+
+        Args:
+            value: Unvalidated schedule agent slot payload.
+        Return:
+            Normalized slot payload ready for strict validation.
+        """
+        result = fill_optional_wire_keys(value=value, defaults=_SCHEDULE_SLOT_OPTIONAL_KEYS)
+        return result
 
 
 class ScheduledDagAuthority(StrictSchemaModel):
@@ -192,20 +204,14 @@ class ScheduledDagAuthority(StrictSchemaModel):
 
 
 def _normalize_optional_dag_authority(value: JsonValue) -> JsonValue:
-    """Populate explicit None when optional DAG authority is omitted.
+    """Populate explicit None when optional DAG schedule fields are omitted.
 
     Args:
         value: Unvalidated JSON payload.
     Return:
-        Normalized payload containing an explicit authority key.
+        Normalized payload containing explicit optional DAG keys.
     """
-    if not isinstance(value, dict):
-        return value
-    if "authority" in value:
-        return value
-    normalized = dict(value)
-    normalized["authority"] = None
-    result: JsonValue = normalized
+    result = fill_optional_wire_keys(value=value, defaults=_SCHEDULE_DAG_OPTIONAL_KEYS)
     return result
 
 
@@ -245,6 +251,18 @@ class ScheduledDagRequest(StrictSchemaModel):
     ]
     autonomous_coordinator: Annotated[
         bool, Field(description="Whether the existing driver runs the autonomous coordinator.")
+    ]
+    settlement_mode: Annotated[
+        DagSettlementMode | None,
+        Field(description="Optional settlement lane override forwarded to Orchestration."),
+    ]
+    ceo_full_delegation: Annotated[
+        bool | None,
+        Field(description="Whether the CEO delegated bounded degraded settlement authority."),
+    ]
+    allow_degraded_ceo_settlement: Annotated[
+        bool | None,
+        Field(description="Whether eligible partial-roster degraded settlement is permitted."),
     ]
 
     @model_validator(mode="before")
@@ -309,6 +327,47 @@ class ScheduledOccurrenceItem(StrictSchemaModel):
     ]
 
 
+class ScheduleLivenessProjection(StrictSchemaModel):
+    """Live circuit breaker and dead-man switch health metrics projected onto ScheduledJobItem."""
+
+    consecutive_failures: Annotated[
+        int,
+        Field(ge=0, description="Consecutive non-provider failure count since last healthy run."),
+    ]
+    consecutive_degraded_count: Annotated[
+        int,
+        Field(ge=0, description="Consecutive degraded partial-roster completions."),
+    ]
+    max_consecutive_failures: Annotated[
+        int,
+        Field(ge=0, description="Consecutive failures or degraded runs opening circuit breaker."),
+    ]
+    circuit_open_at_ms: Annotated[
+        int | None,
+        Field(description="Epoch milliseconds when circuit breaker opened, or null when closed."),
+    ]
+    last_healthy_at_ms: Annotated[
+        int | None,
+        Field(description="Latest normal completion epoch milliseconds, or null before first."),
+    ]
+    deadman_alerted_at_ms: Annotated[
+        int | None,
+        Field(description="Epoch milliseconds of active dead-man alert, or null if clear."),
+    ]
+    forced_full_audit_every_k: Annotated[
+        int | None,
+        Field(description="Optional cadence K forcing full LLM audit every K ticks."),
+    ]
+    tier0_tick_count: Annotated[
+        int,
+        Field(ge=0, description="Total scheduled ticks evaluated by Tier-0 triage."),
+    ]
+    tier0_scout_miss_count: Annotated[
+        int,
+        Field(ge=0, description="Forced full audits whose outcome was not NO_TRADE/SAFE_NO_OP."),
+    ]
+
+
 class ScheduledJobItem(StrictSchemaModel):
     """Persisted schedule intent and latest occurrence projection."""
 
@@ -337,6 +396,23 @@ class ScheduledJobItem(StrictSchemaModel):
                 "workspace-scoped team."
             )
         ),
+    ]
+    organizer_profile_id: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Agent Profile UUID of the scheduling party / organizer (CEO, team leader, or "
+                "team member) who placed or hosts this schedule."
+            )
+        ),
+    ]
+    organizer_name: Annotated[
+        str | None,
+        Field(description="Display name of the schedule organizer (주최자)."),
+    ]
+    organizer_role: Annotated[
+        str | None,
+        Field(description="Organization role label of the schedule organizer (주최자)."),
     ]
     created_by_kind: Annotated[
         ScheduleCreatorKindEnum, Field(description="Origin category that created this schedule.")
@@ -374,12 +450,48 @@ class ScheduledJobItem(StrictSchemaModel):
             )
         ),
     ]
+    on_parked: Annotated[
+        ScheduleOnParkedPolicyEnum,
+        Field(description="Behavior when an earlier occurrence is parked for review."),
+    ]
+    max_tick_duration_seconds: Annotated[
+        int | None,
+        Field(description="Optional per-tick hard runtime timebox in seconds."),
+    ]
+    max_consecutive_failures: Annotated[
+        int,
+        Field(
+            ge=0,
+            description="Consecutive failures/degraded settlements before opening circuit breaker.",
+        ),
+    ]
+    liveness: Annotated[
+        ScheduleLivenessProjection | None,
+        Field(description="Optional liveness counter and circuit breaker snapshot."),
+    ]
 
 
 class SchedulesResponse(StrictSchemaModel):
     """Current schedule definitions and their latest durable occurrence receipts."""
 
     schedules: Annotated[list[ScheduledJobItem], Field(description="Configured schedules.")]
+
+
+class ScheduleTier0ThresholdsBps(StrictSchemaModel):
+    """Rolling multi-window Tier-0 delta thresholds in basis points."""
+
+    window_1h: Annotated[
+        int,
+        Field(alias="1h", ge=0, description="1-hour delta threshold in basis points."),
+    ]
+    window_24h: Annotated[
+        int,
+        Field(alias="24h", ge=0, description="24-hour delta threshold in basis points."),
+    ]
+    window_7d: Annotated[
+        int,
+        Field(alias="7d", ge=0, description="7-day delta threshold in basis points."),
+    ]
 
 
 class CreateScheduleRequest(ConsoleInputModel):
@@ -418,6 +530,24 @@ class CreateScheduleRequest(ConsoleInputModel):
             max_length=128,
         ),
     ] = None
+    organizer_profile_id: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Optional Agent Profile UUID of the party placing or hosting this schedule "
+                "(CEO orchestrator, team leader, or specific team member)."
+            ),
+            max_length=128,
+        ),
+    ] = None
+    organizer_name: Annotated[
+        str | None,
+        Field(description="Optional display label of the schedule organizer.", max_length=255),
+    ] = None
+    organizer_role: Annotated[
+        str | None,
+        Field(description="Optional role label of the schedule organizer.", max_length=128),
+    ] = None
     created_by_kind: Annotated[
         WireScheduleCreatorKind,
         Field(description="Schedule creator origin category."),
@@ -437,6 +567,38 @@ class CreateScheduleRequest(ConsoleInputModel):
     escalation_reason: Annotated[
         str | None,
         Field(description="Optional explanation when CEO approval is requested.", max_length=500),
+    ] = None
+    on_parked: Annotated[
+        ScheduleOnParkedPolicyEnum,
+        Field(description="Policy for subsequent cron ticks when an occurrence is parked."),
+    ] = ScheduleOnParkedPolicyEnum.SKIP
+    max_tick_duration_seconds: Annotated[
+        int | None,
+        Field(description="Optional per-tick runtime cap in seconds (<= 85% min cron interval)."),
+    ] = None
+    max_consecutive_failures: Annotated[
+        int,
+        Field(
+            ge=0,
+            le=100,
+            description="Consecutive failure/degraded cap opening circuit breaker (0 disables).",
+        ),
+    ] = 3
+    forced_full_audit_every_k: Annotated[
+        int | None,
+        Field(
+            ge=1,
+            le=1000,
+            description="Optional cadence K forcing full LLM audit every K ticks.",
+        ),
+    ] = None
+    tier0_thresholds_bps: Annotated[
+        ScheduleTier0ThresholdsBps | None,
+        Field(description="Optional 1h/24h/7d delta thresholds in basis points for Tier-0 triage."),
+    ] = None
+    tier0_state: Annotated[
+        JsonObject | None,
+        Field(description="Optional initial Tier-0 observation/state JSON payload."),
     ] = None
 
     @field_validator("workspace_id")
@@ -497,6 +659,24 @@ class UpdateScheduleRequest(ConsoleInputModel):
             max_length=128,
         ),
     ] = None
+    organizer_profile_id: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Optional Agent Profile UUID of the party hosting this schedule "
+                "(CEO orchestrator, team leader, or specific team member)."
+            ),
+            max_length=128,
+        ),
+    ] = None
+    organizer_name: Annotated[
+        str | None,
+        Field(description="Optional display label of the schedule organizer.", max_length=255),
+    ] = None
+    organizer_role: Annotated[
+        str | None,
+        Field(description="Optional role label of the schedule organizer.", max_length=128),
+    ] = None
     inject_prior_summary: Annotated[
         bool,
         Field(description="Whether to prepend the latest completed result summary into next runs."),
@@ -504,6 +684,38 @@ class UpdateScheduleRequest(ConsoleInputModel):
     enabled: Annotated[bool, Field(description="Whether future occurrences may be admitted.")] = (
         True
     )
+    on_parked: Annotated[
+        ScheduleOnParkedPolicyEnum | None,
+        Field(description="Optional updated policy when an earlier occurrence is parked."),
+    ] = None
+    max_tick_duration_seconds: Annotated[
+        int | None,
+        Field(description="Optional updated per-tick runtime cap in seconds."),
+    ] = None
+    max_consecutive_failures: Annotated[
+        int | None,
+        Field(
+            ge=0,
+            le=100,
+            description="Optional updated failure/degraded circuit breaker threshold.",
+        ),
+    ] = None
+    forced_full_audit_every_k: Annotated[
+        int | None,
+        Field(
+            ge=1,
+            le=1000,
+            description="Optional updated cadence K forcing full LLM audit every K ticks.",
+        ),
+    ] = None
+    tier0_thresholds_bps: Annotated[
+        ScheduleTier0ThresholdsBps | None,
+        Field(description="Optional updated 1h/24h/7d delta thresholds in basis points."),
+    ] = None
+    tier0_state: Annotated[
+        JsonObject | None,
+        Field(description="Optional updated Tier-0 observation/state JSON payload."),
+    ] = None
 
     @field_validator("workspace_id")
     @classmethod
@@ -623,4 +835,8 @@ class ReportScheduleOccurrenceRequest(ConsoleInputModel):
             description="Optional bounded conclusion summary captured on completion.",
             max_length=int(ScheduleBudgetEnum.RESULT_SUMMARY_MAX_CHARS),
         ),
+    ] = None
+    settlement_quality: Annotated[
+        SettlementQualityEnum | None,
+        Field(description="Optional settlement completeness quality observed for DAG completion."),
     ] = None

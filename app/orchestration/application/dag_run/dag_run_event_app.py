@@ -5,6 +5,10 @@ from uuid import UUID
 
 from fastapi import status
 
+from app.console.application.hub.schedule.console_schedule_approval_app import (
+    clear_parked_schedule_occurrences_for_dag_run,
+)
+from app.console.database.console_db_engine import ConsoleDatabase
 from app.orchestration.application.dag_run.dag_run_event_parsers import (
     parse_abort_result,
     parse_convergence_result,
@@ -44,6 +48,7 @@ from app.orchestration.schema.dag_run.orchestration_dag_run_event_schema import 
 )
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.filter_module.orchestration_filter import DagRunEventsFilter
+from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
 
 
 class DagRunEventApplication:
@@ -227,6 +232,8 @@ class DagRunConvergenceApplication:
         workspace_id: UUID,
         dag_run_id: UUID,
         request: ConvergeDagRunRequest,
+        *,
+        database: ConsoleDatabase | None = None,
     ) -> OrchestrationOutcomeDto[ConvergeDagRunResponseDict]:
         """Record candidate digests and validate the source run echo.
 
@@ -234,6 +241,7 @@ class DagRunConvergenceApplication:
             workspace_id: Workspace UUID selected by the public route.
             dag_run_id: DAG-run UUID selected by the public route.
             request: Strictly validated convergence command.
+            database: Optional ConsoleDatabase for clearing linked parked schedule occurrences.
         Return:
             Source status and typed convergence response.
         """
@@ -251,6 +259,12 @@ class DagRunConvergenceApplication:
             workspace_id=workspace_id,
             exchange_policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
         )
+        if database is not None and result.body_kind is UpstreamReplyKind.RESULT:
+            await clear_parked_schedule_occurrences_for_dag_run(
+                database=database,
+                dag_run_id=dag_run_id,
+                aborted=False,
+            )
         return result
 
     async def settle(
@@ -258,6 +272,8 @@ class DagRunConvergenceApplication:
         workspace_id: UUID,
         dag_run_id: UUID,
         request: SettleDagRunRequest,
+        *,
+        database: ConsoleDatabase | None = None,
     ) -> OrchestrationOutcomeDto[ConvergeDagRunResponseDict]:
         """Settle a staged run and require the settled result.
 
@@ -265,6 +281,7 @@ class DagRunConvergenceApplication:
             workspace_id: Workspace UUID selected by the public route.
             dag_run_id: DAG-run UUID selected by the public route.
             request: Strictly validated settlement command.
+            database: Optional ConsoleDatabase for clearing linked parked schedule occurrences.
         Return:
             Source status and typed settled-run response.
         """
@@ -282,6 +299,12 @@ class DagRunConvergenceApplication:
             workspace_id=workspace_id,
             exchange_policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
         )
+        if database is not None and result.body_kind is UpstreamReplyKind.RESULT:
+            await clear_parked_schedule_occurrences_for_dag_run(
+                database=database,
+                dag_run_id=dag_run_id,
+                aborted=False,
+            )
         return result
 
     async def abort(
@@ -289,6 +312,8 @@ class DagRunConvergenceApplication:
         workspace_id: UUID,
         dag_run_id: UUID,
         request: AbortDagRunRequest,
+        *,
+        database: ConsoleDatabase | None = None,
     ) -> OrchestrationOutcomeDto[DagRunDict]:
         """Abort a run with the source-required empty JSON body.
 
@@ -296,6 +321,7 @@ class DagRunConvergenceApplication:
             workspace_id: Workspace UUID selected by the public route.
             dag_run_id: DAG-run UUID selected by the public route.
             request: Empty validated abort request.
+            database: Optional ConsoleDatabase for clearing linked parked schedule occurrences.
         Return:
             Source status and typed aborted run.
         """
@@ -313,4 +339,10 @@ class DagRunConvergenceApplication:
             workspace_id=workspace_id,
             exchange_policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
         )
+        if database is not None and result.body_kind is UpstreamReplyKind.RESULT:
+            await clear_parked_schedule_occurrences_for_dag_run(
+                database=database,
+                dag_run_id=dag_run_id,
+                aborted=True,
+            )
         return result

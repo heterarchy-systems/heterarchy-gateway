@@ -24,7 +24,10 @@ from app.shared.api_calling_box.runner_calling import RunnerCalling
 from app.shared.api_calling_box.runner_stream_calling import RunnerStreamCalling
 from app.shared.settings_modules.database_settings import DatabaseSettings
 from app.shared.types.base_types import JsonValue
-from tests.shared.gateway_test_builder import GatewayTestClientBuilder
+from tests.shared.gateway_test_builder import (
+    GatewayTestClientBuilder,
+    runner_config_echoing_handler,
+)
 from tests.shared.postgres_test_schema import IsolatedPostgresSchema
 
 
@@ -32,9 +35,13 @@ def _runner_client(
     *,
     tmp_path: Path,
     handler: Callable[[httpx.Request], httpx.Response],
+    runner_config_handler: Callable[[httpx.Request], httpx.Response] | None = None,
 ) -> TestClient:
     _ = tmp_path
-    return GatewayTestClientBuilder().with_handler(handler).build_client()
+    builder = GatewayTestClientBuilder().with_handler(handler)
+    if runner_config_handler is not None:
+        builder.with_runner_config_handler(runner_config_handler)
+    return builder.build_client()
 
 
 def _runner_run_response(
@@ -202,7 +209,11 @@ def test_chat_runs_registered_codex_and_persists_actual_reply(
             )
         return httpx.Response(404, json={"detail": "not found"})
 
-    with _runner_client(tmp_path=tmp_path, handler=handler) as test_client:
+    with _runner_client(
+        tmp_path=tmp_path,
+        handler=handler,
+        runner_config_handler=handler,
+    ) as test_client:
         assert (
             test_client.post(
                 "/diagnostics/console/cli/path",
@@ -383,7 +394,11 @@ def test_chat_runs_registered_agy_and_maps_runner_failures(
             )
         return httpx.Response(404, json={"detail": "not found"})
 
-    with _runner_client(tmp_path=tmp_path, handler=handler) as test_client:
+    with _runner_client(
+        tmp_path=tmp_path,
+        handler=handler,
+        runner_config_handler=handler,
+    ) as test_client:
         assert (
             test_client.post(
                 "/diagnostics/console/cli/path",
@@ -1207,7 +1222,11 @@ def test_cli_detection_registration_and_validation(
             )
         return httpx.Response(404, json={"detail": "not found"})
 
-    with _runner_client(tmp_path=tmp_path, handler=handler) as test_client:
+    with _runner_client(
+        tmp_path=tmp_path,
+        handler=handler,
+        runner_config_handler=handler,
+    ) as test_client:
         detected = test_client.get("/diagnostics/console/cli").json()
         tools = {item["tool"]: item for item in detected["tools"]}
         assert tools["codex"]["source"] == "path"
@@ -1427,7 +1446,11 @@ def test_cli_quota_proxies_runner_and_degrades_gracefully(
         return httpx.Response(404, json={"detail": "not found"})
 
     path = "/diagnostics/console/cli/quotas"
-    with _runner_client(tmp_path=tmp_path, handler=handler) as test_client:
+    with _runner_client(
+        tmp_path=tmp_path,
+        handler=handler,
+        runner_config_handler=handler,
+    ) as test_client:
         assert (
             test_client.post(
                 "/diagnostics/console/cli/path",
@@ -1490,6 +1513,10 @@ def test_cli_quota_proxies_runner_and_degrades_gracefully(
                     "nearing_exhaustion": True,
                 },
             ],
+            "observed_at_ms": None,
+            "rate_limit": None,
+            "error_code": None,
+            "issue": None,
         }
 
         mode = "codex_unavailable"
@@ -1511,15 +1538,44 @@ def test_cli_quota_proxies_runner_and_degrades_gracefully(
         invalid_res = test_client.get(path)
         assert invalid_res.status_code == 200
         assert invalid_res.json()["codex_state"] == "unavailable"
-        assert invalid_res.json()["antigravity"] == {"state": "unavailable", "windows": []}
-        assert invalid_res.json()["claude"] == {"state": "unavailable", "windows": []}
+        assert invalid_res.json()["codex_issue"] == "invalid"
+        assert invalid_res.json()["antigravity"] == {
+            "state": "not_configured",
+            "windows": [],
+            "observed_at_ms": None,
+            "rate_limit": None,
+            "error_code": None,
+            "issue": None,
+        }
+        assert invalid_res.json()["claude"] == {
+            "state": "not_configured",
+            "windows": [],
+            "observed_at_ms": None,
+            "rate_limit": None,
+            "error_code": None,
+            "issue": None,
+        }
 
         mode = "unreachable"
         down_res = test_client.get(path)
         assert down_res.status_code == 200
         assert down_res.json()["codex_state"] == "unavailable"
-        assert down_res.json()["antigravity"] == {"state": "unavailable", "windows": []}
-        assert down_res.json()["claude"] == {"state": "unavailable", "windows": []}
+        assert down_res.json()["antigravity"] == {
+            "state": "unavailable",
+            "windows": [],
+            "observed_at_ms": None,
+            "rate_limit": None,
+            "error_code": None,
+            "issue": "error",
+        }
+        assert down_res.json()["claude"] == {
+            "state": "unavailable",
+            "windows": [],
+            "observed_at_ms": None,
+            "rate_limit": None,
+            "error_code": None,
+            "issue": "error",
+        }
 
 
 def test_console_item_metadata_rename_favorite_and_delete(client: TestClient) -> None:
@@ -1899,7 +1955,11 @@ def test_chat_stream_emits_live_cli_events_and_persists_final_response(
             )
         return httpx.Response(404, json={"detail": "not found"})
 
-    with _runner_client(tmp_path=tmp_path, handler=handler) as test_client:
+    with _runner_client(
+        tmp_path=tmp_path,
+        handler=handler,
+        runner_config_handler=handler,
+    ) as test_client:
         rejected = test_client.post(
             "/diagnostics/console/chat/stream",
             json={"thread_id": "stream-untrusted", "message": "Hi"},
@@ -2032,7 +2092,7 @@ def test_chat_stream_abort_cancels_runner_run_and_closes_stream(tmp_path: Path) 
             )
             try:
                 async with httpx.AsyncClient(
-                    transport=httpx.MockTransport(handler),
+                    transport=httpx.MockTransport(runner_config_echoing_handler(handler)),
                     timeout=httpx.Timeout(5.0),
                 ) as http_client:
                     runner_calling = RunnerCalling(
@@ -2629,6 +2689,15 @@ def test_gateway_app_contains_zero_cli_subprocess_execution() -> None:
         for marker in forbidden:
             assert marker not in text, f"Forbidden subprocess call {marker!r} in {py_file}"
 
+    cli_discovery_forbidden = ("shutil.which", "zsh", "bash", "/opt/homebrew")
+    for rel_path in (
+        "console/application/console_cli_app.py",
+        "console/utils/cli_utils.py",
+    ):
+        cli_text = (app_root / rel_path).read_text(encoding="utf-8")
+        for marker in cli_discovery_forbidden:
+            assert marker not in cli_text, f"Forbidden CLI discovery {marker!r} in {rel_path}"
+
 
 def test_backend_owns_untruncated_multi_round_discussion_context_budget() -> None:
     """Accept large discussion messages (>16k chars) and compact middle turns on backend only."""
@@ -2711,7 +2780,11 @@ def test_claude_chat_turn_sse_started_frame_and_error_reply_contract(
             )
         return httpx.Response(404, json={"detail": "not found"})
 
-    with _runner_client(tmp_path=tmp_path, handler=handler) as test_client:
+    with _runner_client(
+        tmp_path=tmp_path,
+        handler=handler,
+        runner_config_handler=handler,
+    ) as test_client:
         assert (
             test_client.post(
                 "/diagnostics/console/cli/path",

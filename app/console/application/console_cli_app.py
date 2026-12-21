@@ -14,6 +14,7 @@ from app.console.application.inner_dto.types.console_wire_types import (
 )
 from app.console.application.mcp_registry.console_mcp_runner_sync_app import (
     load_runner_sync_mcp_servers,
+    runner_mcp_config_matches,
 )
 from app.console.application.runtime.console_runtime_settings_app import (
     build_runner_cli_config_body,
@@ -32,8 +33,10 @@ from app.console.schema.cli.console_cli_schema import (
     AntigravityQuotas,
     ClaudeQuotas,
     CliQuotasResponse,
+    CliRateLimitDetail,
     CliSettingsResponse,
     CliToolStatus,
+    CodexQuotaWindow,
     UpdateCliEnabledRequest,
     UpdateCliPathRequest,
 )
@@ -47,6 +50,9 @@ from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleCliP
 from app.shared.ingredient_element.gateway.console_cli_enums import (
     CliCacheBudgetEnum,
     CliCacheKeyEnum,
+    CliErrorCodeEnum,
+    CliQuotaIssueEnum,
+    RunnerCliQuotaStateEnum,
 )
 from app.shared.ingredient_element.gateway.console_hub_enums import (
     CliLoginStateEnum,
@@ -286,6 +292,7 @@ async def _push_runner_cli_config(
         configured=configured,
         excluded_build_root=excluded_build_root,
         mcp_servers=mcp_servers,
+        include_empty_mcp_servers=mcp_servers is not None,
     )
     try:
         exchange = await runner_calling.update_cli_config(body=validate_json_object(value=put_body))
@@ -295,6 +302,11 @@ async def _push_runner_cli_config(
         raise console_invalid_error(message=_runner_bad_request_detail(payload=exchange.payload))
     if not is_http_2xx_success(status_code=exchange.status_code):
         return f"Runner 설정 동기화: HTTP {exchange.status_code}"
+    if mcp_servers is not None and not runner_mcp_config_matches(
+        expected=[validate_json_object(value=item) for item in mcp_servers],
+        payload=exchange.payload,
+    ):
+        return "Runner MCP 동기화: 저장된 설정과 적용된 설정이 다릅니다"
     return None
 
 
@@ -637,12 +649,25 @@ def _unavailable_cli_quotas() -> CliQuotasResponse:
         antigravity=AntigravityQuotas(
             state=CliQuotaStateEnum.UNAVAILABLE,
             windows=[],
+            observed_at_ms=None,
+            rate_limit=None,
+            error_code=None,
+            issue=CliQuotaIssueEnum.ERROR,
         ),
         claude=ClaudeQuotas(
             state=CliQuotaStateEnum.UNAVAILABLE,
             windows=[],
+            observed_at_ms=None,
+            rate_limit=None,
+            error_code=None,
+            issue=CliQuotaIssueEnum.ERROR,
         ),
-        observed_at_ms=now_epoch_ms(),
+        codex_observed_at_ms=None,
+        codex_account_observed_at_ms=None,
+        codex_rate_limit=None,
+        codex_error_code=None,
+        codex_issue=CliQuotaIssueEnum.ERROR,
+        observed_at_ms=None,
     )
     return result
 
@@ -687,6 +712,217 @@ def _normalize_quota_section(*, value: JsonValue) -> JsonValue:
     return result
 
 
+def _normalize_runner_quota_state(
+    *, value: JsonValue, has_windows: bool
+) -> tuple[CliQuotaStateEnum, CliQuotaIssueEnum | None]:
+    """Map Runner's extended provider state into Gateway's stable quota state and detail.
+
+    Args:
+        value: Raw Runner provider state.
+        has_windows: Whether the provider supplied at least one numeric quota window.
+    Return:
+        Stable Gateway state and provider-local observation detail.
+    """
+    try:
+        runner_state = RunnerCliQuotaStateEnum(value) if isinstance(value, str) else None
+    except ValueError:
+        runner_state = None
+    if runner_state is None:
+        return CliQuotaStateEnum.UNAVAILABLE, CliQuotaIssueEnum.INVALID
+    if runner_state is RunnerCliQuotaStateEnum.NOT_CONFIGURED:
+        state = CliQuotaStateEnum.NOT_CONFIGURED
+        return (
+            (state, None)
+            if not has_windows
+            else (CliQuotaStateEnum.UNAVAILABLE, CliQuotaIssueEnum.INVALID)
+        )
+    if runner_state is RunnerCliQuotaStateEnum.UNAVAILABLE:
+        return (
+            (CliQuotaStateEnum.UNAVAILABLE, None)
+            if not has_windows
+            else (
+                CliQuotaStateEnum.UNAVAILABLE,
+                CliQuotaIssueEnum.INVALID,
+            )
+        )
+    if runner_state is RunnerCliQuotaStateEnum.AVAILABLE:
+        return (
+            (CliQuotaStateEnum.AVAILABLE, None)
+            if has_windows
+            else (
+                CliQuotaStateEnum.UNAVAILABLE,
+                CliQuotaIssueEnum.UNREPORTED,
+            )
+        )
+    if runner_state is RunnerCliQuotaStateEnum.UNREPORTED:
+        issue = CliQuotaIssueEnum.UNREPORTED
+    elif runner_state is RunnerCliQuotaStateEnum.LIMITED:
+        issue = CliQuotaIssueEnum.LIMITED
+    elif runner_state is RunnerCliQuotaStateEnum.ERROR:
+        issue = CliQuotaIssueEnum.ERROR
+    else:
+        return CliQuotaStateEnum.UNAVAILABLE, CliQuotaIssueEnum.INVALID
+    state = CliQuotaStateEnum.AVAILABLE if has_windows else CliQuotaStateEnum.UNAVAILABLE
+    return state, issue
+
+
+def _unavailable_provider_quotas(*, issue: CliQuotaIssueEnum) -> JsonValue:
+    """Construct one provider-local unavailable result without inventing observations.
+
+    Args:
+        issue: Reason this provider's data could not be reported.
+    Return:
+        Complete provider result accepted by the public quota schema.
+    """
+    result: JsonValue = {
+        "state": CliQuotaStateEnum.UNAVAILABLE.value,
+        "windows": [],
+        "observed_at_ms": None,
+        "rate_limit": None,
+        "error_code": None,
+        "issue": issue.value,
+    }
+    return result
+
+
+def _normalize_rate_limit_detail(*, value: JsonValue) -> JsonValue:
+    """Fill nullable rate-limit detail keys omitted by Runner's compact JSON representation.
+
+    Args:
+        value: Raw provider rate-limit detail.
+    Return:
+        Complete nullable detail payload, or the original malformed value for local rejection.
+    """
+    detail = as_json_object(value=value)
+    if detail is None:
+        return value
+    normalized: dict[str, JsonValue] = dict(detail)
+    for key in ("retry_after_sec", "resets_at_sec", "window_kind"):
+        normalized.setdefault(key, None)
+    result: JsonValue = normalized
+    return result
+
+
+def _normalize_provider_quota_section(
+    *,
+    value: JsonValue,
+    model_type: type[AntigravityQuotas] | type[ClaudeQuotas],
+) -> JsonValue:
+    """Validate one nested Runner provider independently of sibling providers.
+
+    Args:
+        value: Raw Antigravity or Claude quota section.
+        model_type: Public schema for the selected provider.
+    Return:
+        Normalized provider payload with local issue state when invalid or unreported.
+    """
+    section = as_json_object(value=value)
+    if section is None:
+        return _unavailable_provider_quotas(issue=CliQuotaIssueEnum.UNREPORTED)
+    normalized_value = _normalize_quota_section(value=value)
+    normalized = as_json_object(value=normalized_value)
+    if normalized is None:
+        return _unavailable_provider_quotas(issue=CliQuotaIssueEnum.INVALID)
+    raw_windows = normalized.get("windows")
+    if not isinstance(raw_windows, list):
+        return _unavailable_provider_quotas(issue=CliQuotaIssueEnum.INVALID)
+    state, issue = _normalize_runner_quota_state(
+        value=normalized.get("state"),
+        has_windows=bool(raw_windows),
+    )
+    normalized["state"] = state.value
+    normalized["observed_at_ms"] = section.get("observed_at_ms")
+    normalized["rate_limit"] = _normalize_rate_limit_detail(value=section.get("rate_limit"))
+    normalized["error_code"] = section.get("error_code")
+    normalized["issue"] = issue.value if issue is not None else None
+    if issue is CliQuotaIssueEnum.INVALID:
+        invalid_windows: list[JsonValue] = []
+        normalized["windows"] = invalid_windows
+    try:
+        if model_type is AntigravityQuotas:
+            validated: AntigravityQuotas | ClaudeQuotas = AntigravityQuotas.model_validate(
+                normalized
+            )
+        else:
+            validated = ClaudeQuotas.model_validate(normalized)
+    except ValidationError:
+        return _unavailable_provider_quotas(issue=CliQuotaIssueEnum.INVALID)
+    result: JsonValue = validated.model_dump(mode="json")
+    return result
+
+
+def _normalize_codex_quota_section(*, payload: dict[str, JsonValue]) -> None:
+    """Validate Codex quota data and passive telemetry without invalidating other providers.
+
+    Args:
+        payload: Mutable top-level Runner quota payload.
+    Return:
+        None. Codex fields are replaced with the stable Gateway representation.
+    """
+    primary_value = _normalize_quota_window(value=payload.get("primary"))
+    secondary_value = _normalize_quota_window(value=payload.get("secondary"))
+    try:
+        primary = None if primary_value is None else CodexQuotaWindow.model_validate(primary_value)
+        secondary = (
+            None if secondary_value is None else CodexQuotaWindow.model_validate(secondary_value)
+        )
+        rate_limit_value = _normalize_rate_limit_detail(value=payload.get("codex_rate_limit"))
+        rate_limit = (
+            None
+            if rate_limit_value is None
+            else CliRateLimitDetail.model_validate(rate_limit_value)
+        )
+        error_code_value = payload.get("codex_error_code")
+        error_code = None if error_code_value is None else CliErrorCodeEnum(error_code_value)
+        observed_at_value = payload.get("codex_observed_at_ms")
+        account_observed_at_value = payload.get("codex_account_observed_at_ms")
+        if observed_at_value is not None and (
+            not isinstance(observed_at_value, int)
+            or isinstance(observed_at_value, bool)
+            or observed_at_value < 0
+            or observed_at_value > 253_402_300_799_000
+        ):
+            raise ValueError("invalid Codex observation time")
+        if account_observed_at_value is not None and (
+            not isinstance(account_observed_at_value, int)
+            or isinstance(account_observed_at_value, bool)
+            or account_observed_at_value < 0
+            or account_observed_at_value > 253_402_300_799_000
+        ):
+            raise ValueError("invalid Codex account observation time")
+    except ValidationError, ValueError, TypeError:
+        payload.update(
+            {
+                "codex_state": CliQuotaStateEnum.UNAVAILABLE.value,
+                "primary": None,
+                "secondary": None,
+                "codex_observed_at_ms": None,
+                "codex_account_observed_at_ms": None,
+                "codex_rate_limit": None,
+                "codex_error_code": None,
+                "codex_issue": CliQuotaIssueEnum.INVALID.value,
+            }
+        )
+        return
+    has_windows = primary is not None or secondary is not None
+    state, issue = _normalize_runner_quota_state(
+        value=payload.get("codex_state"),
+        has_windows=has_windows,
+    )
+    payload.update(
+        {
+            "codex_state": state.value,
+            "primary": None if primary is None else primary.model_dump(mode="json"),
+            "secondary": None if secondary is None else secondary.model_dump(mode="json"),
+            "codex_observed_at_ms": observed_at_value,
+            "codex_account_observed_at_ms": account_observed_at_value,
+            "codex_rate_limit": None if rate_limit is None else rate_limit.model_dump(mode="json"),
+            "codex_error_code": None if error_code is None else error_code.value,
+            "codex_issue": None if issue is None else issue.value,
+        }
+    )
+
+
 def _normalize_cli_quotas_payload(*, payload: JsonValue) -> JsonValue:
     """Fill explicit roll-forward fields omitted by older Runner quota snapshots.
 
@@ -699,14 +935,28 @@ def _normalize_cli_quotas_payload(*, payload: JsonValue) -> JsonValue:
     if obj is None:
         return payload
     normalized: dict[str, JsonValue] = dict(obj)
-    if "claude" not in normalized:
-        normalized["claude"] = None
     for window_key in ("primary", "secondary"):
-        if window_key in normalized:
-            normalized[window_key] = _normalize_quota_window(value=normalized[window_key])
-    for section_key in ("antigravity", "claude"):
-        if section_key in normalized:
-            normalized[section_key] = _normalize_quota_section(value=normalized[section_key])
+        normalized.setdefault(window_key, None)
+    _normalize_codex_quota_section(payload=normalized)
+    normalized["antigravity"] = _normalize_provider_quota_section(
+        value=normalized.get("antigravity"),
+        model_type=AntigravityQuotas,
+    )
+    claude_value = normalized.get("claude")
+    normalized["claude"] = (
+        None
+        if claude_value is None
+        else _normalize_provider_quota_section(
+            value=claude_value,
+            model_type=ClaudeQuotas,
+        )
+    )
+    normalized.setdefault("observed_at_ms", None)
+    normalized.setdefault("codex_observed_at_ms", None)
+    normalized.setdefault("codex_account_observed_at_ms", None)
+    normalized.setdefault("codex_rate_limit", None)
+    normalized.setdefault("codex_error_code", None)
+    normalized.setdefault("codex_issue", None)
     result: JsonValue = normalized
     return result
 

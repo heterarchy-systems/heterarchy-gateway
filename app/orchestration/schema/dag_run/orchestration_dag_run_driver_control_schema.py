@@ -9,7 +9,6 @@ from app.orchestration.application.inner_dto.dag_run.dag_run_driver_inner_dto im
     ResumeAutonomousDagRunCommandDto,
 )
 from app.orchestration.schema.dag_run.orchestration_dag_run_driver_schema import (
-    NonBlankDagRunDriverText,
     deduplicate_optional_models,
 )
 from app.orchestration.schema.dag_run.orchestration_dag_run_state_schema import (
@@ -23,6 +22,7 @@ from app.orchestration.schema.types.dag_run_types import (
     DagRunApprovalModeInput,
     DagRunDriverStatus,
     DagRunTerminalDisposition,
+    NonBlankDagRunDriverText,
     NonNilCanonicalDagRunUUID,
 )
 from app.shared.base_schema import StrictSchemaModel

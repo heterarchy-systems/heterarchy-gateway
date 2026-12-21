@@ -13,6 +13,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.console.database.console_orm_base import JSON_COLUMN_TYPE, ConsoleOrmBase
+from app.shared.types.base_types import JsonObject
 
 
 class HubMetaORM(ConsoleOrmBase):
@@ -36,6 +37,47 @@ class SkillPackageORM(ConsoleOrmBase):
     updated_at_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
 
+class TeamPresetORM(ConsoleOrmBase):
+    """Declarative Team Profile Preset persisted in PostgreSQL for 1-click team setup."""
+
+    __tablename__ = "team_presets"
+
+    preset_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    display_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    members_json: Mapped[list[JsonObject]] = mapped_column(JSON_COLUMN_TYPE, nullable=False)
+    updated_at_ms: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+
+
+class OrganizationPresetORM(ConsoleOrmBase):
+    """Declarative Organization Blueprint Preset (CEO + Teams) persisted in PostgreSQL."""
+
+    __tablename__ = "organization_presets"
+
+    preset_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    display_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    organization_purpose: Mapped[str] = mapped_column(Text, nullable=False)
+    orchestrator_json: Mapped[JsonObject] = mapped_column(JSON_COLUMN_TYPE, nullable=False)
+    teams_json: Mapped[list[JsonObject]] = mapped_column(JSON_COLUMN_TYPE, nullable=False)
+    updated_at_ms: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+
+
+class OrganizationCeoMessageORM(ConsoleOrmBase):
+    """Persistent 1:1 Executive Chat message between human owner and Organization CEO."""
+
+    __tablename__ = "organization_ceo_messages"
+    __table_args__ = (Index("ix_org_ceo_messages_org_created", "organization_id", "created_at_ms"),)
+
+    message_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    organization_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    author_label: Mapped[str] = mapped_column(String(128), nullable=False)
+    model_receipt: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at_ms: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+
+
 class ScheduleORM(ConsoleOrmBase):
     """Recurring or one-shot workspace automation schedule with inline intent configuration."""
 
@@ -57,6 +99,9 @@ class ScheduleORM(ConsoleOrmBase):
     team_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     team_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     organization_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    organizer_profile_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    organizer_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    organizer_role: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_by_kind: Mapped[str] = mapped_column(String(32), nullable=False)
     source_session_id: Mapped[str | None] = mapped_column(String(160), nullable=True)
     approval_state: Mapped[str] = mapped_column(String(32), nullable=False)
@@ -68,6 +113,26 @@ class ScheduleORM(ConsoleOrmBase):
     package_skill_ids_json: Mapped[list[str]] = mapped_column(JSON_COLUMN_TYPE, nullable=False)
     next_run_at_ms: Mapped[int | None] = mapped_column(BigInteger, nullable=True, index=True)
     admission_revision: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    on_parked: Mapped[str] = mapped_column(String(32), nullable=False, default="skip")
+    last_healthy_at_ms: Mapped[int | None] = mapped_column(BigInteger, nullable=True, default=None)
+    deadman_alerted_at_ms: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True, default=None
+    )
+    consecutive_failures: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    consecutive_degraded_count: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    max_consecutive_failures: Mapped[int] = mapped_column(BigInteger, nullable=False, default=3)
+    circuit_open_at_ms: Mapped[int | None] = mapped_column(BigInteger, nullable=True, default=None)
+    max_tick_duration_seconds: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True, default=None
+    )
+    forced_full_audit_every_k: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, default=None
+    )
+    tier0_tick_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    tier0_scout_miss_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    tier0_state_json: Mapped[JsonObject | None] = mapped_column(
+        JSON_COLUMN_TYPE, nullable=True, default=None
+    )
 
 
 class ScheduledOccurrenceORM(ConsoleOrmBase):
@@ -100,6 +165,7 @@ class ScheduledOccurrenceORM(ConsoleOrmBase):
     execution_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     result_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    safe_mode_tick: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
 
 class ConsoleItemMetaORM(ConsoleOrmBase):
@@ -115,7 +181,22 @@ class ConsoleItemMetaORM(ConsoleOrmBase):
     is_deleted: Mapped[bool] = mapped_column(Boolean, nullable=False)
     parent_item_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
     execution_mode: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    folder_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     updated_at_ms: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+
+
+class ConsoleItemFolderORM(ConsoleOrmBase):
+    """User-defined folder grouping DAG run records or Discussion records in the sidebar."""
+
+    __tablename__ = "console_item_folders"
+    __table_args__ = (Index("ix_console_item_folders_kind_workspace", "item_kind", "workspace_id"),)
+
+    folder_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    item_kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    workspace_id: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    created_at_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    updated_at_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
 
 class BrokerSettingsORM(ConsoleOrmBase):
