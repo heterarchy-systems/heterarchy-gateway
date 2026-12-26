@@ -8,7 +8,6 @@ class RealtimeEventKindEnum(StrEnum):
 
     AGENT_STATE_CHANGED = "agent_state_changed"
     AGENT_PROFILE_STATE_CHANGED = "agent_profile_state_changed"
-    LOGICAL_SESSION_CHANGED = "logical_session_changed"
     TEAM_CHANGED = "team_changed"
     MEMBERSHIP_CHANGED = "membership_changed"
     LEADERSHIP_CHANGED = "leadership_changed"
@@ -18,7 +17,6 @@ class RealtimeEventKindEnum(StrEnum):
     APPROVAL_POLICY_CHANGED = "approval_policy_changed"
     AGENT_REQUEST_STATE_CHANGED = "agent_request_state_changed"
     SCHEDULING_CHANGED = "scheduling_changed"
-    WORKSPACE_SCOPE_CHANGED = "workspace_scope_changed"
     REVIEWER_ASSIGNMENT_CHANGED = "reviewer_assignment_changed"
     REVIEWER_VERDICT_RECORDED = "reviewer_verdict_recorded"
     EXECUTION_SNAPSHOT_COMMITTED = "execution_snapshot_committed"
