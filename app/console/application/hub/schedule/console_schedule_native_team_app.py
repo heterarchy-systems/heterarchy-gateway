@@ -55,11 +55,12 @@ _SEAT_LABEL_MAX_CHARS = 120
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class NativeTeamSeat:
-    """One ledger-owned Agent Profile seat with its ledger display name and role label."""
+    """One ledger-owned Agent Profile seat with its ledger display name, role label and persona."""
 
     profile_id: UUID
     display_name: str | None
     role: str | None
+    persona_skill_id: str | None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -126,6 +127,7 @@ def _orchestrator_seat(*, ledger: OrganizationLedgerResponseDict, role: str) -> 
         profile_id=UUID(orchestrator["profileId"]),
         display_name=orchestrator["displayName"],
         role=role,
+        persona_skill_id=None,
     )
 
 
@@ -154,6 +156,7 @@ def _bound_organizer_seat(
                     profile_id=organizer_id,
                     display_name=member["displayName"],
                     role=member["role"] or team["team"]["name"],
+                    persona_skill_id=member["personaSkillId"],
                 )
     raise ScheduleBlockedPreflightError(
         f"blocked_organizer_not_in_org: scheduled organizer '{organizer_id}' is no longer in "
@@ -229,6 +232,7 @@ async def resolve_native_team_roster(
             profile_id=_parse_profile_id(raw_value=member["profileId"], team_name=team_name),
             display_name=member["displayName"],
             role=member["role"],
+            persona_skill_id=member["personaSkillId"],
         )
         for member in team["members"]
     )
@@ -301,8 +305,9 @@ async def apply_native_team_roster_to_discussion_request(
     )
     resolved_seats: list[DiscussionSeatSpecInputSchema] = []
     for seat in seats:
-        resolved = extract_strict_profile_model(profile=profiles.get(seat.profile_id))
-        if resolved is None:
+        profile = profiles.get(seat.profile_id)
+        resolved = extract_strict_profile_model(profile=profile)
+        if profile is None or resolved is None:
             raise ScheduleBlockedPreflightError(
                 f"blocked_team_profile_unresolved: Agent Profile '{seat.profile_id}' of native "
                 f"team '{roster.team_name}' has no active model"
@@ -322,6 +327,8 @@ async def apply_native_team_roster_to_discussion_request(
                 assistantCount=0,
                 assistant=None,
                 attachedSkills=[],
+                # The ledger holds no persona for the CEO; his comes from his profile.
+                personaSkillId=seat.persona_skill_id or profile.persona_skill_id,
             )
         )
     result = discussion_request_with_seats(

@@ -267,7 +267,7 @@ def _seat_from_profile_or_fallback(
         fallback_provider=str(fallback.provider),
         fallback_effect=fallback.effect,
     )
-    if resolved is None:
+    if profile is None or resolved is None:
         if is_moderator and fallback.label is None and role_label:
             return DiscussionSeatSpecInputSchema(
                 id=fallback.id,
@@ -289,6 +289,7 @@ def _seat_from_profile_or_fallback(
         assistantCount=0,
         assistant=None,
         attachedSkills=list(fallback.attached_skills),
+        personaSkillId=profile.persona_skill_id,
     )
 
 
@@ -509,6 +510,7 @@ def discussion_request_with_seats(
             referenceScope=None,
             assistantCount=0,
             assistant=None,
+            personaSkillId=moderator_seat.persona_skill_id,
         ),
         *[
             DiscussionParticipantSpecInputSchema(
@@ -535,6 +537,7 @@ def discussion_request_with_seats(
                     if seat.assistant is not None
                     else None
                 ),
+                personaSkillId=seat.persona_skill_id,
             )
             for idx, seat in enumerate(debater_seats)
         ],

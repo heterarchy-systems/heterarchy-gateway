@@ -221,6 +221,8 @@ def _serialize_validated_seat(*, role: str, seat: DiscussionSeatSpecInputSchema)
         "assistant": normalized_assistant,
         "attachedSkills": normalized_seat_skills,
     }
+    if seat.persona_skill_id is not None:
+        result["personaSkillId"] = seat.persona_skill_id
     return result
 
 
@@ -411,6 +413,8 @@ def validate_and_serialize_discussion_participants(
             "assistantCount": 0 if role_str == "moderator" else seat.assistant_count,
             "assistant": normalized_assistant,
         }
+        if seat.persona_skill_id is not None:
+            entry["personaSkillId"] = seat.persona_skill_id
         serialized.append(entry)
 
     if moderator_count != 1:

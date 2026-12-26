@@ -23,6 +23,7 @@ from app.console.schema.types.console_discussion_types import (
 )
 from app.console.utils.media_staging_utils import validate_staged_image_paths
 from app.shared.ingredient_element.gateway.console_discussion_enums import DiscussionBudgetEnum
+from app.shared.types.wire_scalar_types import OptionalPersonaSkillIdInput
 
 
 class DiscussionSeatAssistantInputSchema(ConsoleInputModel):
@@ -124,6 +125,15 @@ class DiscussionSeatSpecInputSchema(ConsoleInputModel):
             max_length=16,
         ),
     ]
+    # exclude: saved schedule actions are returned to the Page and must not echo this request-only key.
+    persona_skill_id: Annotated[
+        OptionalPersonaSkillIdInput,
+        Field(
+            alias="personaSkillId",
+            description="Mission Persona skill ID of the seated team member; null for none.",
+            exclude=True,
+        ),
+    ] = None
 
 
 class DiscussionModelsInputSchema(ConsoleInputModel):

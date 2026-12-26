@@ -73,6 +73,7 @@ from app.console.utils.time_utils import now_epoch_ms
 from app.shared.api_calling_box.forge_calling import ForgeCalling
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.api_calling_box.runner_calling import RunnerCalling
+from app.shared.exception import OrchestrationExcept
 from app.shared.ingredient_element.gateway.console_chat_enums import (
     ConsoleChatErrorCodeEnum,
     ConsoleChatExecutionStatusEnum,
@@ -298,14 +299,20 @@ async def _execute_claimed_discussion(
             organizer_profile_id=run_ctx.organizer_profile_id,
         )
     async with database.create_session() as lookup_session:
-        created = await ConsoleDiscussionApplication(
-            orchestration_calling=orchestration_calling
-        ).create_session(
-            request=disc_request,
-            global_skill_roots=tuple(runtime_settings.global_skill_roots),
-            plugin_skill_roots=tuple(runtime_settings.plugin_skill_roots),
-            session=lookup_session,
-        )
+        try:
+            created = await ConsoleDiscussionApplication(
+                orchestration_calling=orchestration_calling
+            ).create_session(
+                request=disc_request,
+                global_skill_roots=tuple(runtime_settings.global_skill_roots),
+                plugin_skill_roots=tuple(runtime_settings.plugin_skill_roots),
+                session=lookup_session,
+            )
+        except OrchestrationExcept as error:
+            if error.code != "SEAT_PERSONA_UNAVAILABLE":
+                raise
+            # Orchestration refused before storing a room, so a retry on the next tick is safe.
+            raise ScheduleBlockedPreflightError(error.message) from error
     await report_occurrence_transition(
         database=database,
         orchestration_calling=orchestration_calling,

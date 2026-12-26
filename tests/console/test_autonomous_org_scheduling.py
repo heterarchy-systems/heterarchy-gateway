@@ -25,7 +25,10 @@ from app.console.database.console_hub_orm import HubMetaORM, ScheduledOccurrence
 from app.console.schema.discussion.console_discussion_handoff_schema import (
     DiscussionScheduleHandoffResponse,
 )
-from app.console.schema.discussion.console_discussion_request_schema import CreateDiscussionRequest
+from app.console.schema.discussion.console_discussion_request_schema import (
+    CreateDiscussionRequest,
+    DiscussionSeatSpecInputSchema,
+)
 from app.console.schema.hub.console_schedule_schema import (
     ClaimScheduleOccurrenceResponse,
     ScheduledJobItem,
@@ -33,6 +36,9 @@ from app.console.schema.hub.console_schedule_schema import (
     SchedulesResponse,
 )
 from app.console.utils import cli_utils
+from app.console.utils.discussion_request_validation_utils import (
+    validate_and_serialize_discussion_participants,
+)
 from app.console.utils.time_utils import now_epoch_ms
 from app.forge.schema.envelope.forge_envelope_schema import ForgeWorkspaceScope
 from app.shared.ingredient_element.gateway.console_chat_enums import (
@@ -160,6 +166,7 @@ def _profile_payload(
     cli_engine: str,
     preferred_model: str | None,
     preferred_reasoning: str = "high",
+    persona_skill_id: str | None = None,
     now_ms: int,
 ) -> JsonObject:
     """Build a valid Orchestration ProfileResponse wire payload."""
@@ -182,6 +189,7 @@ def _profile_payload(
         "providerFamily": "chatgpt",
         "preferredModel": preferred_model,
         "preferredReasoning": preferred_reasoning,
+        "personaSkillId": persona_skill_id,
         "baseCapabilities": [],
         "lifecycleState": "active",
         "creationOrigin": "user_manual",
@@ -734,6 +742,7 @@ def test_team_roster_resolution_prior_summary_continuity_and_fail_closed_blockin
                         cli_engine="codex",
                         preferred_model="gpt-6.2-sol",
                         preferred_reasoning="xhigh",
+                        persona_skill_id="persona-auditor",
                         now_ms=now_ms,
                     ),
                 )
@@ -969,6 +978,7 @@ def test_team_roster_resolution_prior_summary_continuity_and_fail_closed_blockin
         assert isinstance(launched_models, dict)
         assert launched_models["moderator"]["modelId"] == "claude-opus-4-7"
         assert launched_models["a"]["modelId"] == "gpt-6.2-sol"
+        assert launched_models["a"]["personaSkillId"] == "persona-auditor"
         assert launched_models["b"]["modelId"] == "gemini-3.1-pro"
         assert launched_models["c"]["modelId"] == "gpt-6.2-sol"
 
@@ -1232,6 +1242,7 @@ def _native_ledger_payload(
     leadership_state: str,
     leader: tuple[str, str],
     members: list[tuple[str, str, str | None]],
+    member_persona_skill_id: str | None,
 ) -> JsonObject:
     """Build a native Organization ledger with one Team; leader is (participationId, profileId)."""
     is_led = leadership_state == "ACTIVE"
@@ -1296,6 +1307,7 @@ def _native_ledger_payload(
                         "profileId": profile_id,
                         "displayName": None,
                         "role": role,
+                        "personaSkillId": member_persona_skill_id,
                         "state": "joined",
                         "revision": 1,
                         "joinedAtMs": 1_700_000_001_000,
@@ -1329,7 +1341,12 @@ def test_native_organization_team_schedules_resolve_from_ledger_without_fallback
         member_a_prof: ("Security Auditor", "codex", "gpt-6.2-sol"),
         member_b_prof: ("Systems Builder", "agy", "gemini-3.1-pro"),
     }
-    ledger_state: dict[str, str] = {"team": "active", "leadership": "ACTIVE", "status": "ok"}
+    ledger_state: dict[str, str] = {
+        "team": "active",
+        "leadership": "ACTIVE",
+        "status": "ok",
+        "create": "ok",
+    }
     seen_paths: list[str] = []
     disc_creates: list[JsonObject] = []
     dag_launches: list[JsonObject] = []
@@ -1368,6 +1385,7 @@ def test_native_organization_team_schedules_resolve_from_ledger_without_fallback
                         (str(uuid4()), member_a_prof, "Reviewer"),
                         (str(uuid4()), member_b_prof, None),
                     ],
+                    member_persona_skill_id="persona-from-ledger",
                 ),
             )
         if request.method == "GET" and path.startswith("/internal/v1/agent-profiles/"):
@@ -1380,10 +1398,20 @@ def test_native_organization_team_schedules_resolve_from_ledger_without_fallback
                     display_name=name,
                     cli_engine=engine,
                     preferred_model=model,
+                    persona_skill_id="persona-from-profile",
                     now_ms=now_ms,
                 ),
             )
         if path == "/v1/discussions" or path.startswith("/v1/discussions/disc-native-"):
+            if request.method == "POST" and ledger_state["create"] == "refused":
+                return httpx.Response(
+                    status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    json={
+                        "code": "SEAT_PERSONA_UNAVAILABLE",
+                        "message": "seat a: persona skill persona-from-ledger is unavailable",
+                        "retryable": False,
+                    },
+                )
             if request.method == "POST":
                 disc_creates.append(json.loads(request.content.decode("utf-8")))
             doc = _minimal_session_response(session_id=f"disc-native-{len(disc_creates)}")
@@ -1554,6 +1582,9 @@ def test_native_organization_team_schedules_resolve_from_ledger_without_fallback
         assert led_models["moderator"]["modelId"] == "claude-opus-4-7"
         assert led_models["moderator"]["label"] == "Chief Researcher · Lead"
         assert [led_models[k]["modelId"] for k in ("a", "b")] == ["gpt-6.2-sol", "gemini-3.1-pro"]
+        assert [led_models[k]["personaSkillId"] for k in ("moderator", "a", "b")] == [
+            "persona-from-ledger"
+        ] * 3
 
         ledger_state["leadership"] = "LEADERLESS"
         leaderless = run_and_wait(client=client, schedule_id=disc_sched.schedule_id)
@@ -1561,11 +1592,19 @@ def test_native_organization_team_schedules_resolve_from_ledger_without_fallback
         orch_models = disc_creates[1]["models"]
         assert isinstance(orch_models, dict)
         assert orch_models["moderator"]["modelId"] == "gpt-6.2-astra"
+        assert orch_models["moderator"]["personaSkillId"] == "persona-from-profile"
         assert [orch_models[k]["modelId"] for k in ("a", "b", "c")] == [
             "claude-opus-4-7",
             "gpt-6.2-sol",
             "gemini-3.1-pro",
         ]
+
+        ledger_state["create"] = "refused"
+        refused_create = run_and_wait(client=client, schedule_id=disc_sched.schedule_id)
+        assert (str(refused_create.status), refused_create.error) == (
+            "blocked",
+            "seat a: persona skill persona-from-ledger is unavailable",
+        )
 
         ledger_state["team"] = "retired"
         retired = run_and_wait(client=client, schedule_id=disc_sched.schedule_id)
@@ -2230,6 +2269,7 @@ def test_discussion_schedule_handoff_route_and_mcp_schedule_tools(tmp_path: Path
                     leadership_state="LEADERLESS",
                     leader=None,
                     members=[(str(uuid4()), member_profile_id, "Alpha Strategy")],
+                    member_persona_skill_id=None,
                 ),
             )
         if request.method == "GET" and path.startswith("/internal/v1/agent-profiles/"):
@@ -2682,11 +2722,21 @@ def test_saved_participants_keep_assistants_and_skills_when_reseated() -> None:
     small = discussion_request_with_seats(
         request=request, moderator_seat=moderator, debater_seats=list(debaters)
     )
+    persona_seats = [
+        DiscussionSeatSpecInputSchema.model_validate(
+            {**seat.model_dump(by_alias=True), "personaSkillId": f"persona-{idx}"}
+        )
+        for idx, seat in enumerate([moderator, *debaters * 3])
+    ]
     large = discussion_request_with_seats(
-        request=request, moderator_seat=moderator, debater_seats=[*debaters] * 3
+        request=request, moderator_seat=persona_seats[0], debater_seats=persona_seats[1:]
     )
     assert small.models is not None and large.participants is not None
     assert small.models.moderator.attached_skills == ["chair-skill"]
+    serialized = validate_and_serialize_discussion_participants(participants=large.participants)
+    assert [seat["personaSkillId"] for seat in serialized if isinstance(seat, dict)] == [
+        f"persona-{idx}" for idx in range(7)
+    ]
     for seat in (small.models.a, *large.participants[1:]):
         assert seat.assistant_count == 1
         assert seat.assistant is not None

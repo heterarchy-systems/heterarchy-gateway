@@ -11,6 +11,7 @@ from app.console.schema.types.console_discussion_types import (
     WireDiscussionSeatRole,
 )
 from app.shared.base_schema import StrictSchemaModel
+from app.shared.types.wire_scalar_types import OptionalPersonaSkillIdInput
 
 
 class DiscussionFrozenInstructionSnapshotSchema(StrictSchemaModel):
@@ -307,6 +308,15 @@ class DiscussionParticipantSpecInputSchema(ConsoleInputModel):
             description=("Backstage assistant spec; required, null only when assistantCount is 0.")
         ),
     ]
+    # exclude: saved schedule actions are returned to the Page and must not echo this request-only key.
+    persona_skill_id: Annotated[
+        OptionalPersonaSkillIdInput,
+        Field(
+            alias="personaSkillId",
+            description="Mission Persona skill ID of the seated team member; null for none.",
+            exclude=True,
+        ),
+    ] = None
 
 
 class DiscussionSpecSchema(StrictSchemaModel):
