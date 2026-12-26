@@ -179,7 +179,8 @@ def normalize_excluded_build_root(*, raw: str | None) -> str | None:
     Return:
         Normalized absolute POSIX directory path without trailing slash, or None.
     Raises:
-        ValueError: Path is relative, root '/', contains control characters, or uses '.'/'..'.
+        ValueError: Path is relative, root '/', ends with whitespace, contains control
+            characters, or uses empty/'.'/'..' segments.
     """
     if raw is None:
         return None
@@ -193,13 +194,9 @@ def normalize_excluded_build_root(*, raw: str | None) -> str | None:
     normalized = cleaned.rstrip("/")
     if not normalized:
         raise ValueError("excluded_build_root cannot be '/'")
-    raw_segments = normalized[1:].split("/")
-    path_parts = Path(normalized).parts
-    if (
-        any(segment in {"", ".", ".."} for segment in raw_segments)
-        or "." in path_parts
-        or ".." in path_parts
-    ):
+    if normalized != normalized.rstrip():
+        raise ValueError("excluded_build_root must not end with whitespace")
+    if any(segment in {"", ".", ".."} for segment in normalized[1:].split("/")):
         raise ValueError("excluded_build_root must not contain empty, '.' or '..' segments")
     return normalized
 

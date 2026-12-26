@@ -302,6 +302,8 @@ def test_console_project_ensure_scope_idempotent_auth_isolation_and_upsert_autop
         .with_handler(handle)
         .build_client()
     ) as client:
+        # Drop the startup settings push; only request-driven upstream traffic is asserted below.
+        calls.clear()
         missing = client.post(f"/diagnostics/console/projects/{_PROJECT_UUID}/ensure-scope")
         assert missing.status_code == status.HTTP_404_NOT_FOUND
         assert calls == []

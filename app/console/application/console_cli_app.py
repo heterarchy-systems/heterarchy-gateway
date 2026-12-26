@@ -19,6 +19,8 @@ from app.console.application.mcp_registry.console_mcp_runner_sync_app import (
     runner_mcp_config_matches,
 )
 from app.console.application.runtime.console_runtime_settings_app import (
+    ORCHESTRATION_CLI_CONFIG_EXCHANGE_POLICY,
+    best_effort_put_orchestration_cli_config,
     build_runner_cli_config_body,
     bump_cli_cache_generation,
     fetch_cached_cli_model,
@@ -53,16 +55,11 @@ from app.shared.ingredient_element.gateway.console_cli_enums import (
 from app.shared.ingredient_element.gateway.console_hub_enums import (
     CliLoginStateEnum,
     CliResolutionSourceEnum,
-    ConsoleCliBudgetEnum,
 )
 from app.shared.redis.redis_store import RedisCacheStore
 from app.shared.types.base_types import JsonValue
 from app.shared.types.http_types import is_http_2xx_success
 from app.shared.types.json_contract import validate_json_object
-from app.shared.types.upstream_exchange import (
-    DEFAULT_UPSTREAM_EXCHANGE_POLICY,
-    UpstreamExchangePolicy,
-)
 
 
 async def save_cli_path(*, session: AsyncSession, tool: str, path: str | None) -> None:
@@ -421,7 +418,8 @@ def _orchestration_cli_config_matches(
         optional_non_empty_str(value=obj.get("agyBinary")),
         optional_non_empty_str(value=obj.get("claudeBinary")),
         obj.get("jsonStream"),
-        optional_non_empty_str(value=obj.get("excludedBuildRoot")),
+        # Orchestration omits an unset root, which equals the empty string Gateway sends.
+        obj.get("excludedBuildRoot", ""),
         _optional_bool_default_true(value=obj.get("codexEnabled")),
         _optional_bool_default_true(value=obj.get("agyEnabled")),
         _optional_bool_default_true(value=obj.get("claudeEnabled")),
@@ -431,7 +429,7 @@ def _orchestration_cli_config_matches(
         optional_non_empty_str(value=payload["agyBinary"]),
         optional_non_empty_str(value=payload["claudeBinary"]),
         payload["jsonStream"],
-        optional_non_empty_str(value=payload["excludedBuildRoot"]),
+        payload["excludedBuildRoot"],
         payload["codexEnabled"],
         payload["agyEnabled"],
         payload["claudeEnabled"],
@@ -475,20 +473,13 @@ async def _sync_orchestration_cli_config_checked(
         claudeBinary=(claude_item.effective_path if claude_item is not None else None)
         or ConsoleCliProviderEnum.CLAUDE.value,
         jsonStream=True,
-        excludedBuildRoot=excluded_build_root,
+        excludedBuildRoot=excluded_build_root or "",
         codexEnabled=enabled_map.get(ConsoleCliProviderEnum.CODEX.value, True),
         agyEnabled=enabled_map.get(ConsoleCliProviderEnum.AGY.value, True),
         claudeEnabled=enabled_map.get(ConsoleCliProviderEnum.CLAUDE.value, True),
     )
-    policy = UpstreamExchangePolicy(
-        max_response_bytes=DEFAULT_UPSTREAM_EXCHANGE_POLICY.max_response_bytes,
-        max_request_bytes=DEFAULT_UPSTREAM_EXCHANGE_POLICY.max_request_bytes,
-        timeout_seconds=ConsoleCliBudgetEnum.SYNC_TIMEOUT_MS / 1000.0,
-        unbounded_read_timeout=False,
-    )
     sync_note, clean = await _exchange_orchestration_cli_config(
         payload=payload,
-        policy=policy,
         orchestration_calling=orchestration_calling,
         force_put=force_put,
     )
@@ -499,7 +490,6 @@ async def _sync_orchestration_cli_config_checked(
 async def _exchange_orchestration_cli_config(
     *,
     payload: OrchestrationCliConfigWireDict,
-    policy: UpstreamExchangePolicy,
     orchestration_calling: OrchestrationCalling,
     force_put: bool,
 ) -> tuple[str, bool]:
@@ -507,7 +497,6 @@ async def _exchange_orchestration_cli_config(
 
     Args:
         payload: CLI config body to synchronize.
-        policy: Bounded HTTP exchange policy.
         orchestration_calling: Shared Orchestration upstream caller.
         force_put: When True, always issue PUT before readback GET (explicit config mutation).
     Return:
@@ -518,7 +507,7 @@ async def _exchange_orchestration_cli_config(
             current_res = await orchestration_calling.execute_json_exchange(
                 method="GET",
                 path="/internal/v1/cli-config",
-                policy=policy,
+                policy=ORCHESTRATION_CLI_CONFIG_EXCHANGE_POLICY,
                 params=None,
                 body=None,
             )
@@ -530,19 +519,17 @@ async def _exchange_orchestration_cli_config(
                     payload=current_res.payload,
                 )
                 return matched
-        put_res = await orchestration_calling.execute_json_exchange(
-            method="PUT",
-            path="/internal/v1/cli-config",
+        put_failure = await best_effort_put_orchestration_cli_config(
+            setting_name="CLI config",
             body=payload,
-            policy=policy,
-            params=None,
+            orchestration_calling=orchestration_calling,
         )
-        if not is_http_2xx_success(status_code=put_res.status_code):
-            return f"Orchestration 동기화: HTTP {put_res.status_code}", False
+        if put_failure is not None:
+            return f"Orchestration 동기화: {put_failure}", False
         get_res = await orchestration_calling.execute_json_exchange(
             method="GET",
             path="/internal/v1/cli-config",
-            policy=policy,
+            policy=ORCHESTRATION_CLI_CONFIG_EXCHANGE_POLICY,
             params=None,
             body=None,
         )

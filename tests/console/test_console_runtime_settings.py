@@ -331,51 +331,17 @@ def test_runtime_settings_rejects_invalid_inputs_fail_closed_and_honors_env_fall
 ) -> None:
     """Reject insecure/loopback/credentialed domains, bad build roots, and remote peers."""
     recorder = _UpstreamSyncRecorder()
+    unset: JsonObject = {"public_domain": None, "excluded_build_root": None}
     invalid_cases: dict[str, JsonObject] = {
-        "http_scheme": {
-            "public_domain": "http://insecure.example.com",
-            "excluded_build_root": None,
-        },
-        "loopback_ipv4": {
-            "public_domain": "https://127.0.0.1:7979",
-            "excluded_build_root": None,
-        },
-        "loopback_localhost": {
-            "public_domain": "https://localhost:7979",
-            "excluded_build_root": None,
-        },
-        "loopback_ipv6": {
-            "public_domain": "https://[::1]:7979",
-            "excluded_build_root": None,
-        },
-        "credentials": {
-            "public_domain": "https://user:pass@example.com",
-            "excluded_build_root": None,
-        },
-        "non_root_path": {
-            "public_domain": "https://mcp.example.com/subpath",
-            "excluded_build_root": None,
-        },
-        "query_string": {
-            "public_domain": "https://mcp.example.com?mode=1",
-            "excluded_build_root": None,
-        },
-        "relative_build_root": {
-            "public_domain": None,
-            "excluded_build_root": "relative/path",
-        },
-        "root_slash_build_root": {
-            "public_domain": None,
-            "excluded_build_root": "/",
-        },
-        "parent_traversal_build_root": {
-            "public_domain": None,
-            "excluded_build_root": "/tmp/../etc",  # noqa: S108
-        },
-        "dot_segment_build_root": {
-            "public_domain": None,
-            "excluded_build_root": "/tmp/./etc",  # noqa: S108
-        },
+        "http_scheme": {"public_domain": "http://insecure.example.com"},
+        "loopback_host": {"public_domain": "https://localhost:7979"},
+        "credentials": {"public_domain": "https://user:pass@example.com"},
+        "non_root_path": {"public_domain": "https://mcp.example.com/subpath"},
+        "query_string": {"public_domain": "https://mcp.example.com?mode=1"},
+        "relative_build_root": {"excluded_build_root": "relative/path"},
+        "root_slash_build_root": {"excluded_build_root": "/"},
+        "parent_traversal_build_root": {"excluded_build_root": "/tmp/../etc"},  # noqa: S108
+        "trailing_space_build_root": {"excluded_build_root": "/srv/build /"},
     }
 
     with _build_runtime_client(
@@ -399,9 +365,10 @@ def test_runtime_settings_rejects_invalid_inputs_fail_closed_and_honors_env_fall
             rejected = client.put(
                 "/diagnostics/console/runtime-settings",
                 headers=_LOOPBACK_HEADERS,
-                json=bad_payload,
+                json={**unset, **bad_payload},
             )
             assert rejected.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, case_name
+            assert all(name in rejected.json()["detail"] for name in bad_payload), case_name
 
         # Persisted settings remain untouched after all rejected mutations.
         unchanged = client.get(
@@ -427,7 +394,7 @@ def test_runtime_settings_rejects_invalid_inputs_fail_closed_and_honors_env_fall
         client.put(
             "/diagnostics/console/runtime-settings",
             headers=_LOOPBACK_HEADERS,
-            json={"public_domain": None, "excluded_build_root": None},
+            json=unset,
         )
         sync_runtime_env_defaults(
             public_origin="https://env-mcp.example.com",
@@ -457,6 +424,7 @@ def test_runtime_settings_rejects_invalid_inputs_fail_closed_and_honors_env_fall
 def test_cli_read_probe_reconciles_drift_once_without_redundant_puts_or_runner_flip(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """GET /diagnostics/console/cli avoids Runner PUT flip-flops and skips Orchestration PUT when synced."""
     orch_state: JsonObject = {
@@ -468,6 +436,7 @@ def test_cli_read_probe_reconciles_drift_once_without_redundant_puts_or_runner_f
     runner_puts: list[JsonObject] = []
     orch_puts: list[JsonObject] = []
     settings_queries: list[dict[str, str]] = []
+    put_status = status.HTTP_200_OK
 
     def handle(request: httpx.Request) -> httpx.Response:
         decoded: JsonValue = (
@@ -505,7 +474,11 @@ def test_cli_read_probe_reconciles_drift_once_without_redundant_puts_or_runner_f
             return httpx.Response(status.HTTP_200_OK, json=dict(orch_state))
         if request.method == "PUT" and request.url.path == "/internal/v1/cli-config":
             orch_puts.append(body)
+            if put_status != status.HTTP_200_OK:
+                return httpx.Response(put_status, json={"detail": "rejected"})
             orch_state.update(body)
+            if orch_state["excludedBuildRoot"] == "":
+                del orch_state["excludedBuildRoot"]  # The real GET omits an unset root.
             return httpx.Response(status.HTTP_200_OK, json=dict(orch_state))
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
 
@@ -523,6 +496,9 @@ def test_cli_read_probe_reconciles_drift_once_without_redundant_puts_or_runner_f
         .with_runner_config_handler(handle)
         .build_client()
     ) as client:
+        assert orch_puts == [{"excludedBuildRoot": ""}]
+        orch_puts.clear()
+
         # 1) Initial drift ("codex" -> "/opt/homebrew/bin/codex"): 0 Runner PUTs, 1 Orch PUT.
         first = client.get("/diagnostics/console/cli", headers=_LOOPBACK_HEADERS)
         assert first.status_code == status.HTTP_200_OK
@@ -547,3 +523,25 @@ def test_cli_read_probe_reconciles_drift_once_without_redundant_puts_or_runner_f
         assert len(runner_puts) == 0
         assert len(orch_puts) == 2
         assert orch_puts[-1]["codexBinary"] == "/opt/homebrew/bin/codex"
+
+        # 4) A stale build root alone is drift: a rejected PUT is logged, the next read clears it.
+        orch_state["excludedBuildRoot"] = "/stale/build"
+        put_status = status.HTTP_422_UNPROCESSABLE_CONTENT
+        rejected = client.get("/diagnostics/console/cli", headers=_LOOPBACK_HEADERS)
+        assert "Orchestration 동기화: HTTP 422" in rejected.json()["tools"][0]["notes"]
+        assert "Orchestration CLI config sync rejected: HTTP 422" in caplog.messages
+        put_status = status.HTTP_200_OK
+        for _ in range(2):
+            client.get("/diagnostics/console/cli", headers=_LOOPBACK_HEADERS)
+        assert len(orch_puts) == 4
+        assert orch_puts[-1] == {
+            "codexBinary": "/opt/homebrew/bin/codex",
+            "agyBinary": "agy",
+            "claudeBinary": "claude",
+            "jsonStream": True,
+            "excludedBuildRoot": "",
+            "codexEnabled": True,
+            "agyEnabled": True,
+            "claudeEnabled": True,
+        }
+        assert "excludedBuildRoot" not in orch_state

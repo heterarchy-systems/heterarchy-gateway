@@ -89,6 +89,9 @@ async def test_public_ingress_blocks_forwarded_non_loopback_and_fallback_token_i
     )
 
     async with app.router.lifespan_context(app):
+        # Drop the startup settings push; only request-driven upstream traffic is asserted below.
+        observed_upstream.clear()
+
         # 1. Forwarded headers from a loopback reverse proxy must be rejected on every local route.
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 52000)),

@@ -39,7 +39,7 @@ class OrchestrationCliConfigWireDict(TypedDict, total=True, closed=True):
     agyBinary: str
     claudeBinary: str
     jsonStream: bool
-    excludedBuildRoot: str | None
+    excludedBuildRoot: str
     codexEnabled: bool
     agyEnabled: bool
     claudeEnabled: bool
@@ -54,7 +54,7 @@ class OrchestrationCliEnabledWireDict(TypedDict, total=True, closed=True):
 
 
 class OrchestrationExcludedBuildRootWireDict(TypedDict, total=True, closed=True):
-    """Excluded build root update payload sent to Orchestration /internal/v1/cli-config."""
+    """Excluded build root sent to Orchestration /internal/v1/cli-config; empty string clears it."""
 
     excludedBuildRoot: str
 

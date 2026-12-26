@@ -13,6 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.inner_dto.types.console_wire_types import (
+    OrchestrationCliConfigWireDict,
     OrchestrationCliEnabledWireDict,
     OrchestrationExcludedBuildRootWireDict,
     RunnerCliConfigWireDict,
@@ -40,7 +41,7 @@ from app.console.utils.time_utils import next_monotonic_epoch_ms, now_epoch_ms
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.api_calling_box.runner_calling import RunnerCalling
 from app.shared.base_schema import StrictSchemaModel
-from app.shared.exception import BaseExcept, OrchestrationExcept
+from app.shared.exception import BaseExcept
 from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleCliProviderEnum
 from app.shared.ingredient_element.gateway.console_cli_enums import (
     CliCacheBudgetEnum,
@@ -52,10 +53,18 @@ from app.shared.ingredient_element.gateway.console_hub_enums import (
 )
 from app.shared.redis.redis_store import RedisCacheStore
 from app.shared.types.base_types import JsonValue
+from app.shared.types.http_types import is_http_2xx_success
 from app.shared.types.json_contract import validate_json_object
 from app.shared.types.upstream_exchange import (
     DEFAULT_UPSTREAM_EXCHANGE_POLICY,
     UpstreamExchangePolicy,
+)
+
+ORCHESTRATION_CLI_CONFIG_EXCHANGE_POLICY = UpstreamExchangePolicy(
+    max_response_bytes=DEFAULT_UPSTREAM_EXCHANGE_POLICY.max_response_bytes,
+    max_request_bytes=DEFAULT_UPSTREAM_EXCHANGE_POLICY.max_request_bytes,
+    timeout_seconds=ConsoleCliBudgetEnum.SYNC_TIMEOUT_MS / 1000.0,
+    unbounded_read_timeout=False,
 )
 
 
@@ -251,34 +260,38 @@ async def hydrate_runtime_settings_from_database(
     database: ConsoleDatabase,
     orchestration_calling: OrchestrationCalling,
 ) -> None:
-    """Hydrate cached runtime settings and disabled CLI flags on startup with narrow error handling.
+    """Hydrate cached settings on startup and push the build root and disabled CLIs.
 
     Args:
         database: Application-scoped ConsoleDatabase owner.
-        orchestration_calling: Startup Orchestration caller used to sync disabled CLI flags.
+        orchestration_calling: Startup Orchestration caller used to sync stored settings.
     """
     try:
         await database.ensure_schema()
         session = database.create_session()
         try:
-            await load_stored_public_domain(session=session)
-            await load_stored_excluded_build_root(session=session)
+            excluded_build_root = await load_stored_excluded_build_root(session=session)
             enabled_map = await load_cli_enabled_map(session=session)
         finally:
             await session.close()
     except (SQLAlchemyError, OSError, TimeoutError) as error:
         _LOGGER.warning("Skipping startup runtime settings hydration: %s", error)
         return
-    if orchestration_calling.authorization_present() and any(
-        not enabled for enabled in enabled_map.values()
-    ):
-        try:
-            await _best_effort_sync_cli_enabled_flags(
-                enabled_map=enabled_map,
-                orchestration_calling=orchestration_calling,
-            )
-        except (OrchestrationExcept, BaseExcept) as error:
-            _LOGGER.warning("Startup CLI enabled-flag sync to Orchestration failed: %s", error)
+    await best_effort_put_orchestration_cli_config(
+        setting_name="excluded_build_root",
+        body=OrchestrationExcludedBuildRootWireDict(excludedBuildRoot=excluded_build_root or ""),
+        orchestration_calling=orchestration_calling,
+    )
+    if not all(enabled_map.values()):
+        await best_effort_put_orchestration_cli_config(
+            setting_name="CLI enabled-flag",
+            body=OrchestrationCliEnabledWireDict(
+                codexEnabled=enabled_map[ConsoleCliProviderEnum.CODEX.value],
+                agyEnabled=enabled_map[ConsoleCliProviderEnum.AGY.value],
+                claudeEnabled=enabled_map[ConsoleCliProviderEnum.CLAUDE.value],
+            ),
+            orchestration_calling=orchestration_calling,
+        )
 
 
 async def _load_runtime_updated_at_ms(*, session: AsyncSession) -> int:
@@ -381,38 +394,42 @@ async def assert_cli_providers_enabled(
     return enabled_map
 
 
-async def _best_effort_sync_cli_enabled_flags(
+async def best_effort_put_orchestration_cli_config(
     *,
-    enabled_map: dict[str, bool],
+    setting_name: str,
+    body: OrchestrationCliConfigWireDict
+    | OrchestrationCliEnabledWireDict
+    | OrchestrationExcludedBuildRootWireDict,
     orchestration_calling: OrchestrationCalling,
-) -> None:
-    """Best-effort push persisted CLI enabled booleans to Orchestration PUT /internal/v1/cli-config.
+) -> str | None:
+    """Best-effort push one Orchestration PUT /internal/v1/cli-config update and log its failure.
 
     Args:
-        enabled_map: Persisted enabled flags keyed by CLI tool name.
-        orchestration_calling: Authorized Orchestration caller.
+        setting_name: Setting label used in the failure warning.
+        body: Full or partial CLI config payload; Orchestration keeps every omitted field.
+        orchestration_calling: Orchestration caller; nothing is sent without authorization.
+    Return:
+        Short failure description, or None when the update was accepted or nothing was sent.
     """
-    body = OrchestrationCliEnabledWireDict(
-        codexEnabled=enabled_map.get(ConsoleCliProviderEnum.CODEX.value, True),
-        agyEnabled=enabled_map.get(ConsoleCliProviderEnum.AGY.value, True),
-        claudeEnabled=enabled_map.get(ConsoleCliProviderEnum.CLAUDE.value, True),
-    )
-    policy = UpstreamExchangePolicy(
-        max_response_bytes=DEFAULT_UPSTREAM_EXCHANGE_POLICY.max_response_bytes,
-        max_request_bytes=DEFAULT_UPSTREAM_EXCHANGE_POLICY.max_request_bytes,
-        timeout_seconds=ConsoleCliBudgetEnum.SYNC_TIMEOUT_MS / 1000.0,
-        unbounded_read_timeout=False,
-    )
+    if not orchestration_calling.authorization_present():
+        return None
     try:
-        await orchestration_calling.execute_json_exchange(
+        exchange = await orchestration_calling.execute_json_exchange(
             method="PUT",
             path="/internal/v1/cli-config",
             body=body,
-            policy=policy,
+            policy=ORCHESTRATION_CLI_CONFIG_EXCHANGE_POLICY,
             params=None,
         )
-    except OrchestrationExcept, BaseExcept:
-        return
+    except BaseExcept as error:
+        _LOGGER.warning("Orchestration %s sync failed: %s", setting_name, error)
+        return f"unreachable ({error.code})"
+    if not is_http_2xx_success(status_code=exchange.status_code):
+        _LOGGER.warning(
+            "Orchestration %s sync rejected: HTTP %d", setting_name, exchange.status_code
+        )
+        return f"HTTP {exchange.status_code}"
+    return None
 
 
 def build_runner_cli_config_body(
@@ -471,26 +488,11 @@ async def _best_effort_sync_excluded_build_root(
     except BaseExcept as error:
         _LOGGER.warning("Runner excluded_build_root sync failed: %s", error)
 
-    if orchestration_calling.authorization_present():
-        orch_body = OrchestrationExcludedBuildRootWireDict(
-            excludedBuildRoot=excluded_build_root or "",
-        )
-        policy = UpstreamExchangePolicy(
-            max_response_bytes=DEFAULT_UPSTREAM_EXCHANGE_POLICY.max_response_bytes,
-            max_request_bytes=DEFAULT_UPSTREAM_EXCHANGE_POLICY.max_request_bytes,
-            timeout_seconds=ConsoleCliBudgetEnum.SYNC_TIMEOUT_MS / 1000.0,
-            unbounded_read_timeout=False,
-        )
-        try:
-            await orchestration_calling.execute_json_exchange(
-                method="PUT",
-                path="/internal/v1/cli-config",
-                body=orch_body,
-                policy=policy,
-                params=None,
-            )
-        except (OrchestrationExcept, BaseExcept) as error:
-            _LOGGER.warning("Orchestration excluded_build_root sync failed: %s", error)
+    await best_effort_put_orchestration_cli_config(
+        setting_name="excluded_build_root",
+        body=OrchestrationExcludedBuildRootWireDict(excludedBuildRoot=excluded_build_root or ""),
+        orchestration_calling=orchestration_calling,
+    )
 
 
 def _build_runtime_settings_response(

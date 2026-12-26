@@ -361,7 +361,7 @@ def test_cli_enabled_persistence_fail_closed_last_tool_and_startup_sync(
             degraded_flags = {entry["tool"]: entry["enabled"] for entry in degraded.json()["tools"]}
             assert degraded_flags == {"codex": False, "agy": False, "claude": True}
 
-        # 5) Gateway restart hydrates disabled flags from PostgreSQL and pushes to Orchestration.
+        # 5) Gateway restart clears the unset build root and pushes stored disabled flags.
         backend.runner_available = True
         prior_puts = len(backend.orch_cli_puts)
         with _build_client(
@@ -370,12 +370,10 @@ def test_cli_enabled_persistence_fail_closed_last_tool_and_startup_sync(
             backend=backend,
             database_url=pg_schema.database_url,
         ) as restarted_client:
-            assert len(backend.orch_cli_puts) == prior_puts + 1
-            assert backend.orch_cli_puts[-1] == {
-                "codexEnabled": False,
-                "agyEnabled": False,
-                "claudeEnabled": True,
-            }
+            assert backend.orch_cli_puts[prior_puts:] == [
+                {"excludedBuildRoot": ""},
+                {"codexEnabled": False, "agyEnabled": False, "claudeEnabled": True},
+            ]
             re_enabled = restarted_client.post(
                 "/diagnostics/console/cli/enabled",
                 headers=_LOOPBACK_HEADERS,
@@ -387,6 +385,25 @@ def test_cli_enabled_persistence_fail_closed_last_tool_and_startup_sync(
                 "agy": True,
                 "claude": True,
             }
+            saved_root = restarted_client.put(
+                "/diagnostics/console/runtime-settings",
+                headers=_LOOPBACK_HEADERS,
+                json={"public_domain": None, "excluded_build_root": "/Volumes/ExternalSSD/Build"},
+            )
+            assert saved_root.status_code == status.HTTP_200_OK
+
+        # 6) Once an excluded build root is stored, restart pushes the stored value.
+        prior_puts = len(backend.orch_cli_puts)
+        with _build_client(
+            tmp_path=tmp_path,
+            monkeypatch=monkeypatch,
+            backend=backend,
+            database_url=pg_schema.database_url,
+        ):
+            assert backend.orch_cli_puts[prior_puts:] == [
+                {"excludedBuildRoot": "/Volumes/ExternalSSD/Build"},
+                {"codexEnabled": False, "agyEnabled": True, "claudeEnabled": True},
+            ]
 
 
 def test_disabled_cli_blocks_chat_discussion_and_dag_launch_and_unions_excluded_models(

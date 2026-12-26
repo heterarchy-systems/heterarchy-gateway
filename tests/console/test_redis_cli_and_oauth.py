@@ -359,6 +359,10 @@ async def test_cli_settings_caches_clean_sync_only_and_invalidates_on_path_and_r
                 base_url="http://127.0.0.1:7979",
             ) as client,
         ):
+            # Startup pushes the build root once; count only request-driven PUTs below.
+            assert orchestration_put_calls == 1
+            orchestration_put_calls = 0
+
             # 1) Orchestration 503 must NOT cache CliSettingsResponse or issue redundant PUTs.
             unsynced_1 = await client.get("/diagnostics/console/cli", headers=_LOOPBACK_HEADERS)
             unsynced_2 = await client.get("/diagnostics/console/cli", headers=_LOOPBACK_HEADERS)
