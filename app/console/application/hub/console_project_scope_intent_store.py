@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 
 import httpx
 from fastapi import HTTPException, status
-from pydantic import TypeAdapter, ValidationError
+from pydantic import ValidationError
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.console.application.inner_dto.console_project_scope_intent_dto import (
     ScopeFenceSnapshotDto,
     ScopeProvisionIntentDto,
+    transition_intent_to_confirmed,
     transition_intent_to_uncertain,
     with_intent_delete_requested,
 )
@@ -42,11 +43,7 @@ from app.console.utils.json_field_utils import (
     optional_strict_int,
 )
 from app.console.utils.time_utils import now_epoch_ms
-from app.orchestration.application.inner_dto.types.autonomy.autonomy_scope_types import (
-    RegisteredWorkspaceScopeDict,
-    WorkspaceScopeQueryResponseDict,
-)
-from app.shared.exception import BaseExcept, ForgeExcept, OrchestrationExcept
+from app.shared.exception import BaseExcept, ForgeExcept
 from app.shared.ingredient_element.gateway.console_hub_enums import (
     ScopeIntentUncertainReasonEnum,
     ScopeProvisionIntentStatusEnum,
@@ -61,9 +58,6 @@ from app.shared.utils.file_safety import is_non_symlink_directory, read_bounded_
 
 logger = logging.getLogger(__name__)
 
-_SCOPE_LIST_ADAPTER = TypeAdapter(list[RegisteredWorkspaceScopeDict])
-_SCOPE_ITEM_ADAPTER = TypeAdapter(RegisteredWorkspaceScopeDict)
-_SCOPE_QUERY_ADAPTER = TypeAdapter(WorkspaceScopeQueryResponseDict)
 _OPERATOR_TOKEN_MAX_BYTES = 16_384
 _OPERATOR_AUTH_CHALLENGE = 'Bearer realm="console-scope-intents"'
 
@@ -85,7 +79,7 @@ class _ResolvedForgeWorkspace:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class _ProvisionPhaseOneResult:
-    """State carried from Forge provisioning into the Orchestration/T1/T2 phase."""
+    """State carried from Forge provisioning into the closing T2 confirmation phase."""
 
     project_id: str
     display_name: str
@@ -389,6 +383,19 @@ async def _commit_in_flight_intent(
     return intent
 
 
+async def _merge_intent_row(*, session: AsyncSession, intent: ScopeProvisionIntentDto) -> None:
+    """Insert or overwrite the stored row of one attempt inside the caller's transaction."""
+    await session.merge(
+        ConsoleScopeIntentORM(
+            project_id=intent.project_id,
+            attempt_id=intent.attempt_id,
+            status=intent.status.value,
+            updated_at_ms=intent.updated_at_ms,
+            payload_json=_serialize_intent_dto(dto=intent),
+        )
+    )
+
+
 async def _persist_intent_update(
     *,
     database: ConsoleDatabase,
@@ -412,21 +419,7 @@ async def _persist_intent_update(
             delete_requested=effective_delete,
             now_ms=now_epoch_ms(),
         )
-        serialized = _serialize_intent_dto(dto=final_intent)
-        if existing is None:
-            session.add(
-                ConsoleScopeIntentORM(
-                    project_id=final_intent.project_id,
-                    attempt_id=final_intent.attempt_id,
-                    status=final_intent.status.value,
-                    updated_at_ms=final_intent.updated_at_ms,
-                    payload_json=serialized,
-                )
-            )
-        else:
-            existing.status = final_intent.status.value
-            existing.updated_at_ms = final_intent.updated_at_ms
-            existing.payload_json = serialized
+        await _merge_intent_row(session=session, intent=final_intent)
         await session.commit()
     except SQLAlchemyError:
         await session.rollback()
@@ -434,6 +427,56 @@ async def _persist_intent_update(
     finally:
         await session.close()
     return final_intent
+
+
+async def _run_t2_fence_and_confirm_intent(
+    *,
+    database: ConsoleDatabase,
+    phase_one: _ProvisionPhaseOneResult,
+) -> None:
+    """Confirm the intent only while the project still exists with the same host path."""
+    project_id = phase_one.project_id
+    session = database.create_session()
+    try:
+        snapshot = await _read_db_fence_snapshot(
+            session=session,
+            project_id=project_id,
+            attempt_id=phase_one.intent.attempt_id,
+        )
+        reason: ScopeIntentUncertainReasonEnum | None = None
+        if not snapshot.project_exists or snapshot.delete_requested:
+            reason = ScopeIntentUncertainReasonEnum.DELAYED_COMMIT_AFTER_DELETE
+        elif snapshot.host_path != phase_one.host_path:
+            reason = ScopeIntentUncertainReasonEnum.HOST_PATH_CHANGED
+        await _merge_intent_row(
+            session=session,
+            intent=(
+                transition_intent_to_confirmed(base=phase_one.intent, now_ms=now_epoch_ms())
+                if reason is None
+                else transition_intent_to_uncertain(
+                    base=phase_one.intent,
+                    stage=phase_one.intent.stage,
+                    reason=reason,
+                    delete_requested=(
+                        reason is ScopeIntentUncertainReasonEnum.DELAYED_COMMIT_AFTER_DELETE
+                    ),
+                    now_ms=now_epoch_ms(),
+                )
+            ),
+        )
+        await session.commit()
+    except SQLAlchemyError:
+        await session.rollback()
+        raise
+    finally:
+        await session.close()
+    if reason is not None:
+        raise console_conflict_error(
+            message=(
+                f"Console project '{project_id}' was deleted or modified before scope "
+                "confirmation completed"
+            )
+        )
 
 
 async def _persist_adopted_workspace_alias(
@@ -474,36 +517,16 @@ def _is_timeout_error(*, error: BaseException) -> bool:
     return False
 
 
-def _classify_uncertain_reason(
-    *,
-    error: BaseException,
-    stage: ScopeProvisionStageEnum,
-) -> ScopeIntentUncertainReasonEnum:
+def _classify_uncertain_reason(*, error: BaseException) -> ScopeIntentUncertainReasonEnum:
     """Map an operational exception into a sanitized closed uncertain reason enum."""
-    in_orch = stage in {
-        ScopeProvisionStageEnum.ORCHESTRATION_REGISTER,
-        ScopeProvisionStageEnum.ORCHESTRATION_VERIFY,
-    }
     if _is_timeout_error(error=error):
-        return (
-            ScopeIntentUncertainReasonEnum.ORCHESTRATION_TIMEOUT
-            if in_orch or isinstance(error, OrchestrationExcept)
-            else ScopeIntentUncertainReasonEnum.FORGE_TIMEOUT
-        )
-    if isinstance(error, OrchestrationExcept):
-        if error.code.endswith("_transport_error"):
-            return ScopeIntentUncertainReasonEnum.ORCHESTRATION_TRANSPORT_ERROR
-        return ScopeIntentUncertainReasonEnum.ORCHESTRATION_UPSTREAM_ERROR
+        return ScopeIntentUncertainReasonEnum.FORGE_TIMEOUT
     if isinstance(error, ForgeExcept):
         if error.code.endswith("_transport_error"):
             return ScopeIntentUncertainReasonEnum.FORGE_TRANSPORT_ERROR
         return ScopeIntentUncertainReasonEnum.FORGE_UPSTREAM_ERROR
     if isinstance(error, httpx.HTTPError):
-        return (
-            ScopeIntentUncertainReasonEnum.ORCHESTRATION_TRANSPORT_ERROR
-            if in_orch
-            else ScopeIntentUncertainReasonEnum.FORGE_TRANSPORT_ERROR
-        )
+        return ScopeIntentUncertainReasonEnum.FORGE_TRANSPORT_ERROR
     return ScopeIntentUncertainReasonEnum.UNEXPECTED_ERROR
 
 

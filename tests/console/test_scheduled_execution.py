@@ -1381,7 +1381,7 @@ def test_invalid_stored_schedule_is_omitted_without_breaking_the_schedule_list(
     [
         (None, "Upstream forge"),
         ((409, "WORKSPACE_NOT_REGISTERED"), "stale_scope: "),
-        ((503, "FORGE_UNAVAILABLE"), "FORGE_UNAVAILABLE by Forge"),
+        ((409, "FORGE_UNAVAILABLE"), "blocked_forge: FORGE_UNAVAILABLE by Forge"),
     ],
 )
 def test_forge_refusal_before_dag_launch_blocks_without_skipping_the_next_tick(

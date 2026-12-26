@@ -89,23 +89,23 @@ class ScopeProvisionIntentRecord(StrictSchemaModel):
     orchestration_request_id: Annotated[
         str | None,
         Field(
-            description="Deterministic UUID5 request_id sent to Orchestration register_scope.",
+            description="Request id of the former Orchestration scope step; null on new rows.",
             max_length=64,
         ),
     ]
     expected_scope_revision: Annotated[
         int | None,
         Field(
-            description="Expected Orchestration scope revision submitted with register_scope.", ge=0
+            description="Revision sent by the former Orchestration step; null on new rows.", ge=0
         ),
     ]
     scope_revision: Annotated[
         int | None,
-        Field(description="Observed Orchestration scope revision.", ge=1),
+        Field(description="Former Orchestration scope revision; null on new rows.", ge=1),
     ]
     generation: Annotated[
         int | None,
-        Field(description="Observed Orchestration scope generation.", ge=1),
+        Field(description="Former Orchestration scope generation; null on new rows.", ge=1),
     ]
     delete_requested: Annotated[
         bool,
@@ -160,7 +160,7 @@ class ScopeProvisionIntentItem(StrictSchemaModel):
     ]
     orchestration_request_id: Annotated[
         str | None,
-        Field(description="Deterministic Orchestration register request_id, if prepared."),
+        Field(description="Request id of the former Orchestration scope step, if any."),
     ]
     delete_requested: Annotated[
         bool,

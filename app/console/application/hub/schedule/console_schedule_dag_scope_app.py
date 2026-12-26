@@ -20,6 +20,7 @@ from app.orchestration.schema.execution.orchestration_execution_schema import (
     ExecutionPermissionsSchema,
 )
 from app.shared.api_calling_box.forge_calling import ForgeCalling
+from app.shared.exception import ForgeExcept
 from app.shared.ingredient_element.gateway.console_hub_enums import (
     ScheduleComposerApprovalModeEnum,
 )
@@ -118,10 +119,13 @@ async def resolve_scheduled_dag_context(
         except ConsoleDagRunPreflightError as stale_error:
             if stale_error.code != "SCOPE_STALE":
                 raise
-            refreshed = await find_current_forge_scope(
-                forge_calling=forge_calling,
-                workspace_id=request.scope.workspace_id,
-            )
+            try:
+                refreshed = await find_current_forge_scope(
+                    forge_calling=forge_calling,
+                    workspace_id=request.scope.workspace_id,
+                )
+            except ForgeExcept as error:
+                raise ScheduleBlockedPreflightError(f"blocked_forge: {error.message}") from error
             if refreshed is None:
                 raise
             query_scope, verified_root_path = await verify_forge_workspace_scope(

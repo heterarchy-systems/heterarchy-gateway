@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from app.console.application.notifications.console_notification_reconciler impor
 from app.console.utils.notification_key_utils import local_notification_recipient_id
 from app.console.utils.time_utils import now_epoch_ms
 from app.shared.types.base_types import JsonObject
+from tests.shared.console_test_helpers import forge_failure_reply
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
 from tests.shared.resp_test_server import running_resp_server as _running_resp_server
 
@@ -30,6 +32,7 @@ class _SystemHealthMockState:
 
     forge_ready: bool = True
     forge_offline: bool = False
+    forge_unavailable: bool = False
     orch_ready: bool = True
     runner_alive: bool = True
     alexandria_strategy: str = "HYBRID"
@@ -43,6 +46,11 @@ def _make_health_handler(*, state: _SystemHealthMockState) -> httpx.MockTranspor
 
     def handle(request: httpx.Request) -> httpx.Response:
         path = request.url.path
+        if state.forge_unavailable and path.startswith("/api/v1/commands/"):
+            return forge_failure_reply(
+                failure=(status.HTTP_409_CONFLICT, "FORGE_UNAVAILABLE"),
+                request_id=json.loads(request.content)["request_id"],
+            )
         if request.method == "GET" and path == "/readyz":
             if state.forge_offline:
                 raise httpx.ConnectError("forge down", request=request)
@@ -324,6 +332,13 @@ def test_s5_doctor_alexandria_codegraph_scope_playbooks_and_invalid_action_rejec
             "scope_intent_audit",
         ]
         assert scope_body["steps"][1]["reasonCode"] == "SCOPE_UNCERTAIN"
+
+        state.forge_unavailable = True
+        unavailable = client.post(
+            _DOCTOR_RUN_PATH,
+            json={"action": "verify_workspace_scope", "projectId": _PROJECT_CG_ID},
+        )
+        assert unavailable.json()["afterStatus"] == "OFFLINE", unavailable.text
 
         bad_cases: dict[str, JsonObject] = {
             "unknown_action": {"action": "wipe_all"},

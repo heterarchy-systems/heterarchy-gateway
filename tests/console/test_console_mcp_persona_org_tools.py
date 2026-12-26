@@ -330,18 +330,6 @@ def test_mcp_native_organization_and_team_mutation_tools_with_persona_override(
     location_id = str(uuid5(NAMESPACE_URL, f"heterarchy-console-location:{resolved_dir.parent}"))
     locator = f"hf1:{location_id}:1:{_b64_nopad(resolved_dir.name)}"
     fingerprint = "aaaa1111bbbb2222cccc3333dddd4444"
-    scope: JsonObject = {
-        "workspaceId": _WORKSPACE_ID,
-        "locationId": location_id,
-        "locationRevision": 1,
-        "workspaceRevision": 1,
-        "locator": locator,
-        "active": True,
-        "revision": 1,
-        "generation": 1,
-        "updatedAtMs": 1_700_000_000_200,
-        "replayed": False,
-    }
     captured_posts: list[tuple[str, JsonObject]] = []
 
     def handle(request: httpx.Request) -> httpx.Response:
@@ -390,12 +378,6 @@ def test_mcp_native_organization_and_team_mutation_tools_with_persona_override(
                         "observation": "current_state_not_historical_receipt",
                     },
                 },
-            )
-        if path == "/internal/v1/workspaces/scopes":
-            return httpx.Response(status.HTTP_200_OK, json=[] if request.method == "GET" else scope)
-        if path == f"/internal/v1/workspaces/{_WORKSPACE_ID}/scopes":
-            return httpx.Response(
-                status.HTTP_200_OK, json={"workspaceId": _WORKSPACE_ID, "scope": scope}
             )
         if path == "/internal/v1/organizations/create":
             assert isinstance(body, dict)

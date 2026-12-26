@@ -361,6 +361,7 @@ class ScopeProvisionStageEnum(StrEnum):
     PRE_FORGE = "pre_forge"
     FORGE_LOCATION = "forge_location"
     FORGE_WORKSPACE = "forge_workspace"
+    # Stored rows only: the Orchestration step is gone, but its rows must still parse.
     ORCHESTRATION_REGISTER = "orchestration_register"
     ORCHESTRATION_VERIFY = "orchestration_verify"
     CONFIRMED = "confirmed"
@@ -374,6 +375,7 @@ class ScopeIntentUncertainReasonEnum(StrEnum):
     FORGE_TIMEOUT = "forge_timeout"
     FORGE_TRANSPORT_ERROR = "forge_transport_error"
     FORGE_UPSTREAM_ERROR = "forge_upstream_error"
+    # Stored rows only, as the ORCHESTRATION_* stages above.
     ORCHESTRATION_TIMEOUT = "orchestration_timeout"
     ORCHESTRATION_TRANSPORT_ERROR = "orchestration_transport_error"
     ORCHESTRATION_UPSTREAM_ERROR = "orchestration_upstream_error"

@@ -104,7 +104,6 @@ async def run_console_doctor_playbook_route(
     lock_registry: FromDishka[KeyedProjectLockRegistry],
     session: FromDishka[AsyncSession],
     forge_calling: FromDishka[ForgeCalling],
-    orchestration_calling: FromDishka[OrchestrationCalling],
     alexandria_calling: FromDishka[AlexandriaCalling],
     reconciler: FromDishka[ConsoleNotificationReconciler],
     redis_pool: FromDishka[RedisConnectionPool],
@@ -118,7 +117,6 @@ async def run_console_doctor_playbook_route(
         lock_registry: Application-scoped project lock registry.
         session: Request-scoped Console database session.
         forge_calling: Request-scoped Forge caller.
-        orchestration_calling: Request-scoped Orchestration caller.
         alexandria_calling: Pooled Alexandria caller.
         reconciler: Application-scoped notification reconciler.
         redis_pool: Shared Redis connection pool.
@@ -130,7 +128,6 @@ async def run_console_doctor_playbook_route(
         lock_registry=lock_registry,
         session=session,
         forge_calling=forge_calling,
-        orchestration_calling=orchestration_calling,
         alexandria_calling=alexandria_calling,
         reconciler=reconciler,
         redis_pool=redis_pool,

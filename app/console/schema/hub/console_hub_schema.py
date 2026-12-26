@@ -453,7 +453,7 @@ class BatchDeleteConsoleProjectsResponse(StrictSchemaModel):
 
 
 class EnsureConsoleProjectScopeResponse(StrictSchemaModel):
-    """Resolved Forge Location/Workspace and active Orchestration scope for a Console project."""
+    """Verified Forge Location and Workspace of a Console project."""
 
     project_id: Annotated[
         str,
@@ -491,20 +491,4 @@ class EnsureConsoleProjectScopeResponse(StrictSchemaModel):
     ]
     locator: Annotated[
         str, Field(description="Canonical Forge hf1 workspace locator.", min_length=1)
-    ]
-    scope_revision: Annotated[
-        int,
-        Field(
-            alias="scopeRevision",
-            description="Active Orchestration Workspace scope revision.",
-            ge=1,
-        ),
-    ]
-    generation: Annotated[
-        int,
-        Field(description="Monotonic Orchestration Workspace scope generation.", ge=1),
-    ]
-    active: Annotated[
-        bool,
-        Field(description="Whether the Orchestration Workspace scope is currently active."),
     ]

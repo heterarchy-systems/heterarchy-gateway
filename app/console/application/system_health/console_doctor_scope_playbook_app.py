@@ -18,10 +18,7 @@ from app.console.application.system_health.console_auxiliary_probes_app import (
     classify_transport_reason,
     probe_aux_notifications,
 )
-from app.console.application.system_health.console_subsystem_probes_app import (
-    probe_core_forge,
-    probe_core_orchestration,
-)
+from app.console.application.system_health.console_subsystem_probes_app import probe_core_forge
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.schema.hub.console_project_scope_intent_schema import ScopeProvisionIntentsFilter
 from app.console.schema.system_health.console_system_health_schema import (
@@ -30,8 +27,8 @@ from app.console.schema.system_health.console_system_health_schema import (
 )
 from app.console.utils.time_utils import now_epoch_ms
 from app.shared.api_calling_box.forge_calling import ForgeCalling
-from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.exception import BaseExcept
+from app.shared.ingredient_element.forge.forge_enums import ForgeErrorCodeEnum
 from app.shared.ingredient_element.gateway.console_hub_enums import ScopeProvisionIntentStatusEnum
 from app.shared.ingredient_element.gateway.console_system_health_enums import (
     DoctorActionKindEnum,
@@ -94,34 +91,11 @@ _TRANSPORT_FAILURE_STATUSES: tuple[int, ...] = (
 )
 
 
-def _aggregate_core_health(
-    *,
-    forge_state: SubsystemHealthStateEnum,
-    orch_state: SubsystemHealthStateEnum,
-) -> SubsystemHealthStateEnum:
-    """Aggregate Forge and Orchestration probe states without flattening OFFLINE to DEGRADED.
-
-    Args:
-        forge_state: Observed core_forge SubsystemHealthStateEnum.
-        orch_state: Observed core_orchestration SubsystemHealthStateEnum.
-    Return:
-        OFFLINE if either core authority is offline, HEALTHY if both are healthy, else DEGRADED.
-    """
-    if SubsystemHealthStateEnum.OFFLINE in (forge_state, orch_state):
-        return SubsystemHealthStateEnum.OFFLINE
-    if (
-        forge_state == SubsystemHealthStateEnum.HEALTHY
-        and orch_state == SubsystemHealthStateEnum.HEALTHY
-    ):
-        return SubsystemHealthStateEnum.HEALTHY
-    return SubsystemHealthStateEnum.DEGRADED
-
-
 def _classify_ensure_scope_error(
     *,
     error: BaseExcept,
 ) -> tuple[SubsystemDiagnosticReasonEnum, bool]:
-    """Distinguish upstream transport outages from scope/contract failures during ensure_scope.
+    """Distinguish upstream outages from scope/contract failures during ensure_scope.
 
     Args:
         error: BaseExcept raised while executing ConsoleProjectScopeApplication.ensure_scope.
@@ -129,7 +103,8 @@ def _classify_ensure_scope_error(
         Tuple ``(reason_code, is_transport_offline)``.
     """
     if (
-        error.status_code in _TRANSPORT_FAILURE_STATUSES
+        error.code == ForgeErrorCodeEnum.FORGE_UNAVAILABLE  # Forge sends it with HTTP 409.
+        or error.status_code in _TRANSPORT_FAILURE_STATUSES
         or "timeout" in error.code
         or "transport" in error.code
     ):
@@ -145,7 +120,6 @@ async def run_verify_workspace_scope(
     lock_registry: KeyedProjectLockRegistry,
     session: AsyncSession,
     forge_calling: ForgeCalling,
-    orchestration_calling: OrchestrationCalling,
 ) -> ConsoleDoctorReceiptResponse:
     """Verify persisted workspace scopes and optionally re-confirm one project via ensure-scope.
 
@@ -156,16 +130,11 @@ async def run_verify_workspace_scope(
         lock_registry: Application-scoped project lock registry.
         session: Request-scoped Console database session.
         forge_calling: Request-scoped Forge caller.
-        orchestration_calling: Request-scoped Orchestration caller.
     Return:
-        Structured ConsoleDoctorReceiptResponse summarizing scope and authority health.
+        Structured ConsoleDoctorReceiptResponse summarizing scope and Forge health.
     """
-    forge_before = await probe_core_forge(forge_calling=forge_calling)
-    orch_before = await probe_core_orchestration(orchestration_calling=orchestration_calling)
-    core_before = _aggregate_core_health(
-        forge_state=SubsystemHealthStateEnum(forge_before.status),
-        orch_state=SubsystemHealthStateEnum(orch_before.status),
-    )
+    forge_entry = await probe_core_forge(forge_calling=forge_calling)
+    forge_before = SubsystemHealthStateEnum(forge_entry.status)
     projects = await load_console_projects(session=session)
     intents = await list_scope_intent_records(
         database=database,
@@ -224,7 +193,6 @@ async def run_verify_workspace_scope(
                 database=database,
                 lock_registry=lock_registry,
                 forge_calling=forge_calling,
-                orchestration_calling=orchestration_calling,
             ).ensure_scope(project_id=cleaned_project)
             steps.append(
                 ConsoleDoctorStepResult(
@@ -233,8 +201,8 @@ async def run_verify_workspace_scope(
                     reasonCode=SubsystemDiagnosticReasonEnum.OK,
                     detail=bound_doctor_text(
                         text=(
-                            f"Verified scope for project '{cleaned_project}' "
-                            f"(workspace={ensured.workspace_id}, rev={ensured.scope_revision})."
+                            f"Forge holds workspace {ensured.workspace_id} for project "
+                            f"'{cleaned_project}' (rev={ensured.workspace_revision})."
                         )
                     ),
                 )
@@ -256,10 +224,10 @@ async def run_verify_workspace_scope(
                 )
             )
 
-    if core_before == SubsystemHealthStateEnum.OFFLINE or ensure_offline:
+    if forge_before == SubsystemHealthStateEnum.OFFLINE or ensure_offline:
         receipt_status = DoctorReceiptStatusEnum.FAILED
         after_state = SubsystemHealthStateEnum.OFFLINE
-        summary = "Core authority (Forge or Orchestration) is offline during scope verification."
+        summary = "Forge is offline during scope verification."
     elif ensure_failed:
         receipt_status = DoctorReceiptStatusEnum.FAILED
         after_state = SubsystemHealthStateEnum.DEGRADED
@@ -267,11 +235,11 @@ async def run_verify_workspace_scope(
     elif (
         uncertain_count > 0
         or intents.corrupted_count > 0
-        or core_before == SubsystemHealthStateEnum.DEGRADED
+        or forge_before == SubsystemHealthStateEnum.DEGRADED
     ):
         receipt_status = DoctorReceiptStatusEnum.DEGRADED
         after_state = SubsystemHealthStateEnum.DEGRADED
-        summary = "Workspace scope summary detected degraded core authority or unresolved intents."
+        summary = "Workspace scope summary detected a degraded Forge or unresolved intents."
     else:
         receipt_status = DoctorReceiptStatusEnum.SUCCEEDED
         after_state = SubsystemHealthStateEnum.HEALTHY
@@ -282,7 +250,7 @@ async def run_verify_workspace_scope(
         idempotent=True,
         status=receipt_status,
         subsystem=SubsystemIdEnum.CORE_FORGE,
-        beforeStatus=core_before,
+        beforeStatus=forge_before,
         afterStatus=after_state,
         summary=bound_doctor_text(text=summary),
         executedAtMs=now_epoch_ms(),

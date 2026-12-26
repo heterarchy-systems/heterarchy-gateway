@@ -28,9 +28,6 @@ from app.console.application.hub.console_project_scope_intent_store import (
     _ProvisionPhaseOneResult,
     _ProvisionUncertainError,
     _run_t0_fence_and_validate_project,
-)
-from app.console.application.hub.console_project_scope_orchestration_app import (
-    _ensure_orchestration_scope_with_fences,
     _run_t2_fence_and_confirm_intent,
 )
 from app.console.application.inner_dto.console_project_scope_intent_dto import (
@@ -48,11 +45,7 @@ from app.console.schema.hub.console_hub_schema import (
 )
 from app.console.utils.time_utils import now_epoch_ms
 from app.shared.api_calling_box.forge_calling import ForgeCalling
-from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.exception import BaseExcept
-from app.shared.ingredient_element.gateway.console_hub_enums import (
-    ScopeProvisionStageEnum,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -93,24 +86,22 @@ async def _execute_phase_one_under_lock(
             relative_name=relative_name,
             intent=intent,
         )
+        intent = transition_intent_to_workspace_ready(
+            base=intent,
+            location_id=str(forge_ws.location_id),
+            location_revision=forge_ws.location_revision,
+            workspace_id=str(forge_ws.workspace_id),
+            workspace_revision=forge_ws.workspace_revision,
+            locator=forge_ws.locator,
+            now_ms=now_epoch_ms(),
+        )
         if str(forge_ws.workspace_id) != cleaned_id:
             await _persist_adopted_workspace_alias(
                 database=database,
                 project_id=cleaned_id,
                 workspace_id=str(forge_ws.workspace_id),
             )
-            intent = await _persist_intent_update(
-                database=database,
-                intent=transition_intent_to_workspace_ready(
-                    base=intent,
-                    location_id=str(forge_ws.location_id),
-                    location_revision=forge_ws.location_revision,
-                    workspace_id=str(forge_ws.workspace_id),
-                    workspace_revision=forge_ws.workspace_revision,
-                    locator=forge_ws.locator,
-                    now_ms=now_epoch_ms(),
-                ),
-            )
+            intent = await _persist_intent_update(database=database, intent=intent)
     except asyncio.CancelledError:
         # Preserve IN_FLIGHT durable record intact on cancellation and propagate immediately.
         raise
@@ -131,7 +122,7 @@ async def _execute_phase_one_under_lock(
         ValueError,
         ValidationError,
     ) as error:
-        reason = _classify_uncertain_reason(error=error, stage=intent.stage)
+        reason = _classify_uncertain_reason(error=error)
         await _mark_intent_uncertain_safe(
             database=database,
             intent=intent,
@@ -157,60 +148,10 @@ async def _execute_phase_one_under_lock(
 async def _execute_phase_two_under_lock(
     *,
     database: ConsoleDatabase,
-    orchestration_calling: OrchestrationCalling,
     phase_one: _ProvisionPhaseOneResult,
 ) -> EnsureConsoleProjectScopeResponse:
-    """Run T1 fence, Orchestration register/fetch readback, and T2 confirmation fence."""
-    intent = phase_one.intent
-    try:
-        confirmed_scope, intent = await _ensure_orchestration_scope_with_fences(
-            database=database,
-            orchestration_calling=orchestration_calling,
-            project_id=phase_one.project_id,
-            expected_host_path=phase_one.host_path,
-            forge_ws=phase_one.forge_ws,
-            intent=intent,
-        )
-    except asyncio.CancelledError:
-        # Preserve IN_FLIGHT durable record intact on cancellation and propagate immediately.
-        raise
-    except _ProvisionUncertainError as error:
-        await _mark_intent_uncertain_safe(
-            database=database,
-            intent=intent,
-            stage=error.stage,
-            reason=error.reason,
-            mark_delete_requested=error.mark_delete_requested,
-        )
-        raise error.public_error from error
-    except (
-        BaseExcept,
-        httpx.HTTPError,
-        HTTPException,
-        OSError,
-        ValueError,
-        ValidationError,
-    ) as error:
-        stage = ScopeProvisionStageEnum.ORCHESTRATION_REGISTER
-        reason = _classify_uncertain_reason(error=error, stage=stage)
-        await _mark_intent_uncertain_safe(
-            database=database,
-            intent=intent,
-            stage=stage,
-            reason=reason,
-            mark_delete_requested=False,
-        )
-        raise
-
-    await _run_t2_fence_and_confirm_intent(
-        database=database,
-        project_id=phase_one.project_id,
-        expected_host_path=phase_one.host_path,
-        forge_ws=phase_one.forge_ws,
-        intent=intent,
-        confirmed_scope=confirmed_scope,
-    )
-
+    """Run the closing T2 fence, confirm the intent, and answer with the verified Forge scope."""
+    await _run_t2_fence_and_confirm_intent(database=database, phase_one=phase_one)
     return EnsureConsoleProjectScopeResponse(
         projectId=phase_one.project_id,
         workspaceId=str(phase_one.forge_ws.workspace_id),
@@ -220,9 +161,6 @@ async def _execute_phase_two_under_lock(
         locationRevision=phase_one.forge_ws.location_revision,
         workspaceRevision=phase_one.forge_ws.workspace_revision,
         locator=phase_one.forge_ws.locator,
-        scopeRevision=confirmed_scope["revision"],
-        generation=confirmed_scope["generation"],
-        active=confirmed_scope["active"],
     )
 
 
@@ -231,7 +169,6 @@ async def _provision_project_scope_locked(
     database: ConsoleDatabase,
     lock_registry: KeyedProjectLockRegistry,
     forge_calling: ForgeCalling,
-    orchestration_calling: OrchestrationCalling,
     project_id: str,
 ) -> EnsureConsoleProjectScopeResponse:
     """Acquire canonical APP locks and execute full two-phase fenced provisioning."""
@@ -254,18 +191,16 @@ async def _provision_project_scope_locked(
         if not phase_one.needs_lock_upgrade:
             return await _execute_phase_two_under_lock(
                 database=database,
-                orchestration_calling=orchestration_calling,
                 phase_one=phase_one,
             )
 
     # First-time adopted workspace_id != project_id: release and re-acquire in global sorted order
-    # so both canonical project_id and adopted workspace_id are locked before T1/Orchestration.
+    # so both canonical project_id and adopted workspace_id are locked at the closing T2 fence.
     if phase_one is None:
         raise RuntimeError("Expected phase-one scope context before lock upgrade")
     async with lock_registry.acquire_stable(resolve_keys=_resolve):
         return await _execute_phase_two_under_lock(
             database=database,
-            orchestration_calling=orchestration_calling,
             phase_one=phase_one,
         )
 
@@ -294,7 +229,6 @@ async def _upsert_and_try_ensure_locked(
     database: ConsoleDatabase,
     lock_registry: KeyedProjectLockRegistry,
     forge_calling: ForgeCalling,
-    orchestration_calling: OrchestrationCalling,
     payload: UpsertConsoleProjectRequest,
 ) -> ConsoleProjectsResponse:
     """Hold canonical APP lock from local DB upsert through best-effort provisioning completion."""
@@ -336,7 +270,6 @@ async def _upsert_and_try_ensure_locked(
             if not phase_one.needs_lock_upgrade:
                 await _execute_phase_two_under_lock(
                     database=database,
-                    orchestration_calling=orchestration_calling,
                     phase_one=phase_one,
                 )
             else:
@@ -364,7 +297,6 @@ async def _upsert_and_try_ensure_locked(
             async with lock_registry.acquire_stable(resolve_keys=_resolve_for_upgrade):
                 await _execute_phase_two_under_lock(
                     database=database,
-                    orchestration_calling=orchestration_calling,
                     phase_one=pending_phase_one,
                 )
         except (
@@ -381,7 +313,7 @@ async def _upsert_and_try_ensure_locked(
 
 
 class ConsoleProjectScopeApplication:
-    """Coordinate locked, fenced Forge + Orchestration Workspace Scope provisioning for projects."""
+    """Coordinate locked, fenced Forge Workspace provisioning for projects."""
 
     def __init__(
         self,
@@ -389,36 +321,32 @@ class ConsoleProjectScopeApplication:
         database: ConsoleDatabase,
         lock_registry: KeyedProjectLockRegistry,
         forge_calling: ForgeCalling,
-        orchestration_calling: OrchestrationCalling,
     ) -> None:
-        """Bind ConsoleDatabase, Scope.APP lock registry, and upstream Forge/Orchestration callers.
+        """Bind ConsoleDatabase, Scope.APP lock registry, and the upstream Forge caller.
 
         Args:
             database: Application-scoped ConsoleDatabase owner for short fenced sessions.
             lock_registry: Application-scoped canonical project/workspace lock registry.
             forge_calling: Request-scoped Forge upstream caller.
-            orchestration_calling: Request-scoped Orchestration upstream caller.
         Return:
             None.
         """
         self._database = database
         self._lock_registry = lock_registry
         self._forge_calling = forge_calling
-        self._orchestration_calling = orchestration_calling
 
     async def ensure_scope(self, *, project_id: str) -> EnsureConsoleProjectScopeResponse:
-        """Ensure a persisted Console project has a verified Forge Workspace and active Scope.
+        """Ensure a persisted Console project has a verified Forge Workspace.
 
         Args:
             project_id: Target ConsoleProjectORM identifier.
         Return:
-            EnsureConsoleProjectScopeResponse containing verified Forge and Orchestration scope.
+            EnsureConsoleProjectScopeResponse containing the verified Forge scope.
         """
         result = await _provision_project_scope_locked(
             database=self._database,
             lock_registry=self._lock_registry,
             forge_calling=self._forge_calling,
-            orchestration_calling=self._orchestration_calling,
             project_id=project_id,
         )
         return result
@@ -439,7 +367,6 @@ class ConsoleProjectScopeApplication:
             database=self._database,
             lock_registry=self._lock_registry,
             forge_calling=self._forge_calling,
-            orchestration_calling=self._orchestration_calling,
             payload=payload,
         )
         return result

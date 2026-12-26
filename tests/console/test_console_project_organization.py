@@ -752,18 +752,6 @@ def test_project_organization_create_refuses_a_workspace_shared_with_another_pro
     location_id = str(uuid5(NAMESPACE_URL, f"heterarchy-console-location:{resolved_dir.parent}"))
     locator = f"hf1:{location_id}:1:{_b64_nopad(resolved_dir.name)}"
     forge_up = {"value": False}
-    scope: dict[str, JsonValue] = {
-        "workspaceId": _PROJECT_ID,
-        "locationId": location_id,
-        "locationRevision": 1,
-        "workspaceRevision": 2,
-        "locator": locator,
-        "active": True,
-        "revision": 1,
-        "generation": 1,
-        "updatedAtMs": 1_700_000_000_200,
-        "replayed": False,
-    }
     created: list[str] = []
 
     def forge_reply(body: JsonValue, result: dict[str, JsonValue]) -> httpx.Response:
@@ -797,13 +785,6 @@ def test_project_organization_create_refuses_a_workspace_shared_with_another_pro
                     "workspace": workspace,
                     "observation": "current_state_not_historical_receipt",
                 },
-            )
-        if path == "/internal/v1/workspaces/scopes":
-            reply: JsonValue = [] if request.method == "GET" else scope
-            return httpx.Response(status.HTTP_200_OK, json=reply)
-        if path == f"/internal/v1/workspaces/{_PROJECT_ID}/scopes":
-            return httpx.Response(
-                status.HTTP_200_OK, json={"workspaceId": _PROJECT_ID, "scope": scope}
             )
         if path == "/internal/v1/organizations/create":
             created.append(path)
@@ -947,23 +928,6 @@ def test_project_delete_removes_orphan_forge_location_but_keeps_shared_location(
                     "cleanup": "listing_only",
                     "retry_authorized": False,
                     "request_equivalence_proven": False,
-                },
-            )
-        if path == "/internal/v1/workspaces/scopes":
-            if request.method == "GET":
-                return httpx.Response(status.HTTP_200_OK, json=[])
-            assert isinstance(body, dict)
-            scope = body["scope"]
-            assert isinstance(scope, dict)
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json={
-                    **scope,
-                    "active": True,
-                    "revision": 1,
-                    "generation": 1,
-                    "updatedAtMs": 1_700_000_000_200,
-                    "replayed": False,
                 },
             )
         if path.startswith("/internal/v1/workspaces/") and path.endswith("/organizations"):

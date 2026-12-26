@@ -107,21 +107,6 @@ def _derive_proposed_workspace_id(*, project_id: str, resolved_dir: Path) -> UUI
         return require_non_nil_uuid(value=derived)
 
 
-def _derive_orchestration_register_request_id(
-    *,
-    expected_revision: int,
-    forge_ws: _ResolvedForgeWorkspace,
-) -> UUID:
-    """Derive deterministic request_id matching Orchestration register_digest inputs."""
-    seed = (
-        f"heterarchy-orch-scope-v1:{expected_revision}:{forge_ws.workspace_id}:"
-        f"{forge_ws.location_id}:{forge_ws.location_revision}:"
-        f"{forge_ws.workspace_revision}:{forge_ws.locator}"
-    )
-    derived = uuid5(NAMESPACE_URL, seed)
-    return require_non_nil_uuid(value=derived)
-
-
 def _encode_base64url_nopad(*, text: str) -> str:
     """Encode a UTF-8 relative path component using Forge's unpadded URL-safe base64."""
     return base64.urlsafe_b64encode(text.encode("utf-8")).decode("ascii").rstrip("=")

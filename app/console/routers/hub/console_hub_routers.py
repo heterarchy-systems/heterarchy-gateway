@@ -470,14 +470,12 @@ async def upsert_console_project_route(
     database: FromDishka[ConsoleDatabase],
     lock_registry: FromDishka[KeyedProjectLockRegistry],
     forge_calling: FromDishka[ForgeCalling],
-    orchestration_calling: FromDishka[OrchestrationCalling],
 ) -> ConsoleProjectsResponse:
     """Register or update a persistent local Console project folder."""
     result = await ConsoleProjectScopeApplication(
         database=database,
         lock_registry=lock_registry,
         forge_calling=forge_calling,
-        orchestration_calling=orchestration_calling,
     ).upsert_project_and_try_ensure_scope(payload=payload)
     return result
 
@@ -518,14 +516,12 @@ async def ensure_console_project_scope_route(
     database: FromDishka[ConsoleDatabase],
     lock_registry: FromDishka[KeyedProjectLockRegistry],
     forge_calling: FromDishka[ForgeCalling],
-    orchestration_calling: FromDishka[OrchestrationCalling],
 ) -> EnsureConsoleProjectScopeResponse:
-    """Ensure a persisted Console project has Forge Location/Workspace and active Orchestration Scope."""
+    """Ensure a persisted Console project has a verified Forge Location and Workspace."""
     result = await ConsoleProjectScopeApplication(
         database=database,
         lock_registry=lock_registry,
         forge_calling=forge_calling,
-        orchestration_calling=orchestration_calling,
     ).ensure_scope(project_id=project_id)
     return result
 

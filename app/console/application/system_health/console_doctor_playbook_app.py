@@ -30,7 +30,6 @@ from app.console.schema.system_health.console_system_health_schema import (
 from app.console.utils.time_utils import now_epoch_ms
 from app.shared.api_calling_box.alexandria_calling import AlexandriaCalling
 from app.shared.api_calling_box.forge_calling import ForgeCalling
-from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.ingredient_element.gateway.console_system_health_enums import (
     DoctorActionKindEnum,
     DoctorReceiptStatusEnum,
@@ -214,7 +213,6 @@ async def _dispatch_doctor_action(
     lock_registry: KeyedProjectLockRegistry,
     session: AsyncSession,
     forge_calling: ForgeCalling,
-    orchestration_calling: OrchestrationCalling,
     alexandria_calling: AlexandriaCalling,
     reconciler: ConsoleNotificationReconciler,
     redis_pool: RedisConnectionPool,
@@ -231,7 +229,6 @@ async def _dispatch_doctor_action(
         lock_registry: Application-scoped project lock registry.
         session: Request-scoped Console DB session.
         forge_calling: Request-scoped Forge caller.
-        orchestration_calling: Request-scoped Orchestration caller.
         alexandria_calling: Pooled Alexandria caller.
         reconciler: Application-scoped notification reconciler.
         redis_pool: Shared Redis connection pool.
@@ -248,7 +245,6 @@ async def _dispatch_doctor_action(
             lock_registry=lock_registry,
             session=session,
             forge_calling=forge_calling,
-            orchestration_calling=orchestration_calling,
         )
     if action == DoctorActionKindEnum.RECONCILE_NOTIFICATIONS:
         return await run_reconcile_notifications(
@@ -280,7 +276,6 @@ class ConsoleDoctorPlaybookApplication:
         lock_registry: KeyedProjectLockRegistry,
         session: AsyncSession,
         forge_calling: ForgeCalling,
-        orchestration_calling: OrchestrationCalling,
         alexandria_calling: AlexandriaCalling,
         reconciler: ConsoleNotificationReconciler,
         redis_pool: RedisConnectionPool,
@@ -292,7 +287,6 @@ class ConsoleDoctorPlaybookApplication:
             lock_registry: Application-scoped project lock registry.
             session: Request-scoped Console database session.
             forge_calling: Request-scoped Forge caller.
-            orchestration_calling: Request-scoped Orchestration caller.
             alexandria_calling: Pooled Alexandria API caller.
             reconciler: Application-scoped notification reconciler.
             redis_pool: Shared Redis connection pool.
@@ -303,7 +297,6 @@ class ConsoleDoctorPlaybookApplication:
         self._lock_registry = lock_registry
         self._session = session
         self._forge_calling = forge_calling
-        self._orchestration_calling = orchestration_calling
         self._alexandria_calling = alexandria_calling
         self._reconciler = reconciler
         self._redis_pool = redis_pool
@@ -334,7 +327,6 @@ class ConsoleDoctorPlaybookApplication:
             lock_registry=self._lock_registry,
             session=self._session,
             forge_calling=self._forge_calling,
-            orchestration_calling=self._orchestration_calling,
             alexandria_calling=self._alexandria_calling,
             reconciler=self._reconciler,
             redis_pool=self._redis_pool,

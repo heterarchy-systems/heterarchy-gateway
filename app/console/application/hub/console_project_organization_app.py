@@ -476,7 +476,7 @@ async def _create_in_scope(
     phase_one: _ProvisionPhaseOneResult,
     request: OrganizationCreateRequest,
 ) -> OrchestrationOutcomeDto[OrganizationCreateResponseDict]:
-    """Confirm the Orchestration scope, then create the Organization in that workspace.
+    """Confirm the Forge scope, then create the Organization in that workspace.
 
     The workspace G1 reads (``adopted ?? project_id``) and the scope just provisioned must be
     the same one; otherwise the Organization would be created where the project cannot see it.
@@ -489,13 +489,7 @@ async def _create_in_scope(
     Return:
         Original source HTTP status and typed create response or backend error.
     """
-    await _provisioned(
-        _execute_phase_two_under_lock(
-            database=database,
-            orchestration_calling=orchestration_calling,
-            phase_one=phase_one,
-        )
-    )
+    await _provisioned(_execute_phase_two_under_lock(database=database, phase_one=phase_one))
     workspace_id = phase_one.forge_ws.workspace_id
     resolved_id = await _require_project_workspace_id(
         database=database, project_id=phase_one.project_id

@@ -1,4 +1,4 @@
-"""Tests for Console Project Forge + Orchestration workspace scope provisioning."""
+"""Tests for Console Project Forge workspace scope provisioning."""
 
 import asyncio
 import base64
@@ -170,7 +170,6 @@ def test_console_project_ensure_scope_idempotent_auth_isolation_and_upsert_autop
 
     forge_locations: list[JsonObject] = []
     forge_workspaces: dict[str, JsonObject] = {}
-    orch_scopes: dict[str, JsonObject] = {}
     calls: list[tuple[str, str, str | None]] = []
 
     def handle(request: httpx.Request) -> httpx.Response:
@@ -260,40 +259,6 @@ def test_console_project_ensure_scope_idempotent_auth_isolation_and_upsert_autop
                 },
             )
 
-        if request.method == "GET" and request.url.path == "/internal/v1/workspaces/scopes":
-            return httpx.Response(status.HTTP_200_OK, json=list(orch_scopes.values()))
-
-        if request.method == "POST" and request.url.path == "/internal/v1/workspaces/scopes":
-            assert isinstance(body, dict)
-            scope = body["scope"]
-            assert isinstance(scope, dict)
-            expected_rev = body["expectedRevision"]
-            assert isinstance(expected_rev, int)
-            ws_id = str(scope["workspaceId"])
-            record: JsonObject = {
-                "workspaceId": ws_id,
-                "locationId": scope["locationId"],
-                "locationRevision": scope["locationRevision"],
-                "workspaceRevision": scope["workspaceRevision"],
-                "locator": scope["locator"],
-                "active": True,
-                "revision": expected_rev + 1,
-                "generation": 1,
-                "updatedAtMs": 1_700_000_000_100,
-                "replayed": False,
-            }
-            orch_scopes[ws_id] = record
-            return httpx.Response(status.HTTP_200_OK, json=record)
-
-        if (
-            request.method == "GET"
-            and request.url.path == f"/internal/v1/workspaces/{_PROJECT_UUID}/scopes"
-        ):
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json={"workspaceId": _PROJECT_UUID, "scope": orch_scopes.get(_PROJECT_UUID)},
-            )
-
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
 
     with (
@@ -308,7 +273,7 @@ def test_console_project_ensure_scope_idempotent_auth_isolation_and_upsert_autop
         assert missing.status_code == status.HTTP_404_NOT_FOUND
         assert calls == []
 
-        # Upsert auto-provisions Location, Workspace, and Orchestration Scope cleanly.
+        # Upsert auto-provisions Location and Workspace in Forge and asks nobody else.
         created = client.post(
             "/diagnostics/console/projects",
             json={
@@ -319,19 +284,15 @@ def test_console_project_ensure_scope_idempotent_auth_isolation_and_upsert_autop
         )
         assert created.status_code == status.HTTP_200_OK
         assert expected_locator in forge_workspaces
-        assert _PROJECT_UUID in orch_scopes
         assert [path for _method, path, _auth in calls] == [
             "/api/v1/commands/location.list",
             "/api/v1/commands/location.register",
             "/api/v1/commands/workspace.registration_probe",
             "/api/v1/commands/workspace.register",
-            "/internal/v1/workspaces/scopes",
-            "/internal/v1/workspaces/scopes",
-            f"/internal/v1/workspaces/{_PROJECT_UUID}/scopes",
         ]
 
         # Idempotent replay with caller operator Authorization must NOT send operator token to Forge
-        # and must issue ZERO Forge/Orchestration mutations while verifying active readback.
+        # and must issue ZERO Forge mutations.
         calls.clear()
         ensured = client.post(
             f"/diagnostics/console/projects/{_PROJECT_UUID}/ensure-scope",
@@ -347,19 +308,10 @@ def test_console_project_ensure_scope_idempotent_auth_isolation_and_upsert_autop
             "locationRevision": 1,
             "workspaceRevision": 1,
             "locator": expected_locator,
-            "scopeRevision": 1,
-            "generation": 1,
-            "active": True,
         }
         assert calls == [
             ("POST", "/api/v1/commands/location.list", "Bearer forge-secret-token"),
             ("POST", "/api/v1/commands/workspace.registration_probe", "Bearer forge-secret-token"),
-            ("GET", "/internal/v1/workspaces/scopes", "Bearer caller-operator-token"),
-            (
-                "GET",
-                f"/internal/v1/workspaces/{_PROJECT_UUID}/scopes",
-                "Bearer caller-operator-token",
-            ),
         ]
 
 
@@ -377,21 +329,6 @@ def test_console_project_ensure_scope_recovers_root_conflict_via_inventory_and_r
     symlink_dir = tmp_path / "linked-repo"
     symlink_dir.symlink_to(real_dir)
     existing_locator = f"hf1:{_ALT_LOCATION_UUID}:2:{_b64_nopad('real-repo')}"
-
-    orch_scopes: dict[str, JsonObject] = {
-        _PROJECT_UUID: {
-            "workspaceId": _PROJECT_UUID,
-            "locationId": _ALT_LOCATION_UUID,
-            "locationRevision": 1,
-            "workspaceRevision": 1,
-            "locator": f"hf1:{_ALT_LOCATION_UUID}:1:{_b64_nopad('real-repo')}",
-            "active": True,
-            "revision": 2,
-            "generation": 1,
-            "updatedAtMs": 1_700_000_000_000,
-            "replayed": False,
-        }
-    }
 
     def handle(request: httpx.Request) -> httpx.Response:
         body: JsonValue = json.loads(request.content.decode("utf-8")) if request.content else None
@@ -493,38 +430,6 @@ def test_console_project_ensure_scope_recovers_root_conflict_via_inventory_and_r
                 },
             )
 
-        if request.method == "GET" and request.url.path == "/internal/v1/workspaces/scopes":
-            return httpx.Response(status.HTTP_200_OK, json=list(orch_scopes.values()))
-
-        if request.method == "POST" and request.url.path == "/internal/v1/workspaces/scopes":
-            assert isinstance(body, dict)
-            assert body["expectedRevision"] == 2
-            scope = body["scope"]
-            assert isinstance(scope, dict)
-            updated: JsonObject = {
-                "workspaceId": scope["workspaceId"],
-                "locationId": scope["locationId"],
-                "locationRevision": scope["locationRevision"],
-                "workspaceRevision": scope["workspaceRevision"],
-                "locator": scope["locator"],
-                "active": True,
-                "revision": 3,
-                "generation": 2,
-                "updatedAtMs": 1_700_000_001_000,
-                "replayed": False,
-            }
-            orch_scopes[str(scope["workspaceId"])] = updated
-            return httpx.Response(status.HTTP_200_OK, json=updated)
-
-        if (
-            request.method == "GET"
-            and request.url.path == f"/internal/v1/workspaces/{_PROJECT_UUID}/scopes"
-        ):
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json={"workspaceId": _PROJECT_UUID, "scope": orch_scopes.get(_PROJECT_UUID)},
-            )
-
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
 
     with GatewayTestClientBuilder().with_handler(handle).build_client() as client:
@@ -563,168 +468,7 @@ def test_console_project_ensure_scope_recovers_root_conflict_via_inventory_and_r
             "locationRevision": 2,
             "workspaceRevision": 3,
             "locator": existing_locator,
-            "scopeRevision": 3,
-            "generation": 2,
-            "active": True,
         }
-
-
-def test_ensure_scope_rejects_replayed_register_receipt_after_unregister(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Reject historical replayed=true Orchestration receipt when current scope is unregistered."""
-    auth_headers = _setup_operator_auth(tmp_path, monkeypatch)
-    project_dir = tmp_path / "replay-repo"
-    project_dir.mkdir()
-    resolved_dir = project_dir.resolve(strict=True)
-    expected_location_id = str(
-        uuid5(NAMESPACE_URL, f"heterarchy-console-location:{resolved_dir.parent}")
-    )
-    expected_locator = f"hf1:{expected_location_id}:1:{_b64_nopad(resolved_dir.name)}"
-    expected_fingerprint = "11112222333344445555666677778888"
-    expected_request_id = str(
-        uuid5(
-            NAMESPACE_URL,
-            f"heterarchy-orch-scope-v1:0:{_PROJECT_UUID}:{expected_location_id}:1:1:{expected_locator}",
-        )
-    )
-
-    ws_obj: JsonObject = {
-        "workspace_id": _PROJECT_UUID,
-        "workspace_revision": 1,
-        "location_id": expected_location_id,
-        "root_path_base64": _b64_nopad(str(resolved_dir)),
-        "root_fingerprint": expected_fingerprint,
-        "created_at_ms": 1_700_000_000_000,
-        "updated_at_ms": 1_700_000_000_000,
-    }
-    scope_active = True
-    register_request_ids: list[str] = []
-    fetch_calls: list[str] = []
-
-    def handle(request: httpx.Request) -> httpx.Response:
-        body: JsonValue = json.loads(request.content.decode("utf-8")) if request.content else None
-        if request.url.path == "/api/v1/commands/location.list":
-            assert isinstance(body, dict)
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json={
-                    "forge_api": 1,
-                    "request_id": body["request_id"],
-                    "ok": True,
-                    "result": {
-                        "entries": [
-                            {
-                                "location_id": expected_location_id,
-                                "display_name": "Root",
-                                "revision": 1,
-                                "state": "enabled",
-                            }
-                        ]
-                    },
-                },
-            )
-        if request.url.path == "/api/v1/commands/workspace.registration_probe":
-            assert isinstance(body, dict)
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json={
-                    "forge_api": 1,
-                    "request_id": body["request_id"],
-                    "ok": True,
-                    "result": {
-                        "locator": expected_locator,
-                        "root_fingerprint": expected_fingerprint,
-                        "workspace": ws_obj,
-                        "observation": "current_state_not_historical_receipt",
-                    },
-                },
-            )
-        if request.method == "GET" and request.url.path == "/internal/v1/workspaces/scopes":
-            return httpx.Response(status.HTTP_200_OK, json=[])
-        if request.method == "POST" and request.url.path == "/internal/v1/workspaces/scopes":
-            assert isinstance(body, dict)
-            register_request_ids.append(str(body["requestId"]))
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json={
-                    "workspaceId": _PROJECT_UUID,
-                    "locationId": expected_location_id,
-                    "locationRevision": 1,
-                    "workspaceRevision": 1,
-                    "locator": expected_locator,
-                    "active": True,
-                    "revision": 1,
-                    "generation": 1,
-                    "updatedAtMs": 1_700_000_000_100,
-                    "replayed": not scope_active,
-                },
-            )
-        if (
-            request.method == "GET"
-            and request.url.path == f"/internal/v1/workspaces/{_PROJECT_UUID}/scopes"
-        ):
-            fetch_calls.append(request.url.path)
-            if not scope_active:
-                return httpx.Response(
-                    status.HTTP_200_OK,
-                    json={"workspaceId": _PROJECT_UUID, "scope": None},
-                )
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json={
-                    "workspaceId": _PROJECT_UUID,
-                    "scope": {
-                        "workspaceId": _PROJECT_UUID,
-                        "locationId": expected_location_id,
-                        "locationRevision": 1,
-                        "workspaceRevision": 1,
-                        "locator": expected_locator,
-                        "active": True,
-                        "revision": 1,
-                        "generation": 1,
-                        "updatedAtMs": 1_700_000_000_100,
-                        "replayed": False,
-                    },
-                },
-            )
-        return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
-
-    with (
-        GatewayTestClientBuilder()
-        .with_local_auth_fallback_dir(path=tmp_path / "gateway-auth")
-        .with_handler(handle)
-        .build_client()
-    ) as client:
-        created = client.post(
-            "/diagnostics/console/projects",
-            json={
-                "project_id": _PROJECT_UUID,
-                "display_name": "Replay Repo",
-                "host_path": str(project_dir),
-            },
-        )
-        assert created.status_code == status.HTTP_200_OK
-        assert register_request_ids == [expected_request_id]
-        assert len(fetch_calls) == 1
-
-        # Simulate Orchestration unregistering the scope while preserving historical mutation replay.
-        scope_active = False
-        replayed = client.post(f"/diagnostics/console/projects/{_PROJECT_UUID}/ensure-scope")
-        assert replayed.status_code == status.HTTP_409_CONFLICT
-        assert register_request_ids == [expected_request_id, expected_request_id]
-        assert len(fetch_calls) == 2
-
-        diag = client.get(
-            f"/diagnostics/console/projects/scope-intents?project_id={_PROJECT_UUID}",
-            headers=auth_headers,
-        )
-        assert diag.status_code == status.HTTP_200_OK
-        statuses = {item["status"] for item in diag.json()["items"]}
-        reasons = {item["uncertain_reason"] for item in diag.json()["items"]}
-        assert "UNCERTAIN" in statuses
-        assert "orchestration_replay_unconfirmed" in reasons
 
 
 def test_concurrent_upsert_same_new_path_lock_serialization(
@@ -748,7 +492,6 @@ def test_concurrent_upsert_same_new_path_lock_serialization(
     forge_in_flight = 0
     max_forge_concurrency = 0
     registered_ws: dict[str, JsonObject] = {}
-    orch_scopes: dict[str, JsonObject] = {}
 
     async def handle(request: httpx.Request) -> httpx.Response:
         nonlocal forge_in_flight, max_forge_concurrency
@@ -825,33 +568,6 @@ def test_concurrent_upsert_same_new_path_lock_serialization(
                     },
                 },
             )
-        if request.method == "GET" and request.url.path == "/internal/v1/workspaces/scopes":
-            return httpx.Response(status.HTTP_200_OK, json=list(orch_scopes.values()))
-        if request.method == "POST" and request.url.path == "/internal/v1/workspaces/scopes":
-            assert isinstance(body, dict)
-            scope = body["scope"]
-            assert isinstance(scope, dict)
-            ws_id = str(scope["workspaceId"])
-            record: JsonObject = {
-                "workspaceId": ws_id,
-                "locationId": scope["locationId"],
-                "locationRevision": scope["locationRevision"],
-                "workspaceRevision": scope["workspaceRevision"],
-                "locator": scope["locator"],
-                "active": True,
-                "revision": 1,
-                "generation": 1,
-                "updatedAtMs": 1_700_000_000_100,
-                "replayed": False,
-            }
-            orch_scopes[ws_id] = record
-            return httpx.Response(status.HTTP_200_OK, json=record)
-        if request.method == "GET" and request.url.path.startswith("/internal/v1/workspaces/"):
-            ws_id = request.url.path.split("/")[4]
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json={"workspaceId": ws_id, "scope": orch_scopes.get(ws_id)},
-            )
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
 
     async def exercise() -> None:
@@ -927,13 +643,11 @@ def test_delete_race_by_adopted_workspace_id_fences_and_tombstones_both_ids(
         "created_at_ms": 1_700_000_000_000,
         "updated_at_ms": 1_700_000_000_000,
     }
-    pause_before_orch = False
-    in_list_scopes = asyncio.Event()
-    release_list_scopes = asyncio.Event()
-    register_calls = 0
+    pause_in_forge = False
+    in_probe = asyncio.Event()
+    release_probe = asyncio.Event()
 
     async def handle(request: httpx.Request) -> httpx.Response:
-        nonlocal register_calls
         body: JsonValue = json.loads(request.content.decode("utf-8")) if request.content else None
         if request.url.path == "/api/v1/commands/location.list":
             assert isinstance(body, dict)
@@ -957,6 +671,9 @@ def test_delete_race_by_adopted_workspace_id_fences_and_tombstones_both_ids(
             )
         if request.url.path == "/api/v1/commands/workspace.registration_probe":
             assert isinstance(body, dict)
+            if pause_in_forge:
+                in_probe.set()
+                await release_probe.wait()
             return httpx.Response(
                 status.HTTP_200_OK,
                 json={
@@ -968,50 +685,6 @@ def test_delete_race_by_adopted_workspace_id_fences_and_tombstones_both_ids(
                         "root_fingerprint": expected_fingerprint,
                         "workspace": adopted_ws,
                         "observation": "current_state_not_historical_receipt",
-                    },
-                },
-            )
-        if request.method == "GET" and request.url.path == "/internal/v1/workspaces/scopes":
-            if pause_before_orch:
-                in_list_scopes.set()
-                await release_list_scopes.wait()
-            return httpx.Response(status.HTTP_200_OK, json=[])
-        if request.method == "POST" and request.url.path == "/internal/v1/workspaces/scopes":
-            register_calls += 1
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json={
-                    "workspaceId": _ADOPTED_WORKSPACE_UUID,
-                    "locationId": expected_location_id,
-                    "locationRevision": 1,
-                    "workspaceRevision": 2,
-                    "locator": expected_locator,
-                    "active": True,
-                    "revision": 1,
-                    "generation": 1,
-                    "updatedAtMs": 1_700_000_000_200,
-                    "replayed": False,
-                },
-            )
-        if (
-            request.method == "GET"
-            and request.url.path == f"/internal/v1/workspaces/{_ADOPTED_WORKSPACE_UUID}/scopes"
-        ):
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json={
-                    "workspaceId": _ADOPTED_WORKSPACE_UUID,
-                    "scope": {
-                        "workspaceId": _ADOPTED_WORKSPACE_UUID,
-                        "locationId": expected_location_id,
-                        "locationRevision": 1,
-                        "workspaceRevision": 2,
-                        "locator": expected_locator,
-                        "active": True,
-                        "revision": 1,
-                        "generation": 1,
-                        "updatedAtMs": 1_700_000_000_200,
-                        "replayed": False,
                     },
                 },
             )
@@ -1028,7 +701,7 @@ def test_delete_race_by_adopted_workspace_id_fences_and_tombstones_both_ids(
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
 
     async def exercise() -> None:
-        nonlocal pause_before_orch
+        nonlocal pause_in_forge
         app = _build_async_app(
             database_url=pg_schema.database_url,
             handler=handle,
@@ -1053,18 +726,18 @@ def test_delete_race_by_adopted_workspace_id_fences_and_tombstones_both_ids(
             assert upserted.status_code == status.HTTP_200_OK
 
             # Step 2: race ensure-scope(P) against DELETE /projects/{W}.
-            pause_before_orch = True
+            pause_in_forge = True
             ensure_task = asyncio.create_task(
                 client.post(f"/diagnostics/console/projects/{_PROJECT_UUID}/ensure-scope")
             )
-            await in_list_scopes.wait()
+            await in_probe.wait()
             delete_task = asyncio.create_task(
                 client.delete(f"/diagnostics/console/projects/{_ADOPTED_WORKSPACE_UUID}")
             )
             await asyncio.sleep(0.05)
             # DELETE by adopted workspace_id W must serialize behind ensure_scope(P) via alias lock.
             assert not delete_task.done()
-            release_list_scopes.set()
+            release_probe.set()
             ensure_resp, delete_resp = await asyncio.gather(ensure_task, delete_task)
             assert ensure_resp.status_code == status.HTTP_200_OK
             assert delete_resp.status_code == status.HTTP_200_OK
@@ -1100,18 +773,6 @@ def test_adopted_project_owns_its_organization_through_the_adopted_workspace_id(
     fingerprint = "cccc3333dddd4444eeee5555ffff6666"
     organization_id = "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b"
     profile_id = "6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c"
-    scope: JsonObject = {
-        "workspaceId": _ADOPTED_WORKSPACE_UUID,
-        "locationId": location_id,
-        "locationRevision": 1,
-        "workspaceRevision": 2,
-        "locator": locator,
-        "active": True,
-        "revision": 1,
-        "generation": 1,
-        "updatedAtMs": 1_700_000_000_200,
-        "replayed": False,
-    }
     create_bodies: list[JsonValue] = []
     pg_schema = IsolatedPostgresSchema()
 
@@ -1159,14 +820,6 @@ def test_adopted_project_owns_its_organization_through_the_adopted_workspace_id(
                         "observation": "current_state_not_historical_receipt",
                     },
                 },
-            )
-        if path == "/internal/v1/workspaces/scopes":
-            reply: JsonValue = [] if request.method == "GET" else scope
-            return httpx.Response(status.HTTP_200_OK, json=reply)
-        if path == f"/internal/v1/workspaces/{_ADOPTED_WORKSPACE_UUID}/scopes":
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json={"workspaceId": _ADOPTED_WORKSPACE_UUID, "scope": scope},
             )
         if path == f"/internal/v1/workspaces/{_ADOPTED_WORKSPACE_UUID}/organization":
             return httpx.Response(
@@ -1312,24 +965,14 @@ def test_intent_in_flight_and_uncertain_preserved_across_app_restart(
                     "result": {
                         "locator": expected_locator,
                         "root_fingerprint": expected_fingerprint,
-                        "workspace": {
-                            "workspace_id": _PROJECT_UUID,
-                            "workspace_revision": 1,
-                            "location_id": expected_location_id,
-                            "root_path_base64": _b64_nopad(str(resolved_dir)),
-                            "root_fingerprint": expected_fingerprint,
-                            "created_at_ms": 1_700_000_000_000,
-                            "updated_at_ms": 1_700_000_000_000,
-                        },
+                        "workspace": None,
                         "observation": "current_state_not_historical_receipt",
                     },
                 },
             )
-        if request.method == "GET" and request.url.path == "/internal/v1/workspaces/scopes":
-            return httpx.Response(status.HTTP_200_OK, json=[])
-        if request.method == "POST" and request.url.path == "/internal/v1/workspaces/scopes":
+        if request.url.path == "/api/v1/commands/workspace.register":
             if mode == "timeout":
-                raise httpx.ReadTimeout("orch register timed out", request=request)
+                raise httpx.ReadTimeout("forge register timed out", request=request)
             in_remote.set()
             await asyncio.sleep(30.0)
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
@@ -1395,11 +1038,11 @@ def test_intent_in_flight_and_uncertain_preserved_across_app_restart(
         asyncio.run(exercise())
 
 
-def test_subsequent_success_preserves_prior_uncertain_intent_and_single_none_read_does_not_clear(
+def test_success_preserves_a_stored_intent_of_the_removed_orchestration_stage(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Subsequent success with new revision must never erase earlier UNCERTAIN records."""
+    """An old ORCHESTRATION_VERIFY row still loads, blocks nothing and survives a later success."""
     auth_headers = _setup_operator_auth(tmp_path, monkeypatch)
     project_dir = tmp_path / "preserve-uncertain-repo"
     project_dir.mkdir()
@@ -1409,9 +1052,6 @@ def test_subsequent_success_preserves_prior_uncertain_intent_and_single_none_rea
     )
     expected_locator = f"hf1:{expected_location_id}:1:{_b64_nopad(resolved_dir.name)}"
     expected_fingerprint = "dddd4444eeee5555ffff666600001111"
-
-    ws_revision = 1
-    orch_mode = "missing_readback"
 
     def handle(request: httpx.Request) -> httpx.Response:
         body: JsonValue = json.loads(request.content.decode("utf-8")) if request.content else None
@@ -1448,7 +1088,7 @@ def test_subsequent_success_preserves_prior_uncertain_intent_and_single_none_rea
                         "root_fingerprint": expected_fingerprint,
                         "workspace": {
                             "workspace_id": _PROJECT_UUID,
-                            "workspace_revision": ws_revision,
+                            "workspace_revision": 1,
                             "location_id": expected_location_id,
                             "root_path_base64": _b64_nopad(str(resolved_dir)),
                             "root_fingerprint": expected_fingerprint,
@@ -1459,60 +1099,40 @@ def test_subsequent_success_preserves_prior_uncertain_intent_and_single_none_rea
                     },
                 },
             )
-        if request.method == "GET" and request.url.path == "/internal/v1/workspaces/scopes":
-            return httpx.Response(status.HTTP_200_OK, json=[])
-        if request.method == "POST" and request.url.path == "/internal/v1/workspaces/scopes":
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json={
-                    "workspaceId": _PROJECT_UUID,
-                    "locationId": expected_location_id,
-                    "locationRevision": 1,
-                    "workspaceRevision": ws_revision,
-                    "locator": expected_locator,
-                    "active": True,
-                    "revision": 1,
-                    "generation": 1,
-                    "updatedAtMs": 1_700_000_000_200,
-                    "replayed": False,
-                },
-            )
-        if (
-            request.method == "GET"
-            and request.url.path == f"/internal/v1/workspaces/{_PROJECT_UUID}/scopes"
-        ):
-            if orch_mode == "missing_readback":
-                return httpx.Response(
-                    status.HTTP_200_OK,
-                    json={"workspaceId": _PROJECT_UUID, "scope": None},
-                )
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json={
-                    "workspaceId": _PROJECT_UUID,
-                    "scope": {
-                        "workspaceId": _PROJECT_UUID,
-                        "locationId": expected_location_id,
-                        "locationRevision": 1,
-                        "workspaceRevision": ws_revision,
-                        "locator": expected_locator,
-                        "active": True,
-                        "revision": 1,
-                        "generation": 1,
-                        "updatedAtMs": 1_700_000_000_200,
-                        "replayed": False,
-                    },
-                },
-            )
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
 
+    prior_attempt_id = "old-orchestration-verify"
+    old_record: JsonObject = {
+        "schema_version": 1,
+        "project_id": _PROJECT_UUID,
+        "attempt_id": prior_attempt_id,
+        "status": "UNCERTAIN",
+        "stage": "orchestration_verify",
+        "host_path": str(project_dir),
+        "input_digest": "a" * 64,
+        "location_id": expected_location_id,
+        "location_revision": 1,
+        "workspace_id": _PROJECT_UUID,
+        "workspace_revision": 1,
+        "locator": expected_locator,
+        "orchestration_request_id": "12345678-1234-4234-8234-1234567890ab",
+        "expected_scope_revision": 0,
+        "scope_revision": 1,
+        "generation": 1,
+        "delete_requested": False,
+        "uncertain_reason": "orchestration_readback_missing",
+        "created_at_ms": 1_700_000_000_000,
+        "updated_at_ms": 1_700_000_000_000,
+    }
+
     with (
+        IsolatedPostgresSchema() as pg_schema,
         GatewayTestClientBuilder()
+        .with_database_url(pg_schema.database_url)
         .with_local_auth_fallback_dir(path=tmp_path / "gateway-auth")
         .with_handler(handle)
-        .build_client()
-    ) as client:
-        # Upsert attempt sees scope=None on readback -> records UNCERTAIN (single None read does not clear).
+        .build_client() as client,
+    ):
         assert (
             client.post(
                 "/diagnostics/console/projects",
@@ -1524,22 +1144,16 @@ def test_subsequent_success_preserves_prior_uncertain_intent_and_single_none_rea
             ).status_code
             == status.HTTP_200_OK
         )
-        diag_before = client.get(
-            f"/diagnostics/console/projects/scope-intents?project_id={_PROJECT_UUID}",
-            headers=auth_headers,
+        _insert_scope_intent_row(
+            pg_schema,
+            project_id=_PROJECT_UUID,
+            attempt_id=prior_attempt_id,
+            status_value="UNCERTAIN",
+            updated_at_ms=1_700_000_000_000,
+            payload_json=json.dumps(old_record),
         )
-        assert diag_before.status_code == status.HTTP_200_OK
-        uncertain_before = [
-            item for item in diag_before.json()["items"] if item["status"] == "UNCERTAIN"
-        ]
-        assert len(uncertain_before) == 1
-        prior_attempt_id = uncertain_before[0]["attempt_id"]
-
-        # Subsequent attempt with different input (workspace_revision=2) succeeds.
-        ws_revision = 2
-        orch_mode = "ok"
         ensured = client.post(f"/diagnostics/console/projects/{_PROJECT_UUID}/ensure-scope")
-        assert ensured.status_code == status.HTTP_200_OK
+        assert ensured.status_code == status.HTTP_200_OK, ensured.text
 
         diag_after = client.get(
             f"/diagnostics/console/projects/scope-intents?project_id={_PROJECT_UUID}",
@@ -1547,9 +1161,9 @@ def test_subsequent_success_preserves_prior_uncertain_intent_and_single_none_rea
         )
         assert diag_after.status_code == status.HTTP_200_OK
         by_attempt = {item["attempt_id"]: item for item in diag_after.json()["items"]}
-        assert prior_attempt_id in by_attempt
-        assert by_attempt[prior_attempt_id]["status"] == "UNCERTAIN"
-        assert any(item["status"] == "CONFIRMED" for item in by_attempt.values())
+        prior = by_attempt.pop(prior_attempt_id)
+        assert (prior["status"], prior["stage"]) == ("UNCERTAIN", "orchestration_verify")
+        assert [item["status"] for item in by_attempt.values()] == ["CONFIRMED", "CONFIRMED"]
 
 
 def test_capacity_exceeded_corrupted_and_unknown_version_intents_block_with_zero_remote_calls(
@@ -1783,11 +1397,17 @@ def test_authenticated_scope_intents_diagnostics_after_delete_and_pagination(
         assert after_delete.json()["items"] == []
 
 
+@pytest.mark.parametrize(
+    ("deleted", "expected_reason"),
+    [(True, "delayed_commit_after_delete"), (False, "host_path_changed")],
+)
 def test_delayed_commit_after_delete_is_not_treated_as_completed(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    deleted: bool,
+    expected_reason: str,
 ) -> None:
-    """T2 DB fence rejects a delayed remote commit that completed after project deletion."""
+    """T2 DB fence rejects a Forge answer that arrived after project deletion or a path change."""
     auth_headers = _setup_operator_auth(tmp_path, monkeypatch)
     project_dir = tmp_path / "delayed-commit-repo"
     project_dir.mkdir()
@@ -1798,7 +1418,7 @@ def test_delayed_commit_after_delete_is_not_treated_as_completed(
     expected_locator = f"hf1:{expected_location_id}:1:{_b64_nopad(resolved_dir.name)}"
     expected_fingerprint = "eeee5555ffff66660000111122223333"
     pg_schema = IsolatedPostgresSchema()
-    delete_during_register = False
+    change_during_probe = False
 
     def handle(request: httpx.Request) -> httpx.Response:
         body: JsonValue = json.loads(request.content.decode("utf-8")) if request.content else None
@@ -1824,6 +1444,16 @@ def test_delayed_commit_after_delete_is_not_treated_as_completed(
             )
         if request.url.path == "/api/v1/commands/workspace.registration_probe":
             assert isinstance(body, dict)
+            if change_during_probe and not deleted:
+                pg_schema.execute_sync(
+                    sql="UPDATE console_projects SET host_path = host_path || '-moved'"
+                )
+            elif change_during_probe:
+                _delete_project_directly_in_db(
+                    pg_schema,
+                    project_id=_PROJECT_UUID,
+                    workspace_id=_PROJECT_UUID,
+                )
             return httpx.Response(
                 status.HTTP_200_OK,
                 json={
@@ -1843,52 +1473,6 @@ def test_delayed_commit_after_delete_is_not_treated_as_completed(
                             "updated_at_ms": 1_700_000_000_000,
                         },
                         "observation": "current_state_not_historical_receipt",
-                    },
-                },
-            )
-        if request.method == "GET" and request.url.path == "/internal/v1/workspaces/scopes":
-            return httpx.Response(status.HTTP_200_OK, json=[])
-        if request.method == "POST" and request.url.path == "/internal/v1/workspaces/scopes":
-            if delete_during_register:
-                _delete_project_directly_in_db(
-                    pg_schema,
-                    project_id=_PROJECT_UUID,
-                    workspace_id=_PROJECT_UUID,
-                )
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json={
-                    "workspaceId": _PROJECT_UUID,
-                    "locationId": expected_location_id,
-                    "locationRevision": 1,
-                    "workspaceRevision": 1,
-                    "locator": expected_locator,
-                    "active": True,
-                    "revision": 1,
-                    "generation": 1,
-                    "updatedAtMs": 1_700_000_000_200,
-                    "replayed": False,
-                },
-            )
-        if (
-            request.method == "GET"
-            and request.url.path == f"/internal/v1/workspaces/{_PROJECT_UUID}/scopes"
-        ):
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json={
-                    "workspaceId": _PROJECT_UUID,
-                    "scope": {
-                        "workspaceId": _PROJECT_UUID,
-                        "locationId": expected_location_id,
-                        "locationRevision": 1,
-                        "workspaceRevision": 1,
-                        "locator": expected_locator,
-                        "active": True,
-                        "revision": 1,
-                        "generation": 1,
-                        "updatedAtMs": 1_700_000_000_200,
-                        "replayed": False,
                     },
                 },
             )
@@ -1913,7 +1497,7 @@ def test_delayed_commit_after_delete_is_not_treated_as_completed(
             ).status_code
             == status.HTTP_200_OK
         )
-        delete_during_register = True
+        change_during_probe = True
         delayed = client.post(f"/diagnostics/console/projects/{_PROJECT_UUID}/ensure-scope")
         assert delayed.status_code == status.HTTP_409_CONFLICT
 
@@ -1924,8 +1508,8 @@ def test_delayed_commit_after_delete_is_not_treated_as_completed(
         assert diag.status_code == status.HTTP_200_OK
         latest = diag.json()["items"][0]
         assert latest["status"] == "UNCERTAIN"
-        assert latest["delete_requested"] is True
-        assert latest["uncertain_reason"] == "delayed_commit_after_delete"
+        assert latest["delete_requested"] is deleted
+        assert latest["uncertain_reason"] == expected_reason
 
 
 def test_forge_unconfirmed_workspace_register_reprobes_and_fails_closed_uncertain(
@@ -1944,7 +1528,6 @@ def test_forge_unconfirmed_workspace_register_reprobes_and_fails_closed_uncertai
     expected_fingerprint = "ffff6666000011112222333344445555"
 
     calls: list[str] = []
-    orch_register_calls = 0
     probe_visible_after_unconfirmed = False
 
     ws_obj: JsonObject = {
@@ -1958,7 +1541,6 @@ def test_forge_unconfirmed_workspace_register_reprobes_and_fails_closed_uncertai
     }
 
     def handle(request: httpx.Request) -> httpx.Response:
-        nonlocal orch_register_calls
         calls.append(request.url.path)
         body: JsonValue = json.loads(request.content.decode("utf-8")) if request.content else None
         if request.url.path == "/api/v1/commands/location.list":
@@ -2015,8 +1597,6 @@ def test_forge_unconfirmed_workspace_register_reprobes_and_fails_closed_uncertai
                     },
                 },
             )
-        if request.method == "POST" and request.url.path == "/internal/v1/workspaces/scopes":
-            orch_register_calls += 1
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
 
     with (
@@ -2037,10 +1617,8 @@ def test_forge_unconfirmed_workspace_register_reprobes_and_fails_closed_uncertai
             == status.HTTP_200_OK
         )
         calls.clear()
-        orch_register_calls = 0
         resp = client.post(f"/diagnostics/console/projects/{_PROJECT_UUID}/ensure-scope")
         assert resp.status_code == status.HTTP_409_CONFLICT
-        assert orch_register_calls == 0
         # Must re-read via location.list AND workspace.registration_probe after confirmed=false.
         assert calls == [
             "/api/v1/commands/location.list",
@@ -2245,7 +1823,6 @@ def test_forge_5_field_mismatch_fails_closed_and_timeout_readback_recovers_uncer
 
     mode = "bad_fingerprint"
     timed_out_once = False
-    orch_register_calls = 0
 
     valid_ws: JsonObject = {
         "workspace_id": _PROJECT_UUID,
@@ -2258,7 +1835,7 @@ def test_forge_5_field_mismatch_fails_closed_and_timeout_readback_recovers_uncer
     }
 
     def handle(request: httpx.Request) -> httpx.Response:
-        nonlocal timed_out_once, orch_register_calls
+        nonlocal timed_out_once
         body: JsonValue = json.loads(request.content.decode("utf-8")) if request.content else None
         if request.url.path == "/api/v1/commands/location.list":
             assert isinstance(body, dict)
@@ -2318,47 +1895,6 @@ def test_forge_5_field_mismatch_fails_closed_and_timeout_readback_recovers_uncer
                     },
                 },
             )
-        if request.method == "GET" and request.url.path == "/internal/v1/workspaces/scopes":
-            return httpx.Response(status.HTTP_200_OK, json=[])
-        if request.method == "POST" and request.url.path == "/internal/v1/workspaces/scopes":
-            orch_register_calls += 1
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json={
-                    "workspaceId": _PROJECT_UUID,
-                    "locationId": expected_location_id,
-                    "locationRevision": 1,
-                    "workspaceRevision": 1,
-                    "locator": expected_locator,
-                    "active": True,
-                    "revision": 1,
-                    "generation": 1,
-                    "updatedAtMs": 1_700_000_000_200,
-                    "replayed": False,
-                },
-            )
-        if (
-            request.method == "GET"
-            and request.url.path == f"/internal/v1/workspaces/{_PROJECT_UUID}/scopes"
-        ):
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json={
-                    "workspaceId": _PROJECT_UUID,
-                    "scope": {
-                        "workspaceId": _PROJECT_UUID,
-                        "locationId": expected_location_id,
-                        "locationRevision": 1,
-                        "workspaceRevision": 1,
-                        "locator": expected_locator,
-                        "active": True,
-                        "revision": 1,
-                        "generation": 1,
-                        "updatedAtMs": 1_700_000_000_200,
-                        "replayed": False,
-                    },
-                },
-            )
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
 
     with (
@@ -2378,17 +1914,14 @@ def test_forge_5_field_mismatch_fails_closed_and_timeout_readback_recovers_uncer
             ).status_code
             == status.HTTP_200_OK
         )
-        orch_register_calls = 0
         bad = client.post(f"/diagnostics/console/projects/{_PROJECT_UUID}/ensure-scope")
         assert bad.status_code == status.HTTP_409_CONFLICT
-        assert orch_register_calls == 0
 
         # Now timeout on workspace.register -> Gateway re-reads via location.list + registration_probe
-        # and confirms all 5 fields before registering Orchestration scope.
+        # and confirms all 5 fields.
         mode = "timeout_recover"
         recovered = client.post(f"/diagnostics/console/projects/{_PROJECT_UUID}/ensure-scope")
         assert recovered.status_code == status.HTTP_200_OK
-        assert orch_register_calls == 1
 
 
 def test_disabled_parent_location_reuses_verified_enabled_location_or_fails_closed(
@@ -2423,18 +1956,6 @@ def test_disabled_parent_location_reuses_verified_enabled_location_or_fails_clos
         }
     ]
     location_register_calls = 0
-    orch_scope: JsonObject = {
-        "workspaceId": _PROJECT_UUID,
-        "locationId": self_location_id,
-        "locationRevision": 1,
-        "workspaceRevision": 1,
-        "locator": existing_locator,
-        "active": True,
-        "revision": 1,
-        "generation": 1,
-        "updatedAtMs": 1_700_000_000_100,
-        "replayed": False,
-    }
 
     def handle(request: httpx.Request) -> httpx.Response:
         nonlocal location_register_calls
@@ -2506,16 +2027,6 @@ def test_disabled_parent_location_reuses_verified_enabled_location_or_fails_clos
                         "observation": "current_state_not_historical_receipt",
                     },
                 },
-            )
-        if request.method == "GET" and request.url.path == "/internal/v1/workspaces/scopes":
-            return httpx.Response(status.HTTP_200_OK, json=[orch_scope])
-        if (
-            request.method == "GET"
-            and request.url.path == f"/internal/v1/workspaces/{_PROJECT_UUID}/scopes"
-        ):
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json={"workspaceId": _PROJECT_UUID, "scope": orch_scope},
             )
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
 

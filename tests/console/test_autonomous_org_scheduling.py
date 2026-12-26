@@ -2446,7 +2446,7 @@ def test_discussion_schedule_handoff_route_and_mcp_schedule_tools(tmp_path: Path
         # Only Forge's own "not registered" reads as a missing scope.
         for failure, expected in (
             ((409, "WORKSPACE_NOT_REGISTERED"), "Could not resolve registered Forge scope"),
-            ((503, "FORGE_UNAVAILABLE"), "rejected (503 FORGE_UNAVAILABLE)"),
+            ((409, "FORGE_UNAVAILABLE"), "rejected (409 FORGE_UNAVAILABLE)"),
         ):
             find_failures[:] = [failure]
             refused, refusal = _call_mcp_tool(
@@ -2457,6 +2457,15 @@ def test_discussion_schedule_handoff_route_and_mcp_schedule_tools(tmp_path: Path
             )
             assert refused and expected in refusal, (failure, refusal)
         find_failures.clear()
+
+        # The fixture always answers with ws_id, so asking for another workspace must be refused.
+        refused, refusal = _call_mcp_tool(
+            client=client,
+            headers=mcp_headers,
+            name="heterarchy_create_schedule",
+            arguments={**dag_args, "workspace_id": str(uuid4())},
+        )
+        assert refused and "forge_invalid_payload" in refusal, refusal
 
         is_err_dag, dag_json = _call_mcp_tool(
             client=client,
