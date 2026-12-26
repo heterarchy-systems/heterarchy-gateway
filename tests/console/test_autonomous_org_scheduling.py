@@ -65,7 +65,16 @@ def _find_schedule(*, client: TestClient, schedule_id: str) -> ScheduledJobItem:
 
 async def _set_cli_tool_enabled(*, database_url: str, tool: str, enabled: bool) -> None:
     """Upsert a CLI enabled flag in hub_meta for schedule preflight tests."""
-    db = ConsoleDatabase.from_settings(settings=DatabaseSettings(database_url=database_url))
+    db = ConsoleDatabase.from_settings(
+        settings=DatabaseSettings(
+            _env_file=None,
+            database_url=database_url,
+            database_pool_size=2,
+            database_max_overflow=2,
+            database_pool_timeout_seconds=5.0,
+            database_echo=False,
+        )
+    )
     await db.ensure_schema()
     try:
         key = f"{cli_utils.CLI_ENABLED_META_KEY_PREFIX}{tool}"
