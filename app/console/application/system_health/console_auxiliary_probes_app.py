@@ -16,6 +16,7 @@ from app.console.application.notifications.console_notification_reconciler impor
 from app.console.schema.system_health.console_system_health_schema import SubsystemHealthEntry
 from app.console.utils.json_field_utils import as_json_object, optional_non_empty_str
 from app.console.utils.redis_resp_client import (
+    RedisRespError,
     execute_redis_pipeline,
     parse_redis_endpoint,
 )
@@ -126,14 +127,14 @@ def build_subsystem_health_entry(
 async def probe_aux_notifications(
     *,
     redis_url: str,
-    redis_pool: RedisConnectionPool | None,
+    redis_pool: RedisConnectionPool,
     reconciler: ConsoleNotificationReconciler,
 ) -> SubsystemHealthEntry:
     """Probe Redis Pub/Sub connectivity and pending notification retry backlog safely.
 
     Args:
         redis_url: Configured Redis TCP endpoint string.
-        redis_pool: Optional shared RedisConnectionPool.
+        redis_pool: Shared RedisConnectionPool.
         reconciler: Application-scoped notification reconciler tracking failed writes.
     Return:
         SubsystemHealthEntry classifying aux_notifications without raising.
@@ -148,7 +149,7 @@ async def probe_aux_notifications(
             timeout_seconds=probe_timeout_seconds(),
             redis_pool=redis_pool,
         )
-    except Exception:
+    except RedisRespError, OSError, TimeoutError, ValueError:
         return build_subsystem_health_entry(
             subsystem=SubsystemIdEnum.AUX_NOTIFICATIONS,
             tier=SubsystemTierEnum.AUXILIARY,
@@ -442,13 +443,30 @@ async def probe_aux_runner(*, runner_calling: RunnerCalling) -> SubsystemHealthE
     latency = elapsed_probe_ms(started=started)
     payload = as_json_object(value=exchange.payload)
     alive_status = optional_non_empty_str(value=payload.get("status")) if payload else None
+    state_mode = optional_non_empty_str(value=payload.get("state_mode")) if payload else None
+    receipt_recovery_blocked = (
+        payload.get("receipt_recovery_blocked") is True if payload is not None else False
+    )
     if exchange.status_code == status.HTTP_200_OK and alive_status == "alive":
+        if receipt_recovery_blocked:
+            mode_note = f" (state_mode={state_mode})" if state_mode is not None else ""
+            return build_subsystem_health_entry(
+                subsystem=SubsystemIdEnum.AUX_RUNNER,
+                tier=SubsystemTierEnum.AUXILIARY,
+                state=SubsystemHealthStateEnum.DEGRADED,
+                reason_code=SubsystemDiagnosticReasonEnum.UPSTREAM_UNHEALTHY,
+                summary=f"Local heterarchy-runner receipt recovery is blocked{mode_note}.",
+                impact="로컬 CLI Runner 영수증 복구 차단됨(receipt_recovery_blocked)",
+                latency_ms=latency,
+                recommended_action=None,
+            )
+        mode_note = f" (state_mode={state_mode})" if state_mode is not None else ""
         return build_subsystem_health_entry(
             subsystem=SubsystemIdEnum.AUX_RUNNER,
             tier=SubsystemTierEnum.AUXILIARY,
             state=SubsystemHealthStateEnum.HEALTHY,
             reason_code=SubsystemDiagnosticReasonEnum.OK,
-            summary="Local heterarchy-runner daemon is alive.",
+            summary=f"Local heterarchy-runner daemon is alive{mode_note}.",
             impact=None,
             latency_ms=latency,
             recommended_action=None,

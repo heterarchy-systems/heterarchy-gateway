@@ -62,11 +62,11 @@ def _merge_delivered_hashes(
 class ConsoleDagRunContextPackApplication:
     """G3 bounded TurnContextPack assembly service isolating CodeGraph and Alexandria."""
 
-    def __init__(self, *, alexandria_calling: AlexandriaCalling | None) -> None:
+    def __init__(self, *, alexandria_calling: AlexandriaCalling) -> None:
         """Bind pooled Alexandria HTTP caller for bounded brief retrieval.
 
         Args:
-            alexandria_calling: Pooled Alexandria HTTP caller, or None for fail-open CodeGraph-only.
+            alexandria_calling: Pooled Alexandria HTTP caller.
         Return:
             None.
         """
@@ -151,7 +151,7 @@ async def assemble_optional_launch_turn_context_pack(
     workspace_id: UUID,
     request: ConsoleLaunchDagRunRequest,
     verified_root_path: str | None,
-    alexandria_calling: AlexandriaCalling | None,
+    alexandria_calling: AlexandriaCalling,
 ) -> TurnContextPackSchema | None:
     """Assemble an optional fail-open G3 TurnContextPack when opted into on Console DAG launch.
 
@@ -159,7 +159,7 @@ async def assemble_optional_launch_turn_context_pack(
         workspace_id: Target Workspace UUID from the HTTP launch path.
         request: Validated ConsoleLaunchDagRunRequest carrying optional G3 opt-in flags.
         verified_root_path: Authoritative host root path decoded from Forge workspace inventory.
-        alexandria_calling: Optional pooled Alexandria HTTP caller.
+        alexandria_calling: Pooled Alexandria HTTP caller.
     Return:
         TurnContextPackSchema when opted in, else None without adding preflight latency.
     """

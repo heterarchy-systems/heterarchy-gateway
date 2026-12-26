@@ -1,12 +1,11 @@
 """Contract tests for Organization-level governance BFF routes: replacing the Orchestrator."""
 
-import httpx
 from fastapi import status
 from fastapi.testclient import TestClient
 from pydantic import JsonValue
 
-from app.shared.types.json_contract import decode_json
-from tests.shared.gateway_test_builder import GatewayTestClientBuilder, RouteResponseTable
+from tests.shared.discussion_test_builder import build_capturing_route_client
+from tests.shared.gateway_test_builder import RouteResponseTable
 from tests.shared.organization_orchestrator_test_builder import (
     DECISION_ID,
     DECISION_KINDS,
@@ -56,16 +55,11 @@ _ORCHESTRATOR = named(participation_id=ORCHESTRATOR, profile_id=ORCHESTRATOR_PRO
 
 
 def _build_client(routes: RouteResponseTable, captured: Captured) -> TestClient:
-    def on_match(request: httpx.Request) -> None:
-        body = decode_json(request.content) if request.content else None
-        captured.append(
-            (request.method, request.url.path, body, request.headers.get("authorization"))
-        )
-
-    client = GatewayTestClientBuilder().with_route_table(routes, on_match=on_match).build_client()
-    client.headers.update({"Authorization": _AUTH})
-    result = client
-    return result
+    return build_capturing_route_client(
+        routes=routes,
+        captured=captured,
+        bearer_token=_AUTH.removeprefix("Bearer "),
+    )
 
 
 def _edit(reply: dict[str, JsonValue], edits: Edits) -> dict[str, JsonValue]:

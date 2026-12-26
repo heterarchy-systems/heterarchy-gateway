@@ -86,7 +86,7 @@ class ForgeDagRunSettleRequest(StrictSchemaModel):
 
     scope: Annotated[ForgeWorkspaceScope, Field(description="Revision-pinned Workspace scope.")]
     activity_id: Annotated[
-        ForgeUUID | None, Field(description="Activity identity when settlement is attributed.")
+        ForgeUUID, Field(description="Required Activity identity attributing settlement.")
     ]
     actor: Annotated[ForgeSessionActor, Field(description="Authenticated Forge session actor.")]
     coordinator_agent_id: Annotated[ForgeUUID, Field(description="Coordinator Agent identity.")]
@@ -94,7 +94,7 @@ class ForgeDagRunSettleRequest(StrictSchemaModel):
     settlement_id: Annotated[ForgeUUID, Field(description="Stable settlement request identity.")]
     converged_commit_oid: Annotated[str, Field(description="Converged commit identity.")]
     expected_diff_digest: Annotated[
-        str | None, Field(description="Expected hexadecimal diff digest.")
+        str, Field(min_length=1, description="Required expected hexadecimal diff digest.")
     ]
     settled_at_ms: Annotated[
         Int64,

@@ -3,24 +3,17 @@
 from dataclasses import dataclass
 from uuid import UUID
 
-from app.orchestration.application.inner_dto.autonomy.autonomy_scope_inner_dto import (
-    WorkspaceQueryScopeDto,
-)
 from app.orchestration.application.inner_dto.types.organization.organization_team_types import (
     TeamCreatorDict,
     TeamMemberPageResponseDict,
     TeamMemberRecordDict,
     TeamMemberSummaryDict,
-    TeamMutationReceiptDict,
-    TeamMutationResponseDict,
     TeamPageResponseDict,
     TeamRecordDict,
-    TeamRetireRequestDict,
     TeamSummaryDict,
 )
 from app.orchestration.schema.types.orchestration_types import TimestampMs
 from app.orchestration.schema.types.organization_types import (
-    PositiveTeamRevision,
     UnsignedTeamRevision,
 )
 from app.shared.ingredient_element.orchestration.organization_enums import (
@@ -250,86 +243,5 @@ class TeamMemberRecordDto:
             revision=self.revision,
             joinedAtMs=self.joined_at_ms,
             leftAtMs=self.left_at_ms,
-        )
-        return result
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class TeamMutationReceiptDto:
-    """Immutable Operations Team mutation receipt."""
-
-    team: TeamRecordDto
-    membership: TeamMemberRecordDto | None
-    initial_members: tuple[TeamMemberRecordDto, ...]
-    created: bool
-    replayed: bool
-
-    def to_dict(self) -> TeamMutationReceiptDict:
-        """Serialize the Team mutation receipt using source camelCase keys.
-
-        Args:
-            None.
-        Return:
-            Complete camelCase Team mutation receipt dictionary.
-        """
-        membership = self.membership.to_dict() if self.membership is not None else None
-        result = TeamMutationReceiptDict(
-            team=self.team.to_dict(),
-            membership=membership,
-            initialMembers=[member.to_dict() for member in self.initial_members],
-            created=self.created,
-            replayed=self.replayed,
-        )
-        return result
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class TeamRetireCommandDto:
-    """Immutable source command for operator Team retirement."""
-
-    scope: WorkspaceQueryScopeDto
-    request_id: UUID
-    team_id: UUID
-    expected_team_revision: PositiveTeamRevision
-
-    def to_dict(self) -> TeamRetireRequestDict:
-        """Serialize the Team retirement command using source camelCase keys.
-
-        Args:
-            None.
-        Return:
-            Complete camelCase Team retirement request dictionary.
-        """
-        result = TeamRetireRequestDict(
-            scope=self.scope.to_dict(),
-            requestId=str(self.request_id),
-            teamId=str(self.team_id),
-            expectedTeamRevision=self.expected_team_revision,
-        )
-        return result
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class TeamMutationResponseDto:
-    """Immutable source-fenced Team mutation response envelope."""
-
-    scope: WorkspaceQueryScopeDto
-    request_id: UUID
-    team_id: UUID
-    mutation: TeamMutationReceiptDto
-
-    def to_dict(self) -> TeamMutationResponseDict:
-        """Serialize the Team mutation response using source camelCase keys.
-
-        Args:
-            None.
-        Return:
-            Complete camelCase Team mutation response dictionary.
-        """
-        result = TeamMutationResponseDict(
-            scope=self.scope.to_dict(),
-            requestId=str(self.request_id),
-            teamId=str(self.team_id),
-            mutation=self.mutation.to_dict(),
         )
         return result

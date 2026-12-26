@@ -245,7 +245,7 @@ def _normalize_alexandria_brief_payload(
 
 async def assemble_alexandria_brief_slice(
     *,
-    alexandria_calling: AlexandriaCalling | None,
+    alexandria_calling: AlexandriaCalling,
     goal: str,
     project: str | None,
     workspace_id: str | None,
@@ -257,7 +257,7 @@ async def assemble_alexandria_brief_slice(
     """Fetch bounded HYBRID Alexandria brief with ``<= 1.5s`` fail-open timeout isolation.
 
     Args:
-        alexandria_calling: Pooled Alexandria HTTP caller, or None when unavailable.
+        alexandria_calling: Pooled Alexandria HTTP caller.
         goal: Turn objective query text.
         project: Optional project scope name.
         workspace_id: Optional workspace identifier.
@@ -269,16 +269,6 @@ async def assemble_alexandria_brief_slice(
         Tuple ``(AlexandriaBriefSliceSchema, optional ContextPackDegradedReasonSchema)``.
     """
     empty = _empty_alexandria_slice(byte_budget=byte_budget, record_budget=record_budget)
-    if alexandria_calling is None:
-        return (
-            empty,
-            ContextPackDegradedReasonSchema(
-                source=DagRunContextPackDegradedSourceEnum.ALEXANDRIA,
-                reasonCode="UPSTREAM_UNREACHABLE",
-                message="Alexandria HTTP caller is not configured; slice omitted fail-open.",
-            ),
-        )
-
     cleaned_project = optional_non_empty_str(value=project)
     body: dict[str, JsonValue] = {
         "query": goal.strip()[:2_000],

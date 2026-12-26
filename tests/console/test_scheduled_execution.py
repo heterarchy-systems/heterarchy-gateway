@@ -14,7 +14,7 @@ from fastapi import status
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
-from app.console.application.hub.schedule.console_schedule_dag_executor import (
+from app.console.application.hub.schedule.console_schedule_dag_launch_app import (
     _format_launch_prompt,
 )
 from app.console.application.hub.schedule.console_schedule_dag_scope_app import (
@@ -286,6 +286,26 @@ def test_discussion_reports_follow_real_source_lifecycle(
             "workspaceId": None,
             "workspaceName": "General",
             "requestId": str(uuid4()),
+            "models": {
+                "a": {
+                    "id": "gpt-6.2-sol",
+                    "provider": "codex",
+                    "modelId": "gpt-6.2-sol",
+                    "effect": "high",
+                },
+                "moderator": {
+                    "id": "gpt-6.2-astra",
+                    "provider": "codex",
+                    "modelId": "gpt-6.2-astra",
+                    "effect": "high",
+                },
+                "b": {
+                    "id": "gpt-6.1-terra",
+                    "provider": "codex",
+                    "modelId": "gpt-6.1-terra",
+                    "effect": "high",
+                },
+            },
         },
     }
     with client_builder.build_client() as client:

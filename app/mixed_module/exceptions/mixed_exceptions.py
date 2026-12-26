@@ -152,30 +152,6 @@ class MixedDependencyFailureError(Exception):
         super().__init__(failure)
 
 
-class MixedRequestContextError(Exception):
-    """Reject path and body scope combinations before upstream fanout."""
-
-    def __init__(
-        self,
-        message: str,
-        location: tuple[str, ...],
-        rejected_value: str,
-    ) -> None:
-        """Initialize a sanitized caller-input error.
-
-        Args:
-            message: Explanation of the mismatched caller context.
-            location: Public request field that failed the identity fence.
-            rejected_value: Rejected value for FastAPI validation details.
-        Return:
-            None.
-        """
-        self.message = message
-        self.location = location
-        self.rejected_value = rejected_value
-        super().__init__(message)
-
-
 _FASTAPI_VALIDATION_SCHEMA: JsonObject = {
     "title": "HTTPValidationError",
     "type": "object",

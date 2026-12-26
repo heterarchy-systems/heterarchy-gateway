@@ -82,6 +82,9 @@ class OrganizationOrchestratorDict(TypedDict, total=True, closed=True):
     profileId: str
     participationId: str
     displayName: str | None
+    cliEngine: str | None
+    modelId: str | None
+    reasoningEffort: str | None
 
 
 class OrganizationDict(TypedDict, total=True, closed=True):
@@ -181,3 +184,38 @@ class ProjectOrganizationResponseDict(TypedDict, total=True, closed=True):
     workspaceId: str
     organization: OrganizationDict | None
     activity: OrganizationActivityDict | None
+
+
+class WorkspaceOrganizationEntryDict(TypedDict, total=True, closed=True):
+    """One active Organization entry in a workspace multi-Organization read."""
+
+    organization: OrganizationDict
+    activity: OrganizationActivityDict
+    latestWorkTitle: str
+    hasActiveWork: bool
+    activeTeamCount: NonNegativeOrganizationCount
+    totalMemberCount: NonNegativeOrganizationCount
+
+
+class WorkspaceOrganizationsResponseDict(TypedDict, total=True, closed=True):
+    """Complete camelCase multi-Organization workspace read dictionary."""
+
+    workspaceId: str
+    organizations: list[WorkspaceOrganizationEntryDict]
+
+
+class ProjectOrganizationsResponseDict(TypedDict, total=True, closed=True):
+    """Complete camelCase multi-Organization project read dictionary."""
+
+    projectId: str
+    workspaceId: str
+    organizations: list[WorkspaceOrganizationEntryDict]
+
+
+class OrganizationDeleteResponseDict(TypedDict, total=True, closed=True):
+    """Complete camelCase native Organization hard-delete receipt dictionary."""
+
+    organizationId: str
+    deleted: bool
+    deletedDagRunIds: list[str]
+    deletedTeamIds: list[str]

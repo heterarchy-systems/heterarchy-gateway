@@ -25,10 +25,12 @@ def _build_client(
     monkeypatch: pytest.MonkeyPatch,
     handler: httpx.MockTransport,
 ) -> TestClient:
-    monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
-    monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
-    client = GatewayTestClientBuilder().with_handler(handler.handle_request).build_client()
-    return client
+    return (
+        GatewayTestClientBuilder()
+        .with_local_state(tmp_path, monkeypatch=monkeypatch)
+        .with_handler(handler.handle_request)
+        .build_client()
+    )
 
 
 def _model_entry(
@@ -199,15 +201,15 @@ def _canonical_catalog_payload() -> JsonObject:
             recommended=("high", "high", "high", "high"),
         ),
         _model_entry(
-            model_id="gemini-4-argon",
+            model_id="gemini-helium",
             provider="agy",
-            display_name="Gemini 4 Argon",
+            display_name="Gemini Helium",
             supports_fast_mode=False,
-            strength_label="고속 병렬 실행",
-            effects=agy_basic,
-            default_effect="medium",
-            affinity=(66, 70, 86, 66),
-            recommended=("high", "high", "medium", "high"),
+            strength_label="고속 심층 추론·합성",
+            effects=agy_extra,
+            default_effect="extra",
+            affinity=(82, 84, 94, 86),
+            recommended=("high", "extra", "high", "extra"),
         ),
         _model_entry(
             model_id="claude-fable-5-2",
@@ -221,6 +223,17 @@ def _canonical_catalog_payload() -> JsonObject:
             recommended=("high", "xhigh", "high", "xhigh"),
         ),
         _model_entry(
+            model_id="claude-opus-5-6",
+            provider="claude",
+            display_name="Claude Opus 5.6",
+            supports_fast_mode=True,
+            strength_label="최상위 설계·심층 조율",
+            effects=claude_standard,
+            default_effect="high",
+            affinity=(97, 96, 84, 96),
+            recommended=("high", "xhigh", "high", "xhigh"),
+        ),
+        _model_entry(
             model_id="claude-opus-5-5",
             provider="claude",
             display_name="Claude Opus 5.5",
@@ -229,6 +242,17 @@ def _canonical_catalog_payload() -> JsonObject:
             effects=claude_standard,
             default_effect="high",
             affinity=(95, 94, 82, 94),
+            recommended=("high", "high", "high", "high"),
+        ),
+        _model_entry(
+            model_id="claude-sonnet-5-6",
+            provider="claude",
+            display_name="Claude Sonnet 5.6",
+            supports_fast_mode=True,
+            strength_label="차세대 정밀 구현",
+            effects=claude_standard,
+            default_effect="high",
+            affinity=(82, 84, 96, 84),
             recommended=("high", "high", "high", "high"),
         ),
         _model_entry(
@@ -256,7 +280,7 @@ def _canonical_catalog_payload() -> JsonObject:
     ]
     catalog: JsonObject = {
         "schemaVersion": 1,
-        "catalogVersion": "2026.12.1",
+        "catalogVersion": "2026.12.5",
         "defaultModelId": "gpt-6.2-astra",
         "defaultDiscussionAssistantModelId": "gpt-6.1-terra",
         "discussionAssistantModelIds": [
@@ -322,11 +346,11 @@ def _model_by_id(payload: JsonObject, *, target_id: str) -> JsonObject:
     raise AssertionError(f"Expected model '{target_id}' in fixture")
 
 
-def test_console_model_catalog_serves_canonical_16_model_wire_contract_on_local_loopback_and_blocks_forwarded(
+def test_console_model_catalog_serves_canonical_18_model_wire_contract_on_local_loopback_and_blocks_forwarded(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Reject forwarded remote requests with 403 and serve exact 16-model catalog on local loopback."""
+    """Reject forwarded remote requests with 403 and serve exact 18-model catalog on local loopback."""
     expected_catalog = _canonical_catalog_payload()
     observed_requests: list[tuple[str, str, str | None]] = []
 
@@ -366,7 +390,7 @@ def test_console_model_catalog_serves_canonical_16_model_wire_contract_on_local_
 
         body = response.json()
         assert body == expected_catalog
-        assert len(body["models"]) == 16
+        assert len(body["models"]) == 18
         assert "schema_version" not in body
         assert "default_model_id" not in body
 
@@ -385,6 +409,10 @@ def test_console_model_catalog_serves_canonical_16_model_wire_contract_on_local_
         }
 
         provider_by_id = {item["id"]: item["provider"] for item in body["models"]}
+        assert provider_by_id["gemini-helium"] == "agy"
+        assert provider_by_id["claude-opus-5-6"] == "claude"
+        assert provider_by_id["claude-sonnet-5-6"] == "claude"
+        assert "gemini-4-argon" not in provider_by_id
         assert len(body["discussionAssistantModelIds"]) == 6
         assert all(model_id in provider_by_id for model_id in body["discussionAssistantModelIds"])
         assert set(body["effectRunnerEfforts"].keys()) == set(body["effectTitles"].keys())
@@ -405,6 +433,10 @@ def test_model_catalog_schema_and_route_fail_closed_on_contract_violations(
     def _set_retired_model(payload: JsonObject) -> None:
         entry = _model_by_id(payload, target_id="gpt-6-astra")
         entry["id"] = "gpt-5.6-sol"
+
+    def _set_retired_gemini_4_argon(payload: JsonObject) -> None:
+        entry = _model_by_id(payload, target_id="gemini-helium")
+        entry["id"] = "gemini-4-argon"
 
     def _set_claude_baked_suffix(payload: JsonObject) -> None:
         entry = _model_by_id(payload, target_id="claude-opus-5-5")
@@ -464,11 +496,11 @@ def test_model_catalog_schema_and_route_fail_closed_on_contract_violations(
         _first_model(payload)["effects"] = ["low", "low", "high", "xhigh", "ultra"]
 
     def _default_effect_outside_effects(payload: JsonObject) -> None:
-        entry = _model_by_id(payload, target_id="gemini-4-argon")
+        entry = _model_by_id(payload, target_id="gemini-helium")
         entry["defaultEffect"] = "ultra"
 
     def _recommended_effect_outside_effects(payload: JsonObject) -> None:
-        entry = _model_by_id(payload, target_id="gemini-4-argon")
+        entry = _model_by_id(payload, target_id="gemini-helium")
         recommended = entry["recommendedEffects"]
         assert isinstance(recommended, dict)
         recommended["VERIFIER"] = "ultra"
@@ -505,6 +537,7 @@ def test_model_catalog_schema_and_route_fail_closed_on_contract_violations(
 
     invalid_cases: dict[str, JsonObject] = {
         "retired_model_id": _mutated_catalog(_set_retired_model),
+        "retired_gemini_4_argon": _mutated_catalog(_set_retired_gemini_4_argon),
         "claude_baked_effort_suffix": _mutated_catalog(_set_claude_baked_suffix),
         "agy_baked_effort_suffix": _mutated_catalog(_set_agy_baked_suffix),
         "missing_effect_title": _mutated_catalog(_drop_effect_title),
@@ -542,8 +575,10 @@ def test_model_catalog_schema_and_route_fail_closed_on_contract_violations(
         handler=httpx.MockTransport(handle),
     ) as client:
         for case_name, bad_payload in invalid_cases.items():
-            with pytest.raises(ValidationError):
+            with pytest.raises(ValidationError) as exc_info:
                 ModelCatalogResponse.model_validate(bad_payload)
+            if case_name.startswith("retired_"):
+                assert "retired" in str(exc_info.value).lower(), case_name
 
             active_payload[0] = bad_payload
             resp = client.get("/diagnostics/console/model-catalog")
@@ -616,7 +651,7 @@ def test_console_model_catalog_maps_upstream_503_and_unreachable_to_retryable_50
             assert isinstance(body["message"], str) and body["message"], (case_name, body)
 
 
-def _catalog_with_custom_effect_and_17th_model() -> JsonObject:
+def _catalog_with_custom_effect_and_19th_model() -> JsonObject:
     payload = _canonical_catalog_payload()
     titles = payload["effectTitles"]
     efforts = payload["effectRunnerEfforts"]
@@ -647,12 +682,12 @@ def _catalog_with_custom_effect_and_17th_model() -> JsonObject:
     return payload
 
 
-def test_model_catalog_accepts_dynamic_17th_model_7th_assistant_and_custom_effect(
+def test_model_catalog_accepts_dynamic_19th_model_7th_assistant_and_custom_effect(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Accept a 17th model, 7th assistant model, and custom effect -> native effort mapping."""
-    dynamic_catalog = _catalog_with_custom_effect_and_17th_model()
+    """Accept a 19th model, 7th assistant model, and custom effect -> native effort mapping."""
+    dynamic_catalog = _catalog_with_custom_effect_and_19th_model()
 
     def handle(request: httpx.Request) -> httpx.Response:
         if request.method == "GET" and request.url.path == "/v1/model-catalog":
@@ -667,7 +702,7 @@ def test_model_catalog_accepts_dynamic_17th_model_7th_assistant_and_custom_effec
         resp = client.get("/diagnostics/console/model-catalog")
         assert resp.status_code == status.HTTP_200_OK, resp.text
         body = resp.json()
-        assert len(body["models"]) == 17
+        assert len(body["models"]) == 19
         assert len(body["discussionAssistantModelIds"]) == 7
         assert "gemini-5-xenon" in body["discussionAssistantModelIds"]
         assert body["effectTitles"]["deep"] == "Deep Reasoning"
@@ -687,7 +722,13 @@ def test_normalize_model_identity_custom_effect_and_provider_prefix_safety() -> 
     assert is_retired_model(model="gpt-5.6-sol:deep") is True
     assert is_retired_model(model="gpt-6-sol:deep_v2") is True
     assert is_retired_model(model="agy/gemini-3.8-flash:deep") is True
+    assert is_retired_model(model="gemini-4-argon") is True
+    assert is_retired_model(model="agy/gemini-4-argon:deep") is True
+    assert is_retired_model(model="gemini-4-argon-high") is True
     assert is_retired_model(model="gpt-6.2-sol:deep") is False
+    assert is_retired_model(model="gemini-helium:deep") is False
+    assert is_retired_model(model="claude-opus-5-6:max") is False
+    assert is_retired_model(model="claude-sonnet-5-6:max") is False
 
 
 def test_console_chat_and_stream_translate_custom_effect_and_fail_closed(
@@ -695,7 +736,7 @@ def test_console_chat_and_stream_translate_custom_effect_and_fail_closed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Translate custom catalog effects to runner_effort while persisting the catalog effect key."""
-    dynamic_catalog = _catalog_with_custom_effect_and_17th_model()
+    dynamic_catalog = _catalog_with_custom_effect_and_19th_model()
     catalog_available = [True]
     catalog_calls: list[str] = []
     runner_payloads: list[tuple[str, JsonObject]] = []
@@ -979,7 +1020,7 @@ def test_console_model_catalog_wave1_rejects_invalid_lanes_fallbacks_and_role_ef
         return payload
 
     def _bad_researcher_effect(payload: JsonObject) -> None:
-        entry = _model_by_id(payload, target_id="gemini-4-argon")
+        entry = _model_by_id(payload, target_id="gemini-helium")
         recommended = entry["recommendedEffects"]
         assert isinstance(recommended, dict)
         recommended["RESEARCHER"] = "ultra"
@@ -1022,7 +1063,7 @@ def test_console_model_catalog_wave1_rejects_invalid_lanes_fallbacks_and_role_ef
         role_models = arch["roleModels"]
         role_effects = arch["roleEffects"]
         assert isinstance(role_models, dict) and isinstance(role_effects, dict)
-        role_models["REVIEWER"] = "gemini-4-argon"
+        role_models["REVIEWER"] = "gemini-helium"
         role_effects["REVIEWER"] = "ultra"
 
     def _lane_fallback_includes_default(payload: JsonObject) -> None:

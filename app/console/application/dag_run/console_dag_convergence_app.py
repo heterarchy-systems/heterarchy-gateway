@@ -8,7 +8,7 @@ from app.console.schema.dag_run.console_dag_convergence_schema import (
     ConsoleDagRunConvergenceResponse,
     EdgeDispatchedPromptReceiptSchema,
 )
-from app.console.utils.discussion_payload_utils import forward_orchestration_json
+from app.console.utils.discussion_upstream_utils import forward_orchestration_json
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.exception import OrchestrationExcept
 from app.shared.types.upstream_exchange import UpstreamExchangePolicy

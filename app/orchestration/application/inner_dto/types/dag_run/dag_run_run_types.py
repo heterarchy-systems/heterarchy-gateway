@@ -130,3 +130,11 @@ class KillDagRunMemberResponseDict(TypedDict, total=True, closed=True):
     """Complete typed result listing killed members."""
 
     killedMembers: list[DagRunMemberDict]
+
+
+class DeleteDagRunResponseDict(TypedDict, total=True, closed=True):
+    """Complete camelCase DAG-run hard-delete receipt dictionary."""
+
+    workspaceId: str
+    dagRunId: str
+    deleted: bool

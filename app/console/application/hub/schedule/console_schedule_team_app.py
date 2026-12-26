@@ -14,10 +14,10 @@ from app.console.application.hub.schedule.console_schedule_dag_scope_app import 
     ScheduleBlockedPreflightError,
 )
 from app.console.schema.chat.console_chat_schema import ConsoleChatRequest
-from app.console.schema.discussion.console_discussion_multiparty_schema import (
+from app.console.schema.discussion.console_discussion_multiparty_spec_schema import (
     DiscussionParticipantSpecInputSchema,
 )
-from app.console.schema.discussion.console_discussion_schema import (
+from app.console.schema.discussion.console_discussion_request_schema import (
     CreateDiscussionRequest,
     DiscussionModelsInputSchema,
     DiscussionSeatSpecInputSchema,
@@ -270,7 +270,16 @@ def _seat_from_profile_or_fallback(
     )
     if resolved is None:
         if is_moderator and fallback.label is None and role_label:
-            return fallback.model_copy(update={"label": role_label})
+            return DiscussionSeatSpecInputSchema(
+                id=fallback.id,
+                label=role_label,
+                provider=fallback.provider,
+                modelId=fallback.model_id,
+                effect=fallback.effect,
+                assistantCount=fallback.assistant_count,
+                assistant=fallback.assistant,
+                attachedSkills=list(fallback.attached_skills),
+            )
         return fallback
     return DiscussionSeatSpecInputSchema(
         id=resolved.model_id,
@@ -281,6 +290,45 @@ def _seat_from_profile_or_fallback(
         assistantCount=0,
         assistant=None,
         attachedSkills=list(fallback.attached_skills),
+    )
+
+
+def rebuild_discussion_request(
+    *,
+    request: CreateDiscussionRequest,
+    models: DiscussionModelsInputSchema | None,
+    participants: list[DiscussionParticipantSpecInputSchema] | None,
+) -> CreateDiscussionRequest:
+    """Reconstruct CreateDiscussionRequest strictly with replaced models/participants fields.
+
+    Args:
+        request: Source CreateDiscussionRequest instance.
+        models: Replacement models layout or None.
+        participants: Replacement multiparty participants roster or None.
+    Return:
+        Validated CreateDiscussionRequest copy constructed without model_copy bypass.
+    """
+    return CreateDiscussionRequest(
+        requestId=request.request_id,
+        goal=request.goal,
+        presetId=request.preset_id,
+        contextPreset=request.context_preset,
+        maxRounds=request.max_rounds,
+        round1Mode=request.round1_mode,
+        models=models,
+        participants=participants,
+        moderatorSystemPromptId=request.moderator_system_prompt_id,
+        referenceScope=request.reference_scope,
+        totalCallBudget=request.total_call_budget,
+        maxConcurrency=request.max_concurrency,
+        enableWebSearch=request.enable_web_search,
+        enableUiMockups=request.enable_ui_mockups,
+        attachedSkills=request.attached_skills,
+        workspaceId=request.workspace_id,
+        workspaceName=request.workspace_name,
+        workspacePath=request.workspace_path,
+        personas=request.personas,
+        imagePaths=request.image_paths,
     )
 
 
@@ -426,7 +474,11 @@ def discussion_request_with_seats(
             d=padded[3],
             e=padded[4],
         )
-        return request.model_copy(update={"models": resolved_models, "participants": None})
+        return rebuild_discussion_request(
+            request=request,
+            models=resolved_models,
+            participants=None,
+        )
     resolved_participants = [
         DiscussionParticipantSpecInputSchema(
             participantId="moderator",
@@ -453,4 +505,8 @@ def discussion_request_with_seats(
             for idx, seat in enumerate(debater_seats)
         ],
     ]
-    return request.model_copy(update={"models": None, "participants": resolved_participants})
+    return rebuild_discussion_request(
+        request=request,
+        models=None,
+        participants=resolved_participants,
+    )

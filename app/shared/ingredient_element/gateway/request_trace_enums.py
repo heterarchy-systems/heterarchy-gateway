@@ -37,6 +37,7 @@ class ContractName(StrEnum):
     MIXED_WORKSPACE_SKILLS = "mixed.workspace_skills"
 
     FORGE_LOCATION_LIST = "forge.location_list"
+    FORGE_LOCATION_REMOVE = "forge.location_remove"
     FORGE_WORKSPACE_LIST = "forge.workspace_list"
     FORGE_WORKSPACE_SCOPE_SNAPSHOT = "forge.workspace_scope_snapshot"
     FORGE_WORKSPACE_INVENTORY = "forge.workspace_inventory"
@@ -73,8 +74,11 @@ class ContractName(StrEnum):
     ORCHESTRATION_ORGANIZATION_LIST = "orchestration.organization_list"
     ORCHESTRATION_ORGANIZATION_CREATE = "orchestration.organization_create"
     ORCHESTRATION_ORGANIZATION_ARCHIVE = "orchestration.organization_archive"
+    ORCHESTRATION_ORGANIZATION_DELETE = "orchestration.organization_delete"
     ORCHESTRATION_WORKSPACE_ORGANIZATION_READ = "orchestration.workspace_organization_read"
+    ORCHESTRATION_WORKSPACE_ORGANIZATIONS_READ = "orchestration.workspace_organizations_read"
     ORCHESTRATION_PROJECT_ORGANIZATION_READ = "orchestration.project_organization_read"
+    ORCHESTRATION_PROJECT_ORGANIZATIONS_READ = "orchestration.project_organizations_read"
     ORCHESTRATION_ORGANIZATION_LEDGER = "orchestration.organization_ledger"
     ORCHESTRATION_ORGANIZATION_TEAM_CREATE = "orchestration.organization_team_create"
     ORCHESTRATION_ORGANIZATION_TEAM_MEMBER_ADD = "orchestration.organization_team_member_add"
@@ -128,6 +132,7 @@ class ContractName(StrEnum):
     ORCHESTRATION_ORGANIZATION_COLLAB_LAUNCH = "orchestration.organization_collab_launch"
     ORCHESTRATION_ORGANIZATION_COLLAB_LIST = "orchestration.organization_collab_list"
     ORCHESTRATION_ORGANIZATION_COLLAB_READ = "orchestration.organization_collab_read"
+    ORCHESTRATION_ORGANIZATION_COLLAB_DELETE = "orchestration.organization_collab_delete"
     ORCHESTRATION_ORGANIZATION_ORCHESTRATOR_GOVERNANCE_READ = (
         "orchestration.organization_orchestrator_governance_read"
     )
@@ -153,6 +158,7 @@ class ContractName(StrEnum):
     ORCHESTRATION_DAG_RUN_RESUME = "orchestration.dag_run_resume"
     ORCHESTRATION_DAG_RUN_LIST = "orchestration.dag_run_list"
     ORCHESTRATION_DAG_RUN_GET = "orchestration.dag_run_get"
+    ORCHESTRATION_DAG_RUN_DELETE = "orchestration.dag_run_delete"
     ORCHESTRATION_DAG_RUN_USAGE_READ = "orchestration.dag_run_usage_read"
     ORCHESTRATION_DAG_RUN_MEMBER_ADD = "orchestration.dag_run_member_add"
     ORCHESTRATION_DAG_RUN_MEMBER_KILL = "orchestration.dag_run_member_kill"

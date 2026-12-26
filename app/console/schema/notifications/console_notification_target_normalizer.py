@@ -38,19 +38,17 @@ class NormalizedNotificationTargetDict(TypedDict, total=True, closed=True):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class NormalizedNotificationTarget:
-    """Canonical deep-link target metadata preserving legacy Discussion aliases."""
+class DiscussionNotificationTargetDto:
+    """Discriminated deep-link target for Discussion Arena notifications."""
 
-    target_mode: ConsoleNotificationTargetModeEnum | None
     project_id: str | None
     entity_id: str | None
-    node_id: str | None
     event_seq: int | None
     target_session_id: str | None
     target_turn_seq: int | None
 
     def to_dict(self) -> NormalizedNotificationTargetDict:
-        """Serialize normalized target metadata into an explicit closed TypedDict.
+        """Serialize Discussion target metadata into an explicit closed TypedDict.
 
         Args:
             None.
@@ -58,15 +56,104 @@ class NormalizedNotificationTarget:
             Closed camelCase NormalizedNotificationTargetDict instance.
         """
         result = NormalizedNotificationTargetDict(
-            targetMode=self.target_mode.value if self.target_mode is not None else None,
+            targetMode=ConsoleNotificationTargetModeEnum.DISCUSSION.value,
             projectId=self.project_id,
             entityId=self.entity_id,
-            nodeId=self.node_id,
+            nodeId=None,
             eventSeq=self.event_seq,
             targetSessionId=self.target_session_id,
             targetTurnSeq=self.target_turn_seq,
         )
         return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DagNotificationTargetDto:
+    """Discriminated deep-link target for DAG-run notifications supporting nodeId."""
+
+    project_id: str | None
+    entity_id: str | None
+    node_id: str | None
+    event_seq: int | None
+
+    def to_dict(self) -> NormalizedNotificationTargetDict:
+        """Serialize DAG target metadata into an explicit closed TypedDict.
+
+        Args:
+            None.
+        Return:
+            Closed camelCase NormalizedNotificationTargetDict instance.
+        """
+        result = NormalizedNotificationTargetDict(
+            targetMode=ConsoleNotificationTargetModeEnum.DAG.value,
+            projectId=self.project_id,
+            entityId=self.entity_id,
+            nodeId=self.node_id,
+            eventSeq=self.event_seq,
+            targetSessionId=None,
+            targetTurnSeq=None,
+        )
+        return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class GeneralModeNotificationTargetDto:
+    """Discriminated deep-link target for Chat, Schedule, Decision, Organization, or System."""
+
+    target_mode: ConsoleNotificationTargetModeEnum
+    project_id: str | None
+    entity_id: str | None
+    event_seq: int | None
+
+    def to_dict(self) -> NormalizedNotificationTargetDict:
+        """Serialize non-DAG/non-Discussion target metadata into an explicit closed TypedDict.
+
+        Args:
+            None.
+        Return:
+            Closed camelCase NormalizedNotificationTargetDict instance.
+        """
+        result = NormalizedNotificationTargetDict(
+            targetMode=self.target_mode.value,
+            projectId=self.project_id,
+            entityId=self.entity_id,
+            nodeId=None,
+            eventSeq=self.event_seq,
+            targetSessionId=None,
+            targetTurnSeq=None,
+        )
+        return result
+
+
+type NotificationDeepLinkTargetDto = (
+    DiscussionNotificationTargetDto | DagNotificationTargetDto | GeneralModeNotificationTargetDto
+)
+
+
+def notification_target_to_dict(
+    *,
+    target: NotificationDeepLinkTargetDto | None,
+) -> NormalizedNotificationTargetDict:
+    """Serialize an optional closed NotificationDeepLinkTargetDto into wire camelCase fields.
+
+    Args:
+        target: Resolved discriminated deep-link target, or None when untargeted.
+    Return:
+        Closed NormalizedNotificationTargetDict preserving exact wire fields.
+    """
+    if target is None:
+        empty = NormalizedNotificationTargetDict(
+            targetMode=None,
+            projectId=None,
+            entityId=None,
+            nodeId=None,
+            eventSeq=None,
+            targetSessionId=None,
+            targetTurnSeq=None,
+        )
+        return empty
+    result = target.to_dict()
+    return result
 
 
 def _clean_optional_id(*, value: str | None) -> str | None:
@@ -138,8 +225,8 @@ def normalize_notification_target(
     event_seq: int | None,
     target_session_id: str | None,
     target_turn_seq: int | None,
-) -> NormalizedNotificationTarget:
-    """Normalize structured U2 deep-link metadata alongside legacy Discussion fields.
+) -> NotificationDeepLinkTargetDto | None:
+    """Normalize structured U2 deep-link metadata into a closed mode-specific target DTO.
 
     Args:
         category: Notification category used for deterministic mode inference.
@@ -151,7 +238,7 @@ def normalize_notification_target(
         target_session_id: Optional legacy Discussion session ID alias.
         target_turn_seq: Optional legacy Discussion turn sequence alias.
     Return:
-        Immutable NormalizedNotificationTarget keeping both U2 and legacy fields aligned.
+        Closed NotificationDeepLinkTargetDto variant, or None when untargeted.
     """
     clean_project = _clean_optional_id(value=project_id)
     clean_entity = _clean_optional_id(value=entity_id)
@@ -174,21 +261,32 @@ def normalize_notification_target(
         node_id=clean_node,
         project_id=clean_project,
     )
-    is_discussion = resolved_mode == ConsoleNotificationTargetModeEnum.DISCUSSION
-    effective_session = clean_session or (resolved_entity if is_discussion else None)
-    effective_turn_seq = (
-        clean_turn_seq if clean_turn_seq is not None else (resolved_seq if is_discussion else None)
-    )
-    result = NormalizedNotificationTarget(
+    if resolved_mode is None:
+        return None
+    if resolved_mode == ConsoleNotificationTargetModeEnum.DISCUSSION:
+        discussion_target: NotificationDeepLinkTargetDto = DiscussionNotificationTargetDto(
+            project_id=clean_project,
+            entity_id=resolved_entity,
+            event_seq=resolved_seq,
+            target_session_id=clean_session or resolved_entity,
+            target_turn_seq=clean_turn_seq if clean_turn_seq is not None else resolved_seq,
+        )
+        return discussion_target
+    if resolved_mode == ConsoleNotificationTargetModeEnum.DAG:
+        dag_target: NotificationDeepLinkTargetDto = DagNotificationTargetDto(
+            project_id=clean_project,
+            entity_id=resolved_entity,
+            node_id=clean_node,
+            event_seq=resolved_seq,
+        )
+        return dag_target
+    general_target: NotificationDeepLinkTargetDto = GeneralModeNotificationTargetDto(
         target_mode=resolved_mode,
         project_id=clean_project,
         entity_id=resolved_entity,
-        node_id=clean_node,
         event_seq=resolved_seq,
-        target_session_id=effective_session,
-        target_turn_seq=effective_turn_seq,
     )
-    return result
+    return general_target
 
 
 def normalize_legacy_notification_json_object(*, raw_object: JsonObject) -> JsonObject | None:
@@ -239,7 +337,7 @@ def normalize_legacy_notification_json_object(*, raw_object: JsonObject) -> Json
             else None
         ),
     )
-    target_dict = target.to_dict()
+    target_dict = notification_target_to_dict(target=target)
     normalized["targetMode"] = target_dict["targetMode"]
     normalized["projectId"] = target_dict["projectId"]
     normalized["entityId"] = target_dict["entityId"]
@@ -266,7 +364,7 @@ def merge_notification_target(
     request_session_id: str | None,
     existing_session_id: str | None,
     resolved_turn_seq: int | None,
-) -> NormalizedNotificationTarget:
+) -> NotificationDeepLinkTargetDto | None:
     """Coalesce incoming publish target fields with an existing deduped notification item.
 
     Args:
@@ -285,7 +383,7 @@ def merge_notification_target(
         existing_session_id: Existing persisted targetSessionId when present.
         resolved_turn_seq: Coalesced legacy Discussion turn sequence.
     Return:
-        Immutable NormalizedNotificationTarget for the merged notification item.
+        Closed NotificationDeepLinkTargetDto variant for the merged notification item, or None.
     """
     return normalize_notification_target(
         category=category,

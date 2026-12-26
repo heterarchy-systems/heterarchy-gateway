@@ -3,7 +3,7 @@
 from uuid import UUID
 
 from dishka.integrations.fastapi import DishkaRoute, FromDishka
-from fastapi import APIRouter, Response, status
+from fastapi import APIRouter, Response
 
 from app.orchestration.application.forge_dashboard_app import ForgeDashboardApplication
 from app.orchestration.exceptions.orchestration_exceptions import (
@@ -16,34 +16,17 @@ from app.orchestration.schema.forge_dashboard.orchestration_forge_dashboard_sche
     ForgeGoalListRequest,
     ForgeGoalListResponse,
 )
-from app.orchestration.utils.orchestration_route_utils import orchestration_http_response
+from app.orchestration.utils.orchestration_route_utils import (
+    orchestration_http_response,
+    validate_workspace_scope,
+)
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
-from app.shared.exception import OrchestrationExcept
 
 router = APIRouter(
     prefix="/workspaces",
     tags=["orchestration-forge-dashboard"],
     route_class=DishkaRoute,
 )
-
-
-def _validate_workspace_scope(workspace_id: UUID, request_scope_workspace_id: UUID) -> None:
-    """Fail closed when a selector's scope differs from its route identity.
-
-    Args:
-        workspace_id: Workspace selected by the public route.
-        request_scope_workspace_id: Workspace carried by the source scope.
-    Return:
-        None.
-    """
-    if workspace_id.int == 0 or workspace_id != request_scope_workspace_id:
-        raise OrchestrationExcept(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            code="orchestration_invalid_request",
-            message="Forge dashboard scope does not match the Workspace path",
-            retryable=False,
-            workspace_id=workspace_id,
-        )
 
 
 @router.post(
@@ -67,7 +50,7 @@ async def list_forge_goals_route(
     Return:
         Source Goal choices or the backend-owned rejection body.
     """
-    _validate_workspace_scope(
+    validate_workspace_scope(
         workspace_id=workspace_id,
         request_scope_workspace_id=payload.scope.workspace_id,
     )
@@ -104,7 +87,7 @@ async def read_forge_dag_progress_route(
     Return:
         Source DAG progress or the backend-owned rejection body.
     """
-    _validate_workspace_scope(
+    validate_workspace_scope(
         workspace_id=workspace_id,
         request_scope_workspace_id=payload.scope.workspace_id,
     )

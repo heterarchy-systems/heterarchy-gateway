@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import base64
-import binascii
 from dataclasses import dataclass
-from pathlib import Path
 from uuid import UUID
 
 from fastapi import status
@@ -38,6 +36,7 @@ from app.shared.ingredient_element.forge.forge_enums import (
     WorkspaceInventoryEntryStatusEnum,
 )
 from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
+from app.shared.utils.file_safety import decode_forge_root_path as _decode_forge_root_path_strict
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -76,17 +75,11 @@ def decode_forge_root_path(*, encoded: str) -> str | None:
     Return:
         Validated absolute filesystem path string, or None when invalid.
     """
-    if not encoded or "=" in encoded:
-        return None
-    padding = "=" * (-len(encoded) % 4)
     try:
-        raw_bytes = base64.urlsafe_b64decode(f"{encoded}{padding}".encode("ascii"))
-        decoded = raw_bytes.decode("utf-8", errors="strict")
-    except binascii.Error, UnicodeDecodeError, ValueError:
+        decoded_path = _decode_forge_root_path_strict(encoded=encoded)
+    except ValueError:
         return None
-    if not decoded or "\x00" in decoded or not Path(decoded).is_absolute():
-        return None
-    return decoded
+    return str(decoded_path)
 
 
 async def verify_forge_workspace_scope(

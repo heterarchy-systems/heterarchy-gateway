@@ -4,7 +4,6 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
 from typing import Never, override
 
 import httpx
@@ -12,7 +11,8 @@ import pytest
 from fastapi import status
 
 from app.console.application.notifications.console_notification_app import (
-    ConsoleNotificationApplication,
+    ConsoleNotificationMutationApplication,
+    ConsoleNotificationReadApplication,
 )
 from app.console.application.notifications.console_notification_reconciler import (
     ConsoleNotificationReconciler,
@@ -21,22 +21,26 @@ from app.console.application.notifications.console_notification_relay import (
     _iter_notification_pubsub_sse,
 )
 from app.console.schema.notifications.console_notification_schema import (
+    ConsoleNotificationItem,
+    ConsoleNotificationListResponse,
+    ConsoleNotificationMutationResponse,
     PublishConsoleNotificationRequest,
 )
-from app.console.utils.notification_recovery_utils import (
+from app.console.utils.notification_key_utils import (
     build_recipient_namespace,
     deterministic_notification_id,
     local_notification_recipient_id,
-    persist_notification_atomically,
 )
+from app.console.utils.notification_mutation_utils import persist_notification_atomically
 from app.console.utils.redis_resp_client import (
     RedisRespError,
     _open_authenticated_socket,
+    close_stream_writer,
     encode_resp_command,
+    iter_pubsub_messages,
     open_pubsub_subscription,
     parse_redis_endpoint,
     read_resp_frame,
-    stream_redis_pubsub_channel,
 )
 from app.console.utils.time_utils import now_epoch_ms
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
@@ -46,305 +50,95 @@ from app.shared.ingredient_element.gateway.console_notification_enums import (
     ConsoleNotificationCategoryEnum,
     ConsoleNotificationToneEnum,
 )
+from app.shared.redis.redis_pool import RedisConnectionPool
 from app.shared.types.base_types import JsonObject
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
+from tests.shared.resp_test_server import (
+    MgetBarrier as _MgetBarrier,
+)
+from tests.shared.resp_test_server import (
+    running_resp_server as _running_resp_server,
+)
 from tests.support.asgi_stream_driver import drive_asgi_stream_request
 
 
-@pytest.mark.asyncio
-async def test_local_notification_scope_survives_application_restart() -> None:
-    """Recreated applications read the same per-OS-user Redis namespace."""
-    async with _running_resp_server() as (redis_url, _server_state):
-        first_app = ConsoleNotificationApplication(redis_url=redis_url)
-        item = await first_app.publish_notification(
-            request=PublishConsoleNotificationRequest(
-                title="Scope restart",
-                body="The local owner scope remains stable",
-                category=ConsoleNotificationCategoryEnum.SYSTEM,
-                tone=ConsoleNotificationToneEnum.INFO,
-                dedupeKey="scope-restart-stable",
-            )
-        )
-        restarted_app = ConsoleNotificationApplication(redis_url=redis_url)
-        listed = (await restarted_app.list_notifications()).items
-        assert [entry.id for entry in listed] == [item.id]
+def _noop_orchestration_calling() -> OrchestrationCalling:
+    """Create a lightweight unauthenticated OrchestrationCalling whose backfill is a no-op."""
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _req: httpx.Response(status.HTTP_404_NOT_FOUND)),
+        base_url="http://127.0.0.1:7700",
+    )
+    return OrchestrationCalling(
+        client=client,
+        base_url="http://127.0.0.1:7700",
+        authorization=None,
+    )
 
 
-def _encode_bulk_string(value: str | None) -> bytes:
-    """Encode a RESP2 bulk string or null bulk string."""
-    if value is None:
-        return b"$-1\r\n"
-    raw = value.encode("utf-8")
-    return f"${len(raw)}\r\n".encode("ascii") + raw + b"\r\n"
+def _test_pool(redis_url: str) -> RedisConnectionPool:
+    """Create a bounded test RedisConnectionPool targeting ``redis_url``."""
+    return RedisConnectionPool(
+        redis_url=redis_url,
+        max_size=4,
+        connect_timeout_seconds=1.5,
+        command_timeout_seconds=1.5,
+    )
 
 
-def _encode_array(values: list[bytes]) -> bytes:
-    """Encode a RESP2 array of pre-encoded frames."""
-    return f"*{len(values)}\r\n".encode("ascii") + b"".join(values)
+class ConsoleNotificationApplication:
+    """Test-only facade bridging split Read and Mutation notification apps with explicit pool."""
 
-
-@dataclass(slots=True)
-class _MgetBarrier:
-    """Deterministic barrier pausing a specified number of clients right after MGET."""
-
-    target_count: int
-    reached: asyncio.Event
-    release: asyncio.Event
-    arrived: int = 0
-
-
-class _InMemoryRespServer:
-    """Loopback RESP2 test server supporting KV, ZSET, WATCH/MULTI/EXEC, barriers, and faults."""
-
-    def __init__(self) -> None:
-        self.kv: dict[str, str] = {}
-        self.ttls_ms: dict[str, int] = {}
-        self.zsets: dict[str, dict[str, float]] = {}
-        self.key_versions: dict[str, int] = {}
-        self.subscribers: dict[str, set[asyncio.StreamWriter]] = {}
-        self.published_events: list[tuple[str, str]] = []
-        self.fail_before_exec_count: int = 0
-        self.drop_after_exec_count: int = 0
-        self.fail_publish_count: int = 0
-        self.force_exec_conflict: bool = False
-        self.mget_barrier: _MgetBarrier | None = None
-
-    def _bump_key(self, key: str) -> None:
-        self.key_versions[key] = self.key_versions.get(key, 0) + 1
-
-    async def _execute_single_command(
+    def __init__(
         self,
-        args: list[str],
-        writer: asyncio.StreamWriter,
-        subscribed_channels: set[str],
-    ) -> bytes:
-        verb = args[0].upper()
-        if verb == "PING":
-            return b"+PONG\r\n"
-        if verb == "SELECT":
-            return b"+OK\r\n"
-        if verb == "SET" and len(args) >= 3:
-            key, val = args[1], args[2]
-            self.kv[key] = val
-            self._bump_key(key)
-            if len(args) >= 5 and args[3].upper() == "EX":
-                self.ttls_ms[key] = int(args[4]) * 1000
-            elif len(args) >= 5 and args[3].upper() == "PX":
-                self.ttls_ms[key] = int(args[4])
-            return b"+OK\r\n"
-        if verb == "INCR" and len(args) >= 2:
-            key = args[1]
-            current = int(self.kv.get(key, "0")) + 1
-            self.kv[key] = str(current)
-            self._bump_key(key)
-            return f":{current}\r\n".encode("ascii")
-        if verb == "GET" and len(args) >= 2:
-            return _encode_bulk_string(self.kv.get(args[1]))
-        if verb == "MGET" and len(args) >= 2:
-            return _encode_array([_encode_bulk_string(self.kv.get(k)) for k in args[1:]])
-        if verb == "DEL" and len(args) >= 2:
-            removed = 0
-            for key in args[1:]:
-                if key in self.kv:
-                    del self.kv[key]
-                    removed += 1
-                if key in self.zsets:
-                    del self.zsets[key]
-                    removed += 1
-                self._bump_key(key)
-            return f":{removed}\r\n".encode("ascii")
-        if verb == "ZADD" and len(args) >= 4:
-            zkey, score, member = args[1], float(args[2]), args[3]
-            bucket = self.zsets.setdefault(zkey, {})
-            added = 0 if member in bucket else 1
-            bucket[member] = score
-            self._bump_key(zkey)
-            return f":{added}\r\n".encode("ascii")
-        if verb == "ZSCORE" and len(args) >= 3:
-            bucket = self.zsets.get(args[1], {})
-            raw_score = bucket.get(args[2])
-            if raw_score is None:
-                return _encode_bulk_string(None)
-            return _encode_bulk_string(str(int(raw_score)))
-        if verb == "ZREMRANGEBYSCORE" and len(args) >= 4:
-            zkey = args[1]
-            max_score = float(args[3])
-            bucket = self.zsets.get(zkey, {})
-            to_remove = [m for m, sc in bucket.items() if sc <= max_score]
-            for m in to_remove:
-                del bucket[m]
-            if to_remove:
-                self._bump_key(zkey)
-            return f":{len(to_remove)}\r\n".encode("ascii")
-        if verb == "ZREMRANGEBYRANK" and len(args) >= 4:
-            zkey = args[1]
-            start_idx, stop_idx = int(args[2]), int(args[3])
-            bucket = self.zsets.get(zkey, {})
-            ordered = [m for m, _ in sorted(bucket.items(), key=lambda pair: (pair[1], pair[0]))]
-            length = len(ordered)
-            norm_start = max(0, length + start_idx) if start_idx < 0 else start_idx
-            norm_stop = (length + stop_idx) if stop_idx < 0 else stop_idx
-            if norm_stop < norm_start or norm_start >= length:
-                return b":0\r\n"
-            to_remove = ordered[norm_start : min(length, norm_stop + 1)]
-            for m in to_remove:
-                del bucket[m]
-            if to_remove:
-                self._bump_key(zkey)
-            return f":{len(to_remove)}\r\n".encode("ascii")
-        if verb == "ZREVRANGE" and len(args) >= 4:
-            zkey = args[1]
-            stop_idx = int(args[3])
-            bucket = self.zsets.get(zkey, {})
-            ordered = [
-                m
-                for m, _ in sorted(
-                    bucket.items(), key=lambda pair: (pair[1], pair[0]), reverse=True
-                )
-            ]
-            sliced = ordered if stop_idx < 0 else ordered[: stop_idx + 1]
-            return _encode_array([_encode_bulk_string(m) for m in sliced])
-        if verb == "ZREM" and len(args) >= 3:
-            bucket = self.zsets.get(args[1], {})
-            removed = 0
-            for m in args[2:]:
-                if m in bucket:
-                    del bucket[m]
-                    removed += 1
-            if removed:
-                self._bump_key(args[1])
-            return f":{removed}\r\n".encode("ascii")
-        if verb == "EXPIRE":
-            return b":1\r\n"
-        if verb == "PERSIST" and len(args) >= 2:
-            removed_expiry = self.ttls_ms.pop(args[1], None) is not None
-            return b":1\r\n" if removed_expiry else b":0\r\n"
-        if verb == "SUBSCRIBE" and len(args) >= 2:
-            chan = args[1]
-            subscribed_channels.add(chan)
-            self.subscribers.setdefault(chan, set()).add(writer)
-            return _encode_array(
-                [
-                    _encode_bulk_string("subscribe"),
-                    _encode_bulk_string(chan),
-                    f":{len(subscribed_channels)}\r\n".encode("ascii"),
-                ]
-            )
-        if verb == "PUBLISH" and len(args) >= 3:
-            if self.fail_publish_count > 0:
-                self.fail_publish_count -= 1
-                return b"-ERR injected publish failure\r\n"
-            chan, payload = args[1], args[2]
-            self.published_events.append((chan, payload))
-            subs = list(self.subscribers.get(chan, set()))
-            frame_bytes = _encode_array(
-                [
-                    _encode_bulk_string("message"),
-                    _encode_bulk_string(chan),
-                    _encode_bulk_string(payload),
-                ]
-            )
-            for sub_writer in subs:
-                sub_writer.write(frame_bytes)
-                await sub_writer.drain()
-            return f":{len(subs)}\r\n".encode("ascii")
-        return b"-ERR unsupported\r\n"
-
-    async def handle_client(
-        self,
-        reader: asyncio.StreamReader,
-        writer: asyncio.StreamWriter,
+        *,
+        redis_url: str,
+        orchestration_calling: OrchestrationCalling | None = None,
+        recipient_id: str | None = None,
+        redis_pool: RedisConnectionPool | None = None,
     ) -> None:
-        """Serve RESP2 commands, WATCH/MULTI/EXEC transactions, and Pub/Sub for one TCP client."""
-        subscribed_channels: set[str] = set()
-        watched: dict[str, int] = {}
-        in_multi = False
-        queued_cmds: list[list[str]] = []
-        try:
-            while True:
-                try:
-                    frame = await read_resp_frame(reader=reader)
-                except asyncio.IncompleteReadError, ConnectionError:
-                    break
-                if not isinstance(frame, list) or not frame:
-                    break
-                args = [str(part) for part in frame if part is not None]
-                verb = args[0].upper()
+        self.pool = redis_pool if redis_pool is not None else _test_pool(redis_url)
+        self._calling = (
+            orchestration_calling
+            if orchestration_calling is not None
+            else _noop_orchestration_calling()
+        )
+        self._read = ConsoleNotificationReadApplication(
+            redis_url=redis_url,
+            orchestration_calling=self._calling,
+            redis_pool=self.pool,
+            recipient_id=recipient_id,
+        )
+        self._mutate = ConsoleNotificationMutationApplication(
+            redis_url=redis_url,
+            redis_pool=self.pool,
+            recipient_id=recipient_id,
+        )
 
-                if verb == "WATCH" and not in_multi:
-                    for key in args[1:]:
-                        watched[key] = self.key_versions.get(key, 0)
-                    writer.write(b"+OK\r\n")
-                elif verb == "UNWATCH" and not in_multi:
-                    watched.clear()
-                    writer.write(b"+OK\r\n")
-                elif verb == "MULTI":
-                    in_multi = True
-                    queued_cmds.clear()
-                    writer.write(b"+OK\r\n")
-                elif verb == "EXEC" and in_multi:
-                    in_multi = False
-                    pending = list(queued_cmds)
-                    queued_cmds.clear()
-                    if self.fail_before_exec_count > 0:
-                        self.fail_before_exec_count -= 1
-                        watched.clear()
-                        writer.write(b"-ERR injected pre-exec failure\r\n")
-                        await writer.drain()
-                        continue
-                    conflicted = self.force_exec_conflict or any(
-                        self.key_versions.get(key, 0) != ver for key, ver in watched.items()
-                    )
-                    watched.clear()
-                    if conflicted:
-                        writer.write(b"*-1\r\n")
-                    else:
-                        exec_results: list[bytes] = []
-                        for queued in pending:
-                            exec_results.append(
-                                await self._execute_single_command(
-                                    queued, writer, subscribed_channels
-                                )
-                            )
-                        if self.drop_after_exec_count > 0:
-                            self.drop_after_exec_count -= 1
-                            break
-                        writer.write(_encode_array(exec_results))
-                elif in_multi:
-                    queued_cmds.append(args)
-                    writer.write(b"+QUEUED\r\n")
-                else:
-                    reply = await self._execute_single_command(args, writer, subscribed_channels)
-                    writer.write(reply)
-                    if verb == "MGET" and self.mget_barrier is not None:
-                        barrier = self.mget_barrier
-                        if barrier.arrived < barrier.target_count:
-                            barrier.arrived += 1
-                            if barrier.arrived >= barrier.target_count:
-                                barrier.reached.set()
-                            await writer.drain()
-                            await barrier.release.wait()
-                            continue
-                await writer.drain()
-        except ConnectionError:
-            pass
-        finally:
-            for chan in subscribed_channels:
-                self.subscribers.get(chan, set()).discard(writer)
-            writer.close()
+    async def list_notifications_with_revision(
+        self,
+    ) -> tuple[ConsoleNotificationListResponse, int]:
+        return await self._read.list_notifications_with_revision()
 
+    async def publish_notification(
+        self,
+        *,
+        request: PublishConsoleNotificationRequest,
+    ) -> ConsoleNotificationItem:
+        return await self._mutate.publish_notification(request=request)
 
-@asynccontextmanager
-async def _running_resp_server() -> AsyncIterator[tuple[str, _InMemoryRespServer]]:
-    """Start the loopback RESP2 server on an ephemeral port."""
-    state = _InMemoryRespServer()
-    server = await asyncio.start_server(state.handle_client, "127.0.0.1", 0)
-    port = server.sockets[0].getsockname()[1]
-    try:
-        yield f"redis://127.0.0.1:{port}/0", state
-    finally:
-        server.close()
-        await server.wait_closed()
+    async def mark_read(self, *, notification_id: str) -> ConsoleNotificationMutationResponse:
+        return await self._mutate.mark_read(notification_id=notification_id)
+
+    async def mark_all_read(self) -> ConsoleNotificationMutationResponse:
+        return await self._mutate.mark_all_read()
+
+    async def delete_notification(
+        self, *, notification_id: str
+    ) -> ConsoleNotificationMutationResponse:
+        return await self._mutate.delete_notification(notification_id=notification_id)
+
+    async def clear_all(self) -> ConsoleNotificationMutationResponse:
+        return await self._mutate.clear_all()
 
 
 def _completion_payload(
@@ -387,15 +181,24 @@ async def test_redis_notification_lifecycle_ttl_and_live_pubsub() -> None:
         received_pubsub: list[str] = []
 
         async def _consume_one() -> None:
-            async for payload in stream_redis_pubsub_channel(
+            reader, writer = await open_pubsub_subscription(
                 endpoint=endpoint,
                 channel=local_namespace.pubsub_channel,
                 connect_timeout_seconds=2.0,
-                poll_timeout_seconds=2.0,
-            ):
-                if payload is not None:
-                    received_pubsub.append(payload)
-                    return
+            )
+            try:
+                async for payload in iter_pubsub_messages(
+                    reader=reader,
+                    writer=writer,
+                    channel=local_namespace.pubsub_channel,
+                    poll_timeout_seconds=2.0,
+                    close_on_exit=False,
+                ):
+                    if payload is not None:
+                        received_pubsub.append(payload)
+                        return
+            finally:
+                await close_stream_writer(writer=writer)
 
         subscriber_task = asyncio.create_task(_consume_one())
         await asyncio.sleep(0.05)
@@ -421,36 +224,30 @@ async def test_redis_notification_lifecycle_ttl_and_live_pubsub() -> None:
         assert stored_ttl == int(ConsoleNotificationBudgetEnum.RETENTION_MS)
         assert local_namespace.revision_key not in server_state.ttls_ms
 
-        listed = await app.list_notifications()
+        listed, _ = await app.list_notifications_with_revision()
         assert listed.redis_connected is True
         assert listed.retention_days == 3
         assert len(listed.items) == 1
         assert listed.items[0].read is False
 
+        restarted_app = ConsoleNotificationApplication(redis_url=redis_url)
+        assert [
+            entry.id for entry in (await restarted_app.list_notifications_with_revision())[0].items
+        ] == [published.id]
+
         marked = await app.mark_read(notification_id=published.id)
         assert marked.unread_count == 0
-        assert (await app.list_notifications()).items[0].read is True
+        assert (await app.list_notifications_with_revision())[0].items[0].read is True
 
         cleared = await app.clear_all()
         assert cleared.ok is True
-        assert (await app.list_notifications()).items == []
+        assert (await app.list_notifications_with_revision())[0].items == []
 
     offline_app = ConsoleNotificationApplication(redis_url="redis://127.0.0.1:1/0")
-    offline_list = await offline_app.list_notifications()
+    offline_list, _ = await offline_app.list_notifications_with_revision()
     assert offline_list.redis_connected is False
     assert offline_list.items == []
     _ = encode_resp_command(parts=("PING",))
-
-
-def test_console_notification_http_routes_contract(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verify HTTP routes mount cleanly under /diagnostics/console/notifications."""
-    monkeypatch.setenv("GATEWAY_REDIS_URL", "redis://127.0.0.1:1/0")
-    with GatewayTestClientBuilder().build_client() as client:
-        res = client.get("/diagnostics/console/notifications")
-        assert res.status_code == status.HTTP_200_OK
-        payload = res.json()
-        assert payload["retentionDays"] == 3
-        assert payload["channel"] == build_recipient_namespace().pubsub_channel
 
 
 @pytest.mark.asyncio
@@ -523,7 +320,7 @@ async def test_notification_dedupe_tombstones_missed_completions_and_sse_order()
             )
         )
         assert suppressed.id == first.id
-        assert (await base_app.list_notifications()).items == []
+        assert (await base_app.list_notifications_with_revision())[0].items == []
 
         dedupe_b = "disc-epoch:s-clear:1"
         item_b = await base_app.publish_notification(
@@ -614,12 +411,13 @@ async def test_notification_dedupe_tombstones_missed_completions_and_sse_order()
             orch_calling = OrchestrationCalling(
                 client=mock_http,
                 base_url="http://127.0.0.1:7700",
+                authorization=None,
             )
             recovered_app = ConsoleNotificationApplication(
                 redis_url=redis_url,
                 orchestration_calling=orch_calling,
             )
-            listed = await recovered_app.list_notifications()
+            listed, _ = await recovered_app.list_notifications_with_revision()
             by_session = {item.target_session_id: item for item in listed.items}
             assert set(by_session.keys()) == {"s-miss-max", "s-miss-conv"}
 
@@ -637,12 +435,13 @@ async def test_notification_dedupe_tombstones_missed_completions_and_sse_order()
             assert max_item.body.startswith("최대 라운드 종료")
 
             await recovered_app.delete_notification(notification_id=conv_item.id)
-            listed_after_delete = await recovered_app.list_notifications()
+            listed_after_delete, _ = await recovered_app.list_notifications_with_revision()
             assert [item.target_session_id for item in listed_after_delete.items] == ["s-miss-max"]
 
             sse_stream = _iter_notification_pubsub_sse(
                 redis_url=redis_url,
                 orchestration_calling=orch_calling,
+                redis_pool=recovered_app.pool,
             )
             first_frame_bytes = await asyncio.wait_for(anext(sse_stream), timeout=2.0)
             first_frame_text = first_frame_bytes.decode("utf-8")
@@ -748,20 +547,25 @@ async def test_screenless_reconciliation_after_summary_update_epoch_resume_and_u
                 )
             return httpx.Response(status.HTTP_404_NOT_FOUND, json={"code": "NOT_FOUND"})
 
-        reconciler = ConsoleNotificationReconciler(
-            redis_url=redis_url,
-            orchestration_base_url="http://127.0.0.1:7700",
-        )
         alice_id = "recipient-alice-test"
         revoked_id = "recipient-revoked-test"
-        reconciler.register_recipient(recipient_id=alice_id, authorization="Bearer alice-ok")
-        reconciler.register_recipient(recipient_id=revoked_id, authorization="Bearer revoked-token")
-
+        reconcile_pool = _test_pool(redis_url)
         async with httpx.AsyncClient(
             transport=httpx.MockTransport(handle_orchestration),
             base_url="http://127.0.0.1:7700",
         ) as mock_http:
-            synced = await reconciler.run_once(client=mock_http, now_ms=now_ms)
+            reconciler = ConsoleNotificationReconciler(
+                redis_url=redis_url,
+                orchestration_base_url="http://127.0.0.1:7700",
+                client=mock_http,
+                redis_pool=reconcile_pool,
+                fallback_authorization_loader=lambda: None,
+            )
+            reconciler.register_recipient(recipient_id=alice_id, authorization="Bearer alice-ok")
+            reconciler.register_recipient(
+                recipient_id=revoked_id, authorization="Bearer revoked-token"
+            )
+            synced = await reconciler.run_once(now_ms=now_ms)
             assert called_authorizations == [
                 "Bearer alice-ok",
                 "Bearer alice-ok",
@@ -769,9 +573,10 @@ async def test_screenless_reconciliation_after_summary_update_epoch_resume_and_u
             ]
             assert synced == 1
             assert unauthorized_called is True
+        await reconcile_pool.aclose()
 
         alice_app = ConsoleNotificationApplication(redis_url=redis_url, recipient_id=alice_id)
-        alice_items = (await alice_app.list_notifications()).items
+        alice_items = (await alice_app.list_notifications_with_revision())[0].items
         by_key = {(item.target_session_id, item.epoch_number): item for item in alice_items}
         assert set(by_key.keys()) == {
             ("s-resumed", 1),
@@ -785,7 +590,7 @@ async def test_screenless_reconciliation_after_summary_update_epoch_resume_and_u
         assert by_key[("s-two-epochs", 2)].created_at_ms == epoch2_ended
 
         revoked_app = ConsoleNotificationApplication(redis_url=redis_url, recipient_id=revoked_id)
-        assert (await revoked_app.list_notifications()).items == []
+        assert (await revoked_app.list_notifications_with_revision())[0].items == []
 
 
 @pytest.mark.asyncio
@@ -882,7 +687,7 @@ async def test_discussion_stream_done_trigger_verifies_completion_and_retries_on
             assert "event: done" in res_bad.text
 
         alice_app = ConsoleNotificationApplication(redis_url=redis_url, recipient_id=alice_id)
-        items = (await alice_app.list_notifications()).items
+        items = (await alice_app.list_notifications_with_revision())[0].items
         assert len(items) == 1
         assert items[0].target_session_id == "disc-ok"
         assert items[0].target_turn_seq == 8
@@ -890,10 +695,6 @@ async def test_discussion_stream_done_trigger_verifies_completion_and_retries_on
 
         # 3. Redis failure during done trigger queues retry, then screenless reconciler recovers it
         server_state.fail_before_exec_count = 1
-        reconciler = ConsoleNotificationReconciler(
-            redis_url=redis_url,
-            orchestration_base_url="http://127.0.0.1:7700",
-        )
         retry_ended_at = now_ms - 10_000
 
         def handle_retry(request: httpx.Request) -> httpx.Response:
@@ -912,10 +713,18 @@ async def test_discussion_stream_done_trigger_verifies_completion_and_retries_on
                 )
             return httpx.Response(status.HTTP_200_OK, json={"sessions": []})
 
+        retry_pool = _test_pool(redis_url)
         async with httpx.AsyncClient(
             transport=httpx.MockTransport(handle_retry),
             base_url="http://127.0.0.1:7700",
         ) as mock_http:
+            reconciler = ConsoleNotificationReconciler(
+                redis_url=redis_url,
+                orchestration_base_url="http://127.0.0.1:7700",
+                client=mock_http,
+                redis_pool=retry_pool,
+                fallback_authorization_loader=lambda: None,
+            )
             orch_calling = OrchestrationCalling(
                 client=mock_http,
                 base_url="http://127.0.0.1:7700",
@@ -931,11 +740,12 @@ async def test_discussion_stream_done_trigger_verifies_completion_and_retries_on
             assert reconciler.pending_retry_count() == 1
 
             # Screenless retry succeeds once Redis recovers
-            resolved = await reconciler.run_once(client=mock_http, now_ms=now_ms)
+            resolved = await reconciler.run_once(now_ms=now_ms)
             assert resolved >= 1
             assert reconciler.pending_retry_count() == 0
+        await retry_pool.aclose()
 
-        after_retry = (await alice_app.list_notifications()).items
+        after_retry = (await alice_app.list_notifications_with_revision())[0].items
         by_sid = {item.target_session_id: item for item in after_retry}
         assert "disc-retry" in by_sid
         assert by_sid["disc-retry"].created_at_ms == retry_ended_at
@@ -968,7 +778,7 @@ async def test_redis_fault_injection_before_store_response_loss_and_publish_fail
             )
         assert pre_err.value.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
         assert pre_err.value.retryable is True
-        assert (await app.list_notifications()).items == []
+        assert (await app.list_notifications_with_revision())[0].items == []
         assert server_state.published_events == []
 
         # 2. Response lost AFTER Redis EXEC commits -> caller retries -> idempotent single row, exact endedAtMs
@@ -987,10 +797,10 @@ async def test_redis_fault_injection_before_store_response_loss_and_publish_fail
         with pytest.raises(BaseExcept) as lost_err:
             await app.publish_notification(request=req_lost)
         assert lost_err.value.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
-        assert len((await app.list_notifications()).items) == 1
+        assert len((await app.list_notifications_with_revision())[0].items) == 1
 
         replayed = await app.publish_notification(request=req_lost)
-        listed_after_replay = (await app.list_notifications()).items
+        listed_after_replay = (await app.list_notifications_with_revision())[0].items
         assert len(listed_after_replay) == 1
         assert replayed.id == listed_after_replay[0].id
         assert replayed.created_at_ms == ended_at
@@ -1000,6 +810,8 @@ async def test_redis_fault_injection_before_store_response_loss_and_publish_fail
         # 3. A missing event followed by B's later revision must recover both records on the open stream.
         sse_stream = _iter_notification_pubsub_sse(
             redis_url=redis_url,
+            orchestration_calling=_noop_orchestration_calling(),
+            redis_pool=app.pool,
             poll_timeout_seconds=0.08,
         )
         initial_bytes = await asyncio.wait_for(anext(sse_stream), timeout=2.0)
@@ -1022,6 +834,7 @@ async def test_redis_fault_injection_before_store_response_loss_and_publish_fail
             ),
             now_ms=now_ms,
             timeout_seconds=2.0,
+            redis_pool=app.pool,
         )
         assert outcome.persisted is True
         assert outcome.pubsub_published is False
@@ -1069,6 +882,7 @@ async def test_redis_fault_injection_before_store_response_loss_and_publish_fail
             ),
             now_ms=now_ms,
             timeout_seconds=2.0,
+            redis_pool=app.pool,
         )
         assert final_missing.persisted is True
         assert final_missing.pubsub_published is False
@@ -1128,7 +942,7 @@ async def test_concurrent_barrier_races_read_delete_clear_and_retention_cap() ->
         await app.delete_notification(notification_id=seeded.id)
         del_barrier.release.set()
         await asyncio.wait_for(win1_task, timeout=2.0)
-        assert (await app.list_notifications()).items == []
+        assert (await app.list_notifications_with_revision())[0].items == []
 
         # Race B: Window 1 pauses after WATCH+MGET (sees read=False); Window 2 marks read -> read=True preserved!
         dedupe_read = "disc-epoch:s-race-read:1"
@@ -1175,7 +989,7 @@ async def test_concurrent_barrier_races_read_delete_clear_and_retention_cap() ->
         merged_read = await asyncio.wait_for(win1_retry, timeout=2.0)
         assert merged_read.read is True
         assert merged_read.native_delivered is True
-        assert (await app.list_notifications()).items[0].read is True
+        assert (await app.list_notifications_with_revision())[0].items[0].read is True
 
         # Race C: Two windows publish the SAME brand-new dedupeKey concurrently -> 1 row & 1 CREATED event!
         server_state.published_events.clear()
@@ -1229,9 +1043,10 @@ async def test_concurrent_barrier_races_read_delete_clear_and_retention_cap() ->
             ),
             now_ms=cleared_at,
             timeout_seconds=2.0,
+            redis_pool=app.pool,
         )
         assert late_before_clear.suppressed is True
-        assert (await app.list_notifications()).items == []
+        assert (await app.list_notifications_with_revision())[0].items == []
 
         newer_after_clear = await persist_notification_atomically(
             endpoint=parse_redis_endpoint(redis_url=redis_url),
@@ -1248,11 +1063,12 @@ async def test_concurrent_barrier_races_read_delete_clear_and_retention_cap() ->
             ),
             now_ms=cleared_at + 2_000,
             timeout_seconds=2.0,
+            redis_pool=app.pool,
         )
         assert newer_after_clear.persisted is True
-        assert [i.target_session_id for i in (await app.list_notifications()).items] == [
-            "s-after-clear"
-        ]
+        assert [
+            i.target_session_id for i in (await app.list_notifications_with_revision())[0].items
+        ] == ["s-after-clear"]
 
         # Retention cap: 105 items stored -> strictly retains 100 newest!
         await app.clear_all()
@@ -1268,7 +1084,7 @@ async def test_concurrent_barrier_races_read_delete_clear_and_retention_cap() ->
                     createdAtMs=cap_base + idx,
                 )
             )
-        capped_items = (await app.list_notifications()).items
+        capped_items = (await app.list_notifications_with_revision())[0].items
         assert len(capped_items) == int(ConsoleNotificationBudgetEnum.MAX_HISTORY_ITEMS)
         assert capped_items[0].dedupe_key == "cap-item:104"
         assert capped_items[-1].dedupe_key == "cap-item:5"
@@ -1366,6 +1182,8 @@ async def test_sse_overlap_create_delete_convergence_and_local_user_scope() -> N
         alice_app = ConsoleNotificationApplication(redis_url=redis_url, recipient_id=alice_id)
         bob_stream = _iter_notification_pubsub_sse(
             redis_url=redis_url,
+            orchestration_calling=_noop_orchestration_calling(),
+            redis_pool=alice_app.pool,
             recipient_id=bob_id,
             poll_timeout_seconds=0.1,
         )
@@ -1402,6 +1220,8 @@ async def test_sse_overlap_create_delete_convergence_and_local_user_scope() -> N
 
         alice_stream = _iter_notification_pubsub_sse(
             redis_url=redis_url,
+            orchestration_calling=_noop_orchestration_calling(),
+            redis_pool=alice_app.pool,
             recipient_id=alice_id,
             poll_timeout_seconds=0.2,
         )
@@ -1797,6 +1617,8 @@ async def test_notification_pubsub_cancel_during_snapshot_and_disconnect_after_f
         async def _consume_snapshot() -> None:
             stream = _iter_notification_pubsub_sse(
                 redis_url=redis_url,
+                orchestration_calling=_noop_orchestration_calling(),
+                redis_pool=app.pool,
                 poll_timeout_seconds=0.5,
             )
             try:
@@ -1864,6 +1686,10 @@ async def test_notification_pubsub_cancel_during_snapshot_and_disconnect_after_f
         gateway_app = GatewayTestClientBuilder().with_redis_url(redis_url).build_app()
         try:
             async with gateway_app.router.lifespan_context(gateway_app):
+                # Warm the lifespan-owned RedisConnectionPool so its persistent pooled socket
+                # (and fake server handler task) exists before the request task baseline.
+                app_pool = await gateway_app.state.dishka_container.get(RedisConnectionPool)
+                await app_pool.execute_command(parts=("PING",))
                 result = await drive_asgi_stream_request(
                     app=gateway_app,
                     method="GET",

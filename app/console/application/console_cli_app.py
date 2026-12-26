@@ -1,6 +1,5 @@
-"""CLI connection registry: PostgreSQL ORM persistence, Runner detection/quotas, and Orchestration sync."""
+"""CLI binary detection, path/enabled persistence, and Runner/Orchestration config sync."""
 
-import logging
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -8,6 +7,9 @@ from fastapi import status
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.console.application.console_cli_quota_app import (
+    _read_cached_cli_quotas,
+)
 from app.console.application.inner_dto.types.console_wire_types import (
     OrchestrationCliConfigWireDict,
     RunnerMcpServerWireDict,
@@ -30,18 +32,15 @@ from app.console.exceptions.console_exceptions import (
     console_invalid_error,
 )
 from app.console.schema.cli.console_cli_schema import (
-    AntigravityQuotas,
-    ClaudeQuotas,
     CliQuotasResponse,
-    CliRateLimitDetail,
     CliSettingsResponse,
     CliToolStatus,
-    CodexQuotaWindow,
     UpdateCliEnabledRequest,
     UpdateCliPathRequest,
 )
 from app.console.utils import cli_utils
 from app.console.utils.json_field_utils import as_json_object, optional_non_empty_str
+from app.console.utils.runner_proxy_utils import parse_runner_error_envelope
 from app.console.utils.time_utils import now_epoch_ms
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.api_calling_box.runner_calling import RunnerCalling
@@ -50,13 +49,9 @@ from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleCliP
 from app.shared.ingredient_element.gateway.console_cli_enums import (
     CliCacheBudgetEnum,
     CliCacheKeyEnum,
-    CliErrorCodeEnum,
-    CliQuotaIssueEnum,
-    RunnerCliQuotaStateEnum,
 )
 from app.shared.ingredient_element.gateway.console_hub_enums import (
     CliLoginStateEnum,
-    CliQuotaStateEnum,
     CliResolutionSourceEnum,
     ConsoleCliBudgetEnum,
 )
@@ -129,23 +124,6 @@ def validate_cli_path_update(
     if not cli_utils.looks_like_native_or_script(path=resolved):
         raise ValueError(f"not a native binary or script: {resolved}")
     return str(candidate)
-
-
-def _runner_path_params(*, configured: dict[str, str]) -> dict[str, str] | None:
-    """Build optional codex_path/agy_path/claude_path query parameters for Runner endpoints.
-
-    Args:
-        configured: Persisted HubMetaORM CLI overrides keyed by tool.
-    Return:
-        Query parameter dictionary when any override is stored, else None.
-    """
-    params = {
-        f"{tool}_path": path
-        for tool, path in configured.items()
-        if tool in cli_utils.CLI_BINARY_NAMES and path
-    }
-    result = params if params else None
-    return result
 
 
 def _runner_settings_params(
@@ -253,6 +231,12 @@ def _unavailable_cli_settings(
     return result
 
 
+_RUNNER_STRICT_BAD_REQUEST_CODES: tuple[str, ...] = (
+    "INVALID_EXCLUDED_BUILD_ROOT",
+    "INVALID_LAST_EVENT_ID",
+)
+
+
 def _runner_bad_request_detail(*, payload: JsonValue) -> str:
     """Extract diagnostic message from a Runner 400 error body.
 
@@ -261,12 +245,32 @@ def _runner_bad_request_detail(*, payload: JsonValue) -> str:
     Return:
         Human-readable validation failure detail.
     """
-    obj = as_json_object(value=payload)
-    message = optional_non_empty_str(value=obj.get("message")) if obj is not None else None
+    _, message = parse_runner_error_envelope(payload=payload)
     if message is not None:
         return message
     fallback = "Invalid CLI executable path rejected by heterarchy-runner"
     return fallback
+
+
+def _raise_on_runner_strict_bad_request(*, status_code: int, payload: JsonValue) -> None:
+    """Propagate Runner HTTP 400 validation errors for excluded_build_root and Last-Event-ID.
+
+    Args:
+        status_code: HTTP status returned by heterarchy-runner.
+        payload: Decoded Runner JSON response payload.
+    Return:
+        None when the response is not a strict 400 boundary rejection.
+    """
+    if status_code != status.HTTP_400_BAD_REQUEST:
+        return
+    code, message = parse_runner_error_envelope(payload=payload)
+    if code in _RUNNER_STRICT_BAD_REQUEST_CODES:
+        raise BaseExcept(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code=code,
+            message=message or f"Runner rejected request with {code}",
+            retryable=False,
+        )
 
 
 async def _push_runner_cli_config(
@@ -274,7 +278,7 @@ async def _push_runner_cli_config(
     configured: dict[str, str],
     excluded_build_root: str | None,
     runner_calling: RunnerCalling,
-    mcp_servers: Sequence[RunnerMcpServerWireDict] | None = None,
+    mcp_servers: Sequence[RunnerMcpServerWireDict],
 ) -> str | None:
     """Push DB-stored CLI binary overrides and MCP servers to Runner PUT /v1/cli/config.
 
@@ -282,7 +286,7 @@ async def _push_runner_cli_config(
         configured: Registered CLI path mapping loaded from HubMetaORM.
         excluded_build_root: Persisted excluded build root path from HubMetaORM, if any.
         runner_calling: Shared heterarchy-runner caller.
-        mcp_servers: Optional Runner-eligible persisted MCP server registrations.
+        mcp_servers: Runner-eligible persisted MCP server registrations.
     Return:
         Optional non-fatal Runner sync note, or None when clean.
     Raises:
@@ -292,17 +296,20 @@ async def _push_runner_cli_config(
         configured=configured,
         excluded_build_root=excluded_build_root,
         mcp_servers=mcp_servers,
-        include_empty_mcp_servers=mcp_servers is not None,
     )
     try:
         exchange = await runner_calling.update_cli_config(body=validate_json_object(value=put_body))
     except BaseExcept as error:
         return f"Runner 동기화: unreachable ({error.code})"
     if exchange.status_code == status.HTTP_400_BAD_REQUEST:
+        _raise_on_runner_strict_bad_request(
+            status_code=exchange.status_code,
+            payload=exchange.payload,
+        )
         raise console_invalid_error(message=_runner_bad_request_detail(payload=exchange.payload))
     if not is_http_2xx_success(status_code=exchange.status_code):
         return f"Runner 설정 동기화: HTTP {exchange.status_code}"
-    if mcp_servers is not None and not runner_mcp_config_matches(
+    if not runner_mcp_config_matches(
         expected=[validate_json_object(value=item) for item in mcp_servers],
         payload=exchange.payload,
     ):
@@ -316,8 +323,8 @@ async def _fetch_runner_cli_settings(
     enabled_map: dict[str, bool],
     excluded_build_root: str | None,
     runner_calling: RunnerCalling,
+    mcp_servers: Sequence[RunnerMcpServerWireDict],
     push_config: bool = False,
-    mcp_servers: Sequence[RunnerMcpServerWireDict] | None = None,
 ) -> tuple[CliSettingsResponse, bool]:
     """Probe Runner live CLI detection snapshot, pushing config overrides only when requested.
 
@@ -326,8 +333,8 @@ async def _fetch_runner_cli_settings(
         enabled_map: Persisted HubMetaORM per-CLI enabled flags.
         excluded_build_root: Persisted excluded build root path from HubMetaORM, if any.
         runner_calling: Shared heterarchy-runner caller.
+        mcp_servers: Runner-eligible persisted MCP server registrations.
         push_config: When True, push overrides to Runner PUT /v1/cli/config before probing.
-        mcp_servers: Optional Runner-eligible persisted MCP server registrations.
     Return:
         Tuple ``(snapshot, runner_clean)`` where ``runner_clean`` is True only on clean 2xx sync.
     """
@@ -356,6 +363,10 @@ async def _fetch_runner_cli_settings(
         )
         return fallback, False
     if not is_http_2xx_success(status_code=exchange.status_code):
+        _raise_on_runner_strict_bad_request(
+            status_code=exchange.status_code,
+            payload=exchange.payload,
+        )
         http_fallback = _unavailable_cli_settings(
             configured=configured,
             enabled_map=enabled_map,
@@ -437,7 +448,7 @@ async def _sync_orchestration_cli_config_checked(
     snapshot: CliSettingsResponse,
     enabled_map: dict[str, bool],
     orchestration_calling: OrchestrationCalling,
-    excluded_build_root: str | None = None,
+    excluded_build_root: str | None,
     force_put: bool = False,
 ) -> tuple[CliSettingsResponse, bool]:
     """Forward effective CLI paths and enabled flags to Orchestration and report sync health.
@@ -576,7 +587,7 @@ async def read_and_sync_cli_settings(
     session: AsyncSession,
     orchestration_calling: OrchestrationCalling,
     runner_calling: RunnerCalling,
-    cache_store: RedisCacheStore | None = None,
+    cache_store: RedisCacheStore,
     force_sync: bool = False,
 ) -> CliSettingsResponse:
     """Load DB overrides, probe Runner CLI status, and sync Orchestration with single-flight cache.
@@ -585,7 +596,7 @@ async def read_and_sync_cli_settings(
         session: Open async console database session.
         orchestration_calling: Shared Orchestration caller carrying pool and authorization.
         runner_calling: Shared heterarchy-runner caller.
-        cache_store: Optional shared Redis cache store for single-flight coalescing.
+        cache_store: Shared Redis cache store for single-flight coalescing.
         force_sync: When True, push config mutations to Runner and Orchestration unconditionally.
     Return:
         CliSettingsResponse with Runner and Orchestration sync notes.
@@ -634,425 +645,63 @@ async def read_and_sync_cli_settings(
     )
 
 
-def _unavailable_cli_quotas() -> CliQuotasResponse:
-    """Construct an unavailable CliQuotasResponse when Runner is unreachable or failed.
-
-    Args:
-        None.
-    Return:
-        Degraded CliQuotasResponse matching public Gateway -> Page schema.
-    """
-    result = CliQuotasResponse(
-        codex_state=CliQuotaStateEnum.UNAVAILABLE,
-        primary=None,
-        secondary=None,
-        antigravity=AntigravityQuotas(
-            state=CliQuotaStateEnum.UNAVAILABLE,
-            windows=[],
-            observed_at_ms=None,
-            rate_limit=None,
-            error_code=None,
-            issue=CliQuotaIssueEnum.ERROR,
-        ),
-        claude=ClaudeQuotas(
-            state=CliQuotaStateEnum.UNAVAILABLE,
-            windows=[],
-            observed_at_ms=None,
-            rate_limit=None,
-            error_code=None,
-            issue=CliQuotaIssueEnum.ERROR,
-        ),
-        codex_observed_at_ms=None,
-        codex_account_observed_at_ms=None,
-        codex_rate_limit=None,
-        codex_error_code=None,
-        codex_issue=CliQuotaIssueEnum.ERROR,
-        observed_at_ms=None,
-    )
-    return result
-
-
-_LOGGER = logging.getLogger(__name__)
-
-
-def _normalize_quota_window(*, value: JsonValue) -> JsonValue:
-    """Supply explicit nearing_exhaustion=False when an older Runner omits the flag.
-
-    Args:
-        value: Raw decoded JSON value for one quota window.
-    Return:
-        Window object with an explicit nearing_exhaustion key, or original value if not a dict.
-    """
-    window = as_json_object(value=value)
-    if window is None or "nearing_exhaustion" in window:
-        return value
-    normalized: dict[str, JsonValue] = dict(window)
-    normalized["nearing_exhaustion"] = False
-    result: JsonValue = normalized
-    return result
-
-
-def _normalize_quota_section(*, value: JsonValue) -> JsonValue:
-    """Normalize every window entry inside an Antigravity or Claude quota section.
-
-    Args:
-        value: Raw decoded JSON value for a provider quota section.
-    Return:
-        Normalized section dict with window defaults filled, or original value if non-object.
-    """
-    section = as_json_object(value=value)
-    if section is None:
-        return value
-    raw_windows = section.get("windows")
-    if not isinstance(raw_windows, list):
-        return value
-    normalized: dict[str, JsonValue] = dict(section)
-    normalized["windows"] = [_normalize_quota_window(value=item) for item in raw_windows]
-    result: JsonValue = normalized
-    return result
-
-
-def _normalize_runner_quota_state(
-    *, value: JsonValue, has_windows: bool
-) -> tuple[CliQuotaStateEnum, CliQuotaIssueEnum | None]:
-    """Map Runner's extended provider state into Gateway's stable quota state and detail.
-
-    Args:
-        value: Raw Runner provider state.
-        has_windows: Whether the provider supplied at least one numeric quota window.
-    Return:
-        Stable Gateway state and provider-local observation detail.
-    """
-    try:
-        runner_state = RunnerCliQuotaStateEnum(value) if isinstance(value, str) else None
-    except ValueError:
-        runner_state = None
-    if runner_state is None:
-        return CliQuotaStateEnum.UNAVAILABLE, CliQuotaIssueEnum.INVALID
-    if runner_state is RunnerCliQuotaStateEnum.NOT_CONFIGURED:
-        state = CliQuotaStateEnum.NOT_CONFIGURED
-        return (
-            (state, None)
-            if not has_windows
-            else (CliQuotaStateEnum.UNAVAILABLE, CliQuotaIssueEnum.INVALID)
-        )
-    if runner_state is RunnerCliQuotaStateEnum.UNAVAILABLE:
-        return (
-            (CliQuotaStateEnum.UNAVAILABLE, None)
-            if not has_windows
-            else (
-                CliQuotaStateEnum.UNAVAILABLE,
-                CliQuotaIssueEnum.INVALID,
-            )
-        )
-    if runner_state is RunnerCliQuotaStateEnum.AVAILABLE:
-        return (
-            (CliQuotaStateEnum.AVAILABLE, None)
-            if has_windows
-            else (
-                CliQuotaStateEnum.UNAVAILABLE,
-                CliQuotaIssueEnum.UNREPORTED,
-            )
-        )
-    if runner_state is RunnerCliQuotaStateEnum.UNREPORTED:
-        issue = CliQuotaIssueEnum.UNREPORTED
-    elif runner_state is RunnerCliQuotaStateEnum.LIMITED:
-        issue = CliQuotaIssueEnum.LIMITED
-    elif runner_state is RunnerCliQuotaStateEnum.ERROR:
-        issue = CliQuotaIssueEnum.ERROR
-    else:
-        return CliQuotaStateEnum.UNAVAILABLE, CliQuotaIssueEnum.INVALID
-    state = CliQuotaStateEnum.AVAILABLE if has_windows else CliQuotaStateEnum.UNAVAILABLE
-    return state, issue
-
-
-def _unavailable_provider_quotas(*, issue: CliQuotaIssueEnum) -> JsonValue:
-    """Construct one provider-local unavailable result without inventing observations.
-
-    Args:
-        issue: Reason this provider's data could not be reported.
-    Return:
-        Complete provider result accepted by the public quota schema.
-    """
-    result: JsonValue = {
-        "state": CliQuotaStateEnum.UNAVAILABLE.value,
-        "windows": [],
-        "observed_at_ms": None,
-        "rate_limit": None,
-        "error_code": None,
-        "issue": issue.value,
-    }
-    return result
-
-
-def _normalize_rate_limit_detail(*, value: JsonValue) -> JsonValue:
-    """Fill nullable rate-limit detail keys omitted by Runner's compact JSON representation.
-
-    Args:
-        value: Raw provider rate-limit detail.
-    Return:
-        Complete nullable detail payload, or the original malformed value for local rejection.
-    """
-    detail = as_json_object(value=value)
-    if detail is None:
-        return value
-    normalized: dict[str, JsonValue] = dict(detail)
-    for key in ("retry_after_sec", "resets_at_sec", "window_kind"):
-        normalized.setdefault(key, None)
-    result: JsonValue = normalized
-    return result
-
-
-def _normalize_provider_quota_section(
-    *,
-    value: JsonValue,
-    model_type: type[AntigravityQuotas] | type[ClaudeQuotas],
-) -> JsonValue:
-    """Validate one nested Runner provider independently of sibling providers.
-
-    Args:
-        value: Raw Antigravity or Claude quota section.
-        model_type: Public schema for the selected provider.
-    Return:
-        Normalized provider payload with local issue state when invalid or unreported.
-    """
-    section = as_json_object(value=value)
-    if section is None:
-        return _unavailable_provider_quotas(issue=CliQuotaIssueEnum.UNREPORTED)
-    normalized_value = _normalize_quota_section(value=value)
-    normalized = as_json_object(value=normalized_value)
-    if normalized is None:
-        return _unavailable_provider_quotas(issue=CliQuotaIssueEnum.INVALID)
-    raw_windows = normalized.get("windows")
-    if not isinstance(raw_windows, list):
-        return _unavailable_provider_quotas(issue=CliQuotaIssueEnum.INVALID)
-    state, issue = _normalize_runner_quota_state(
-        value=normalized.get("state"),
-        has_windows=bool(raw_windows),
-    )
-    normalized["state"] = state.value
-    normalized["observed_at_ms"] = section.get("observed_at_ms")
-    normalized["rate_limit"] = _normalize_rate_limit_detail(value=section.get("rate_limit"))
-    normalized["error_code"] = section.get("error_code")
-    normalized["issue"] = issue.value if issue is not None else None
-    if issue is CliQuotaIssueEnum.INVALID:
-        invalid_windows: list[JsonValue] = []
-        normalized["windows"] = invalid_windows
-    try:
-        if model_type is AntigravityQuotas:
-            validated: AntigravityQuotas | ClaudeQuotas = AntigravityQuotas.model_validate(
-                normalized
-            )
-        else:
-            validated = ClaudeQuotas.model_validate(normalized)
-    except ValidationError:
-        return _unavailable_provider_quotas(issue=CliQuotaIssueEnum.INVALID)
-    result: JsonValue = validated.model_dump(mode="json")
-    return result
-
-
-def _normalize_codex_quota_section(*, payload: dict[str, JsonValue]) -> None:
-    """Validate Codex quota data and passive telemetry without invalidating other providers.
-
-    Args:
-        payload: Mutable top-level Runner quota payload.
-    Return:
-        None. Codex fields are replaced with the stable Gateway representation.
-    """
-    primary_value = _normalize_quota_window(value=payload.get("primary"))
-    secondary_value = _normalize_quota_window(value=payload.get("secondary"))
-    try:
-        primary = None if primary_value is None else CodexQuotaWindow.model_validate(primary_value)
-        secondary = (
-            None if secondary_value is None else CodexQuotaWindow.model_validate(secondary_value)
-        )
-        rate_limit_value = _normalize_rate_limit_detail(value=payload.get("codex_rate_limit"))
-        rate_limit = (
-            None
-            if rate_limit_value is None
-            else CliRateLimitDetail.model_validate(rate_limit_value)
-        )
-        error_code_value = payload.get("codex_error_code")
-        error_code = None if error_code_value is None else CliErrorCodeEnum(error_code_value)
-        observed_at_value = payload.get("codex_observed_at_ms")
-        account_observed_at_value = payload.get("codex_account_observed_at_ms")
-        if observed_at_value is not None and (
-            not isinstance(observed_at_value, int)
-            or isinstance(observed_at_value, bool)
-            or observed_at_value < 0
-            or observed_at_value > 253_402_300_799_000
-        ):
-            raise ValueError("invalid Codex observation time")
-        if account_observed_at_value is not None and (
-            not isinstance(account_observed_at_value, int)
-            or isinstance(account_observed_at_value, bool)
-            or account_observed_at_value < 0
-            or account_observed_at_value > 253_402_300_799_000
-        ):
-            raise ValueError("invalid Codex account observation time")
-    except ValidationError, ValueError, TypeError:
-        payload.update(
-            {
-                "codex_state": CliQuotaStateEnum.UNAVAILABLE.value,
-                "primary": None,
-                "secondary": None,
-                "codex_observed_at_ms": None,
-                "codex_account_observed_at_ms": None,
-                "codex_rate_limit": None,
-                "codex_error_code": None,
-                "codex_issue": CliQuotaIssueEnum.INVALID.value,
-            }
-        )
-        return
-    has_windows = primary is not None or secondary is not None
-    state, issue = _normalize_runner_quota_state(
-        value=payload.get("codex_state"),
-        has_windows=has_windows,
-    )
-    payload.update(
-        {
-            "codex_state": state.value,
-            "primary": None if primary is None else primary.model_dump(mode="json"),
-            "secondary": None if secondary is None else secondary.model_dump(mode="json"),
-            "codex_observed_at_ms": observed_at_value,
-            "codex_account_observed_at_ms": account_observed_at_value,
-            "codex_rate_limit": None if rate_limit is None else rate_limit.model_dump(mode="json"),
-            "codex_error_code": None if error_code is None else error_code.value,
-            "codex_issue": None if issue is None else issue.value,
-        }
-    )
-
-
-def _normalize_cli_quotas_payload(*, payload: JsonValue) -> JsonValue:
-    """Fill explicit roll-forward fields omitted by older Runner quota snapshots.
-
-    Args:
-        payload: Raw decoded JSON value from Runner GET /v1/cli/quotas.
-    Return:
-        Normalized payload safe for StrictSchemaModel validation without implicit defaults.
-    """
-    obj = as_json_object(value=payload)
-    if obj is None:
-        return payload
-    normalized: dict[str, JsonValue] = dict(obj)
-    for window_key in ("primary", "secondary"):
-        normalized.setdefault(window_key, None)
-    _normalize_codex_quota_section(payload=normalized)
-    normalized["antigravity"] = _normalize_provider_quota_section(
-        value=normalized.get("antigravity"),
-        model_type=AntigravityQuotas,
-    )
-    claude_value = normalized.get("claude")
-    normalized["claude"] = (
-        None
-        if claude_value is None
-        else _normalize_provider_quota_section(
-            value=claude_value,
-            model_type=ClaudeQuotas,
-        )
-    )
-    normalized.setdefault("observed_at_ms", None)
-    normalized.setdefault("codex_observed_at_ms", None)
-    normalized.setdefault("codex_account_observed_at_ms", None)
-    normalized.setdefault("codex_rate_limit", None)
-    normalized.setdefault("codex_error_code", None)
-    normalized.setdefault("codex_issue", None)
-    result: JsonValue = normalized
-    return result
-
-
-async def _fetch_live_cli_quotas(
-    *,
-    configured: dict[str, str],
-    runner_calling: RunnerCalling,
-) -> tuple[CliQuotasResponse, bool]:
-    """Fetch live CLI subscription quotas from Runner and flag cacheable 2xx responses.
-
-    Args:
-        configured: Registered CLI binary path overrides.
-        runner_calling: Shared heterarchy-runner caller.
-    Return:
-        Tuple ``(quotas, cacheable)`` where ``cacheable`` is False for upstream error fallbacks.
-    """
-    try:
-        exchange = await runner_calling.read_cli_quotas(
-            params=_runner_path_params(configured=configured),
-        )
-    except BaseExcept:
-        return _unavailable_cli_quotas(), False
-    if not is_http_2xx_success(status_code=exchange.status_code):
-        return _unavailable_cli_quotas(), False
-    try:
-        normalized_payload = _normalize_cli_quotas_payload(payload=exchange.payload)
-        result = CliQuotasResponse.model_validate(normalized_payload)
-    except ValidationError as error:
-        _LOGGER.warning(
-            "Runner CLI quotas payload failed schema validation (%d errors): %s",
-            error.error_count(),
-            "; ".join(
-                f"{'.'.join(str(part) for part in item['loc'])}: {item['type']}"
-                for item in error.errors()[:5]
-            ),
-        )
-        return _unavailable_cli_quotas(), False
-    return result, True
-
-
-async def _read_cached_cli_quotas(
-    *,
-    session: AsyncSession,
-    runner_calling: RunnerCalling,
-    cache_store: RedisCacheStore | None,
-) -> CliQuotasResponse:
-    """Load configured CLI paths, release read txn, and read quotas via Redis single-flight cache.
-
-    Args:
-        session: Open async console database session.
-        runner_calling: Pooled heterarchy-runner caller.
-        cache_store: Optional shared Redis cache store.
-    Return:
-        Validated CliQuotasResponse from cache or Runner.
-    """
-    configured = await load_cli_paths(session=session)
-    await session.rollback()
-
-    async def _compute_quotas() -> tuple[CliQuotasResponse, bool]:
-        return await _fetch_live_cli_quotas(
-            configured=configured,
-            runner_calling=runner_calling,
-        )
-
-    return await fetch_cached_cli_model(
-        cache_store=cache_store,
-        prefix=CliCacheKeyEnum.QUOTAS_PREFIX,
-        configured=configured,
-        excluded_build_root=None,
-        model_type=CliQuotasResponse,
-        ttl_seconds=int(CliCacheBudgetEnum.QUOTAS_TTL_SECONDS),
-        lock_ttl_ms=int(CliCacheBudgetEnum.QUOTAS_LOCK_TTL_MS),
-        wait_budget_ms=int(CliCacheBudgetEnum.QUOTAS_WAIT_BUDGET_MS),
-        compute=_compute_quotas,
-    )
-
-
-class ConsoleCliApplication:
-    """Coordinate CLI executable settings, DB overrides, quotas, and Orchestration sync."""
+class ConsoleCliQuotasApplication:
+    """Read Codex, Antigravity, and Claude Code subscription quotas via heterarchy-runner."""
 
     def __init__(
         self,
         *,
         session: AsyncSession,
         runner_calling: RunnerCalling,
-        orchestration_calling: OrchestrationCalling | None = None,
-        cache_store: RedisCacheStore | None = None,
+        cache_store: RedisCacheStore,
     ) -> None:
-        """Bind request-scoped DB session, upstream callers, and optional Redis cache store.
+        """Bind request-scoped DB session, Runner caller, and shared Redis cache store.
 
         Args:
             session: Open async console database session.
             runner_calling: Pooled heterarchy-runner caller.
-            orchestration_calling: Optional Orchestration caller used by settings/path sync.
-            cache_store: Optional shared Redis cache store for single-flight coalescing.
+            cache_store: Shared Redis cache store for single-flight coalescing.
+        Return:
+            None.
+        """
+        self._session = session
+        self._runner_calling = runner_calling
+        self._cache_store = cache_store
+
+    async def read_quotas(self) -> CliQuotasResponse:
+        """Fetch Codex, Antigravity, and Claude Code subscription quotas via heterarchy-runner.
+
+        Args:
+            None.
+        Return:
+            CliQuotasResponse from cache or Runner, or graceful UNAVAILABLE response on failure.
+        """
+        result = await _read_cached_cli_quotas(
+            session=self._session,
+            runner_calling=self._runner_calling,
+            cache_store=self._cache_store,
+        )
+        return result
+
+
+class ConsoleCliSettingsApplication:
+    """Coordinate CLI executable settings, DB overrides, and Orchestration synchronization."""
+
+    def __init__(
+        self,
+        *,
+        session: AsyncSession,
+        runner_calling: RunnerCalling,
+        orchestration_calling: OrchestrationCalling,
+        cache_store: RedisCacheStore,
+    ) -> None:
+        """Bind request-scoped DB session, required upstream callers, and Redis cache store.
+
+        Args:
+            session: Open async console database session.
+            runner_calling: Pooled heterarchy-runner caller.
+            orchestration_calling: Orchestration caller used by settings/path sync.
+            cache_store: Shared Redis cache store for single-flight coalescing and invalidation.
         Return:
             None.
         """
@@ -1069,8 +718,6 @@ class ConsoleCliApplication:
         Return:
             CliSettingsResponse with effective paths and sync status notes.
         """
-        if self._orchestration_calling is None:
-            raise RuntimeError("orchestration_calling is required for CLI settings synchronization")
         result = await read_and_sync_cli_settings(
             session=self._session,
             orchestration_calling=self._orchestration_calling,
@@ -1125,19 +772,4 @@ class ConsoleCliApplication:
         )
         await bump_cli_cache_generation(cache_store=self._cache_store)
         result = await self.read_settings(force_sync=True)
-        return result
-
-    async def read_quotas(self) -> CliQuotasResponse:
-        """Fetch Codex, Antigravity, and Claude Code subscription quotas via heterarchy-runner.
-
-        Args:
-            None.
-        Return:
-            CliQuotasResponse from cache or Runner, or graceful UNAVAILABLE response on failure.
-        """
-        result = await _read_cached_cli_quotas(
-            session=self._session,
-            runner_calling=self._runner_calling,
-            cache_store=self._cache_store,
-        )
         return result

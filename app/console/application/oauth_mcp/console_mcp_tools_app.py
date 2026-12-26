@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.console.application.console_broker_app import load_broker_settings, probe_broker_settings
+from app.console.application.console_broker_app import ConsoleBrokerApplication
 from app.console.application.hub.console_hub_app import (
     build_console_live_status,
     read_skill_package_items,
@@ -43,16 +43,17 @@ from app.console.application.oauth_mcp.console_mcp_organization_tools_app import
     organization_ledger_input_schema,
     organization_ledger_mcp_tool,
 )
-from app.console.application.oauth_mcp.console_mcp_schedule_tools_app import (
+from app.console.application.oauth_mcp.console_mcp_schedule_schemas_app import (
     create_schedule_input_schema,
-    create_schedule_mcp_tool,
-    delete_schedule_mcp_tool,
     list_schedules_input_schema,
-    list_schedules_mcp_tool,
-    run_schedule_now_mcp_tool,
     schedule_id_only_input_schema,
     update_schedule_input_schema,
-    update_schedule_mcp_tool,
+)
+from app.console.application.oauth_mcp.console_mcp_schedule_tools_app import (
+    create_schedule_mcp_tool,
+    delete_schedule_mcp_tool,
+    list_schedules_mcp_tool,
+    run_schedule_now_mcp_tool,
 )
 from app.console.application.oauth_mcp.tools.console_mcp_organization_mutation_tools_app import (
     create_organization_mcp_tool,
@@ -64,6 +65,9 @@ from app.console.application.oauth_mcp.tools.console_mcp_persona_org_registry im
 from app.console.application.oauth_mcp.tools.console_mcp_record_folder_registry import (
     RECORD_FOLDER_TOOL_SCHEMAS,
     RECORD_FOLDER_TOOLS,
+)
+from app.console.application.oauth_mcp.tools.console_mcp_schedule_update_tool_app import (
+    update_schedule_mcp_tool,
 )
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.schema.oauth_mcp.console_oauth_mcp_schema import (
@@ -85,6 +89,7 @@ from app.shared.exception import BaseExcept, OrchestrationExcept
 from app.shared.filter_module.organization_filter import TeamListFilter
 from app.shared.ingredient_element.gateway.oauth_mcp_enums import HeterarchyMcpToolNameEnum
 from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
+from app.shared.redis.redis_store import RedisCacheStore
 from app.shared.types.base_types import JsonValue
 from app.shared.types.json_contract import validate_json_object
 
@@ -279,28 +284,28 @@ async def _schedules_tool(
 
 
 async def _broker_tool(
-    _arguments: ToolArguments,
+    *,
     session: AsyncSession,
     orchestration_calling: OrchestrationCalling,
+    cache_store: RedisCacheStore,
     broker_probe_loopback_host: str | None = None,
 ) -> str:
-    """Probe and report Broker connection status.
+    """Probe and report Broker connection status using the shared Redis cache.
 
     Args:
-        _arguments: Unused tool arguments.
         session: Open async console database session.
         orchestration_calling: Shared Orchestration caller carrying pool and authorization.
+        cache_store: Shared RedisCacheStore for Broker probe caching.
         broker_probe_loopback_host: Compose-only alias for loopback TCP probes.
     Return:
         JSON text.
     """
-    settings = await load_broker_settings(session=session)
-    probed = await probe_broker_settings(
-        settings=settings,
-        sync_status="not requested",
+    probed = await ConsoleBrokerApplication(
+        session=session,
         orchestration_calling=orchestration_calling,
+        cache_store=cache_store,
         broker_probe_loopback_host=broker_probe_loopback_host,
-    )
+    ).read_settings()
     result = _dump(value=probed)
     return result
 
@@ -380,7 +385,7 @@ _TOOLS: tuple[tuple[HeterarchyMcpToolNameEnum, str, ToolRunner | None], ...] = (
     (
         HeterarchyMcpToolNameEnum.BROKER_STATUS,
         "Probe the configured Broker single-node or cluster topology for live reachability.",
-        _broker_tool,
+        None,
     ),
     (
         HeterarchyMcpToolNameEnum.LIST_ORGANIZATIONS,
@@ -463,11 +468,12 @@ async def call_mcp_tool(
     arguments: ToolArguments,
     session: AsyncSession,
     orchestration_calling: OrchestrationCalling,
+    forge_calling: ForgeCalling,
+    schedule_runner: ConsoleScheduleRunner,
+    database: ConsoleDatabase,
+    lock_registry: KeyedProjectLockRegistry,
+    cache_store: RedisCacheStore,
     broker_probe_loopback_host: str | None = None,
-    forge_calling: ForgeCalling | None = None,
-    schedule_runner: ConsoleScheduleRunner | None = None,
-    database: ConsoleDatabase | None = None,
-    lock_registry: KeyedProjectLockRegistry | None = None,
 ) -> McpToolCallResult:
     """Execute one Heterarchy MCP tool.
 
@@ -476,11 +482,12 @@ async def call_mcp_tool(
         arguments: Tool arguments.
         session: Open async console database session.
         orchestration_calling: Shared Orchestration caller carrying pool and authorization.
+        forge_calling: Forge caller for DAG schedule and Organization scope resolution.
+        schedule_runner: ConsoleScheduleRunner to wake after schedule mutations.
+        database: Application-scoped ConsoleDatabase owner for Organization creation.
+        lock_registry: Project/workspace lock registry for Organization creation.
+        cache_store: Shared RedisCacheStore for Broker probe caching.
         broker_probe_loopback_host: Compose-only alias for loopback TCP probes.
-        forge_calling: Optional Forge caller for DAG schedule and Organization scope resolution.
-        schedule_runner: Optional ConsoleScheduleRunner to wake after schedule mutations.
-        database: Optional application-scoped ConsoleDatabase owner for Organization creation.
-        lock_registry: Optional project/workspace lock registry for Organization creation.
     Return:
         McpToolCallResult; tool failures are reported with isError instead of raising.
     """
@@ -517,11 +524,11 @@ async def call_mcp_tool(
                 forge_calling=forge_calling,
                 orchestration_calling=orchestration_calling,
             )
-        elif runner is _broker_tool:
+        elif tool_enum is HeterarchyMcpToolNameEnum.BROKER_STATUS:
             text = await _broker_tool(
-                arguments,
-                session,
-                orchestration_calling,
+                session=session,
+                orchestration_calling=orchestration_calling,
+                cache_store=cache_store,
                 broker_probe_loopback_host=broker_probe_loopback_host,
             )
         elif runner is not None:

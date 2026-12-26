@@ -44,7 +44,6 @@ from app.mixed_module.exceptions.mixed_exceptions import MixedDependencyFailureE
 from app.mixed_module.schema.mixed_workspace_skills_schema import MixedWorkspaceSkillsResponse
 from app.mixed_module.utils.skill_catalog_scanner import (
     compute_skills_catalog_fingerprint,
-    decode_forge_root_path,
     scan_skills_catalog,
 )
 from app.shared.api_calling_box.forge_calling import ForgeCalling
@@ -61,6 +60,7 @@ from app.shared.ingredient_element.gateway.mixed_enums import (
     SkillScopeEnum,
 )
 from app.shared.redis.redis_store import RedisCacheStore
+from app.shared.utils.file_safety import decode_forge_root_path
 
 
 class MixedWorkspaceNotFoundError(Exception):
@@ -346,7 +346,8 @@ async def _scan_skills_catalog_cached(
     workspace_root: Path | None,
     global_skill_roots: tuple[str, ...],
     plugin_skill_roots: tuple[str, ...],
-    cache_store: RedisCacheStore | None,
+    cache_store: RedisCacheStore,
+    bypass_cache: bool,
 ) -> MixedWorkspaceSkillsResponseDto:
     """Read or compute the local skill catalog via mtime-keyed Redis single-flight caching.
 
@@ -355,11 +356,12 @@ async def _scan_skills_catalog_cached(
         workspace_root: Optional resolved non-symlink workspace root directory.
         global_skill_roots: Configured safe global skill roots.
         plugin_skill_roots: Configured safe plugin skill roots.
-        cache_store: Optional shared RedisCacheStore (None disables caching).
+        cache_store: Shared RedisCacheStore.
+        bypass_cache: When True, skip cache lookup/write (e.g. failure simulation).
     Return:
         Cached or freshly scanned MixedWorkspaceSkillsResponseDto.
     """
-    if cache_store is None or not cache_store.pool.config.enabled:
+    if bypass_cache or not cache_store.pool.config.enabled:
         return await _scan_skills_catalog_direct(
             workspace_id=workspace_id,
             workspace_root=workspace_root,
@@ -415,13 +417,13 @@ class MixedWorkspaceSkillsApplication:
         self,
         *,
         forge_calling: ForgeCalling,
-        cache_store: RedisCacheStore | None = None,
+        cache_store: RedisCacheStore,
     ) -> None:
-        """Initialize with request-scoped Forge caller and optional Redis cache store.
+        """Initialize with request-scoped Forge caller and Redis cache store.
 
         Args:
             forge_calling: Caller carrying Forge authorization when supplied.
-            cache_store: Optional shared RedisCacheStore for mtime-keyed skill caching.
+            cache_store: Shared RedisCacheStore for mtime-keyed skill caching.
         Return:
             None.
         """
@@ -433,18 +435,16 @@ class MixedWorkspaceSkillsApplication:
         *,
         workspace_id: UUID,
         fallback_workspace_root: Path | None,
-        has_forge_auth: bool,
     ) -> Path | MixedDependencyFailureSetDto:
         """Resolve workspace root via Forge first when authorized, falling back to Console project.
 
         Args:
             workspace_id: Requested Workspace UUID.
             fallback_workspace_root: Validated Console local project path if registered.
-            has_forge_auth: Whether caller supplied ``X-Forge-Authorization``.
         Return:
             Resolved Path or Forge dependency failure set.
         """
-        if not has_forge_auth and fallback_workspace_root is not None:
+        if not self._forge_calling.authorization_present() and fallback_workspace_root is not None:
             fallback_result = fallback_workspace_root
             return fallback_result
         result = await _resolve_forge_or_console_root(
@@ -461,7 +461,7 @@ class MixedWorkspaceSkillsApplication:
         global_skill_roots: tuple[str, ...],
         plugin_skill_roots: tuple[str, ...],
         fallback_workspace_root: Path | None = None,
-        has_forge_auth: bool = True,
+        bypass_cache: bool = False,
     ) -> MixedWorkspaceSkillsResponseDto | MixedDependencyFailureSetDto:
         """Scan global/plugin skills and optional Forge or Console workspace skills.
 
@@ -470,7 +470,7 @@ class MixedWorkspaceSkillsApplication:
             global_skill_roots: Safe configured user skill root paths.
             plugin_skill_roots: Safe configured plugin skill root paths.
             fallback_workspace_root: Optional Console-registered project path.
-            has_forge_auth: Whether caller supplied ``X-Forge-Authorization``.
+            bypass_cache: When True, bypass Redis skill cache lookup and write.
         Return:
             Sorted secret-free skill metadata catalog or Forge failure set.
         """
@@ -479,7 +479,6 @@ class MixedWorkspaceSkillsApplication:
             resolved = await self._resolve_effective_root(
                 workspace_id=workspace_id,
                 fallback_workspace_root=fallback_workspace_root,
-                has_forge_auth=has_forge_auth,
             )
             if isinstance(resolved, MixedDependencyFailureSetDto):
                 return resolved
@@ -491,5 +490,6 @@ class MixedWorkspaceSkillsApplication:
             global_skill_roots=global_skill_roots,
             plugin_skill_roots=plugin_skill_roots,
             cache_store=self._cache_store,
+            bypass_cache=bypass_cache,
         )
         return result

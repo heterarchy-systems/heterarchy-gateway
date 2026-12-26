@@ -10,6 +10,7 @@ import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
 
+from app.console.utils.runtime_settings_utils import sync_runtime_env_defaults
 from app.shared.types.base_types import JsonObject, JsonValue
 from tests.console.test_discussion_v2_contracts import (
     _legacy_session_payload,
@@ -39,12 +40,13 @@ def _build_client(
     monkeypatch: pytest.MonkeyPatch,
     handler: httpx.MockTransport,
 ) -> tuple[TestClient, Path]:
-    media_dir = tmp_path / "runtime" / "media"
-    monkeypatch.setenv("GATEWAY_CONSOLE_MEDIA_DIR", str(media_dir))
-    monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
-    monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
-    client = GatewayTestClientBuilder().with_handler(handler.handle_request).build_client()
-    return client, media_dir
+    client = (
+        GatewayTestClientBuilder()
+        .with_local_state(tmp_path, monkeypatch=monkeypatch, media_dir=True)
+        .with_handler(handler.handle_request)
+        .build_client()
+    )
+    return client, tmp_path / "media"
 
 
 def test_media_stage_serve_headers_and_magic_byte_rejection_boundaries(
@@ -278,7 +280,12 @@ def test_chat_and_discussion_forward_validated_image_paths_and_reject_unsafe_pat
         staged_path = staged.json()["items"][0]["stagedPath"]
 
         # Reject outside paths, SSD build paths, symlinks, spoofed non-raster files, and >4 paths.
-        monkeypatch.setenv("HETERARCHY_EXCLUDED_BUILD_ROOT", "/Volumes/ExternalSSD/RustBuild")
+        sync_runtime_env_defaults(
+            public_origin=None,
+            excluded_build_root="/Volumes/ExternalSSD/RustBuild",
+            rust_build_root=None,
+            console_media_dir=media_dir,
+        )
         outside_png = tmp_path / "escape.png"
         outside_png.write_bytes(_VALID_PNG_BYTES)
         spoofed_in_media = media_dir / ("a" * 32 + ".png")

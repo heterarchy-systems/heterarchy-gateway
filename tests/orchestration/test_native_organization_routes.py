@@ -1,12 +1,11 @@
 """Contract tests for native Organization BFF routes (frozen organization slice-1 contract)."""
 
-import httpx
 from fastapi import status
 from fastapi.testclient import TestClient
 from pydantic import JsonValue
 
-from app.shared.types.json_contract import decode_json
-from tests.shared.gateway_test_builder import GatewayTestClientBuilder, RouteResponseTable
+from tests.shared.discussion_test_builder import build_capturing_route_client
+from tests.shared.gateway_test_builder import RouteResponseTable
 
 _ORGANIZATION_ID = "00000000-0000-7000-8000-000000000101"
 _OTHER_ORGANIZATION_ID = "00000000-0000-7000-8000-000000000199"
@@ -30,16 +29,11 @@ type Captured = list[tuple[str, str, JsonValue | None, str | None]]
 
 
 def _build_client(routes: RouteResponseTable, captured: Captured) -> TestClient:
-    def on_match(request: httpx.Request) -> None:
-        body = decode_json(request.content) if request.content else None
-        captured.append(
-            (request.method, request.url.path, body, request.headers.get("authorization"))
-        )
-
-    client = GatewayTestClientBuilder().with_route_table(routes, on_match=on_match).build_client()
-    client.headers.update({"Authorization": "Bearer operator-token"})
-    result = client
-    return result
+    return build_capturing_route_client(
+        routes=routes,
+        captured=captured,
+        bearer_token="operator-token",  # noqa: S106
+    )
 
 
 def _organization(*, organization_id: str = _ORGANIZATION_ID) -> dict[str, JsonValue]:
@@ -53,6 +47,9 @@ def _organization(*, organization_id: str = _ORGANIZATION_ID) -> dict[str, JsonV
             "profileId": _ORCHESTRATOR_PROFILE_ID,
             "participationId": _ORCHESTRATOR_PARTICIPATION_ID,
             "displayName": None,
+            "cliEngine": None,
+            "modelId": None,
+            "reasoningEffort": None,
         },
         "createdAtMs": 1_700_000_000_000,
         "updatedAtMs": 1_700_000_000_000,

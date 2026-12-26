@@ -8,9 +8,7 @@ from app.shared.types.wire_scalar_types import require_non_blank_str
 from app.shared.utils.model_policy import NATIVE_RUNNER_EFFORTS, is_valid_effect_key
 
 DEFAULT_SWITCH_COOLDOWN_SECONDS: Final[int] = 120
-DEFAULT_MAX_SWITCH_COOLDOWN_SECONDS: Final[int] = 900
 MAX_ALLOWED_SWITCH_COOLDOWN_SECONDS: Final[int] = 86_400
-DEFAULT_MAX_AUTO_SWITCHES_PER_TURN: Final[int] = 3
 MAX_ALLOWED_AUTO_SWITCHES_PER_TURN: Final[int] = 10
 
 _BAKED_EFFORT_SUFFIXES: tuple[str, ...] = ("-low", "-medium", "-high", "-xhigh", "-max", "-extra")

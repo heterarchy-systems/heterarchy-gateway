@@ -188,10 +188,9 @@ def _build_client(
     handler: httpx.MockTransport,
     global_skill_roots: tuple[str, ...] = (),
 ) -> TestClient:
-    monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
-    monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
     builder = (
         GatewayTestClientBuilder()
+        .with_local_state(tmp_path, monkeypatch=monkeypatch)
         .with_alexandria_api_url("http://127.0.0.1:8000")
         .with_handler(handler.handle_request)
     )
@@ -211,7 +210,6 @@ def test_discussion_personas_crud_normalization_and_validation(
         DiscussionPackDefaults,
         DiscussionPackSeatConfig,
         DiscussionPersonaItem,
-        DiscussionTriadPersonaSeats,
     )
 
     recorded: list[tuple[str, str, JsonValue]] = []
@@ -512,38 +510,43 @@ def test_discussion_personas_crud_normalization_and_validation(
         assert bad_segment.status_code == status.HTTP_400_BAD_REQUEST
         assert len(recorded) == 6
 
-    with pytest.raises(ValidationError):
-        DiscussionTriadPersonaSeats.model_validate(
-            {
-                "a": "p-a",
-                "moderator": "p-m",
-                "b": "p-b",
-                "c": None,
-                "d": None,
-                "e": None,
-                "extraDebaters": [f"p-{idx}" for idx in range(7)],
-            }
-        )
-    with pytest.raises(ValidationError):
-        DiscussionPersonaItem.model_validate(
-            {
-                "personaId": "bad-provider",
-                "displayName": "Bad Provider",
-                "description": "",
-                "roleScope": "debater",
-                "categories": ["설계"],
-                "instructions": "test",
-                "seats": None,
-                "defaultProfile": None,
-                "defaultProvider": "unknown_cli",
-                "defaultModel": "claude-opus-5-5",
-                "defaultEffect": "high",
-                "packDefaults": None,
-                "seatConfigs": [],
-                "builtIn": False,
-                "updatedAtMs": 1_700_000_000_400,
-            }
-        )
+    base_seat: JsonObject = {
+        "seat": "a",
+        "personaId": None,
+        "profileId": None,
+        "provider": None,
+        "modelId": None,
+        "effect": None,
+        "attachedSkills": [],
+        "assistantCount": None,
+        "assistantProvider": None,
+        "assistantModelId": None,
+        "assistantEffect": None,
+        "assistantSkills": [],
+    }
+    base_persona: JsonObject = {
+        "personaId": "p-check",
+        "displayName": "Check",
+        "description": "",
+        "roleScope": "debater",
+        "categories": ["설계"],
+        "instructions": "",
+        "seats": None,
+        "defaultProfile": None,
+        "defaultProvider": None,
+        "defaultModel": None,
+        "defaultEffect": None,
+        "packDefaults": None,
+        "seatConfigs": [],
+        "builtIn": False,
+        "updatedAtMs": 1_700_000_000_400,
+    }
+    for bad_persona in (
+        {**base_persona, "defaultProvider": "unknown_cli"},
+        {**base_persona, "roleScope": "pack", "seatConfigs": [base_seat for _ in range(10)]},
+    ):
+        with pytest.raises(ValidationError):
+            DiscussionPersonaItem.model_validate(bad_persona)
     for bad_rounds in (1, 7):
         with pytest.raises(ValidationError):
             DiscussionPackDefaults.model_validate(
@@ -554,63 +557,13 @@ def test_discussion_personas_crud_normalization_and_validation(
                     "round1Mode": None,
                 }
             )
-    for bad_seat_payload in (
-        {"seat": "extra_6", "assistantCount": None},
-        {"seat": "a", "assistantCount": 4},
-        {"seat": "a", "assistantCount": -1},
+    for bad_seat in (
+        {**base_seat, "seat": "extra_6"},
+        {**base_seat, "assistantCount": 4},
+        {**base_seat, "assistantCount": -1},
     ):
         with pytest.raises(ValidationError):
-            DiscussionPackSeatConfig.model_validate(
-                {
-                    "personaId": None,
-                    "profileId": None,
-                    "provider": None,
-                    "modelId": None,
-                    "effect": None,
-                    "attachedSkills": [],
-                    "assistantProvider": None,
-                    "assistantModelId": None,
-                    "assistantEffect": None,
-                    "assistantSkills": [],
-                    **bad_seat_payload,
-                }
-            )
-    with pytest.raises(ValidationError):
-        DiscussionPersonaItem.model_validate(
-            {
-                "personaId": "pack-too-many-seats",
-                "displayName": "Too Many Seats",
-                "description": "",
-                "roleScope": "pack",
-                "categories": ["설계"],
-                "instructions": "",
-                "seats": None,
-                "defaultProfile": None,
-                "defaultProvider": None,
-                "defaultModel": None,
-                "defaultEffect": None,
-                "packDefaults": None,
-                "seatConfigs": [
-                    {
-                        "seat": "a",
-                        "personaId": None,
-                        "profileId": None,
-                        "provider": None,
-                        "modelId": None,
-                        "effect": None,
-                        "attachedSkills": [],
-                        "assistantCount": None,
-                        "assistantProvider": None,
-                        "assistantModelId": None,
-                        "assistantEffect": None,
-                        "assistantSkills": [],
-                    }
-                    for _ in range(10)
-                ],
-                "builtIn": False,
-                "updatedAtMs": 1_700_000_000_500,
-            }
-        )
+            DiscussionPackSeatConfig.model_validate(bad_seat)
 
 
 def test_discussion_v2_legacy_normalization_and_extended_fields(
@@ -1538,7 +1491,7 @@ def test_discussion_rejects_retired_models_on_write_while_preserving_historical_
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Reject GPT-5.x, GPT-6 Sol, and Gemini 3.8 Flash on write routes while reading legacy rows."""
+    """Reject GPT-5.x, GPT-6 Sol, Gemini 3.8 Flash, and Gemini 4 Argon on write routes while reading legacy rows."""
     recorded: list[tuple[str, str]] = []
 
     def handle(request: httpx.Request) -> httpx.Response:
@@ -1568,6 +1521,9 @@ def test_discussion_rejects_retired_models_on_write_while_preserving_historical_
             "gpt-6-sol",
             "gemini-3.8-flash",
             "gemini-3-8-flash-high",
+            "gemini-4-argon",
+            "agy/gemini-4-argon",
+            "gemini-4-argon-high",
         ):
             bad_models = _sample_models()
             seat_a = bad_models["a"]

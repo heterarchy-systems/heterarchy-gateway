@@ -7,6 +7,11 @@ from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.inner_dto.types.console_wire_types import RunnerCliConfigWireDict
+from app.console.application.mcp_registry.console_mcp_pin_sync_app import (
+    contains_read_pinned_tool,
+    is_bridged_mcp_server,
+    resolve_canonical_mcp_workspace_id,
+)
 from app.console.application.mcp_registry.console_mcp_runner_sync_app import (
     build_runner_mcp_servers_payload,
     is_runner_sync_eligible_server,
@@ -58,6 +63,8 @@ def to_launch_dag_run_mcp_server(*, server: ConsoleMcpServerItem) -> LaunchDagRu
         args=list(server.args) if is_stdio else [],
         url=None if is_stdio else server.url,
         accessClass=McpAccessClassEnum(server.access_class),
+        hasReadPin=is_bridged_mcp_server(server=server)
+        and contains_read_pinned_tool(server=server),
     )
     return result
 
@@ -77,12 +84,13 @@ def _select_workspace_launch_mcp_servers(
     Return:
         Bounded ordered list of LaunchDagRunMcpServerSchema items (at most 16).
     """
-    ws_str = str(workspace_id)
+    ws_str = str(workspace_id).strip().lower()
     selected: list[LaunchDagRunMcpServerSchema] = []
     for item in servers:
         if not item.enabled:
             continue
-        if item.scope != McpScopeEnum.GLOBAL.value and ws_str not in item.workspace_ids:
+        normalized_ws_ids = {entry.strip().lower() for entry in item.workspace_ids}
+        if item.scope != McpScopeEnum.GLOBAL.value and ws_str not in normalized_ws_ids:
             continue
         if not is_runner_sync_eligible_server(
             server=item,
@@ -114,9 +122,14 @@ async def resolve_workspace_dag_run_mcp_context(
     """
     excluded_build_root = await load_stored_excluded_build_root(session=session)
     servers = await load_ordered_mcp_servers(session=session)
+    canonical_ws_str = await resolve_canonical_mcp_workspace_id(
+        session=session,
+        workspace_id=str(workspace_id),
+    )
+    effective_ws_id = UUID(canonical_ws_str) if canonical_ws_str is not None else workspace_id
     mcp_servers = _select_workspace_launch_mcp_servers(
         servers=servers,
-        workspace_id=workspace_id,
+        workspace_id=effective_ws_id,
         excluded_build_root=excluded_build_root,
     )
     runner_mcp_payload = build_runner_mcp_servers_payload(
@@ -128,7 +141,6 @@ async def resolve_workspace_dag_run_mcp_context(
         configured=configured,
         excluded_build_root=excluded_build_root,
         mcp_servers=runner_mcp_payload,
-        include_empty_mcp_servers=True,
     )
     result = ResolvedWorkspaceDagRunMcpContext(
         mcp_servers=mcp_servers,
@@ -141,14 +153,14 @@ async def resolve_launch_mcp_servers_from_database(
     *,
     database: ConsoleDatabase,
     workspace_id: UUID,
-    runner_calling: RunnerCalling | None,
+    runner_calling: RunnerCalling,
 ) -> list[LaunchDagRunMcpServerSchema]:
-    """Load workspace MCP servers with a short-lived DB session and best-effort sync Runner.
+    """Load workspace MCP servers with a short-lived DB session and reconcile Runner config.
 
     Args:
         database: Application-scoped ConsoleDatabase owner.
         workspace_id: Target workspace UUID.
-        runner_calling: Optional pooled heterarchy-runner caller for best-effort config sync.
+        runner_calling: Pooled heterarchy-runner caller for mandatory MCP config sync.
     Return:
         Bounded ordered list of LaunchDagRunMcpServerSchema entries.
     """
@@ -158,10 +170,9 @@ async def resolve_launch_mcp_servers_from_database(
             session=read_session,
             workspace_id=workspace_id,
         )
-    if runner_calling is not None:
-        sync_status = await reconcile_runner_mcp_config_if_needed(
-            runner_calling=runner_calling,
-            runner_sync_body=mcp_context.runner_sync_body,
-        )
-        require_runner_mcp_config_applied(sync_status=sync_status)
+    sync_status = await reconcile_runner_mcp_config_if_needed(
+        runner_calling=runner_calling,
+        runner_sync_body=mcp_context.runner_sync_body,
+    )
+    require_runner_mcp_config_applied(sync_status=sync_status)
     return mcp_context.mcp_servers

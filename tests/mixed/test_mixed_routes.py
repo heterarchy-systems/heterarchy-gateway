@@ -687,8 +687,10 @@ def test_external_request_cancellation_propagates_after_child_cleanup() -> None:
             timeout=httpx.Timeout(60),
         ) as client:
             application = MixedDagRunOverviewApplication(
-                ForgeCalling(client, "https://forge.example.test/api/v1"),
-                OrchestrationCalling(client, "https://orchestration.example.test"),
+                ForgeCalling(client, "https://forge.example.test/api/v1", authorization=None),
+                OrchestrationCalling(
+                    client, "https://orchestration.example.test", authorization=None
+                ),
             )
             filters = MixedDagRunOverviewFilter.model_validate(_overview_query())
             task = asyncio.create_task(

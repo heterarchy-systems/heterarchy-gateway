@@ -1,12 +1,11 @@
 """Contract tests for native Organization governance, recall and succession BFF routes."""
 
-import httpx
 from fastapi import status
 from fastapi.testclient import TestClient
 from pydantic import JsonValue
 
-from app.shared.types.json_contract import decode_json
-from tests.shared.gateway_test_builder import GatewayTestClientBuilder, RouteResponseTable
+from tests.shared.discussion_test_builder import build_capturing_route_client
+from tests.shared.gateway_test_builder import RouteResponseTable
 from tests.shared.organization_governance_test_builder import (
     DECISION_ID,
     MOTION_ID,
@@ -41,16 +40,11 @@ type GovernanceCall = tuple[str, str, dict[str, JsonValue] | None, int, JsonValu
 
 
 def _build_client(routes: RouteResponseTable, captured: Captured) -> TestClient:
-    def on_match(request: httpx.Request) -> None:
-        body = decode_json(request.content) if request.content else None
-        captured.append(
-            (request.method, request.url.path, body, request.headers.get("authorization"))
-        )
-
-    client = GatewayTestClientBuilder().with_route_table(routes, on_match=on_match).build_client()
-    client.headers.update({"Authorization": _AUTH})
-    result = client
-    return result
+    return build_capturing_route_client(
+        routes=routes,
+        captured=captured,
+        bearer_token=_AUTH.removeprefix("Bearer "),
+    )
 
 
 def _mutation_reply(*, motion: dict[str, JsonValue], recalled: bool) -> dict[str, JsonValue]:

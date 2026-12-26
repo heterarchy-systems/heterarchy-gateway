@@ -8,7 +8,11 @@ from app.shared.ingredient_element.gateway.console_hub_enums import (
     ConsoleHubBudgetEnum,
     ConsoleMcpClientEnum,
 )
-from app.shared.utils.file_safety import read_bounded_utf8_text
+from app.shared.utils.file_safety import (
+    extract_frontmatter_lines,
+    parse_frontmatter_fields,
+    read_bounded_utf8_text,
+)
 
 _SKILL_MD_MAX_BYTES = 1_048_576
 
@@ -70,24 +74,19 @@ def parse_skill_frontmatter(*, skill_md_path: Path, fallback_id: str) -> tuple[s
         return (fallback_id, "")
     name = fallback_id
     description = ""
-    lines = raw.splitlines()
-    scan_limit = int(ConsoleHubBudgetEnum.FRONTMATTER_SCAN_LINES)
+    extracted = extract_frontmatter_lines(text=raw)
     desc_limit = int(ConsoleHubBudgetEnum.DESCRIPTION_MAX_CHARS)
-    if lines and lines[0].strip() == "---":
-        for line in lines[1:scan_limit]:
-            stripped = line.strip()
-            if stripped == "---":
-                break
-            if stripped.startswith("name:"):
-                val = stripped.removeprefix("name:").strip().strip('"').strip("'")
-                if val:
-                    name = val
-            elif stripped.startswith("description:"):
-                val = stripped.removeprefix("description:").strip().strip('"').strip("'")
-                if val and val not in ("|", ">", "|-", ">-"):
-                    description = val
+    if extracted is not None:
+        fm_lines, body_lines = extracted
+        fields = parse_frontmatter_fields(
+            lines=fm_lines[: int(ConsoleHubBudgetEnum.FRONTMATTER_SCAN_LINES)]
+        )
+        name = fields.get("name") or fallback_id
+        description = fields.get("description") or ""
+    else:
+        body_lines = raw.splitlines()
     if not description:
-        for line in lines:
+        for line in body_lines:
             stripped = line.strip()
             if (
                 stripped
@@ -98,8 +97,7 @@ def parse_skill_frontmatter(*, skill_md_path: Path, fallback_id: str) -> tuple[s
             ):
                 description = stripped[:desc_limit]
                 break
-    result = (name, description)
-    return result
+    return (name, description)
 
 
 def scan_skills_in_dir(

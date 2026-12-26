@@ -52,7 +52,7 @@ from app.console.utils.discussion_citation_utils import (
     read_workspace_source_snippet,
     verify_workspace_citations,
 )
-from app.console.utils.notification_recovery_utils import local_notification_recipient_id
+from app.console.utils.notification_key_utils import local_notification_recipient_id
 from app.shared.api_calling_box.alexandria_calling import AlexandriaCalling
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.api_calling_box.orchestration_event_calling import OrchestrationEventCalling

@@ -1,26 +1,16 @@
 """Strict wire schemas for Orchestration realtime stream data."""
 
-from functools import partial
 from typing import Annotated
 
-from pydantic import BeforeValidator, Field
+from pydantic import Field
 
 from app.orchestration.schema.types.orchestration_types import TimestampMs, UInt64
-from app.shared.base_schema import StrictRootSchemaModel, StrictSchemaModel
-from app.shared.ingredient_element.orchestration.realtime_enums import (
-    RealtimeEventKindEnum,
-    RealtimeResyncUnitReasonEnum,
+from app.orchestration.schema.types.realtime_event_types import (
+    RealtimeEventKind,
+    RealtimeResyncUnitReason,
 )
-from app.shared.types.wire_scalar_types import WireUUID, parse_wire_enum
-
-type RealtimeEventKind = Annotated[
-    RealtimeEventKindEnum,
-    BeforeValidator(partial(parse_wire_enum, RealtimeEventKindEnum)),
-]
-type RealtimeResyncUnitReason = Annotated[
-    RealtimeResyncUnitReasonEnum,
-    BeforeValidator(partial(parse_wire_enum, RealtimeResyncUnitReasonEnum)),
-]
+from app.shared.base_schema import StrictRootSchemaModel, StrictSchemaModel
+from app.shared.types.wire_scalar_types import WireUUID
 
 
 class OrchestrationRealtimeEvent(StrictSchemaModel):

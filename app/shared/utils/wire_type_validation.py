@@ -9,7 +9,6 @@ from app.shared.types.base_types import JsonObject
 from app.shared.types.wire_scalar_types import (
     INT64_MAX,
     INT64_MIN,
-    UINT8_MAX,
     UINT32_MAX,
     UINT64_MAX,
     parse_wire_uuid,
@@ -154,19 +153,6 @@ def parse_wire_int(
     if type(value) is not int or not minimum <= value <= maximum:
         raise ValueError(f"{label} must be an integer within [{minimum}, {maximum}]")
     result = value
-    return result
-
-
-def parse_wire_uint8(value: JsonValue, *, label: str = "Wire field") -> int:
-    """Parse one strict unsigned 8-bit wire integer.
-
-    Args:
-        value: Decoded JSON field value.
-        label: Field label included in validation errors.
-    Return:
-        Validated integer within [0, 255].
-    """
-    result = parse_wire_int(value=value, minimum=0, maximum=UINT8_MAX, label=label)
     return result
 
 

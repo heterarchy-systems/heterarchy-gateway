@@ -28,6 +28,9 @@ _DAG_RUN_ID = "40000000-0000-0000-0000-000000000004"
 _MEMBER_ID = "50000000-0000-0000-0000-000000000005"
 _SETTLEMENT_ID = "60000000-0000-0000-0000-000000000006"
 _COORDINATOR_ID = "90000000-0000-0000-0000-000000000009"
+_ACTIVITY_ID = "a0000000-0000-0000-0000-000000000010"
+_OUTPUT_COMMIT_OID = "1" * 40
+_DIFF_DIGEST = "2" * 64
 
 
 def _scope() -> JsonObject:
@@ -45,7 +48,7 @@ def _scope() -> JsonObject:
 def _actor() -> JsonObject:
     return {
         "session_id": _SESSION_ID,
-        "principal": {"kind": "trusted_stdio", "token_id": None, "grant_id": None},
+        "principal": {"kind": "trusted_stdio"},
         "workspace_id": _WORKSPACE_ID,
     }
 
@@ -174,8 +177,8 @@ def test_dag_run_routes_forward_typed_payloads_and_normalize_source_omissions() 
                 "candidates": [
                     {
                         "member_id": _MEMBER_ID,
-                        "expected_output_commit_oid": None,
-                        "expected_diff_digest": None,
+                        "expected_output_commit_oid": _OUTPUT_COMMIT_OID,
+                        "expected_diff_digest": _DIFF_DIGEST,
                     }
                 ],
                 "observed_at_ms": 160,
@@ -192,13 +195,13 @@ def test_dag_run_routes_forward_typed_payloads_and_normalize_source_omissions() 
             "dag_run.settle",
             {
                 "scope": _scope(),
-                "activity_id": None,
+                "activity_id": _ACTIVITY_ID,
                 "actor": _actor(),
                 "coordinator_agent_id": _COORDINATOR_ID,
                 "dag_run_id": _DAG_RUN_ID,
                 "settlement_id": _SETTLEMENT_ID,
                 "converged_commit_oid": "converged",
-                "expected_diff_digest": None,
+                "expected_diff_digest": _DIFF_DIGEST,
                 "settled_at_ms": 200,
             },
             {"receipt": _settlement_receipt()},
@@ -231,14 +234,6 @@ def test_dag_run_routes_forward_typed_payloads_and_normalize_source_omissions() 
             "payload": _payload,
         }
         expected_payload: JsonObject = {key: value for key, value in _payload.items()}
-        if "actor" in expected_payload:
-            expected_payload["actor"] = {
-                "session_id": _SESSION_ID,
-                "principal": {"kind": "trusted_stdio"},
-                "workspace_id": _WORKSPACE_ID,
-            }
-        if operation == "dag_run.converge":
-            expected_payload["candidates"] = [{"member_id": _MEMBER_ID}]
         expected_upstream_by_path[path] = {
             "forge_api": 1,
             "request_id": request_id,
@@ -578,13 +573,13 @@ def test_dag_run_routes_reject_source_identity_mismatches_per_operation_fixture(
         },
         "settlement_converged_commit": {
             "scope": _scope(),
-            "activity_id": None,
+            "activity_id": _ACTIVITY_ID,
             "actor": _actor(),
             "coordinator_agent_id": _COORDINATOR_ID,
             "dag_run_id": _DAG_RUN_ID,
             "settlement_id": _SETTLEMENT_ID,
             "converged_commit_oid": "converged",
-            "expected_diff_digest": None,
+            "expected_diff_digest": _DIFF_DIGEST,
             "settled_at_ms": 200,
         },
         "purge_workspace": {"scope": _scope(), "actor": _actor(), "dag_run_id": _DAG_RUN_ID},

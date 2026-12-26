@@ -24,12 +24,18 @@ class ForgeDagRunConvergenceCandidate(StrictSchemaModel):
 
     member_id: Annotated[ForgeUUID, Field(description="DAG-run member identity.")]
     expected_output_commit_oid: Annotated[
-        str | None,
-        Field(description="Expected member output commit when the caller has one."),
+        str,
+        Field(
+            min_length=1,
+            description="Required expected member output commit OID for convergence fencing.",
+        ),
     ]
     expected_diff_digest: Annotated[
-        str | None,
-        Field(description="Expected hexadecimal member diff digest when supplied."),
+        str,
+        Field(
+            min_length=1,
+            description="Required expected hexadecimal member diff digest for convergence fencing.",
+        ),
     ]
 
 

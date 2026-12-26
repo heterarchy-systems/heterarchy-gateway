@@ -32,7 +32,6 @@ __all__ = [
     "open_redis_session",
     "parse_redis_endpoint",
     "read_resp_frame",
-    "stream_redis_pubsub_channel",
 ]
 
 
@@ -182,24 +181,21 @@ async def execute_redis_pipeline(
     endpoint: RedisEndpoint,
     commands: Sequence[Sequence[str]],
     timeout_seconds: float,
-    redis_pool: RedisConnectionPool | None = None,
+    redis_pool: RedisConnectionPool,
 ) -> list[RespValue]:
-    """Execute one or more Redis commands in a single pipelined TCP exchange.
-
-    Reuses ``redis_pool`` when supplied for the matching endpoint; otherwise opens and closes
-    an ephemeral RedisSession.
+    """Execute one or more Redis commands in a single pipelined TCP exchange via the pool.
 
     Args:
         endpoint: Target Redis TCP endpoint.
         commands: Sequence of Redis command argument tuples.
         timeout_seconds: Bounded socket timeout in seconds.
-        redis_pool: Optional shared RedisConnectionPool for socket reuse.
+        redis_pool: Shared RedisConnectionPool for bounded socket reuse.
     Return:
         List of decoded RESP replies matching each command in order.
     """
     if not commands:
         return []
-    if redis_pool is not None and redis_pool.config.endpoint == endpoint:
+    if redis_pool.config.endpoint == endpoint:
         pooled_replies = await redis_pool.execute_pipeline(
             commands=commands,
             timeout_seconds=timeout_seconds,
@@ -329,41 +325,3 @@ async def iter_pubsub_messages(
     finally:
         if close_on_exit:
             await close_stream_writer(writer=writer)
-
-
-async def stream_redis_pubsub_channel(
-    *,
-    endpoint: RedisEndpoint,
-    channel: str,
-    connect_timeout_seconds: float,
-    poll_timeout_seconds: float,
-) -> AsyncIterator[str | None]:
-    """Subscribe to one Redis Pub/Sub channel and yield messages or None on heartbeat timeout.
-
-    Args:
-        endpoint: Target Redis TCP endpoint.
-        channel: Redis Pub/Sub channel to SUBSCRIBE to.
-        connect_timeout_seconds: Initial TCP connect/subscribe timeout in seconds.
-        poll_timeout_seconds: Idle read timeout before yielding None for SSE keepalive.
-    Return:
-        Async iterator yielding UTF-8 message payloads or None keepalive ticks.
-    """
-    reader, writer = await open_pubsub_subscription(
-        endpoint=endpoint,
-        channel=channel,
-        connect_timeout_seconds=connect_timeout_seconds,
-    )
-    try:
-        async for payload in iter_pubsub_messages(
-            reader=reader,
-            writer=writer,
-            channel=channel,
-            poll_timeout_seconds=poll_timeout_seconds,
-            close_on_exit=False,
-        ):
-            yield payload
-    finally:
-        await close_stream_writer(
-            writer=writer,
-            timeout_seconds=bounded_close_timeout(timeout_seconds=connect_timeout_seconds),
-        )

@@ -12,6 +12,7 @@ from app.orchestration.application.inner_dto.types.organization.organization_nat
     OrganizationCapacityDict,
     OrganizationCreateRequestDict,
     OrganizationCreateResponseDict,
+    OrganizationDeleteResponseDict,
     OrganizationDict,
     OrganizationLedgerResponseDict,
     OrganizationListResponseDict,
@@ -24,7 +25,9 @@ from app.orchestration.application.inner_dto.types.organization.organization_nat
     OrganizationTeamMemberRemoveRequestDict,
     OrganizationTeamMutationResponseDict,
     OrganizationTeamRetireRequestDict,
+    WorkspaceOrganizationEntryDict,
     WorkspaceOrganizationResponseDict,
+    WorkspaceOrganizationsResponseDict,
 )
 from app.orchestration.schema.types.orchestration_types import TimestampMs
 from app.orchestration.schema.types.organization_types import (
@@ -210,6 +213,9 @@ class OrganizationOrchestratorDto:
     profile_id: UUID
     participation_id: UUID
     display_name: str | None
+    cli_engine: str | None
+    model_id: str | None
+    reasoning_effort: str | None
 
     def to_dict(self) -> OrganizationOrchestratorDict:
         """Serialize the Orchestrator identity using source camelCase keys.
@@ -223,6 +229,9 @@ class OrganizationOrchestratorDto:
             profileId=str(self.profile_id),
             participationId=str(self.participation_id),
             displayName=self.display_name,
+            cliEngine=self.cli_engine,
+            modelId=self.model_id,
+            reasoningEffort=self.reasoning_effort,
         )
         return result
 
@@ -483,5 +492,83 @@ class WorkspaceOrganizationDto:
             workspaceId=str(self.workspace_id),
             organization=self.organization.to_dict() if self.organization is not None else None,
             activity=self.activity.to_dict() if self.activity is not None else None,
+        )
+        return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WorkspaceOrganizationEntryDto:
+    """Immutable active Organization entry in a multi-Organization workspace read."""
+
+    organization: OrganizationDto
+    activity: OrganizationActivityDto
+    latest_work_title: str
+    has_active_work: bool
+    active_team_count: NonNegativeOrganizationCount
+    total_member_count: NonNegativeOrganizationCount
+
+    def to_dict(self) -> WorkspaceOrganizationEntryDict:
+        """Serialize the workspace Organization entry using source camelCase keys.
+
+        Args:
+            None.
+        Return:
+            Complete camelCase workspace Organization entry dictionary.
+        """
+        result = WorkspaceOrganizationEntryDict(
+            organization=self.organization.to_dict(),
+            activity=self.activity.to_dict(),
+            latestWorkTitle=self.latest_work_title,
+            hasActiveWork=self.has_active_work,
+            activeTeamCount=self.active_team_count,
+            totalMemberCount=self.total_member_count,
+        )
+        return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WorkspaceOrganizationsDto:
+    """Immutable list of ACTIVE Organizations linked to one workspace."""
+
+    workspace_id: UUID
+    organizations: tuple[WorkspaceOrganizationEntryDto, ...]
+
+    def to_dict(self) -> WorkspaceOrganizationsResponseDict:
+        """Serialize the multi-Organization workspace read using source camelCase keys.
+
+        Args:
+            None.
+        Return:
+            Complete camelCase workspace Organizations dictionary.
+        """
+        result = WorkspaceOrganizationsResponseDict(
+            workspaceId=str(self.workspace_id),
+            organizations=[entry.to_dict() for entry in self.organizations],
+        )
+        return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class OrganizationDeleteResponseDto:
+    """Immutable native Organization hard-delete receipt."""
+
+    organization_id: UUID
+    deleted: bool
+    deleted_dag_run_ids: tuple[UUID, ...]
+    deleted_team_ids: tuple[UUID, ...]
+
+    def to_dict(self) -> OrganizationDeleteResponseDict:
+        """Serialize the Organization hard-delete receipt using source camelCase keys.
+
+        Args:
+            None.
+        Return:
+            Complete camelCase Organization delete receipt dictionary.
+        """
+        result = OrganizationDeleteResponseDict(
+            organizationId=str(self.organization_id),
+            deleted=self.deleted,
+            deletedDagRunIds=[str(item) for item in self.deleted_dag_run_ids],
+            deletedTeamIds=[str(item) for item in self.deleted_team_ids],
         )
         return result

@@ -11,17 +11,12 @@ from pydantic import JsonValue
 from app.mixed_module.utils.skill_catalog_scanner import (
     MAX_SKILL_COUNT,
     compute_skills_catalog_fingerprint,
-    decode_forge_root_path,
     parse_skill_frontmatter,
     scan_skills_catalog,
 )
 from app.shared.ingredient_element.gateway.mixed_enums import SkillScopeEnum
-from app.shared.settings_modules.gateway_settings import (
-    DEFAULT_GLOBAL_SKILL_ROOTS,
-    DEFAULT_PLUGIN_SKILL_ROOTS,
-)
 from app.shared.types.json_contract import decode_json
-from app.shared.utils.file_safety import expand_configured_skill_roots
+from app.shared.utils.file_safety import decode_forge_root_path, expand_configured_skill_roots
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder, RequestHandler
 
 _WORKSPACE_ID = "10000000-0000-7000-8000-000000000001"
@@ -718,14 +713,6 @@ def test_workspace_skills_isolates_unrelated_unavailable_forge_locations(
 def test_expand_and_scan_multi_global_and_plugin_wildcard_roots_reject_symlinks(
     tmp_path: Path,
 ) -> None:
-    assert DEFAULT_GLOBAL_SKILL_ROOTS == (
-        "~/.agents/skills",
-        "~/.gemini/config/skills",
-        "~/.codex/skills",
-        "~/.claude/skills",
-    )
-    assert DEFAULT_PLUGIN_SKILL_ROOTS == ("~/.gemini/config/plugins/*/skills",)
-
     agents_skills = tmp_path / ".agents" / "skills"
     codex_skills = tmp_path / ".codex" / "skills"
     plugins_dir = tmp_path / ".gemini" / "config" / "plugins"

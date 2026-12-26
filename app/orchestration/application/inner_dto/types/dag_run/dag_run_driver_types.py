@@ -51,6 +51,7 @@ class LaunchDagRunMcpServerRequestDict(TypedDict, total=True, closed=True):
     command: NotRequired[str]
     args: NotRequired[list[str]]
     url: NotRequired[str]
+    hasReadPin: NotRequired[bool]
 
 
 class LaunchDagRunScopedRepositoryDict(TypedDict, total=True, closed=True):

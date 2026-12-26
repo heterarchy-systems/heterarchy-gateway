@@ -14,7 +14,10 @@ from pydantic import ValidationError
 
 from app.orchestration.application.inner_dto.realtime_inner_dto import (
     OrchestrationRealtimeEventDto,
+    RealtimeCommentFrameDto,
+    RealtimeEventFrameDto,
     RealtimeQueuedFrameDto,
+    RealtimeResyncFrameDto,
     RealtimeSseFrameDto,
 )
 from app.orchestration.exceptions.orchestration_exceptions import (
@@ -25,7 +28,7 @@ from app.orchestration.exceptions.realtime_exceptions import (
 )
 from app.orchestration.realtime.realtime_frame_parser import (
     RealtimeSseFrameParser,
-    encode_sse_frame,
+    encode_realtime_sse_frame,
     parse_event_cursor,
 )
 from app.shared.api_calling_box.orchestration_event_calling import (
@@ -207,15 +210,32 @@ class RealtimeStreamRelay:
         Return:
             One bounded queue DTO retaining the exact wire payload.
         """
-        notice = frame.resync
-        source_watermark = notice.last_delivered_sequence if notice is not None else None
-        result = RealtimeQueuedFrameDto(
-            kind=frame.kind,
-            cursor=frame.cursor,
-            sequence=frame.sequence,
-            last_delivered_sequence=source_watermark,
-            payload=encode_sse_frame(frame=frame),
-        )
+        payload = encode_realtime_sse_frame(frame=frame)
+        match frame:
+            case RealtimeEventFrameDto():
+                result = RealtimeQueuedFrameDto(
+                    kind=RealtimeSseFrameKindEnum.EVENT,
+                    cursor=frame.cursor,
+                    sequence=frame.sequence,
+                    last_delivered_sequence=None,
+                    payload=payload,
+                )
+            case RealtimeResyncFrameDto():
+                result = RealtimeQueuedFrameDto(
+                    kind=RealtimeSseFrameKindEnum.RESYNC,
+                    cursor=None,
+                    sequence=None,
+                    last_delivered_sequence=frame.resync.last_delivered_sequence,
+                    payload=payload,
+                )
+            case RealtimeCommentFrameDto():
+                result = RealtimeQueuedFrameDto(
+                    kind=RealtimeSseFrameKindEnum.COMMENT,
+                    cursor=None,
+                    sequence=None,
+                    last_delivered_sequence=None,
+                    payload=payload,
+                )
         return result
 
     def _observe_epoch(self, epoch: int) -> None:
@@ -241,22 +261,6 @@ class RealtimeStreamRelay:
         """
         if event.workspace_id != self._workspace_id:
             raise ValueError("Realtime source event escaped the requested Workspace")
-
-    def _event_cursor(
-        self,
-        frame: RealtimeSseFrameDto,
-    ) -> tuple[str, OrchestrationRealtimeEventDto]:
-        """Return the event and cursor fields required by the source contract.
-
-        Args:
-            frame: Parsed source event frame.
-        Return:
-            Cursor id and validated source event DTO.
-        """
-        if frame.cursor is None or frame.event is None:
-            raise ValueError("Realtime event frame is missing its cursor or data")
-        result = frame.cursor, frame.event
-        return result
 
     def _classify_event(
         self,
@@ -306,7 +310,7 @@ class RealtimeStreamRelay:
         self._last_source_cursor = cursor
         self._last_source_event = event
 
-    def _accept_source_event(self, frame: RealtimeSseFrameDto) -> bool:
+    def _accept_source_event(self, frame: RealtimeEventFrameDto) -> bool:
         """Filter exact replays and validate monotonic scoped source events.
 
         Args:
@@ -314,7 +318,8 @@ class RealtimeStreamRelay:
         Return:
             Whether this frame should enter the downstream queue.
         """
-        cursor, event = self._event_cursor(frame=frame)
+        cursor = frame.cursor
+        event = frame.event
         self._require_workspace_event(event=event)
         self._observe_epoch(epoch=event.epoch)
         disposition = self._classify_event(cursor=cursor, event=event)
@@ -329,7 +334,7 @@ class RealtimeStreamRelay:
                 result = True
         return result
 
-    def _verify_resync_watermark(self, frame: RealtimeSseFrameDto) -> None:
+    def _verify_resync_watermark(self, frame: RealtimeResyncFrameDto) -> None:
         """Match a terminal source notice to all source events already received.
 
         Args:
@@ -337,8 +342,6 @@ class RealtimeStreamRelay:
         Return:
             None when source epoch and source delivery watermark agree.
         """
-        if frame.resync is None:
-            raise ValueError("Realtime resync frame is missing its source notice")
         self._observe_epoch(epoch=frame.resync.current_epoch)
         if frame.resync.last_delivered_sequence != self._last_source_sequence:
             raise ValueError("Realtime resync watermark does not match source event order")
@@ -347,20 +350,18 @@ class RealtimeStreamRelay:
         """Validate source event order and retain terminal resync frames.
 
         Args:
-            frame: Parsed event, resync, comment, or end frame.
+            frame: Parsed event, resync, or comment frame.
         Return:
             Whether the frame is part of the source stream.
         """
-        match frame.kind:
-            case RealtimeSseFrameKindEnum.EVENT:
+        match frame:
+            case RealtimeEventFrameDto():
                 result = self._accept_source_event(frame=frame)
-            case RealtimeSseFrameKindEnum.RESYNC:
+            case RealtimeResyncFrameDto():
                 self._verify_resync_watermark(frame=frame)
                 result = True
-            case RealtimeSseFrameKindEnum.COMMENT:
+            case RealtimeCommentFrameDto():
                 result = True
-            case RealtimeSseFrameKindEnum.END:
-                result = False
         return result
 
     def _record_downstream_delivery(self, frame: RealtimeQueuedFrameDto) -> None:
@@ -407,7 +408,7 @@ class RealtimeStreamRelay:
                             continue
                         queued = self._queue_frame(frame=frame)
                         await self._queue.put(queued)
-                        if frame.kind is RealtimeSseFrameKindEnum.RESYNC:
+                        if isinstance(frame, RealtimeResyncFrameDto):
                             await self._queue.put(self._end_frame())
                             return
             for frame in parser.finish():

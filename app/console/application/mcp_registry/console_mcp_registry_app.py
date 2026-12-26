@@ -9,6 +9,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.console.application.mcp_registry.console_mcp_discovery_candidates_app import (
     discover_mcp_candidates,
 )
+from app.console.application.mcp_registry.console_mcp_https_probe import (
+    is_remote_https_mcp_url,
+    map_https_probe_to_diagnostic_status,
+    probe_https_mcp_server,
+)
+from app.console.application.mcp_registry.console_mcp_pin_sync_app import (
+    auto_probe_and_persist_mcp_pins,
+    canonicalize_mcp_workspace_ids,
+    require_auto_pin_persisted,
+    require_scannable_bridged_mcp_server,
+    resolve_canonical_mcp_workspace_id,
+    should_auto_pin_after_upsert,
+)
 from app.console.application.mcp_registry.console_mcp_role_mount_app import (
     compute_mcp_profile_hash,
     require_valid_mcp_server_id,
@@ -87,6 +100,11 @@ async def _upsert_server_row(
             else cleaned_cmd
         )
     url = request.url.strip() if request.url is not None else None
+    canonical_workspace_ids: list[str] = (
+        await canonicalize_mcp_workspace_ids(session=session, workspace_ids=request.workspace_ids)
+        if request.scope == McpScopeEnum.WORKSPACE.value
+        else []
+    )
     now_ms = now_epoch_ms()
     existing = await session.get(ConsoleMcpServerORM, server_id)
     if existing is not None:
@@ -97,7 +115,7 @@ async def _upsert_server_row(
             existing.url,
             existing.access_class,
             existing.scope,
-            tuple(existing.workspace_ids_json),
+            tuple(item.strip().lower() for item in existing.workspace_ids_json),
         )
         requested_target = (
             str(request.transport),
@@ -106,7 +124,7 @@ async def _upsert_server_row(
             url,
             str(request.access_class),
             str(request.scope),
-            tuple(request.workspace_ids),
+            tuple(canonical_workspace_ids),
         )
         if (
             existing.pinned_tools_json
@@ -137,8 +155,10 @@ async def _upsert_server_row(
         existing_count = len((await session.scalars(select(ConsoleMcpServerORM.server_id))).all())
         if existing_count >= int(ConsoleMcpRegistryBudgetEnum.MAX_SERVERS):
             raise console_bad_request_error(
-                f"Cannot register more than {int(ConsoleMcpRegistryBudgetEnum.MAX_SERVERS)} "
-                "unified MCP servers"
+                message=(
+                    f"Cannot register more than {int(ConsoleMcpRegistryBudgetEnum.MAX_SERVERS)} "
+                    "unified MCP servers"
+                )
             )
         row = ConsoleMcpServerORM(
             server_id=server_id,
@@ -151,7 +171,7 @@ async def _upsert_server_row(
             pinned_tools_json=pinned_tools_json,
             access_class=str(request.access_class),
             scope=str(request.scope),
-            workspace_ids_json=list(request.workspace_ids),
+            workspace_ids_json=list(canonical_workspace_ids),
             enabled=request.enabled,
             description=request.description.strip(),
             updated_at_ms=now_ms,
@@ -167,30 +187,28 @@ async def _upsert_server_row(
         existing.pinned_tools_json = pinned_tools_json
         existing.access_class = str(request.access_class)
         existing.scope = str(request.scope)
-        existing.workspace_ids_json = list(request.workspace_ids)
+        existing.workspace_ids_json = list(canonical_workspace_ids)
         existing.enabled = request.enabled
         existing.description = request.description.strip()
         existing.updated_at_ms = now_ms
     await session.flush()
 
 
-async def _best_effort_sync_runner_mcp_servers(
+async def best_effort_sync_runner_mcp_servers(
     *,
     session: AsyncSession,
-    runner_calling: RunnerCalling | None,
+    runner_calling: RunnerCalling,
     excluded_build_root: str | None,
 ) -> tuple[McpRunnerSyncStatusEnum, str | None]:
     """Push the committed registry snapshot and report whether Runner applied it.
 
     Args:
         session: Open async console database session.
-        runner_calling: Optional pooled heterarchy-runner caller.
+        runner_calling: Pooled heterarchy-runner caller.
         excluded_build_root: Optional active excluded build root path.
     Return:
         Status and the full catalog hash for the exact snapshot sent to Runner.
     """
-    if runner_calling is None:
-        return McpRunnerSyncStatusEnum.NOT_CHECKED, None
     configured = await load_cli_paths(session=session)
     servers = await load_ordered_mcp_servers(session=session)
     mcp_servers = build_runner_mcp_servers_payload(
@@ -206,7 +224,6 @@ async def _best_effort_sync_runner_mcp_servers(
         configured=configured,
         excluded_build_root=excluded_build_root,
         mcp_servers=mcp_servers,
-        include_empty_mcp_servers=True,
     )
     applied = await push_runner_mcp_config(
         runner_calling=runner_calling,
@@ -306,9 +323,42 @@ def _decode_mcp_probe_exchange(
     return result
 
 
+async def _resolve_https_probe_if_unverified(
+    *,
+    server: ConsoleMcpServerItem,
+    server_id: str,
+    runner_result: ConsoleMcpRegistryProbeResponse,
+) -> ConsoleMcpRegistryProbeResponse:
+    """Upgrade Runner's unverified HTTPS response using Gateway's lightweight HTTPS probe.
+
+    Args:
+        server: Enabled Runner-eligible persisted catalog item.
+        server_id: Exact persisted server slug.
+        runner_result: Decoded diagnostic response returned by Runner.
+    Return:
+        Upgraded ConsoleMcpRegistryProbeResponse when Runner reported unverified on HTTPS.
+    """
+    should_probe_https = (
+        runner_result.status == McpDiagnosticProbeStatusEnum.UNVERIFIED.value
+        and server.transport == McpRegistryTransportEnum.STREAMABLE_HTTP.value
+        and is_remote_https_mcp_url(url=server.url)
+        and server.url is not None
+    )
+    if not should_probe_https or server.url is None:
+        return runner_result
+    probe = await probe_https_mcp_server(url=server.url)
+    probe_status, tools_count = map_https_probe_to_diagnostic_status(probe=probe)
+    result = _mcp_probe_response(
+        server_id=server_id,
+        probe_status=probe_status,
+        tools_count=tools_count,
+    )
+    return result
+
+
 async def _run_persisted_mcp_probe(
     *,
-    runner_calling: RunnerCalling | None,
+    runner_calling: RunnerCalling,
     server: ConsoleMcpServerItem,
     server_id: str,
     workspace_id: UUID | None,
@@ -317,7 +367,7 @@ async def _run_persisted_mcp_probe(
     """Call Runner once with a sanitized payload for the exact persisted server.
 
     Args:
-        runner_calling: Optional pooled Runner caller.
+        runner_calling: Pooled Runner caller.
         server: Enabled Runner-eligible persisted catalog row.
         server_id: Validated exact server slug from the route.
         workspace_id: Optional authorized workspace binding.
@@ -335,8 +385,6 @@ async def _run_persisted_mcp_probe(
             probe_status=McpDiagnosticProbeStatusEnum.NOT_SYNCED,
             tools_count=None,
         )
-    elif runner_calling is None:
-        raise console_service_unavailable_error(message="Runner MCP diagnostic is unavailable")
     else:
         exchange = await runner_calling.diagnostic_probe_mcp_server(
             server_id=server_id,
@@ -344,29 +392,27 @@ async def _run_persisted_mcp_probe(
             body=validate_json_object(value=payloads[0]),
             timeout_seconds=100.0,
         )
-        result = _decode_mcp_probe_exchange(server_id=server_id, exchange=exchange)
+        decoded = _decode_mcp_probe_exchange(server_id=server_id, exchange=exchange)
+        result = await _resolve_https_probe_if_unverified(
+            server=server,
+            server_id=server_id,
+            runner_result=decoded,
+        )
     return result
 
 
-class ConsoleMcpRegistryApplication:
-    """BFF service owning R2 unified MCP catalog CRUD, discovery, and scope filtering."""
+class ConsoleMcpCatalogReadApplication:
+    """Read-only BFF service for R2 unified MCP catalog listing, discovery, and role mounts."""
 
-    def __init__(
-        self,
-        *,
-        session: AsyncSession,
-        runner_calling: RunnerCalling | None = None,
-    ) -> None:
-        """Bind request-scoped Console database session and optional Runner caller.
+    def __init__(self, *, session: AsyncSession) -> None:
+        """Bind request-scoped Console database session.
 
         Args:
-            session: Active AsyncSession managing unified MCP server rows.
-            runner_calling: Optional pooled heterarchy-runner caller for live hub sync.
+            session: Active AsyncSession reading unified MCP server rows.
         Return:
             None.
         """
         self._session = session
-        self._runner_calling = runner_calling
 
     async def list_registry(
         self,
@@ -409,12 +455,16 @@ class ConsoleMcpRegistryApplication:
             )
             if current_snapshot_hash != runner_sync_snapshot_hash:
                 runner_sync_status = McpRunnerSyncStatusEnum.PENDING
-        ws_str = str(workspace_id) if workspace_id is not None else None
+        ws_raw = str(workspace_id) if workspace_id is not None else None
+        ws_str = await resolve_canonical_mcp_workspace_id(
+            session=self._session, workspace_id=ws_raw
+        )
         filtered_servers = (
             [
                 item
                 for item in all_servers
-                if item.scope == McpScopeEnum.GLOBAL.value or ws_str in item.workspace_ids
+                if item.scope == McpScopeEnum.GLOBAL.value
+                or ws_str in {entry.strip().lower() for entry in item.workspace_ids}
             ]
             if ws_str is not None
             else all_servers
@@ -426,7 +476,6 @@ class ConsoleMcpRegistryApplication:
                 session=self._session,
                 registered_servers=all_servers,
                 excluded_build_root=excluded_build_root,
-                workspace_id=workspace_id,
             )
             if include_discovered
             else []
@@ -439,6 +488,56 @@ class ConsoleMcpRegistryApplication:
             runnerSyncSnapshotHash=runner_sync_snapshot_hash,
         )
         return result
+
+    async def resolve_for_role(
+        self,
+        *,
+        request: ResolveMcpRoleMountRequest,
+    ) -> ResolveMcpRoleMountResponse:
+        """Compute Runner-eligible workspace/role mounts without asserting auth or connection.
+
+        Args:
+            request: Target role, optional workspaceId, and optional requestedServerIds.
+        Return:
+            ResolveMcpRoleMountResponse with the effective Runner set and profile hash.
+        """
+        excluded_build_root = await load_stored_excluded_build_root(session=self._session)
+        servers = await load_ordered_mcp_servers(session=self._session)
+        role = McpRoleScopeTargetEnum(request.role)
+        raw_ws_str = str(request.workspace_id) if request.workspace_id is not None else None
+        workspace_id_str = await resolve_canonical_mcp_workspace_id(
+            session=self._session,
+            workspace_id=raw_ws_str,
+        )
+        result = resolve_role_mcp_mount(
+            role=role,
+            servers=servers,
+            requested_server_ids=request.requested_server_ids,
+            workspace_id_str=workspace_id_str,
+            excluded_build_root=excluded_build_root,
+        )
+        return result
+
+
+class ConsoleMcpCatalogMutationApplication:
+    """Runner-synchronized BFF service for R2 MCP server probe, pin-sync, upsert, and delete."""
+
+    def __init__(
+        self,
+        *,
+        session: AsyncSession,
+        runner_calling: RunnerCalling,
+    ) -> None:
+        """Bind request-scoped Console database session and required Runner caller.
+
+        Args:
+            session: Active AsyncSession managing unified MCP server rows.
+            runner_calling: Pooled heterarchy-runner caller for live hub sync and probes.
+        Return:
+            None.
+        """
+        self._session = session
+        self._runner_calling = runner_calling
 
     async def probe_server(
         self,
@@ -458,6 +557,11 @@ class ConsoleMcpRegistryApplication:
         servers = await load_ordered_mcp_servers(session=self._session)
         server = next((item for item in servers if item.server_id == normalized_server_id), None)
         excluded_build_root = await load_stored_excluded_build_root(session=self._session)
+        canonical_probe_ws = await resolve_canonical_mcp_workspace_id(
+            session=self._session,
+            workspace_id=str(request.workspace_id) if request.workspace_id is not None else None,
+        )
+        effective_probe_ws = UUID(canonical_probe_ws) if canonical_probe_ws is not None else None
         if server is None:
             result = _mcp_probe_response(
                 server_id=normalized_server_id,
@@ -467,7 +571,7 @@ class ConsoleMcpRegistryApplication:
         else:
             probe_status = _persisted_mcp_probe_status(
                 server=server,
-                workspace_id=request.workspace_id,
+                workspace_id=effective_probe_ws,
                 excluded_build_root=excluded_build_root,
             )
             if probe_status is not None:
@@ -481,7 +585,7 @@ class ConsoleMcpRegistryApplication:
                     runner_calling=self._runner_calling,
                     server=server,
                     server_id=normalized_server_id,
-                    workspace_id=request.workspace_id,
+                    workspace_id=effective_probe_ws,
                     excluded_build_root=excluded_build_root,
                 )
         return result
@@ -503,8 +607,10 @@ class ConsoleMcpRegistryApplication:
         normalized_path_id = require_valid_mcp_server_id(server_id=server_id)
         if normalized_path_id != request.server_id:
             raise console_bad_request_error(
-                f"Path serverId '{normalized_path_id}' must match payload serverId "
-                f"'{request.server_id}'"
+                message=(
+                    f"Path serverId '{normalized_path_id}' must match payload serverId "
+                    f"'{request.server_id}'"
+                )
             )
         excluded_build_root = await load_stored_excluded_build_root(session=self._session)
         await _upsert_server_row(
@@ -514,12 +620,67 @@ class ConsoleMcpRegistryApplication:
             excluded_build_root=excluded_build_root,
         )
         await self._session.commit()
-        runner_sync_status, runner_sync_snapshot_hash = await _best_effort_sync_runner_mcp_servers(
+        runner_sync_status, runner_sync_snapshot_hash = await best_effort_sync_runner_mcp_servers(
             session=self._session,
             runner_calling=self._runner_calling,
             excluded_build_root=excluded_build_root,
         )
-        result = await self.list_registry(
+        saved_row = await self._session.get(ConsoleMcpServerORM, normalized_path_id)
+        if should_auto_pin_after_upsert(
+            sync_applied=runner_sync_status == McpRunnerSyncStatusEnum.APPLIED,
+            pinned_tools_supplied=request.pinned_tools is not None,
+            saved_row=saved_row,
+        ) and await auto_probe_and_persist_mcp_pins(
+            session=self._session,
+            runner_calling=self._runner_calling,
+            server_id=normalized_path_id,
+            preserve_existing_access=False,
+        ):
+            (
+                runner_sync_status,
+                runner_sync_snapshot_hash,
+            ) = await best_effort_sync_runner_mcp_servers(
+                session=self._session,
+                runner_calling=self._runner_calling,
+                excluded_build_root=excluded_build_root,
+            )
+        result = await ConsoleMcpCatalogReadApplication(session=self._session).list_registry(
+            runner_sync_status=runner_sync_status,
+            runner_sync_snapshot_hash=runner_sync_snapshot_hash,
+        )
+        return result
+
+    async def sync_pins(self, *, server_id: str) -> ConsoleMcpRegistryResponse:
+        """Probe one enabled bridged MCP server through Runner and persist updated tool pins.
+
+        Args:
+            server_id: Canonical MCP server identifier slug to probe and pin.
+        Return:
+            Updated ConsoleMcpRegistryResponse snapshot containing refreshed pins.
+        """
+        normalized_server_id = require_valid_mcp_server_id(server_id=server_id)
+        await require_scannable_bridged_mcp_server(
+            session=self._session,
+            server_id=normalized_server_id,
+        )
+        excluded_build_root = await load_stored_excluded_build_root(session=self._session)
+        runner_sync_status, _ = await best_effort_sync_runner_mcp_servers(
+            session=self._session,
+            runner_calling=self._runner_calling,
+            excluded_build_root=excluded_build_root,
+        )
+        await require_auto_pin_persisted(
+            session=self._session,
+            runner_calling=self._runner_calling,
+            server_id=normalized_server_id,
+            sync_applied=runner_sync_status == McpRunnerSyncStatusEnum.APPLIED,
+        )
+        runner_sync_status, runner_sync_snapshot_hash = await best_effort_sync_runner_mcp_servers(
+            session=self._session,
+            runner_calling=self._runner_calling,
+            excluded_build_root=excluded_build_root,
+        )
+        result = await ConsoleMcpCatalogReadApplication(session=self._session).list_registry(
             runner_sync_status=runner_sync_status,
             runner_sync_snapshot_hash=runner_sync_snapshot_hash,
         )
@@ -539,38 +700,13 @@ class ConsoleMcpRegistryApplication:
             await self._session.delete(existing)
             await self._session.commit()
         excluded_build_root = await load_stored_excluded_build_root(session=self._session)
-        runner_sync_status, runner_sync_snapshot_hash = await _best_effort_sync_runner_mcp_servers(
+        runner_sync_status, runner_sync_snapshot_hash = await best_effort_sync_runner_mcp_servers(
             session=self._session,
             runner_calling=self._runner_calling,
             excluded_build_root=excluded_build_root,
         )
-        result = await self.list_registry(
+        result = await ConsoleMcpCatalogReadApplication(session=self._session).list_registry(
             runner_sync_status=runner_sync_status,
             runner_sync_snapshot_hash=runner_sync_snapshot_hash,
-        )
-        return result
-
-    async def resolve_for_role(
-        self,
-        *,
-        request: ResolveMcpRoleMountRequest,
-    ) -> ResolveMcpRoleMountResponse:
-        """Compute Runner-eligible workspace/role mounts without asserting auth or connection.
-
-        Args:
-            request: Target role, optional workspaceId, and optional requestedServerIds.
-        Return:
-            ResolveMcpRoleMountResponse with the effective Runner set and profile hash.
-        """
-        excluded_build_root = await load_stored_excluded_build_root(session=self._session)
-        servers = await load_ordered_mcp_servers(session=self._session)
-        role = McpRoleScopeTargetEnum(request.role)
-        workspace_id_str = str(request.workspace_id) if request.workspace_id is not None else None
-        result = resolve_role_mcp_mount(
-            role=role,
-            servers=servers,
-            requested_server_ids=request.requested_server_ids,
-            workspace_id_str=workspace_id_str,
-            excluded_build_root=excluded_build_root,
         )
         return result

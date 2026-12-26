@@ -221,21 +221,21 @@ async def _resolve_effective_launch_command(
     *,
     workspace_id: UUID,
     request: LaunchAutonomousDagRunRequest,
-    database: ConsoleDatabase | None,
-    runner_calling: RunnerCalling | None,
+    database: ConsoleDatabase,
+    runner_calling: RunnerCalling,
 ) -> LaunchAutonomousDagRunCommandDto:
     """Resolve workspace-scoped R2 MCP servers when omitted on autonomous launch.
 
     Args:
         workspace_id: Target workspace UUID.
         request: Validated public autonomous launch request.
-        database: Optional ConsoleDatabase used to load R2 MCP catalog rows.
-        runner_calling: Optional pooled Runner caller for best-effort CLI config sync.
+        database: ConsoleDatabase used to load R2 MCP catalog rows.
+        runner_calling: Pooled Runner caller for mandatory CLI config sync.
     Return:
         LaunchAutonomousDagRunCommandDto carrying injected or explicit MCP servers.
     """
     command: LaunchAutonomousDagRunCommandDto = request.to_inner_dto()
-    if request.mcp_servers is not None or database is None:
+    if request.mcp_servers is not None:
         return command
     resolved_servers = await resolve_launch_mcp_servers_from_database(
         database=database,
@@ -269,16 +269,16 @@ class DagRunDriverApplication:
         workspace_id: UUID,
         request: LaunchAutonomousDagRunRequest,
         *,
-        database: ConsoleDatabase | None = None,
-        runner_calling: RunnerCalling | None = None,
+        database: ConsoleDatabase,
+        runner_calling: RunnerCalling,
     ) -> OrchestrationOutcomeDto[LaunchAutonomousDagRunResponseDict]:
-        """Launch or replay an autonomous DAG run in Orchestration.
+        """Launch or replay an autonomous DAG run in Orchestration with R2 MCP resolution.
 
         Args:
             workspace_id: Workspace selected by the Gateway path.
             request: Strict public autonomous launch request.
-            database: Optional ConsoleDatabase for R2 MCP catalog lookup when mcpServers is omitted.
-            runner_calling: Optional Runner caller for best-effort MCP config reconciliation.
+            database: ConsoleDatabase for R2 MCP catalog lookup when mcpServers is omitted.
+            runner_calling: Runner caller for mandatory MCP config reconciliation.
         Return:
             Source status and typed launch result or backend rejection.
         """
@@ -289,6 +289,41 @@ class DagRunDriverApplication:
             database=database,
             runner_calling=runner_calling,
         )
+        result = await self._submit_launch_command(workspace_id=workspace_id, command=command)
+        return result
+
+    async def submit_prepared_dag_run(
+        self,
+        workspace_id: UUID,
+        request: LaunchAutonomousDagRunRequest,
+    ) -> OrchestrationOutcomeDto[LaunchAutonomousDagRunResponseDict]:
+        """Forward a launch request whose MCP catalog and Runner config were already resolved.
+
+        Args:
+            workspace_id: Workspace selected by the Console/Schedule caller.
+            request: Strict launch request already carrying pre-resolved MCP servers.
+        Return:
+            Source status and typed launch result or backend rejection.
+        """
+        validate_create_scope(workspace_id=workspace_id, scope=request.scope)
+        command: LaunchAutonomousDagRunCommandDto = request.to_inner_dto()
+        result = await self._submit_launch_command(workspace_id=workspace_id, command=command)
+        return result
+
+    async def _submit_launch_command(
+        self,
+        *,
+        workspace_id: UUID,
+        command: LaunchAutonomousDagRunCommandDto,
+    ) -> OrchestrationOutcomeDto[LaunchAutonomousDagRunResponseDict]:
+        """Execute POST /v1/workspaces/{workspace_id}/dag-runs/launch on Orchestration.
+
+        Args:
+            workspace_id: Target workspace UUID.
+            command: Prepared launch command DTO.
+        Return:
+            Source status and typed launch result or backend rejection.
+        """
         path = f"/v1/workspaces/{workspace_id}/dag-runs/launch"
         result = await execute_orchestration_operation(
             calling=self._calling,
@@ -346,7 +381,7 @@ class DagRunDriverApplication:
         dag_run_id: UUID,
         request: ResumeAutonomousDagRunRequest,
         *,
-        database: ConsoleDatabase | None = None,
+        database: ConsoleDatabase,
     ) -> OrchestrationOutcomeDto[DagRunDriverControlResponseDict]:
         """Resume a paused or idle active autonomous DAG run.
 
@@ -354,7 +389,7 @@ class DagRunDriverApplication:
             workspace_id: Workspace selected by the Gateway path.
             dag_run_id: DAG run selected by the Gateway path.
             request: Strict public resume request.
-            database: Optional ConsoleDatabase for clearing linked parked schedule occurrences.
+            database: ConsoleDatabase for clearing linked parked schedule occurrences.
         Return:
             Source status and typed control result or backend rejection.
         """
@@ -374,7 +409,7 @@ class DagRunDriverApplication:
             workspace_id=workspace_id,
             exchange_policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
         )
-        if database is not None and result.body_kind is UpstreamReplyKind.RESULT:
+        if result.body_kind is UpstreamReplyKind.RESULT:
             await clear_parked_schedule_occurrences_for_dag_run(
                 database=database,
                 dag_run_id=dag_run_id,

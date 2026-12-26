@@ -13,6 +13,7 @@ from app.orchestration.application.inner_dto.orchestration_execution_dto import 
     ExecutionPermissionsDto,
 )
 from app.orchestration.application.inner_dto.types.organization_collab.organization_collab_types import (
+    DeleteOrganizationCollabResponseDict,
     OrganizationCollabCandidateIntentDict,
     OrganizationCollabDelegatedReceiptDict,
     OrganizationCollabInspectionResponseDict,
@@ -383,5 +384,31 @@ class OrganizationCollabInspectionResponseDto:
             teamRuns=[team_run.to_dict() for team_run in self.team_runs],
             packets=[packet.to_dict() for packet in self.packets],
             delegatedReceipts=[receipt.to_dict() for receipt in self.delegated_receipts],
+        )
+        return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DeleteOrganizationCollabResponseDto:
+    """Immutable 2-tier Organization collaboration hard-delete receipt."""
+
+    organization_id: UUID
+    collab_session_id: UUID
+    deleted: bool
+    deleted_dag_run_ids: tuple[UUID, ...]
+
+    def to_dict(self) -> DeleteOrganizationCollabResponseDict:
+        """Serialize the collaboration hard-delete receipt in camelCase wire form.
+
+        Args:
+            None.
+        Return:
+            Complete camelCase collaboration hard-delete receipt dictionary.
+        """
+        result = DeleteOrganizationCollabResponseDict(
+            organizationId=str(self.organization_id),
+            collabSessionId=str(self.collab_session_id),
+            deleted=self.deleted,
+            deletedDagRunIds=[str(item) for item in self.deleted_dag_run_ids],
         )
         return result

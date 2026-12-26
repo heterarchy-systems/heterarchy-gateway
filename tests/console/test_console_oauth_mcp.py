@@ -1,7 +1,5 @@
 """OAuth 2.0 discovery/registration/token flows and Streamable HTTP MCP endpoint tests."""
 
-import base64
-import hashlib
 import json
 from collections.abc import Iterator
 from pathlib import Path
@@ -27,6 +25,7 @@ from app.shared.ingredient_element.gateway.oauth_mcp_enums import (
     OAuthClientAuthMethodEnum,
     OAuthMcpBudgetEnum,
 )
+from tests.shared.discussion_test_builder import pkce_pair
 from tests.shared.gateway_test_builder import (
     GatewaySettingsBuilder,
     GatewayTestClientBuilder,
@@ -56,6 +55,7 @@ _EXPECTED_TOOLS = [
     "heterarchy_create_agent_profile",
     "heterarchy_update_agent_profile",
     "heterarchy_create_organization",
+    "heterarchy_delete_organization",
     "heterarchy_create_organization_team",
     "heterarchy_add_organization_team_member",
     "heterarchy_delete_organization_team",
@@ -98,13 +98,6 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClie
         yield test_client
 
 
-def _pkce_pair() -> tuple[str, str]:
-    verifier = "heterarchy-verifier-0123456789-abcdefghijklmnopqrstuvwxyz"
-    digest = hashlib.sha256(verifier.encode("ascii")).digest()
-    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
-    return verifier, challenge
-
-
 def _register_public_client(client: TestClient, redirect_uri: str) -> str:
     response = client.post(
         "/oauth/register",
@@ -125,7 +118,9 @@ def _register_public_client(client: TestClient, redirect_uri: str) -> str:
 def _authorization_code_tokens(client: TestClient) -> dict[str, str | int]:
     redirect_uri = "https://claude.ai/api/mcp/auth_callback"
     client_id = _register_public_client(client, redirect_uri)
-    verifier, challenge = _pkce_pair()
+    verifier, challenge = pkce_pair(
+        verifier="heterarchy-verifier-0123456789-abcdefghijklmnopqrstuvwxyz"
+    )
     authorize = client.get(
         "/oauth/authorize",
         params={
@@ -228,7 +223,9 @@ def test_authorization_code_pkce_and_refresh_flow(client: TestClient) -> None:
 def test_pkce_mismatch_and_foreign_redirect_are_rejected(client: TestClient) -> None:
     redirect_uri = "http://127.0.0.1:33418/callback"
     client_id = _register_public_client(client, redirect_uri)
-    _verifier, challenge = _pkce_pair()
+    _verifier, challenge = pkce_pair(
+        verifier="heterarchy-verifier-0123456789-abcdefghijklmnopqrstuvwxyz"
+    )
     foreign = client.get(
         "/oauth/authorize",
         params={"client_id": client_id, "redirect_uri": "https://evil.invalid/cb"},
@@ -637,6 +634,9 @@ def test_mcp_native_organization_tools_read_orchestration_and_surface_rejections
             "profileId": "00000000-0000-7000-8000-000000000202",
             "participationId": "00000000-0000-7000-8000-000000000203",
             "displayName": "Astra",
+            "cliEngine": None,
+            "modelId": None,
+            "reasoningEffort": None,
         },
         "createdAtMs": 1_700_000_000_000,
         "updatedAtMs": 1_700_000_000_000,
@@ -713,3 +713,112 @@ def test_mcp_native_organization_tools_read_orchestration_and_surface_rejections
         f"/internal/v1/organizations/{organization_id}/ledger",
         f"/internal/v1/organizations/{missing_id}/ledger",
     ]
+
+
+def test_authorize_and_token_support_rfc8707_resource_and_reject_foreign_target(
+    client: TestClient,
+) -> None:
+    """RFC 8707 resource indicators succeed for matching MCP endpoints and fail closed otherwise."""
+    redirect_uri = "https://antigravity.google/oauth-callback"
+    client_id = _register_public_client(client=client, redirect_uri=redirect_uri)
+    verifier, challenge = pkce_pair(
+        verifier="heterarchy-verifier-0123456789-abcdefghijklmnopqrstuvwxyz"
+    )
+    proxied = {"x-forwarded-proto": "https", "x-forwarded-host": "gw.example.com"}
+
+    mismatched = client.get(
+        "/oauth/authorize",
+        params={
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "response_type": "code",
+            "state": "ag-state",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "resource": "https://evil.invalid/mcp",
+        },
+        headers=proxied,
+        follow_redirects=False,
+    )
+    assert mismatched.status_code == 400
+    assert "invalid_target" in mismatched.json()["detail"]
+
+    authorized = client.get(
+        "/oauth/authorize",
+        params={
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "response_type": "code",
+            "state": "ag-state",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "resource": "https://gw.example.com/mcp/",
+        },
+        headers=proxied,
+        follow_redirects=False,
+    )
+    assert authorized.status_code == 302
+    code = parse_qs(urlsplit(authorized.headers["location"]).query)["code"][0]
+
+    exchanged = client.post(
+        "/oauth/token",
+        data={
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": redirect_uri,
+            "client_id": client_id,
+            "code_verifier": verifier,
+            "resource": "https://gw.example.com/mcp",
+        },
+        headers=proxied,
+    )
+    assert exchanged.status_code == 200
+    tokens = exchanged.json()
+
+    initialized = client.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-03-26", "capabilities": {}},
+        },
+        headers={**proxied, "authorization": f"Bearer {tokens['access_token']}"},
+    )
+    assert initialized.status_code == 200
+
+    refreshed = client.post(
+        "/oauth/token",
+        data={
+            "grant_type": "refresh_token",
+            "refresh_token": str(tokens["refresh_token"]),
+            "client_id": client_id,
+            "resource": "https://gw.example.com/mcp",
+        },
+        headers=proxied,
+    )
+    assert refreshed.status_code == 200
+
+
+def test_mcp_require_oauth_setting_enforces_bearer_on_local_direct_requests() -> None:
+    """Setting mcp_require_oauth=True on GatewayRuntimeSettings rejects unauthenticated local /mcp."""
+    with (
+        GatewayTestClientBuilder()
+        .with_test_redis()
+        .with_mcp_require_oauth(enabled=True)
+        .build_client() as strict_client
+    ):
+        denied = strict_client.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": 1, "method": "ping", "params": {}},
+        )
+        assert denied.status_code == 401
+        assert "www-authenticate" in denied.headers
+        tokens = _authorization_code_tokens(strict_client)
+        allowed = strict_client.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": 2, "method": "ping", "params": {}},
+            headers={"authorization": f"Bearer {tokens['access_token']}"},
+        )
+        assert allowed.status_code == 200
+        assert allowed.json() == {"jsonrpc": "2.0", "id": 2, "result": {}}

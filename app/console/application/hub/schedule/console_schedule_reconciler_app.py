@@ -15,7 +15,7 @@ from app.console.application.hub.schedule.console_schedule_continuity_app import
     extract_discussion_result_summary,
     report_occurrence_transition,
 )
-from app.console.application.hub.schedule.console_schedule_dag_executor import (
+from app.console.application.hub.schedule.console_schedule_dag_monitor_app import (
     _resolve_terminal_report,
     build_dag_result_summary,
     extract_inspection_escalation_details,
@@ -300,7 +300,7 @@ async def _run_reattached_dag_task(
 async def reconcile_interrupted_schedule_occurrences(
     *,
     database: ConsoleDatabase,
-    orchestration_caller_factory: Callable[[], OrchestrationCalling] | None,
+    orchestration_caller_factory: Callable[[], OrchestrationCalling],
     timeout_floor_seconds: float = 10.0,
     spawn_reattached: bool = True,
 ) -> dict[str, asyncio.Task[None]]:
@@ -311,7 +311,7 @@ async def reconcile_interrupted_schedule_occurrences(
 
     Args:
         database: Application-scoped ConsoleDatabase owner.
-        orchestration_caller_factory: Optional factory producing local-auth Orchestration callers.
+        orchestration_caller_factory: Factory producing local-auth Orchestration callers.
         timeout_floor_seconds: Baseline runtime timeout floor for re-attached DAG monitors.
         spawn_reattached: When True, spawn background asyncio Tasks for still-active runs.
     Return:
@@ -328,7 +328,7 @@ async def reconcile_interrupted_schedule_occurrences(
         )
     if not rows:
         return reattached
-    calling = orchestration_caller_factory() if orchestration_caller_factory is not None else None
+    calling = orchestration_caller_factory()
     for row in rows:
         if row.execution_id is None or row.claim_token is None:
             await mark_interrupted_unknown(
@@ -353,7 +353,7 @@ async def reconcile_interrupted_schedule_occurrences(
                         error=None,
                     )
                     continue
-            elif isinstance(action, ScheduledDiscussionAction) and calling is not None:
+            elif isinstance(action, ScheduledDiscussionAction):
                 disc = await ConsoleDiscussionApplication(
                     orchestration_calling=calling
                 ).read_session(session_id=row.execution_id)
@@ -385,11 +385,7 @@ async def reconcile_interrupted_schedule_occurrences(
                     )
                     continue
                 if spawn_reattached and disc_status == DiscussionStatusEnum.RUNNING.value:
-                    task_caller = (
-                        orchestration_caller_factory()
-                        if orchestration_caller_factory is not None
-                        else calling
-                    )
+                    task_caller = orchestration_caller_factory()
                     reattached[row.occurrence_id] = asyncio.create_task(
                         _run_reattached_discussion_task(
                             database=database,
@@ -405,11 +401,7 @@ async def reconcile_interrupted_schedule_occurrences(
                         name=f"schedule-reattach-disc-{row.occurrence_id}",
                     )
                     continue
-            elif (
-                isinstance(action, ScheduledDagAction)
-                and calling is not None
-                and row.workspace_id is not None
-            ):
+            elif isinstance(action, ScheduledDagAction) and row.workspace_id is not None:
                 inspected = await inspect_dag_run_with_backoff(
                     run_app=DagRunApplication(calling=calling),
                     workspace_id=UUID(row.workspace_id),
@@ -481,11 +473,7 @@ async def reconcile_interrupted_schedule_occurrences(
                                 if sched_row is not None
                                 else None
                             )
-                        task_caller = (
-                            orchestration_caller_factory()
-                            if orchestration_caller_factory is not None
-                            else calling
-                        )
+                        task_caller = orchestration_caller_factory()
                         reattached[row.occurrence_id] = asyncio.create_task(
                             _run_reattached_dag_task(
                                 database=database,
@@ -520,7 +508,7 @@ async def reconcile_interrupted_schedule_occurrences(
 async def reattach_orphaned_running_schedule_occurrences(
     *,
     database: ConsoleDatabase,
-    orchestration_caller_factory: Callable[[], OrchestrationCalling] | None,
+    orchestration_caller_factory: Callable[[], OrchestrationCalling],
     active_occurrence_ids: set[str],
     timeout_floor_seconds: float = 10.0,
 ) -> dict[str, asyncio.Task[None]]:
@@ -528,15 +516,13 @@ async def reattach_orphaned_running_schedule_occurrences(
 
     Args:
         database: Application-scoped ConsoleDatabase owner.
-        orchestration_caller_factory: Optional factory producing local-auth Orchestration callers.
+        orchestration_caller_factory: Factory producing local-auth Orchestration callers.
         active_occurrence_ids: Occurrence identifiers already monitored in this runner process.
         timeout_floor_seconds: Baseline runtime timeout floor for re-attached DAG monitors.
     Return:
         Mapping of newly re-attached occurrence_id to background asyncio.Task.
     """
     reattached: dict[str, asyncio.Task[None]] = {}
-    if orchestration_caller_factory is None:
-        return reattached
     query = select(ScheduledOccurrenceORM).where(
         ScheduledOccurrenceORM.status.in_(
             (

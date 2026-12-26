@@ -6,7 +6,7 @@ import httpx
 import pytest
 from fastapi import status
 
-from app.console.application.console_chat_app import build_runner_turn_context
+from app.console.application.console_chat_app import build_runner_turn_dispatch_context
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.schema.chat.console_chat_schema import ConsoleChatRequest
 from tests.shared.gateway_test_builder import GatewaySettingsBuilder, GatewayTestClientBuilder
@@ -32,18 +32,20 @@ async def test_workspace_skill_is_injected_into_runner_payload(tmp_path: Path) -
         try:
             await database.ensure_schema()
             async with database.create_session() as session:
-                payload = await build_runner_turn_context(
-                    session=session,
-                    request=ConsoleChatRequest(
-                        thread_id="thread-local-skill",
-                        workspace_path=str(tmp_path),
-                        message="Inspect the current task",
-                        attached_skills=("scheduled-local-contract",),
-                    ),
-                    run_id="run-local-skill",
-                    workspace_cwd=tmp_path,
-                    timeout_seconds=10.0,
-                )
+                payload = (
+                    await build_runner_turn_dispatch_context(
+                        session=session,
+                        request=ConsoleChatRequest(
+                            thread_id="thread-local-skill",
+                            workspace_path=str(tmp_path),
+                            message="Inspect the current task",
+                            attached_skills=("scheduled-local-contract",),
+                        ),
+                        run_id="run-local-skill",
+                        workspace_cwd=tmp_path,
+                        timeout_seconds=10.0,
+                    )
+                ).run_payload
             assert "Require evidence from the exact scheduled workspace." in payload["prompt"]
         finally:
             await database.dispose()

@@ -57,20 +57,15 @@ class SituationBoardBucketCountsDto:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SituationBoardDrillDownDto:
-    """Immutable navigation target payload for one Situation Board item."""
+class DagRunDrillDownDto:
+    """Drill-down navigation target pointing to one autonomous DAG run."""
 
-    target: SituationBoardDrillDownTargetEnum
-    dag_run_id: UUID | None
+    dag_run_id: UUID
     organization_id: UUID | None
     team_id: UUID | None
-    decision_id: UUID | None
-    mission_id: UUID | None
-    discussion_session_id: str | None
-    schedule_id: str | None
 
     def to_dict(self) -> SituationBoardDrillDownDict:
-        """Serialize the drill-down target using camelCase wire keys.
+        """Serialize the DAG-run drill-down using exact wire camelCase keys.
 
         Args:
             None.
@@ -78,16 +73,171 @@ class SituationBoardDrillDownDto:
             Complete camelCase drill-down dictionary.
         """
         result = SituationBoardDrillDownDict(
-            target=self.target.value,
-            dagRunId=optional_uuid(value=self.dag_run_id),
+            target=SituationBoardDrillDownTargetEnum.DAG_RUN.value,
+            dagRunId=str(self.dag_run_id),
             organizationId=optional_uuid(value=self.organization_id),
             teamId=optional_uuid(value=self.team_id),
+            decisionId=None,
+            missionId=None,
+            discussionSessionId=None,
+            scheduleId=None,
+        )
+        return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class GovernanceDrillDownDto:
+    """Drill-down navigation target pointing to an Organization governance view."""
+
+    organization_id: UUID
+    team_id: UUID | None
+    decision_id: UUID | None
+
+    def to_dict(self) -> SituationBoardDrillDownDict:
+        """Serialize the governance drill-down using exact wire camelCase keys.
+
+        Args:
+            None.
+        Return:
+            Complete camelCase drill-down dictionary.
+        """
+        result = SituationBoardDrillDownDict(
+            target=SituationBoardDrillDownTargetEnum.GOVERNANCE.value,
+            dagRunId=None,
+            organizationId=str(self.organization_id),
+            teamId=optional_uuid(value=self.team_id),
             decisionId=optional_uuid(value=self.decision_id),
-            missionId=optional_uuid(value=self.mission_id),
+            missionId=None,
+            discussionSessionId=None,
+            scheduleId=None,
+        )
+        return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DecisionInboxDrillDownDto:
+    """Drill-down navigation target pointing to one open owner decision."""
+
+    organization_id: UUID
+    decision_id: UUID
+    team_id: UUID | None
+
+    def to_dict(self) -> SituationBoardDrillDownDict:
+        """Serialize the decision-inbox drill-down using exact wire camelCase keys.
+
+        Args:
+            None.
+        Return:
+            Complete camelCase drill-down dictionary.
+        """
+        result = SituationBoardDrillDownDict(
+            target=SituationBoardDrillDownTargetEnum.DECISION_INBOX.value,
+            dagRunId=None,
+            organizationId=str(self.organization_id),
+            teamId=optional_uuid(value=self.team_id),
+            decisionId=str(self.decision_id),
+            missionId=None,
+            discussionSessionId=None,
+            scheduleId=None,
+        )
+        return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MissionDrillDownDto:
+    """Drill-down navigation target pointing to one Organization Team mission."""
+
+    organization_id: UUID
+    team_id: UUID
+    mission_id: UUID
+
+    def to_dict(self) -> SituationBoardDrillDownDict:
+        """Serialize the mission drill-down using exact wire camelCase keys.
+
+        Args:
+            None.
+        Return:
+            Complete camelCase drill-down dictionary.
+        """
+        result = SituationBoardDrillDownDict(
+            target=SituationBoardDrillDownTargetEnum.MISSION.value,
+            dagRunId=None,
+            organizationId=str(self.organization_id),
+            teamId=str(self.team_id),
+            decisionId=None,
+            missionId=str(self.mission_id),
+            discussionSessionId=None,
+            scheduleId=None,
+        )
+        return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DiscussionDrillDownDto:
+    """Drill-down navigation target pointing to one Discussion Arena session."""
+
+    discussion_session_id: str
+    organization_id: UUID | None
+    team_id: UUID | None
+
+    def to_dict(self) -> SituationBoardDrillDownDict:
+        """Serialize the discussion drill-down using exact wire camelCase keys.
+
+        Args:
+            None.
+        Return:
+            Complete camelCase drill-down dictionary.
+        """
+        result = SituationBoardDrillDownDict(
+            target=SituationBoardDrillDownTargetEnum.DISCUSSION.value,
+            dagRunId=None,
+            organizationId=optional_uuid(value=self.organization_id),
+            teamId=optional_uuid(value=self.team_id),
+            decisionId=None,
+            missionId=None,
             discussionSessionId=self.discussion_session_id,
+            scheduleId=None,
+        )
+        return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ScheduleDrillDownDto:
+    """Drill-down navigation target pointing to one Console schedule."""
+
+    schedule_id: str
+    organization_id: UUID | None
+    team_id: UUID | None
+
+    def to_dict(self) -> SituationBoardDrillDownDict:
+        """Serialize the schedule drill-down using exact wire camelCase keys.
+
+        Args:
+            None.
+        Return:
+            Complete camelCase drill-down dictionary.
+        """
+        result = SituationBoardDrillDownDict(
+            target=SituationBoardDrillDownTargetEnum.SCHEDULE.value,
+            dagRunId=None,
+            organizationId=optional_uuid(value=self.organization_id),
+            teamId=optional_uuid(value=self.team_id),
+            decisionId=None,
+            missionId=None,
+            discussionSessionId=None,
             scheduleId=self.schedule_id,
         )
         return result
+
+
+type SituationBoardDrillDownDto = (
+    DagRunDrillDownDto
+    | GovernanceDrillDownDto
+    | DecisionInboxDrillDownDto
+    | MissionDrillDownDto
+    | DiscussionDrillDownDto
+    | ScheduleDrillDownDto
+)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

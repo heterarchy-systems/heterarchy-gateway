@@ -8,21 +8,25 @@ from app.console.schema.notifications.console_notification_schema import (
     ConsoleNotificationMutationResponse,
     PublishConsoleNotificationRequest,
 )
-from app.console.utils.notification_reconcile_utils import (
-    reconcile_missed_discussion_completions,
-)
-from app.console.utils.notification_recovery_utils import (
+from app.console.utils.notification_cas_utils import read_notification_revision
+from app.console.utils.notification_key_utils import (
     NotificationRecipientNamespace,
     build_recipient_namespace,
-    clear_all_notifications_with_tombstones,
     decode_notification_item,
-    delete_notification_with_tombstone,
     item_redis_key,
+    notification_store_unavailable_error,
+)
+from app.console.utils.notification_lifecycle_utils import (
+    clear_all_notifications_with_tombstones,
+    delete_notification_with_tombstone,
     mark_all_unread_atomically,
     mark_single_item_read_atomically,
-    notification_store_unavailable_error,
+)
+from app.console.utils.notification_mutation_utils import (
     publish_notification_with_dedupe,
-    read_notification_revision,
+)
+from app.console.utils.notification_reconcile_utils import (
+    reconcile_missed_discussion_completions,
 )
 from app.console.utils.redis_resp_client import (
     RedisEndpoint,
@@ -70,7 +74,7 @@ async def load_active_notification_items(
     endpoint: RedisEndpoint,
     namespace: NotificationRecipientNamespace,
     now_ms: int,
-    redis_pool: RedisConnectionPool | None = None,
+    redis_pool: RedisConnectionPool,
 ) -> list[ConsoleNotificationItem]:
     """Prune expired index entries and load active notifications within 3-day retention.
 
@@ -78,7 +82,7 @@ async def load_active_notification_items(
         endpoint: Parsed Redis TCP endpoint.
         namespace: Isolated recipient Redis namespace.
         now_ms: Current Unix timestamp in milliseconds.
-        redis_pool: Optional shared RedisConnectionPool for socket reuse.
+        redis_pool: Shared RedisConnectionPool for socket reuse.
     Return:
         Newest-first list of active ConsoleNotificationItem records.
     """
@@ -143,7 +147,7 @@ async def load_active_notification_items_and_revision(
     endpoint: RedisEndpoint,
     namespace: NotificationRecipientNamespace,
     now_ms: int,
-    redis_pool: RedisConnectionPool | None = None,
+    redis_pool: RedisConnectionPool,
 ) -> tuple[list[ConsoleNotificationItem], int]:
     """Load active notifications alongside the current durable mutation revision.
 
@@ -151,7 +155,7 @@ async def load_active_notification_items_and_revision(
         endpoint: Parsed Redis TCP endpoint.
         namespace: Isolated recipient Redis namespace.
         now_ms: Current Unix epoch milliseconds.
-        redis_pool: Optional shared RedisConnectionPool for socket reuse.
+        redis_pool: Shared RedisConnectionPool for socket reuse.
     Return:
         Tuple ``(active_items, durable_revision)``.
     """
@@ -186,7 +190,7 @@ async def count_unread_after_mutation(
     endpoint: RedisEndpoint,
     namespace: NotificationRecipientNamespace,
     now_ms: int,
-    redis_pool: RedisConnectionPool | None = None,
+    redis_pool: RedisConnectionPool,
 ) -> int:
     """Count remaining unread notifications cleanly after an atomic mutation commits.
 
@@ -194,7 +198,7 @@ async def count_unread_after_mutation(
         endpoint: Parsed Redis TCP endpoint.
         namespace: Isolated recipient Redis namespace.
         now_ms: Current Unix epoch milliseconds.
-        redis_pool: Optional shared RedisConnectionPool for socket reuse.
+        redis_pool: Shared RedisConnectionPool for socket reuse.
     Return:
         Non-negative unread count (0 when readback hits a transient error after commit).
     """
@@ -205,7 +209,7 @@ async def count_unread_after_mutation(
             now_ms=now_ms,
             redis_pool=redis_pool,
         )
-    except Exception:
+    except RedisRespError, OSError, TimeoutError:
         _LOGGER.debug("Skipping post-commit unread count readback after transient Redis error")
         return 0
     unread = sum(0 if (entry.read or entry.archived) else 1 for entry in items)
@@ -216,29 +220,29 @@ async def load_reconciled_notification_snapshot(
     *,
     endpoint: RedisEndpoint,
     namespace: NotificationRecipientNamespace,
-    orchestration_calling: OrchestrationCalling | None,
-    redis_pool: RedisConnectionPool | None,
+    orchestration_calling: OrchestrationCalling,
+    redis_pool: RedisConnectionPool,
 ) -> tuple[list[ConsoleNotificationItem], int, bool]:
     """Reconcile missed completions when possible and load active notifications plus revision.
 
     Args:
         endpoint: Parsed Redis TCP endpoint.
         namespace: Isolated recipient Redis namespace.
-        orchestration_calling: Optional Orchestration caller for missed-completion backfill.
-        redis_pool: Optional shared RedisConnectionPool for socket reuse.
+        orchestration_calling: Orchestration caller for missed-completion backfill.
+        redis_pool: Shared RedisConnectionPool for socket reuse.
     Return:
         Tuple ``(active_items_including_archived, durable_revision, redis_connected)``.
     """
     now_ms = now_epoch_ms()
     try:
-        if orchestration_calling is not None:
-            await reconcile_missed_discussion_completions(
-                endpoint=endpoint,
-                orchestration_calling=orchestration_calling,
-                now_ms=now_ms,
-                timeout_seconds=notification_command_timeout_seconds(),
-                namespace=namespace,
-            )
+        await reconcile_missed_discussion_completions(
+            endpoint=endpoint,
+            orchestration_calling=orchestration_calling,
+            now_ms=now_ms,
+            timeout_seconds=notification_command_timeout_seconds(),
+            redis_pool=redis_pool,
+            namespace=namespace,
+        )
         loaded_items, revision = await load_active_notification_items_and_revision(
             endpoint=endpoint,
             namespace=namespace,
@@ -246,28 +250,29 @@ async def load_reconciled_notification_snapshot(
             redis_pool=redis_pool,
         )
         return (loaded_items, revision, True)
-    except Exception:
+    except (RedisRespError, OSError, TimeoutError) as error:
+        _LOGGER.warning("Notification Redis snapshot unavailable: %s", error)
         return ([], 0, False)
 
 
-class ConsoleNotificationApplication:
-    """Coordinate 3-day Redis notification storage, recipient isolation, recovery, and Pub/Sub."""
+class ConsoleNotificationReadApplication:
+    """Read active notifications and backfill missed Orchestration completions via Redis."""
 
     def __init__(
         self,
         *,
         redis_url: str,
-        orchestration_calling: OrchestrationCalling | None = None,
+        orchestration_calling: OrchestrationCalling,
+        redis_pool: RedisConnectionPool,
         recipient_id: str | None = None,
-        redis_pool: RedisConnectionPool | None = None,
     ) -> None:
-        """Bind the configured Redis endpoint, optional Orchestration client, and recipient scope.
+        """Bind Redis endpoint, Orchestration backfill caller, pool, and recipient scope.
 
         Args:
             redis_url: Validated redis:// endpoint string.
-            orchestration_calling: Optional Orchestration client for missed-completion backfill.
+            orchestration_calling: Orchestration client for missed-completion backfill.
+            redis_pool: Shared RedisConnectionPool for socket reuse.
             recipient_id: Optional opaque recipient identifier isolating Redis keys and Pub/Sub.
-            redis_pool: Optional shared RedisConnectionPool for socket reuse.
         Return:
             None.
         """
@@ -302,16 +307,29 @@ class ConsoleNotificationApplication:
         result = (response, revision)
         return result
 
-    async def list_notifications(self) -> ConsoleNotificationListResponse:
-        """Read active notifications within 3-day TTL and backfill missed completions.
+
+class ConsoleNotificationMutationApplication:
+    """Coordinate 3-day Redis notification publish, read, delete, and clear mutations."""
+
+    def __init__(
+        self,
+        *,
+        redis_url: str,
+        redis_pool: RedisConnectionPool,
+        recipient_id: str | None = None,
+    ) -> None:
+        """Bind the configured Redis endpoint, pool, and recipient scope.
 
         Args:
-            None.
+            redis_url: Validated redis:// endpoint string.
+            redis_pool: Shared RedisConnectionPool for socket reuse.
+            recipient_id: Optional opaque recipient identifier isolating Redis keys and Pub/Sub.
         Return:
-            ConsoleNotificationListResponse with Redis health and newest-first items.
+            None.
         """
-        response, _revision = await self.list_notifications_with_revision()
-        return response
+        self._endpoint = parse_redis_endpoint(redis_url=redis_url)
+        self._namespace = build_recipient_namespace(recipient_id=recipient_id)
+        self._redis_pool = redis_pool
 
     async def publish_notification(
         self,
@@ -330,6 +348,7 @@ class ConsoleNotificationApplication:
             request=request,
             now_ms=now_epoch_ms(),
             timeout_seconds=notification_command_timeout_seconds(),
+            redis_pool=self._redis_pool,
             namespace=self._namespace,
         )
         return result
@@ -349,6 +368,7 @@ class ConsoleNotificationApplication:
             notification_id=cleaned_id,
             now_ms=now_ms,
             timeout_seconds=notification_command_timeout_seconds(),
+            redis_pool=self._redis_pool,
             namespace=self._namespace,
         )
         unread = await count_unread_after_mutation(
@@ -380,7 +400,7 @@ class ConsoleNotificationApplication:
                 now_ms=now_ms,
                 redis_pool=self._redis_pool,
             )
-        except (OSError, TimeoutError, RedisRespError, ValueError, Exception) as error:
+        except (OSError, TimeoutError, RedisRespError, ValueError) as error:
             raise notification_store_unavailable_error(
                 detail="Notification Redis store is unavailable for mark-all-read"
             ) from error
@@ -389,6 +409,7 @@ class ConsoleNotificationApplication:
             active_ids=[item.id for item in active_items],
             now_ms=now_ms,
             timeout_seconds=notification_command_timeout_seconds(),
+            redis_pool=self._redis_pool,
             namespace=self._namespace,
         )
         result = ConsoleNotificationMutationResponse(
@@ -417,6 +438,7 @@ class ConsoleNotificationApplication:
             cleaned_id=cleaned_id,
             now_ms=now_ms,
             timeout_seconds=notification_command_timeout_seconds(),
+            redis_pool=self._redis_pool,
             namespace=self._namespace,
         )
         unread = await count_unread_after_mutation(
@@ -444,6 +466,7 @@ class ConsoleNotificationApplication:
             endpoint=self._endpoint,
             now_ms=now_epoch_ms(),
             timeout_seconds=notification_command_timeout_seconds(),
+            redis_pool=self._redis_pool,
             namespace=self._namespace,
         )
         result = ConsoleNotificationMutationResponse(

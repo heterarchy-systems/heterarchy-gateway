@@ -21,7 +21,6 @@ from app.shared.types.wire_scalar_types import (
 
 type SnapshotUUID = NonNilWireUUID
 type DagRevision = Annotated[Int64, Field(ge=1)]
-type NonNegativeDagRevision = Annotated[Int64, Field(ge=0)]
 type PositiveInt64 = Annotated[Int64, Field(gt=0)]
 type SignedInt32 = Annotated[int, Field(ge=INT32_MIN, le=INT32_MAX)]
 type WorkAttempt = UInt32

@@ -24,6 +24,7 @@ from app.console.schema.hub.console_item_folder_schema import (
     DeleteConsoleItemFolderResponse,
     DeleteDagRunRecordsRequest,
     DeleteDiscussionRecordsRequest,
+    DeleteOrganizationRecordsRequest,
     MoveConsoleItemsToFolderRequest,
     RenameConsoleItemFolderRequest,
 )
@@ -88,15 +89,8 @@ class ConsoleItemFolderApplication:
         assignments = [
             ConsoleItemFolderAssignment(item_id=row.item_id, folder_id=row.folder_id)
             for row in meta_rows
-            if row.folder_id is not None and row.folder_id in folder_ids and not row.is_deleted
+            if row.folder_id is not None and row.folder_id in folder_ids
         ]
-        deleted = sorted(
-            {
-                normalize_record_id(item_kind=item_kind, item_id=row.item_id)
-                for row in meta_rows
-                if row.is_deleted
-            }
-        )
         counts: dict[str, int] = {}
         for assignment in assignments:
             counts[assignment.folder_id] = counts.get(assignment.folder_id, 0) + 1
@@ -106,7 +100,6 @@ class ConsoleItemFolderApplication:
                 _folder_item(row=row, item_count=counts.get(row.folder_id, 0)) for row in folders
             ],
             assignments=assignments,
-            deleted_item_ids=deleted,
         )
         return result
 
@@ -165,7 +158,6 @@ class ConsoleItemFolderApplication:
             await self._session.scalars(
                 select(ConsoleItemMetaORM.item_id).where(
                     ConsoleItemMetaORM.folder_id == folder_id,
-                    ConsoleItemMetaORM.is_deleted.is_(False),
                 )
             )
         )
@@ -262,7 +254,6 @@ class ConsoleItemFolderApplication:
                     workspace_id=workspace_id,
                     custom_title=None,
                     is_favorite=False,
-                    is_deleted=False,
                     parent_item_id=None,
                     execution_mode=None,
                     folder_id=folder_id,
@@ -299,7 +290,6 @@ class ConsoleItemFolderApplication:
         rows = await self._session.scalars(
             select(ConsoleItemMetaORM.item_id).where(
                 ConsoleItemMetaORM.folder_id == folder_id,
-                ConsoleItemMetaORM.is_deleted.is_(False),
             )
         )
         result = len(list(rows))
@@ -361,6 +351,19 @@ async def delete_record_folder(
             )
         )
         deleted = outcome.deleted_session_ids
+    elif folder.item_kind == ConsoleFolderItemKindEnum.ORGANIZATION.value:
+        org_ids = [uuid for raw in released if (uuid := _canonical_uuid_or_none(value=raw))]
+        workspace_uuid = _canonical_uuid_or_none(value=folder.workspace_id)
+        if org_ids:
+            org_outcome = await cleanup.delete_organizations(
+                payload=DeleteOrganizationRecordsRequest(
+                    workspace_id=workspace_uuid,
+                    organization_ids=org_ids,
+                )
+            )
+            deleted: list[str] = org_outcome.deleted_organization_ids
+        else:
+            deleted = []
     else:
         workspace_uuid = _canonical_uuid_or_none(value=folder.workspace_id)
         run_ids = [uuid for raw in released if (uuid := _canonical_uuid_or_none(value=raw))]

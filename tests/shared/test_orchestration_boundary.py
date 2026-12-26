@@ -108,7 +108,7 @@ def _run_operation(
 
     async def exercise() -> OrchestrationOutcomeDto[_ProbeResultDict]:
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            calling = OrchestrationCalling(client, "https://orchestration.test")
+            calling = OrchestrationCalling(client, "https://orchestration.test", authorization=None)
             result = await execute_orchestration_operation(
                 calling,
                 "GET",

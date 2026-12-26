@@ -6,10 +6,12 @@ from uuid import UUID
 from app.orchestration.application.inner_dto.types.realtime_types import (
     OrchestrationRealtimeEventDict,
     OrchestrationResyncNoticeDict,
+    RealtimeCommentFrameDict,
+    RealtimeEventFrameDict,
     RealtimeLagDetailsDict,
     RealtimeLagReasonDict,
     RealtimeQueuedFrameDict,
-    RealtimeSseFrameDict,
+    RealtimeResyncFrameDict,
 )
 from app.shared.ingredient_element.orchestration.realtime_enums import (
     RealtimeEventKindEnum,
@@ -118,39 +120,79 @@ class OrchestrationResyncNoticeDto:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RealtimeSseFrameDto:
-    """Bounded validated frame with a separate source SSE cursor."""
+class RealtimeCommentFrameDto:
+    """Validated source comment or keepalive frame with zero extraneous nullable fields."""
 
-    kind: RealtimeSseFrameKindEnum
-    event_name: RealtimeSseEventNameEnum | None
-    cursor: str | None
-    sequence: int | None
-    retry_ms: int | None
-    comment: str | None
-    event: OrchestrationRealtimeEventDto | None
-    resync: OrchestrationResyncNoticeDto | None
+    comment: str
 
-    def to_dict(self) -> RealtimeSseFrameDict:
-        """Serialize relay metadata and its optional typed source payload.
+    def to_dict(self) -> RealtimeCommentFrameDict:
+        """Serialize the comment frame into its closed wire dictionary.
 
         Args:
             None.
         Return:
-            Closed relay-frame mapping with required nullable fields.
+            Closed comment-frame mapping.
         """
-        event = self.event.to_dict() if self.event is not None else None
-        resync = self.resync.to_dict() if self.resync is not None else None
-        result = RealtimeSseFrameDict(
-            kind=self.kind,
+        result = RealtimeCommentFrameDict(
+            kind=RealtimeSseFrameKindEnum.COMMENT,
+            comment=self.comment,
+        )
+        return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RealtimeEventFrameDto:
+    """Validated source state-change event frame bound to its source SSE cursor."""
+
+    event_name: RealtimeSseEventNameEnum
+    cursor: str
+    sequence: int
+    event: OrchestrationRealtimeEventDto
+
+    def to_dict(self) -> RealtimeEventFrameDict:
+        """Serialize the state-change event frame into its closed wire dictionary.
+
+        Args:
+            None.
+        Return:
+            Closed event-frame mapping.
+        """
+        result = RealtimeEventFrameDict(
+            kind=RealtimeSseFrameKindEnum.EVENT,
             eventName=self.event_name,
             cursor=self.cursor,
             sequence=self.sequence,
-            retryMs=self.retry_ms,
-            comment=self.comment,
-            event=event,
-            resync=resync,
+            event=self.event.to_dict(),
         )
         return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RealtimeResyncFrameDto:
+    """Validated source terminal resynchronization notice frame without a cursor."""
+
+    event_name: RealtimeSseEventNameEnum
+    retry_ms: int
+    resync: OrchestrationResyncNoticeDto
+
+    def to_dict(self) -> RealtimeResyncFrameDict:
+        """Serialize the terminal resync notice frame into its closed wire dictionary.
+
+        Args:
+            None.
+        Return:
+            Closed resync-frame mapping.
+        """
+        result = RealtimeResyncFrameDict(
+            kind=RealtimeSseFrameKindEnum.RESYNC,
+            eventName=self.event_name,
+            retryMs=self.retry_ms,
+            resync=self.resync.to_dict(),
+        )
+        return result
+
+
+type RealtimeSseFrameDto = RealtimeCommentFrameDto | RealtimeEventFrameDto | RealtimeResyncFrameDto
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

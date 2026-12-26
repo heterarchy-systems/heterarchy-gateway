@@ -55,8 +55,17 @@ class McpDiscoverySourceEnum(StrEnum):
 
     HETERARCHY_BUILTIN = "heterarchy_builtin"
     CODEX_GLOBAL = "codex_global"
+    CLAUDE_GLOBAL = "claude_global"
     ANTIGRAVITY_GLOBAL = "antigravity_global"
     WORKSPACE_CONFIG = "workspace_config"
+
+
+class McpCliEngineTargetEnum(StrEnum):
+    """Supported host CLI configuration targets for unified MCP synchronization."""
+
+    CODEX = "codex"
+    CLAUDE = "claude"
+    GEMINI = "gemini"
 
 
 class McpRoleScopeTargetEnum(StrEnum):
@@ -106,7 +115,6 @@ class ConsoleMcpRegistryBudgetEnum(IntEnum):
     MAX_ARG_CHARS = 512
     MAX_URL_CHARS = 1024
     MAX_ENV_KEYS = 32
-    MAX_ENV_KEY_CHARS = 128
     MAX_DESCRIPTION_CHARS = 400
     MAX_WORKSPACE_IDS = 32
     MAX_PINNED_TOOLS = 256

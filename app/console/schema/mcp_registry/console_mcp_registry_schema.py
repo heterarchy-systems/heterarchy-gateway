@@ -12,12 +12,17 @@ from app.console.schema.mcp_registry.console_mcp_registry_validators import (
     normalize_mcp_workspace_ids,
     validate_mcp_server_payload,
 )
+from app.console.schema.mcp_registry.console_mcp_transport_schema import (
+    McpTransportSpec,
+    build_mcp_transport_spec,
+)
 from app.console.schema.types.console_mcp_registry_types import (
     WireMcpAccessClass,
     WireMcpDiagnosticProbeStatus,
     WireMcpRegistryTransport,
     WireMcpRoleScopeTarget,
     WireMcpScope,
+    WireMcpServerSlug,
 )
 from app.orchestration.schema.types.dag_run_types import NonNilCanonicalDagRunUUID
 from app.shared.base_schema import StrictSchemaModel
@@ -31,15 +36,6 @@ from app.shared.ingredient_element.gateway.console_mcp_registry_enums import (
     McpToolAccessEnum,
 )
 from app.shared.types.wire_scalar_types import fill_optional_wire_keys
-
-type WireMcpServerSlug = Annotated[
-    str,
-    Field(
-        min_length=1,
-        max_length=int(ConsoleMcpRegistryBudgetEnum.MAX_SERVER_ID_CHARS),
-        pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$",
-    ),
-]
 
 _UPSERT_MCP_SERVER_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
     ("displayName", None),
@@ -115,6 +111,49 @@ class McpPinnedToolSchema(StrictSchemaModel):
         return result
 
 
+def mcp_pin_set_rejection_reason(
+    *,
+    access_class: McpAccessClassEnum,
+    transport: McpRegistryTransportEnum,
+    url: str | None,
+    pinned_tools: list[McpPinnedToolSchema],
+) -> str | None:
+    """Return a rejection reason if a pin list violates Runner access, duplicate, or TLS rules.
+
+    Args:
+        access_class: Validated MCP server access class.
+        transport: Validated MCP server transport.
+        url: Optional HTTP(S) MCP endpoint URL.
+        pinned_tools: Candidate operator-reviewed tool pin entries.
+    Return:
+        Human-readable rejection message, or None when the pin list is valid.
+    """
+    names = [pin.tool_name for pin in pinned_tools]
+    duplicate_message = (
+        "pinnedTools must not contain duplicate toolName entries"
+        if len(names) != len(set(names))
+        else None
+    )
+    access_message = (
+        "read_only MCP servers cannot contain WRITE tool pins"
+        if access_class == McpAccessClassEnum.READ_ONLY
+        and any(pin.access == McpToolAccessEnum.WRITE.value for pin in pinned_tools)
+        else None
+    )
+    tls_message = (
+        "Runner cannot enforce pinned tools over HTTPS MCP endpoints"
+        if pinned_tools
+        and transport == McpRegistryTransportEnum.STREAMABLE_HTTP
+        and url is not None
+        and url.strip().lower().startswith("https://")
+        else None
+    )
+    return next(
+        (message for message in (duplicate_message, access_message, tls_message) if message),
+        None,
+    )
+
+
 class McpServerPinFilterSchema(StrictSchemaModel):
     """Filter one pin list through Runner access, duplicate, and TLS contracts."""
 
@@ -132,29 +171,11 @@ class McpServerPinFilterSchema(StrictSchemaModel):
         Return:
             The unchanged validated pin filter.
         """
-        names = [pin.tool_name for pin in self.pinned_tools]
-        duplicate_message = (
-            "pinnedTools must not contain duplicate toolName entries"
-            if len(names) != len(set(names))
-            else None
-        )
-        access_message = (
-            "read_only MCP servers cannot contain WRITE tool pins"
-            if self.access_class == McpAccessClassEnum.READ_ONLY
-            and any(pin.access == McpToolAccessEnum.WRITE.value for pin in self.pinned_tools)
-            else None
-        )
-        tls_message = (
-            "Runner cannot enforce pinned tools over HTTPS MCP endpoints"
-            if self.pinned_tools
-            and self.transport == McpRegistryTransportEnum.STREAMABLE_HTTP
-            and self.url is not None
-            and self.url.strip().lower().startswith("https://")
-            else None
-        )
-        failure = next(
-            (message for message in (duplicate_message, access_message, tls_message) if message),
-            None,
+        failure = mcp_pin_set_rejection_reason(
+            access_class=self.access_class,
+            transport=self.transport,
+            url=self.url,
+            pinned_tools=self.pinned_tools,
         )
         if failure is not None:
             raise ValueError(failure)
@@ -310,7 +331,24 @@ class UpsertMcpRegistryServerRequest(StrictSchemaModel):
             url=self.url,
             pinned_tools=self.pinned_tools or [],
         )
+        _ = self.to_transport_spec()
         result = self
+        return result
+
+    def to_transport_spec(self) -> McpTransportSpec:
+        """Convert validated flat transport fields into the closed McpTransportSpec union.
+
+        Args:
+            None.
+        Return:
+            StdioMcpTransportSpec or StreamableHttpMcpTransportSpec.
+        """
+        result = build_mcp_transport_spec(
+            transport=McpRegistryTransportEnum(self.transport),
+            command=self.command,
+            args=self.args,
+            url=self.url,
+        )
         return result
 
 
@@ -351,6 +389,22 @@ class ConsoleMcpServerItem(StrictSchemaModel):
     enabled: Annotated[bool, Field(description="Whether enabled in the unified catalog.")]
     description: Annotated[str, Field(description="Server capability description.")]
     updated_at_ms: Annotated[int, Field(alias="updatedAtMs", ge=0)]
+
+    def to_transport_spec(self) -> McpTransportSpec:
+        """Convert persisted catalog transport fields into the closed McpTransportSpec union.
+
+        Args:
+            None.
+        Return:
+            StdioMcpTransportSpec or StreamableHttpMcpTransportSpec.
+        """
+        result = build_mcp_transport_spec(
+            transport=McpRegistryTransportEnum(self.transport),
+            command=self.command,
+            args=self.args,
+            url=self.url,
+        )
+        return result
 
 
 class ConsoleMcpRegistryProbeRequest(StrictSchemaModel):

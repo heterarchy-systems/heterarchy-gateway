@@ -10,13 +10,13 @@ from pydantic import ValidationError
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.console.application.hub.console_project_app import resolve_project_lock_keys
+from app.console.application.hub.console_project_alias_lock_app import resolve_project_lock_keys
 from app.console.application.hub.console_project_lock_registry import KeyedProjectLockRegistry
 from app.console.application.hub.console_project_scope_app import (
     _execute_phase_one_under_lock,
     _execute_phase_two_under_lock,
-    _ProvisionPhaseOneResult,
 )
+from app.console.application.hub.console_project_scope_intent_store import _ProvisionPhaseOneResult
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.database.console_hub_orm import (
     ConsoleProjectORM,
@@ -32,6 +32,7 @@ from app.orchestration.application.inner_dto.types.orchestration_outcome_types i
 from app.orchestration.application.inner_dto.types.organization.organization_native_types import (
     OrganizationCreateResponseDict,
     ProjectOrganizationResponseDict,
+    ProjectOrganizationsResponseDict,
 )
 from app.orchestration.application.organization.organization_native_app import (
     OrganizationNativeApplication,
@@ -424,6 +425,43 @@ async def read_project_organization(
         else read
     )
     result = OrchestrationOutcomeDto[ProjectOrganizationResponseDict](
+        status_code=outcome.status_code,
+        body_kind=outcome.body_kind,
+        response=response,
+    )
+    return result
+
+
+async def read_project_organizations(
+    *,
+    database: ConsoleDatabase,
+    orchestration_calling: OrchestrationCalling,
+    project_id: str,
+) -> OrchestrationOutcomeDto[ProjectOrganizationsResponseDict]:
+    """Read all ACTIVE Organizations of the project's workspace ordered newest first.
+
+    Args:
+        database: Application-scoped ConsoleDatabase owner.
+        orchestration_calling: Request-scoped Orchestration caller.
+        project_id: Exact Console project identifier.
+    Return:
+        Original source HTTP status and typed project Organizations list or backend error.
+    """
+    workspace_id = await _require_project_workspace_id(database=database, project_id=project_id)
+    outcome = await OrganizationNativeApplication(
+        calling=orchestration_calling
+    ).fetch_workspace_organizations(workspace_id=workspace_id)
+    read = outcome.response
+    response: ProjectOrganizationsResponseDict | OrchestrationBackendErrorDict = (
+        ProjectOrganizationsResponseDict(
+            projectId=project_id,
+            workspaceId=read["workspaceId"],
+            organizations=read["organizations"],
+        )
+        if "workspaceId" in read
+        else read
+    )
+    result = OrchestrationOutcomeDto[ProjectOrganizationsResponseDict](
         status_code=outcome.status_code,
         body_kind=outcome.body_kind,
         response=response,

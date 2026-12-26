@@ -361,6 +361,9 @@ def _build_orchestration_launch_request(
     effective_approval_mode = (
         ConsoleChatApprovalModeEnum.READ_ONLY if roster.read_only_roster else request.approval_mode
     )
+    has_writable_mcp = any(
+        str(server.access_class) == "write_capable" for server in (mcp_servers or ())
+    )
     return LaunchAutonomousDagRunRequest(
         requestId=request.request_id,
         title=cleaned_title,
@@ -378,7 +381,11 @@ def _build_orchestration_launch_request(
         agentSlots=roster.launch_slots,
         excludedModels=excluded_models,
         approvalMode=effective_approval_mode,
-        permissions=resolve_console_permissions(approval_mode=effective_approval_mode),
+        permissions=resolve_console_permissions(
+            approval_mode=effective_approval_mode,
+            ceo_full_delegation=bool(request.ceo_full_delegation),
+            has_writable_mcp=has_writable_mcp,
+        ),
         defaultWorktreePath=resolve_worktree_path(
             request=request,
             verified_root_path=verified_root_path,
@@ -420,7 +427,7 @@ async def _resolve_console_launch_mcp_servers(
         Non-empty LaunchDagRunMcpServerSchema list or None when omitted/empty.
     """
     if request.mcp_servers is not None:
-        return request.mcp_servers or None
+        return request.mcp_servers
     mcp_context = await resolve_workspace_dag_run_mcp_context(
         session=session,
         workspace_id=workspace_id,
@@ -430,7 +437,7 @@ async def _resolve_console_launch_mcp_servers(
         runner_sync_body=mcp_context.runner_sync_body,
     )
     require_runner_mcp_config_applied(sync_status=sync_status)
-    return mcp_context.mcp_servers or None
+    return mcp_context.mcp_servers
 
 
 class ConsoleDagRunLaunchApplication:
@@ -444,7 +451,7 @@ class ConsoleDagRunLaunchApplication:
         runner_calling: RunnerCalling,
         session: AsyncSession,
         cache_store: RedisCacheStore,
-        alexandria_calling: AlexandriaCalling | None = None,
+        alexandria_calling: AlexandriaCalling,
     ) -> None:
         """Bind request-scoped callers, Console DB session, and Redis cache store.
 
@@ -454,7 +461,7 @@ class ConsoleDagRunLaunchApplication:
             runner_calling: Pooled heterarchy-runner caller.
             session: Request-scoped Console database session.
             cache_store: Shared Redis cache store for CLI settings.
-            alexandria_calling: Optional pooled Alexandria caller for G3 context packs.
+            alexandria_calling: Pooled Alexandria caller for G3 context packs.
         Return:
             None.
         """
@@ -528,7 +535,9 @@ class ConsoleDagRunLaunchApplication:
             excluded_models=effective_excluded_models,
             mcp_servers=effective_mcp_servers,
         )
-        outcome = await DagRunDriverApplication(calling=self._orchestration_calling).launch_dag_run(
+        outcome = await DagRunDriverApplication(
+            calling=self._orchestration_calling
+        ).submit_prepared_dag_run(
             workspace_id=workspace_id,
             request=launch_request,
         )

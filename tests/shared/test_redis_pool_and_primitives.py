@@ -2,252 +2,20 @@
 
 import asyncio
 import time
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
 
+import httpx
 import pytest
 
 from app.console.application.notifications.console_notification_relay import (
     _iter_notification_pubsub_sse,
 )
+from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.redis.redis_coordination import RedisCoordinationStore, RedisRateLimitDecision
 from app.shared.redis.redis_pool import RedisConnectionPool
 from app.shared.redis.redis_store import RedisCacheStore
-from app.shared.redis.resp_wire import RedisRespError, read_resp_frame
+from app.shared.redis.resp_wire import RedisRespError
 from tests.shared.gateway_test_builder import GatewaySettingsBuilder, GatewayTestClientBuilder
-
-
-def _encode_bulk_string(value: str | None) -> bytes:
-    """Encode a RESP2 bulk string or null bulk string."""
-    if value is None:
-        return b"$-1\r\n"
-    raw = value.encode("utf-8")
-    return f"${len(raw)}\r\n".encode("ascii") + raw + b"\r\n"
-
-
-def _encode_array(items: list[bytes]) -> bytes:
-    """Encode a RESP2 array of pre-encoded wire frames."""
-    return f"*{len(items)}\r\n".encode("ascii") + b"".join(items)
-
-
-@dataclass(slots=True)
-class _RespTestServer:
-    """Deterministic loopback RESP2 test server supporting pool, CAS, GETDEL, and fault injection."""
-
-    kv: dict[str, str] = field(default_factory=dict)
-    ttls_sec: dict[str, int] = field(default_factory=dict)
-    expire_calls: list[tuple[str, int, str | None]] = field(default_factory=list)
-    key_versions: dict[str, int] = field(default_factory=dict)
-    command_log: list[tuple[str, ...]] = field(default_factory=list)
-    active_writers: set[asyncio.StreamWriter] = field(default_factory=set)
-    accepted_connections: int = 0
-    active_connections: int = 0
-    max_concurrent_connections: int = 0
-    support_getdel: bool = True
-    drop_next_reused_before_reply: bool = False
-    drop_next_partial_reply: bool = False
-    command_delay_seconds: float = 0.0
-    stall_command_event: asyncio.Event | None = None
-    stall_reached_event: asyncio.Event | None = None
-
-    def _bump(self, key: str) -> None:
-        self.key_versions[key] = self.key_versions.get(key, 0) + 1
-
-    def close_all_clients(self) -> None:
-        """Force-close all currently idle server-side sockets to simulate idle FIN/EOF."""
-        for writer in list(self.active_writers):
-            if not writer.is_closing():
-                writer.close()
-
-    async def _execute_one(
-        self,
-        args: list[str],
-        writer: asyncio.StreamWriter,
-    ) -> bytes:
-        verb = args[0].upper()
-        self.command_log.append(tuple(args))
-        if self.command_delay_seconds > 0.0:
-            await asyncio.sleep(self.command_delay_seconds)
-        if verb == "PING":
-            return b"+PONG\r\n"
-        if verb == "SELECT":
-            return b"+OK\r\n"
-        if verb == "GET" and len(args) >= 2:
-            return _encode_bulk_string(self.kv.get(args[1]))
-        if verb == "SET" and len(args) >= 3:
-            key, val = args[1], args[2]
-            upper_opts = [opt.upper() for opt in args[3:]]
-            if "NX" in upper_opts and key in self.kv:
-                return b"$-1\r\n"
-            self.kv[key] = val
-            self._bump(key)
-            for idx in range(3, len(args) - 1):
-                opt = args[idx].upper()
-                if opt == "EX":
-                    self.ttls_sec[key] = int(args[idx + 1])
-                elif opt == "PX":
-                    self.ttls_sec[key] = max(1, (int(args[idx + 1]) + 999) // 1000)
-            return b"+OK\r\n"
-        if verb == "DEL" and len(args) >= 2:
-            removed = 0
-            for key in args[1:]:
-                if key in self.kv:
-                    del self.kv[key]
-                    self.ttls_sec.pop(key, None)
-                    removed += 1
-                    self._bump(key)
-            return f":{removed}\r\n".encode("ascii")
-        if verb == "GETDEL" and len(args) >= 2:
-            if not self.support_getdel:
-                return b"-ERR unknown command 'GETDEL'\r\n"
-            key = args[1]
-            existing = self.kv.pop(key, None)
-            self.ttls_sec.pop(key, None)
-            if existing is not None:
-                self._bump(key)
-            return _encode_bulk_string(existing)
-        if verb == "INCR" and len(args) >= 2:
-            key = args[1]
-            nxt = int(self.kv.get(key, "0")) + 1
-            self.kv[key] = str(nxt)
-            self._bump(key)
-            return f":{nxt}\r\n".encode("ascii")
-        if verb == "EXPIRE" and len(args) >= 3:
-            key = args[1]
-            seconds = int(args[2])
-            flag = args[3].upper() if len(args) >= 4 else None
-            self.expire_calls.append((key, seconds, flag))
-            if key not in self.kv:
-                return b":0\r\n"
-            if flag == "NX" and key in self.ttls_sec:
-                return b":0\r\n"
-            self.ttls_sec[key] = seconds
-            return b":1\r\n"
-        if verb == "TTL" and len(args) >= 2:
-            key = args[1]
-            if key not in self.kv:
-                return b":-2\r\n"
-            if key not in self.ttls_sec:
-                return b":-1\r\n"
-            return f":{self.ttls_sec[key]}\r\n".encode("ascii")
-        if verb == "ZREMRANGEBYSCORE":
-            return b":0\r\n"
-        if verb == "ZREVRANGE":
-            return _encode_array([])
-        if verb == "SUBSCRIBE" and len(args) >= 2:
-            channel = args[1]
-            return _encode_array(
-                [
-                    _encode_bulk_string("subscribe"),
-                    _encode_bulk_string(channel),
-                    b":1\r\n",
-                ]
-            )
-        return f"-ERR unknown command '{verb}'\r\n".encode()
-
-    async def handle_client(
-        self,
-        reader: asyncio.StreamReader,
-        writer: asyncio.StreamWriter,
-    ) -> None:
-        """Serve one persistent RESP2 TCP client connection with WATCH/MULTI/EXEC support."""
-        self.accepted_connections += 1
-        self.active_connections += 1
-        self.max_concurrent_connections = max(
-            self.max_concurrent_connections,
-            self.active_connections,
-        )
-        self.active_writers.add(writer)
-        commands_on_conn = 0
-        watched_versions: dict[str, int] = {}
-        in_multi = False
-        queued: list[list[str]] = []
-        try:
-            while True:
-                try:
-                    frame = await read_resp_frame(reader=reader)
-                except asyncio.IncompleteReadError, RedisRespError, ConnectionError:
-                    break
-                if not isinstance(frame, list) or not frame:
-                    break
-                args = [str(part) for part in frame]
-                commands_on_conn += 1
-
-                if self.drop_next_reused_before_reply and commands_on_conn > 1:
-                    self.drop_next_reused_before_reply = False
-                    break
-                if self.drop_next_partial_reply:
-                    self.drop_next_partial_reply = False
-                    writer.write(b"$10\r\nabc")
-                    await writer.drain()
-                    break
-                if self.stall_command_event is not None:
-                    if self.stall_reached_event is not None:
-                        self.stall_reached_event.set()
-                    await self.stall_command_event.wait()
-
-                verb = args[0].upper()
-                if verb == "WATCH" and not in_multi:
-                    for key in args[1:]:
-                        watched_versions[key] = self.key_versions.get(key, 0)
-                    writer.write(b"+OK\r\n")
-                elif verb == "UNWATCH" and not in_multi:
-                    watched_versions.clear()
-                    writer.write(b"+OK\r\n")
-                elif verb == "MULTI":
-                    in_multi = True
-                    queued = []
-                    writer.write(b"+OK\r\n")
-                elif verb == "DISCARD":
-                    in_multi = False
-                    queued = []
-                    watched_versions.clear()
-                    writer.write(b"+OK\r\n")
-                elif verb == "EXEC":
-                    in_multi = False
-                    pending = queued
-                    queued = []
-                    dirty = any(
-                        self.key_versions.get(k, 0) != v for k, v in watched_versions.items()
-                    )
-                    watched_versions.clear()
-                    if dirty:
-                        writer.write(b"*-1\r\n")
-                    else:
-                        exec_replies = [await self._execute_one(cmd, writer) for cmd in pending]
-                        writer.write(_encode_array(exec_replies))
-                elif in_multi:
-                    queued.append(args)
-                    writer.write(b"+QUEUED\r\n")
-                else:
-                    reply = await self._execute_one(args, writer)
-                    writer.write(reply)
-                await writer.drain()
-        except ConnectionError:
-            pass
-        finally:
-            self.active_writers.discard(writer)
-            self.active_connections -= 1
-            if not writer.is_closing():
-                writer.close()
-
-
-@asynccontextmanager
-async def _running_server(
-    *,
-    support_getdel: bool = True,
-) -> AsyncIterator[tuple[str, _RespTestServer]]:
-    """Run one loopback RESP2 server on an ephemeral port and clean up on exit."""
-    state = _RespTestServer(support_getdel=support_getdel)
-    server = await asyncio.start_server(state.handle_client, "127.0.0.1", 0)
-    port = server.sockets[0].getsockname()[1]
-    try:
-        yield f"redis://127.0.0.1:{port}/0", state
-    finally:
-        state.close_all_clients()
-        server.close()
-        await server.wait_closed()
+from tests.shared.resp_test_server import running_resp_server as _running_server
 
 
 @pytest.mark.asyncio
@@ -266,10 +34,9 @@ async def test_pool_reuses_sockets_bounds_concurrency_and_recovers_from_stale_eo
             assert await pool.execute_command(parts=("PING",)) == "PONG"
             assert await pool.execute_command(parts=("PING",)) == "PONG"
             assert server.accepted_connections == 1
-            metrics = pool.snapshot_metrics()
-            assert metrics.created_connections == 1
-            assert metrics.reused_connections == 2
-            assert metrics.idle_connections == 1
+            assert pool._state.created_connections == 1
+            assert pool._state.reused_connections == 2
+            assert len(pool._state.idle) == 1
 
             # Bounded concurrency: 6 concurrent slow commands on max_size=2 never exceed 2 sockets.
             server.command_delay_seconds = 0.03
@@ -287,18 +54,17 @@ async def test_pool_reuses_sockets_bounds_concurrency_and_recovers_from_stale_eo
             assert await pool.execute_command(parts=("PING",)) == "PONG"
 
             # Case B: Idle socket dies right as next command is written (pre-reply EOF -> 1 retry).
-            pre_retry_created = pool.snapshot_metrics().created_connections
+            pre_retry_created = pool._state.created_connections
             server.drop_next_reused_before_reply = True
             assert await pool.execute_command(parts=("PING",)) == "PONG"
-            after_retry = pool.snapshot_metrics()
-            assert after_retry.stale_retries == 1
-            assert after_retry.created_connections == pre_retry_created + 1
+            assert pool._state.stale_retries == 1
+            assert pool._state.created_connections == pre_retry_created + 1
 
             # Case C: Mid-frame partial EOF must NOT blindly retry; must fail & discard broken socket.
             server.drop_next_partial_reply = True
             with pytest.raises(RedisRespError):
                 await pool.execute_command(parts=("PING",))
-            assert pool.snapshot_metrics().stale_retries == 1
+            assert pool._state.stale_retries == 1
             assert await pool.execute_command(parts=("PING",)) == "PONG"
 
             # Case D: Cancelled command mid-flight discards socket cleanly without leaking tasks.
@@ -319,14 +85,14 @@ async def test_pool_reuses_sockets_bounds_concurrency_and_recovers_from_stale_eo
             assert await pool.execute_command(parts=("PING",)) == "PONG"
             leaked = [t for t in asyncio.all_tasks() if t not in baseline and t is not stalled_task]
             # Exclude in-process server handler tasks for currently idle pooled socket(s).
-            assert len(leaked) <= pool.snapshot_metrics().idle_connections
+            assert len(leaked) <= len(pool._state.idle)
         finally:
             await pool.aclose()
 
         # Idempotent aclose rejects subsequent work cleanly.
         await pool.aclose()
-        assert pool.snapshot_metrics().closed is True
-        assert pool.snapshot_metrics().idle_connections == 0
+        assert pool._state.closed is True
+        assert len(pool._state.idle) == 0
         with pytest.raises(RedisRespError, match="closed"):
             await pool.execute_command(parts=("PING",))
 
@@ -341,29 +107,40 @@ async def test_notification_keepalive_revision_polls_reuse_pooled_connection() -
             connect_timeout_seconds=1.0,
             command_timeout_seconds=1.0,
         )
-        try:
-            stream = _iter_notification_pubsub_sse(
-                redis_url=redis_url,
-                poll_timeout_seconds=0.03,
-                redis_pool=pool,
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _req: httpx.Response(404)),
+            base_url="http://127.0.0.1:8798",
+        ) as http_client:
+            calling = OrchestrationCalling(
+                client=http_client,
+                base_url="http://127.0.0.1:8798",
+                authorization=None,
             )
             try:
-                first_snapshot = await asyncio.wait_for(anext(stream), timeout=2.0)
-                assert b'"kind":"snapshot"' in first_snapshot
-                # Collect 3 keepalive ticks -> 3 GET revision_key polls over the shared pool.
-                for _ in range(3):
-                    tick = await asyncio.wait_for(anext(stream), timeout=2.0)
-                    assert tick == b": keepalive\n\n"
-            finally:
-                await stream.aclose()
+                stream = _iter_notification_pubsub_sse(
+                    redis_url=redis_url,
+                    orchestration_calling=calling,
+                    poll_timeout_seconds=0.03,
+                    redis_pool=pool,
+                )
+                try:
+                    first_snapshot = await asyncio.wait_for(anext(stream), timeout=2.0)
+                    assert b'"kind":"snapshot"' in first_snapshot
+                    # Collect 3 keepalive ticks -> 3 GET revision_key polls over the shared pool.
+                    for _ in range(3):
+                        tick = await asyncio.wait_for(anext(stream), timeout=2.0)
+                        assert tick == b": keepalive\n\n"
+                finally:
+                    await stream.aclose()
 
-            metrics = pool.snapshot_metrics()
-            assert metrics.created_connections == 1
-            assert metrics.reused_connections >= 2
-            rev_gets = [cmd for cmd in server.command_log if cmd[0] == "GET" and "rev" in cmd[1]]
-            assert len(rev_gets) >= 3
-        finally:
-            await pool.aclose()
+                assert pool._state.created_connections == 1
+                assert pool._state.reused_connections >= 2
+                rev_gets = [
+                    cmd for cmd in server.command_log if cmd[0] == "GET" and "rev" in cmd[1]
+                ]
+                assert len(rev_gets) >= 3
+            finally:
+                await pool.aclose()
 
 
 @pytest.mark.asyncio
@@ -641,7 +418,7 @@ async def test_gateway_test_builder_isolates_redis_pool_and_preserves_settings_d
         assert await cache.write_str(key="leak-check", value="nope", ttl_seconds=30) is False
         assert await cache.read_str(key="leak-check") is None
         assert await coord.check_rate_limit(key="rl", limit=1, window_seconds=10) == (True, 0, 0)
-        assert pool.snapshot_metrics().created_connections == 0
+        assert pool._state.created_connections == 0
 
     async with _running_server() as (redis_url, server):
         app_a = GatewayTestClientBuilder().with_redis_url(redis_url).build_app()

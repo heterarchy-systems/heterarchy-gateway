@@ -28,7 +28,7 @@ from app.console.utils.cli_utils import (
     ensure_local_cli_chat_request,
     explicit_orchestration_authorization,
 )
-from app.console.utils.notification_recovery_utils import local_notification_recipient_id
+from app.console.utils.notification_key_utils import local_notification_recipient_id
 from app.shared.api_calling_box.alexandria_calling import AlexandriaCalling
 from app.shared.api_calling_box.forge_calling import ForgeCalling
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling

@@ -15,8 +15,8 @@ from fastapi import FastAPI, HTTPException, status
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.bootstrap import SharedProvider, create_app
-from app.console.application.hub import console_project_scope_app
+from app.bootstrap import create_app
+from app.bootstrap_providers import SharedProvider
 from app.console.application.hub.console_project_lock_registry import KeyedProjectLockRegistry
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.shared.settings_modules.database_settings import DatabaseSettings
@@ -131,45 +131,15 @@ def _delete_project_directly_in_db(
     project_id: str,
     workspace_id: str,
 ) -> None:
+    del workspace_id
     pg_schema.execute_sync(
         sql="DELETE FROM console_projects WHERE project_id = $1",
         args=(project_id,),
     )
-    for target_id in sorted({project_id, workspace_id}):
-        pg_schema.execute_sync(
-            sql="""
-            INSERT INTO console_item_metadata
-                (item_kind, item_id, workspace_id, custom_title, is_favorite, is_deleted,
-                 parent_item_id, execution_mode, updated_at_ms)
-            VALUES ('workspace', $1, $2, NULL, FALSE, TRUE, NULL, NULL, 1700000099999)
-            ON CONFLICT (item_kind, item_id) DO UPDATE SET
-                workspace_id = EXCLUDED.workspace_id,
-                custom_title = EXCLUDED.custom_title,
-                is_favorite = EXCLUDED.is_favorite,
-                is_deleted = EXCLUDED.is_deleted,
-                parent_item_id = EXCLUDED.parent_item_id,
-                execution_mode = EXCLUDED.execution_mode,
-                updated_at_ms = EXCLUDED.updated_at_ms
-            """,
-            args=(target_id, target_id),
-        )
-    rows = pg_schema.fetch_rows_sync(
-        sql="SELECT attempt_id, payload_json FROM console_scope_intents WHERE project_id = $1",
+    pg_schema.execute_sync(
+        sql="DELETE FROM console_scope_intents WHERE project_id = $1",
         args=(project_id,),
     )
-    for attempt_id, raw in rows:
-        parsed = json.loads(str(raw))
-        if isinstance(parsed, dict):
-            parsed["delete_requested"] = True
-            parsed["updated_at_ms"] = 1_700_000_099_999
-            pg_schema.execute_sync(
-                sql=(
-                    "UPDATE console_scope_intents "
-                    "SET updated_at_ms = $1, payload_json = $2 "
-                    "WHERE project_id = $3 AND attempt_id = $4"
-                ),
-                args=(1_700_000_099_999, json.dumps(parsed), project_id, str(attempt_id)),
-            )
 
 
 def _b64_nopad(text: str) -> str:
@@ -1043,14 +1013,13 @@ def test_delete_race_by_adopted_workspace_id_fences_and_tombstones_both_ids(
                 },
             )
         workspace_id = request.url.path.removeprefix("/internal/v1/workspaces/")
-        if request.url.path.endswith("/organization") and workspace_id != request.url.path:
-            # Project delete reads each workspace's Organization first; none exists here.
+        if request.url.path.endswith("/organizations") and workspace_id != request.url.path:
+            # Project delete reads each workspace's Organizations first; none exists here.
             return httpx.Response(
                 status.HTTP_200_OK,
                 json={
-                    "workspaceId": workspace_id.removesuffix("/organization"),
-                    "organization": None,
-                    "activity": None,
+                    "workspaceId": workspace_id.removesuffix("/organizations"),
+                    "organizations": [],
                 },
             )
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
@@ -1080,32 +1049,7 @@ def test_delete_race_by_adopted_workspace_id_fences_and_tombstones_both_ids(
             )
             assert upserted.status_code == status.HTTP_200_OK
 
-            # Step 2: item-metadata(workspace) tombstone on adopted workspace W blocks ensure-scope.
-            hide_w = await client.post(
-                "/diagnostics/console/item-metadata",
-                json={
-                    "item_kind": "workspace",
-                    "item_id": _ADOPTED_WORKSPACE_UUID,
-                    "is_deleted": True,
-                },
-            )
-            assert hide_w.status_code == status.HTTP_200_OK
-            blocked_by_w = await client.post(
-                f"/diagnostics/console/projects/{_PROJECT_UUID}/ensure-scope"
-            )
-            assert blocked_by_w.status_code == status.HTTP_409_CONFLICT
-
-            # Unhide W, then race ensure-scope(P) against DELETE /projects/{W}.
-            unhide_w = await client.post(
-                "/diagnostics/console/item-metadata",
-                json={
-                    "item_kind": "workspace",
-                    "item_id": _ADOPTED_WORKSPACE_UUID,
-                    "is_deleted": False,
-                },
-            )
-            assert unhide_w.status_code == status.HTTP_200_OK
-
+            # Step 2: race ensure-scope(P) against DELETE /projects/{W}.
             pause_before_orch = True
             ensure_task = asyncio.create_task(
                 client.post(f"/diagnostics/console/projects/{_PROJECT_UUID}/ensure-scope")
@@ -1124,22 +1068,16 @@ def test_delete_race_by_adopted_workspace_id_fences_and_tombstones_both_ids(
             assert delete_resp.json()["projects"] == []
 
             meta = (await client.get("/diagnostics/console/item-metadata")).json()["items"]
-            deleted_ws_ids = {
-                item["item_id"]
-                for item in meta
-                if item["item_kind"] == "workspace" and item["is_deleted"] is True
-            }
-            assert {_PROJECT_UUID, _ADOPTED_WORKSPACE_UUID}.issubset(deleted_ws_ids)
+            assert all(
+                item["item_id"] not in {_PROJECT_UUID, _ADOPTED_WORKSPACE_UUID} for item in meta
+            )
 
             diag = await client.get(
                 f"/diagnostics/console/projects/scope-intents?project_id={_PROJECT_UUID}",
                 headers=auth_headers,
             )
             assert diag.status_code == status.HTTP_200_OK
-            items = diag.json()["items"]
-            assert items
-            assert all(item["delete_requested"] is True for item in items)
-            assert all(item["project_exists"] is False for item in items)
+            assert diag.json()["items"] == []
 
     with pg_schema:
         asyncio.run(exercise())
@@ -1272,16 +1210,6 @@ def test_adopted_project_owns_its_organization_through_the_adopted_workspace_id(
                 base_url="http://testserver",
             ) as client,
         ):
-            # A deleted project that had adopted W left W tombstoned.
-            hidden = await client.post(
-                "/diagnostics/console/item-metadata",
-                json={
-                    "item_kind": "workspace",
-                    "item_id": _ADOPTED_WORKSPACE_UUID,
-                    "is_deleted": True,
-                },
-            )
-            assert hidden.status_code == status.HTTP_200_OK
             registered = await client.post(
                 "/diagnostics/console/projects",
                 json={
@@ -1758,11 +1686,11 @@ def test_authenticated_scope_intents_diagnostics_after_delete_and_pagination(
     project_dir.mkdir()
 
     def handle(request: httpx.Request) -> httpx.Response:
-        if request.url.path == f"/internal/v1/workspaces/{_PROJECT_UUID}/organization":
-            # Project delete reads the project's Organization first; none exists here.
+        if request.url.path == f"/internal/v1/workspaces/{_PROJECT_UUID}/organizations":
+            # Project delete reads the project's Organizations first; none exists here.
             return httpx.Response(
                 status.HTTP_200_OK,
-                json={"workspaceId": _PROJECT_UUID, "organization": None, "activity": None},
+                json={"workspaceId": _PROJECT_UUID, "organizations": []},
             )
         return httpx.Response(status.HTTP_503_SERVICE_UNAVAILABLE, json={"detail": "down"})
 
@@ -1802,11 +1730,6 @@ def test_authenticated_scope_intents_diagnostics_after_delete_and_pagination(
             >= 400
         )
 
-        # Delete project -> must commit delete + tombstone + delete_requested=True atomically.
-        deleted = client.delete(f"/diagnostics/console/projects/{_PROJECT_UUID}")
-        assert deleted.status_code == status.HTTP_200_OK
-        assert deleted.json()["projects"] == []
-
         # Page size > 100 or unknown query key rejected with 422.
         assert (
             client.get(
@@ -1823,7 +1746,7 @@ def test_authenticated_scope_intents_diagnostics_after_delete_and_pagination(
             == status.HTTP_422_UNPROCESSABLE_CONTENT
         )
 
-        # Authenticated query returns deleted project's intents with bounded pagination.
+        # Authenticated query returns active project's intents with bounded pagination.
         page1 = client.get(
             f"/diagnostics/console/projects/scope-intents?project_id={_PROJECT_UUID}&limit=1&offset=0",
             headers=auth_headers,
@@ -1837,12 +1760,24 @@ def test_authenticated_scope_intents_diagnostics_after_delete_and_pagination(
         assert len(body1["items"]) == 1
         item = body1["items"][0]
         assert item["project_id"] == _PROJECT_UUID
-        assert item["project_exists"] is False
-        assert item["delete_requested"] is True
+        assert item["project_exists"] is True
+        assert item["delete_requested"] is False
         assert item["status"] == "UNCERTAIN"
         assert item["attempt_id"]
         assert item["stage"]
         assert item["uncertain_reason"]
+
+        # Delete project -> hard-deletes project and scope intents atomically.
+        deleted = client.delete(f"/diagnostics/console/projects/{_PROJECT_UUID}")
+        assert deleted.status_code == status.HTTP_200_OK
+        assert deleted.json()["projects"] == []
+        after_delete = client.get(
+            f"/diagnostics/console/projects/scope-intents?project_id={_PROJECT_UUID}",
+            headers=auth_headers,
+        )
+        assert after_delete.status_code == status.HTTP_200_OK
+        assert after_delete.json()["total_count"] == 0
+        assert after_delete.json()["items"] == []
 
 
 def test_delayed_commit_after_delete_is_not_treated_as_completed(
@@ -2211,7 +2146,7 @@ def test_lock_registry_reacquires_in_global_order_when_canonical_id_changes_unde
         # 1st attempt: resolve(1) -> acquire -> verify(2) mismatch -> release
         # 2nd attempt: resolve(3) -> acquire -> verify(4) match -> yield!
         assert observed_calls == [1, 2, 3, 4]
-        assert registry.active_key_count() == 0
+        assert len(registry._slots) == 0
 
         # Continuous canonical drift exceeds max_retries and fails with 409 Conflict.
         drift_counter = 0
@@ -2225,7 +2160,7 @@ def test_lock_registry_reacquires_in_global_order_when_canonical_id_changes_unde
             async with registry.acquire_stable(resolve_keys=endlessly_drifting, max_retries=2):
                 pass
         assert retry_exc.value.status_code == status.HTTP_409_CONFLICT
-        assert registry.active_key_count() == 0
+        assert len(registry._slots) == 0
 
         # Contended lock exceeds bounded wait timeout and fails with 409 Conflict.
         async with registry.acquire_ordered(keys=("id:contended",)):
@@ -2236,7 +2171,7 @@ def test_lock_registry_reacquires_in_global_order_when_canonical_id_changes_unde
                 ):
                     pass
             assert timeout_exc.value.status_code == status.HTTP_409_CONFLICT
-        assert registry.active_key_count() == 0
+        assert len(registry._slots) == 0
 
     asyncio.run(exercise())
 
@@ -2420,9 +2355,6 @@ def test_forge_5_field_mismatch_fails_closed_and_timeout_readback_recovers_uncer
                 },
             )
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
-
-    # Keep unused import warning clean by verifying module constant is intact.
-    assert console_project_scope_app.SCOPE_INTENT_MAX_RECORDS == 512
 
     with (
         GatewayTestClientBuilder()

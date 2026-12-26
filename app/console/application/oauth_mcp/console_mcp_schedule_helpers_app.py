@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import logging
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -15,7 +16,7 @@ from app.console.application.hub.schedule.console_schedule_continuity_app import
 from app.console.database.console_hub_orm import ConsoleProjectORM
 from app.console.exceptions.console_exceptions import console_invalid_error
 from app.console.schema.chat.console_chat_schema import ConsoleChatRequest
-from app.console.schema.discussion.console_discussion_schema import CreateDiscussionRequest
+from app.console.schema.discussion.console_discussion_request_schema import CreateDiscussionRequest
 from app.console.schema.hub.console_schedule_schema import (
     ScheduleCronTrigger,
     ScheduledAction,
@@ -43,7 +44,7 @@ from app.forge.schema.workspace.forge_workspace_inventory_schema import (
 from app.orchestration.application.autonomy.autonomy_scope_app import AutonomyScopeApplication
 from app.shared.api_calling_box.forge_calling import ForgeCalling
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
-from app.shared.exception import BaseExcept
+from app.shared.exception import BaseExcept, OrchestrationExcept
 from app.shared.ingredient_element.forge.forge_enums import (
     ForgeCommandOpEnum,
     WorkspaceInventoryEntryStatusEnum,
@@ -54,6 +55,8 @@ from app.shared.ingredient_element.gateway.console_chat_enums import (
 from app.shared.ingredient_element.gateway.console_hub_enums import ScheduleComposerApprovalModeEnum
 from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
 from app.shared.ingredient_element.orchestration.dag_run_enums import DagSettlementModeEnum
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def optional_mcp_bool(*, arguments: ToolArguments, key: str, default: bool) -> bool:
@@ -146,7 +149,7 @@ async def resolve_dag_forge_scope(
     workspace_id: str | None,
     workspace_path: str | None,
     orchestration_calling: OrchestrationCalling,
-    forge_calling: ForgeCalling | None,
+    forge_calling: ForgeCalling,
 ) -> ForgeWorkspaceScope:
     """Resolve an exact ForgeWorkspaceScope for a DAG schedule from Orchestration or Forge.
 
@@ -154,7 +157,7 @@ async def resolve_dag_forge_scope(
         workspace_id: Candidate canonical workspace UUID string.
         workspace_path: Optional local host path hint.
         orchestration_calling: Authenticated Orchestration caller.
-        forge_calling: Optional authenticated Forge command caller.
+        forge_calling: Authenticated Forge command caller.
     Return:
         Validated ForgeWorkspaceScope ready for ScheduledDagRequest.
     """
@@ -186,57 +189,60 @@ async def resolve_dag_forge_scope(
                         relative_root=rel_root,
                     ),
                 )
-    except BaseExcept, RuntimeError, ValueError, KeyError:
-        pass
-
-    if forge_calling is not None:
-        loc_outcome = await ForgeWorkspaceApplication(forge_calling=forge_calling).list_locations(
-            request=ForgeLocationListRequest(
-                forge_api=1,
-                request_id=uuid4(),
-                op=ForgeCommandOpEnum.LOCATION_LIST,
-                payload=ForgeLocationListPayload(),
-            )
+    except (OrchestrationExcept, BaseExcept) as error:
+        _LOGGER.warning(
+            "Orchestration workspace scope lookup failed for %s; falling back to Forge: %s",
+            ws_uuid,
+            error,
         )
-        if not isinstance(loc_outcome.response, ForgeCommandFailureEnvelopeDto):
-            for loc in loc_outcome.response.result["entries"]:
-                loc_uuid = loc["location_id"]
-                loc_rev = loc["revision"]
-                inv_outcome = await ForgeInventoryApplication(
-                    forge_calling=forge_calling
-                ).read_workspace_inventory(
-                    request=ForgeWorkspaceInventoryRequest(
-                        forge_api=1,
-                        request_id=uuid4(),
-                        op=ForgeCommandOpEnum.WORKSPACE_INVENTORY,
-                        payload=ForgeWorkspaceInventoryPayload(
+
+    loc_outcome = await ForgeWorkspaceApplication(forge_calling=forge_calling).list_locations(
+        request=ForgeLocationListRequest(
+            forge_api=1,
+            request_id=uuid4(),
+            op=ForgeCommandOpEnum.LOCATION_LIST,
+            payload=ForgeLocationListPayload(),
+        )
+    )
+    if not isinstance(loc_outcome.response, ForgeCommandFailureEnvelopeDto):
+        for loc in loc_outcome.response.result["entries"]:
+            loc_uuid = loc["location_id"]
+            loc_rev = loc["revision"]
+            inv_outcome = await ForgeInventoryApplication(
+                forge_calling=forge_calling
+            ).read_workspace_inventory(
+                request=ForgeWorkspaceInventoryRequest(
+                    forge_api=1,
+                    request_id=uuid4(),
+                    op=ForgeCommandOpEnum.WORKSPACE_INVENTORY,
+                    payload=ForgeWorkspaceInventoryPayload(
+                        location_id=loc_uuid,
+                        expected_revision=loc_rev,
+                    ),
+                )
+            )
+            if isinstance(inv_outcome.response, ForgeCommandFailureEnvelopeDto):
+                continue
+            inv_res = inv_outcome.response.result
+            observed_loc_rev = inv_res["location_revision"]
+            for entry in inv_res["entries"]:
+                if (
+                    entry["status"] == WorkspaceInventoryEntryStatusEnum.REGISTERED
+                    and entry["workspace"]["workspace_id"] == ws_uuid
+                ):
+                    rel_root = _decode_hf1_relative_root(
+                        locator=entry["locator"],
+                        fallback_path=workspace_path,
+                    )
+                    return ForgeWorkspaceScope(
+                        workspace_id=ws_uuid,
+                        workspace_revision=entry["workspace"]["workspace_revision"],
+                        locator=ForgeLocator(
                             location_id=loc_uuid,
-                            expected_revision=loc_rev,
+                            expected_revision=observed_loc_rev,
+                            relative_root=rel_root,
                         ),
                     )
-                )
-                if isinstance(inv_outcome.response, ForgeCommandFailureEnvelopeDto):
-                    continue
-                inv_res = inv_outcome.response.result
-                observed_loc_rev = inv_res["location_revision"]
-                for entry in inv_res["entries"]:
-                    if (
-                        entry["status"] == WorkspaceInventoryEntryStatusEnum.REGISTERED
-                        and entry["workspace"]["workspace_id"] == ws_uuid
-                    ):
-                        rel_root = _decode_hf1_relative_root(
-                            locator=entry["locator"],
-                            fallback_path=workspace_path,
-                        )
-                        return ForgeWorkspaceScope(
-                            workspace_id=ws_uuid,
-                            workspace_revision=entry["workspace"]["workspace_revision"],
-                            locator=ForgeLocator(
-                                location_id=loc_uuid,
-                                expected_revision=observed_loc_rev,
-                                relative_root=rel_root,
-                            ),
-                        )
     raise console_invalid_error(
         message=f"Could not resolve registered Forge/Orchestration scope for workspace '{ws_uuid}'"
     )

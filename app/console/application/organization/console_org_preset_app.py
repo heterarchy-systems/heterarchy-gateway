@@ -11,11 +11,13 @@ from app.console.application.organization.console_org_control_app import (
 from app.console.application.organization.console_team_preset_app import (
     _collect_occupied_org_profile_ids,
     _provision_profile_for_slot,
-    _raise_on_upstream_rejection,
     _select_reusable_profile,
 )
 from app.console.database.console_hub_orm import OrganizationPresetORM
-from app.console.exceptions.console_exceptions import console_not_found_error
+from app.console.exceptions.console_exceptions import (
+    console_bad_request_error,
+    console_not_found_error,
+)
 from app.console.schema.hub.console_org_preset_schema import (
     ApplyOrganizationPresetRequest,
     ApplyOrganizationPresetResponse,
@@ -41,13 +43,17 @@ from app.orchestration.schema.organization.orchestration_native_organization_req
 from app.orchestration.schema.organization.orchestration_native_organization_schema import (
     OrganizationCreateResponse,
     OrganizationLedgerResponse,
+    OrganizationSchema,
     OrganizationTeamMutationResponse,
-    WorkspaceOrganizationResponse,
+    WorkspaceOrganizationsResponse,
 )
 from app.orchestration.schema.profile.orchestration_profile_schema import (
     ProfileListResponse,
     ProfileResponse,
     UpdateProfileConfigRequest,
+)
+from app.orchestration.utils.orchestration_route_utils import (
+    raise_on_orchestration_rejection as _raise_on_upstream_rejection,
 )
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.filter_module.orchestration_filter import ProfileListFilter
@@ -293,15 +299,40 @@ async def apply_organization_preset(
         _raise_on_upstream_rejection(outcome=profiles_outcome)
         profiles = list(ProfileListResponse.model_validate(profiles_outcome.response).root)
 
-    ws_org_outcome = await org_app.fetch_workspace_organization(workspace_id=workspace_uuid)
+    if payload.create_new and payload.organization_id is not None:
+        raise console_bad_request_error(
+            message="create_new and organization_id cannot both be specified"
+        )
     existing_org_id: UUID | None = None
-    if ws_org_outcome.body_kind is UpstreamReplyKind.RESULT:
-        ws_org = WorkspaceOrganizationResponse.model_validate(ws_org_outcome.response)
-        if (
-            ws_org.organization is not None
-            and ws_org.organization.state == OrganizationStateEnum.ACTIVE
-        ):
-            existing_org_id = ws_org.organization.organization_id
+    if not payload.create_new:
+        ws_orgs_outcome = await org_app.fetch_workspace_organizations(workspace_id=workspace_uuid)
+        active_orgs: list[OrganizationSchema] = (
+            [
+                entry.organization
+                for entry in WorkspaceOrganizationsResponse.model_validate(
+                    ws_orgs_outcome.response
+                ).organizations
+                if entry.organization.state == OrganizationStateEnum.ACTIVE
+            ]
+            if ws_orgs_outcome.body_kind is UpstreamReplyKind.RESULT
+            else []
+        )
+        if payload.organization_id is not None:
+            requested_org_id = UUID(payload.organization_id)
+            matched = next(
+                (org for org in active_orgs if org.organization_id == requested_org_id),
+                None,
+            )
+            if matched is None:
+                raise console_not_found_error(
+                    message=(
+                        f"Active Organization '{payload.organization_id}' was not found "
+                        f"in workspace '{payload.workspace_id}'"
+                    )
+                )
+            existing_org_id = matched.organization_id
+        elif active_orgs:
+            existing_org_id = active_orgs[0].organization_id
 
     reused_profile_ids: list[str] = []
     created_profile_ids: list[str] = []

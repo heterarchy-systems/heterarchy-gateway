@@ -6,7 +6,7 @@ from pydantic import TypeAdapter
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.console.application.hub.console_project_app import resolve_project_lock_keys
+from app.console.application.hub.console_project_alias_lock_app import resolve_project_lock_keys
 from app.console.application.hub.console_project_lock_registry import KeyedProjectLockRegistry
 from app.console.application.hub.console_scheduled_run_app import (
     clear_prelaunch_unresolved_occurrences,
@@ -429,7 +429,6 @@ async def load_console_item_metadata(*, session: AsyncSession) -> list[ConsoleIt
             workspace_id=row.workspace_id,
             custom_title=row.custom_title,
             is_favorite=row.is_favorite,
-            is_deleted=row.is_deleted,
             parent_item_id=row.parent_item_id,
             execution_mode=row.execution_mode,
             updated_at_ms=row.updated_at_ms,
@@ -479,11 +478,6 @@ async def upsert_console_item_metadata(
         if payload.is_favorite is not None
         else (existing.is_favorite if existing is not None else False)
     )
-    is_del = (
-        payload.is_deleted
-        if payload.is_deleted is not None
-        else (existing.is_deleted if existing is not None else False)
-    )
     if existing is None:
         session.add(
             ConsoleItemMetaORM(
@@ -492,7 +486,6 @@ async def upsert_console_item_metadata(
                 workspace_id=ws_id,
                 custom_title=custom_title,
                 is_favorite=is_fav,
-                is_deleted=is_del,
                 parent_item_id=parent_item_id,
                 execution_mode=execution_mode,
                 updated_at_ms=now_ms,
@@ -502,7 +495,6 @@ async def upsert_console_item_metadata(
         existing.workspace_id = ws_id
         existing.custom_title = custom_title
         existing.is_favorite = is_fav
-        existing.is_deleted = is_del
         existing.parent_item_id = parent_item_id
         existing.execution_mode = execution_mode
         existing.updated_at_ms = now_ms
@@ -521,7 +513,9 @@ def _validate_item_metadata_payload(*, payload: UpsertConsoleItemMetaRequest) ->
     """
     valid_kinds = {kind.value for kind in ConsoleItemKindEnum}
     if payload.item_kind not in valid_kinds:
-        raise console_invalid_error(message="item_kind must be thread, dag, or workspace")
+        raise console_invalid_error(
+            message="item_kind must be thread, dag, discussion, workspace, or organization"
+        )
     if payload.execution_mode is not None:
         cleaned_mode = payload.execution_mode.strip()
         valid_modes = {mode.value for mode in ConsoleExecutionModeEnum}

@@ -8,6 +8,7 @@ from fastapi import HTTPException, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.hub.console_project_app import find_console_project_host_path
+from app.console.utils.cli_utils import is_direct_local_request
 from app.mixed_module.application.inner_dto.mixed_dependency_failure_inner_dto import (
     MixedDependencyFailureSetDto,
 )
@@ -44,7 +45,7 @@ class MixedSkillsRouteExecutor:
         runtime_settings: GatewayRuntimeSettings,
         trace_store: TraceStore,
         session: AsyncSession,
-        cache_store: RedisCacheStore | None = None,
+        cache_store: RedisCacheStore,
     ) -> None:
         """Bind request-scoped Forge caller, database session, and shared runtime configuration.
 
@@ -53,7 +54,7 @@ class MixedSkillsRouteExecutor:
             runtime_settings: Configured timeouts, simulation policy, and skill roots.
             trace_store: Bounded request trace store.
             session: Open async console database session for local project lookup.
-            cache_store: Optional shared RedisCacheStore for mtime-keyed skill catalog caching.
+            cache_store: Shared RedisCacheStore for mtime-keyed skill catalog caching.
         Return:
             None.
         """
@@ -66,16 +67,18 @@ class MixedSkillsRouteExecutor:
     async def _resolve_console_fallback_root(
         self,
         *,
+        request: Request,
         filters: MixedWorkspaceSkillsFilter,
     ) -> Path | None:
-        """Look up a persisted Console local project path when ``workspaceId`` is supplied.
+        """Look up a persisted Console local project path for direct local callers only.
 
         Args:
+            request: Incoming FastAPI request checked for direct loopback origin.
             filters: Validated query parameters containing optional workspaceId.
         Return:
             Safe local directory Path when found in ``console_projects``, otherwise None.
         """
-        if filters.workspace_id is None:
+        if filters.workspace_id is None or not is_direct_local_request(request=request):
             return None
         result = await find_console_project_host_path(
             session=self._session,
@@ -87,21 +90,19 @@ class MixedSkillsRouteExecutor:
         self,
         *,
         filters: MixedWorkspaceSkillsFilter,
-        forge_authorization: str | None,
         fallback_workspace_root: Path | None,
         trace: RequestTrace,
-    ) -> bool:
+    ) -> None:
         """Require Forge authorization when resolving a non-Console scoped workspaceId.
 
         Args:
             filters: Validated query parameters containing optional workspaceId.
-            forge_authorization: Optional ``X-Forge-Authorization`` header.
             fallback_workspace_root: Optional Console-registered local project root.
             trace: Current request trace.
         Return:
-            True when non-blank ``X-Forge-Authorization`` is present, otherwise False.
+            None when authorization requirements are satisfied.
         """
-        has_auth = forge_authorization is not None and bool(forge_authorization.strip())
+        has_auth = self._forge_calling.authorization_present()
         needs_strict_auth = (
             filters.workspace_id is not None and not has_auth and fallback_workspace_root is None
         )
@@ -117,8 +118,6 @@ class MixedSkillsRouteExecutor:
                 detail="X-Forge-Authorization header is required when workspaceId is provided",
                 headers={"X-Trace-ID": trace.trace_id},
             )
-        result = has_auth
-        return result
 
     async def execute_workspace_skills(
         self,
@@ -126,7 +125,6 @@ class MixedSkillsRouteExecutor:
         request: Request,
         response: Response,
         filters: MixedWorkspaceSkillsFilter,
-        forge_authorization: str | None,
         failure_scenario: FailureScenario | None,
     ) -> MixedWorkspaceSkillsResponse | MixedDependencyFailureResponse:
         """Validate query/auth, resolve optional workspace via Forge or Console, and scan skills.
@@ -135,7 +133,6 @@ class MixedSkillsRouteExecutor:
             request: Incoming HTTP request retaining raw query parameters.
             response: HTTP response for trace and upstream failure status.
             filters: Validated query filter carrying optional ``workspaceId``.
-            forge_authorization: Optional ``X-Forge-Authorization`` header.
             failure_scenario: Optional development failure injection scenario.
         Return:
             Validated skills catalog or preserved dependency failure response.
@@ -153,10 +150,12 @@ class MixedSkillsRouteExecutor:
             trace_store=self._trace_store,
             trace=trace,
         )
-        fallback_root = await self._resolve_console_fallback_root(filters=checked)
-        has_forge_auth = self._require_forge_auth_if_scoped(
+        fallback_root = await self._resolve_console_fallback_root(
+            request=request,
             filters=checked,
-            forge_authorization=forge_authorization,
+        )
+        self._require_forge_auth_if_scoped(
+            filters=checked,
             fallback_workspace_root=fallback_root,
             trace=trace,
         )
@@ -164,7 +163,6 @@ class MixedSkillsRouteExecutor:
             response=response,
             filters=checked,
             fallback_workspace_root=fallback_root,
-            has_forge_auth=has_forge_auth,
             failure_scenario=failure_scenario,
             trace=trace,
         )
@@ -176,7 +174,6 @@ class MixedSkillsRouteExecutor:
         response: Response,
         filters: MixedWorkspaceSkillsFilter,
         fallback_workspace_root: Path | None,
-        has_forge_auth: bool,
         failure_scenario: FailureScenario | None,
         trace: RequestTrace,
     ) -> MixedWorkspaceSkillsResponse | MixedDependencyFailureResponse:
@@ -186,19 +183,17 @@ class MixedSkillsRouteExecutor:
             response: HTTP response receiving trace headers and dependency failure status.
             filters: Validated query parameters containing optional ``workspaceId``.
             fallback_workspace_root: Optional Console-registered project directory.
-            has_forge_auth: Whether caller supplied ``X-Forge-Authorization``.
             failure_scenario: Optional development failure injection header.
             trace: Bounded request trace recording upstream outcomes and stage status.
         Return:
             Validated skills catalog or preserved dependency failure response.
         """
-        effective_cache_store = None if failure_scenario is not None else self._cache_store
         application = MixedWorkspaceSkillsApplication(
             forge_calling=self._forge_calling.with_trace(
                 trace=trace,
                 failure_scenario=failure_scenario,
             ),
-            cache_store=effective_cache_store,
+            cache_store=self._cache_store,
         )
         stage_started = perf_counter()
         try:
@@ -208,7 +203,7 @@ class MixedSkillsRouteExecutor:
                     global_skill_roots=tuple(self._runtime_settings.global_skill_roots),
                     plugin_skill_roots=tuple(self._runtime_settings.plugin_skill_roots),
                     fallback_workspace_root=fallback_workspace_root,
-                    has_forge_auth=has_forge_auth,
+                    bypass_cache=failure_scenario is not None,
                 )
         except MixedWorkspaceNotFoundError as error:
             trace.record_stage(name="BFF compose", started=stage_started, status="failed")

@@ -4,7 +4,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.oauth_mcp.console_mcp_organization_tools_app import (
     canonical_uuid_argument,
-    raise_on_orchestration_rejection,
     render_mcp_json,
 )
 from app.console.schema.oauth_mcp.console_oauth_mcp_schema import (
@@ -22,6 +21,7 @@ from app.orchestration.schema.organization.orchestration_organization_governance
 from app.orchestration.schema.organization.orchestration_organization_governance_succession_schema import (
     OrganizationSuccessorSelectionReadResponse,
 )
+from app.orchestration.utils.orchestration_route_utils import raise_on_orchestration_rejection
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 
 GET_TEAM_GOVERNANCE_DESCRIPTION = (

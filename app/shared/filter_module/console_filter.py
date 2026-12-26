@@ -9,6 +9,7 @@ from app.shared.ingredient_element.gateway.oauth_mcp_enums import (
     MCP_SCOPES,
     OAuthPkceMethodEnum,
 )
+from app.shared.types.base_types import JsonValue
 
 
 class OAuthAuthorizeQueryFilter(BaseFilter):
@@ -42,6 +43,13 @@ class OAuthAuthorizeQueryFilter(BaseFilter):
         str,
         Field(description="Requested space-delimited OAuth 2.0 scopes.", max_length=400),
     ] = " ".join(MCP_SCOPES)
+    resource: Annotated[
+        str,
+        Field(
+            description="Optional RFC 8707 target MCP resource URI indicator.",
+            max_length=2048,
+        ),
+    ] = ""
 
 
 class DiscussionHarnessPresetFilter(BaseFilter):
@@ -66,5 +74,51 @@ class DiscussionListWorkspaceFilter(BaseFilter):
             min_length=1,
             max_length=128,
             description="Optional Workspace identifier scoping returned discussions.",
+        ),
+    ] = None
+
+
+class UpstreamDiscussionListFilter(BaseFilter):
+    """Optional camelCase workspace query filter forwarded to Orchestration GET /v1/discussions."""
+
+    workspace_id: Annotated[
+        str | None,
+        Field(
+            alias="workspaceId",
+            min_length=1,
+            max_length=128,
+            description="Optional Workspace identifier scoping returned discussions.",
+        ),
+    ] = None
+
+
+class RunnerRunOptionalFilter(BaseFilter):
+    """Optional Runner run fields omitted from request JSON when unset."""
+
+    env_context: Annotated[
+        dict[str, str] | None,
+        Field(description="Optional canonical workspace env context."),
+    ] = None
+    mcp_profile_hash: Annotated[
+        str | None,
+        Field(description="Optional MCP profile hash isolating warm sessions."),
+    ] = None
+    mcp_mount_policy: Annotated[
+        dict[str, JsonValue] | None,
+        Field(description="Optional per-run MCP mount policy."),
+    ] = None
+
+
+class ForkDiscussionSkillsOptionalFilter(BaseFilter):
+    """Optional resolved skill fields omitted from ForkDiscussion request body when unset."""
+
+    attached_skills: Annotated[
+        list[JsonValue] | None,
+        Field(alias="attachedSkills", description="Optional resolved room attached skills."),
+    ] = None
+    skill_instructions: Annotated[
+        list[JsonValue] | None,
+        Field(
+            alias="skillInstructions", description="Optional resolved skill instruction payloads."
         ),
     ] = None

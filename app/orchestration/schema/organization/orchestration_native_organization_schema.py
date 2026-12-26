@@ -3,7 +3,7 @@
 from typing import Annotated, Self
 from uuid import UUID
 
-from pydantic import Field, model_validator
+from pydantic import Field, JsonValue, model_validator
 
 from app.orchestration.schema.organization.orchestration_team_schema import (
     TeamMemberRecordSchema,
@@ -24,6 +24,13 @@ from app.shared.ingredient_element.orchestration.organization_enums import (
     OrganizationStateEnum,
     OrganizationTeamLeadershipStateEnum,
 )
+from app.shared.types.wire_scalar_types import fill_optional_wire_keys
+
+_ORCHESTRATOR_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
+    ("cliEngine", None),
+    ("modelId", None),
+    ("reasoningEffort", None),
+)
 
 
 class OrganizationOrchestratorSchema(StrictSchemaModel):
@@ -41,6 +48,34 @@ class OrganizationOrchestratorSchema(StrictSchemaModel):
         str | None,
         Field(alias="displayName", description="Optional Orchestrator display name decoration."),
     ]
+    cli_engine: Annotated[
+        str | None,
+        Field(alias="cliEngine", description="Optional resolved Orchestrator CLI engine."),
+    ]
+    model_id: Annotated[
+        str | None,
+        Field(alias="modelId", description="Optional resolved Orchestrator model identifier."),
+    ]
+    reasoning_effort: Annotated[
+        str | None,
+        Field(
+            alias="reasoningEffort",
+            description="Optional resolved Orchestrator reasoning effort.",
+        ),
+    ]
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_optional_fields(cls, value: JsonValue) -> JsonValue:
+        """Supply explicit None for additive runtime preference keys when omitted.
+
+        Args:
+            value: Unvalidated Orchestrator wire payload.
+        Return:
+            Normalized payload with explicit nullable execution-preference keys.
+        """
+        result = fill_optional_wire_keys(value=value, defaults=_ORCHESTRATOR_OPTIONAL_KEYS)
+        return result
 
 
 class OrganizationSchema(StrictSchemaModel):
@@ -323,3 +358,131 @@ class ProjectOrganizationResponse(StrictSchemaModel):
         )
         result = self
         return result
+
+
+class WorkspaceOrganizationEntrySchema(StrictSchemaModel):
+    """One active Organization entry linked to a workspace with activity and work metadata."""
+
+    organization: Annotated[
+        OrganizationSchema,
+        Field(description="ACTIVE Organization record linked to this workspace."),
+    ]
+    activity: Annotated[
+        OrganizationActivitySchema,
+        Field(description="Running work and open governance counters."),
+    ]
+    latest_work_title: Annotated[
+        str,
+        Field(
+            alias="latestWorkTitle",
+            description="Human-readable title of latest collab/DAG/mission or display name.",
+        ),
+    ]
+    has_active_work: Annotated[
+        bool,
+        Field(alias="hasActiveWork", description="True when the Organization has active work."),
+    ]
+    active_team_count: Annotated[
+        NonNegativeOrganizationCount,
+        Field(alias="activeTeamCount", description="Count of active non-retired teams."),
+    ]
+    total_member_count: Annotated[
+        NonNegativeOrganizationCount,
+        Field(alias="totalMemberCount", description="Total joined team member count."),
+    ]
+
+
+class WorkspaceOrganizationsResponse(StrictSchemaModel):
+    """All ACTIVE Organizations linked to one workspace, ordered newest first."""
+
+    workspace_id: Annotated[
+        NonNilCanonicalOrganizationUUID,
+        Field(alias="workspaceId", description="Orchestration workspace UUID."),
+    ]
+    organizations: Annotated[
+        list[WorkspaceOrganizationEntrySchema],
+        Field(description="ACTIVE Organizations linked to this workspace."),
+    ]
+
+    @model_validator(mode="after")
+    def validate_workspace_links(self) -> Self:
+        """Require every listed Organization to be ACTIVE and linked to this workspace.
+
+        Args:
+            None.
+        Return:
+            Validated multi-Organization workspace listing.
+        """
+        for entry in self.organizations:
+            _require_workspace_link(
+                workspace_id=self.workspace_id,
+                organization=entry.organization,
+                activity=entry.activity,
+            )
+        result = self
+        return result
+
+
+class ProjectOrganizationsResponse(StrictSchemaModel):
+    """All ACTIVE Organizations of one Console project with activity and live work titles."""
+
+    project_id: Annotated[
+        str,
+        Field(alias="projectId", description="Console project identifier as requested."),
+    ]
+    workspace_id: Annotated[
+        NonNilCanonicalOrganizationUUID,
+        Field(
+            alias="workspaceId",
+            description="Orchestration workspace of the project: adopted id, else project id.",
+        ),
+    ]
+    organizations: Annotated[
+        list[WorkspaceOrganizationEntrySchema],
+        Field(description="ACTIVE Organizations of the project, ordered newest first."),
+    ]
+
+    @model_validator(mode="after")
+    def validate_workspace_links(self) -> Self:
+        """Require every listed Organization to be ACTIVE and linked to this workspace.
+
+        Args:
+            None.
+        Return:
+            Validated multi-Organization project listing.
+        """
+        for entry in self.organizations:
+            _require_workspace_link(
+                workspace_id=self.workspace_id,
+                organization=entry.organization,
+                activity=entry.activity,
+            )
+        result = self
+        return result
+
+
+class OrganizationDeleteResponse(StrictSchemaModel):
+    """Authoritative hard-delete receipt from DELETE /internal/v1/organizations/{id}."""
+
+    organization_id: Annotated[
+        NonNilCanonicalOrganizationUUID,
+        Field(alias="organizationId", description="Target native Organization UUID."),
+    ]
+    deleted: Annotated[
+        bool,
+        Field(description="True when the Organization existed and was hard-deleted."),
+    ]
+    deleted_dag_run_ids: Annotated[
+        list[NonNilCanonicalOrganizationUUID],
+        Field(
+            alias="deletedDagRunIds",
+            description="Bound DAG-run UUIDs hard-deleted alongside the Organization.",
+        ),
+    ]
+    deleted_team_ids: Annotated[
+        list[NonNilCanonicalOrganizationUUID],
+        Field(
+            alias="deletedTeamIds",
+            description="Team UUIDs hard-deleted alongside the Organization.",
+        ),
+    ]

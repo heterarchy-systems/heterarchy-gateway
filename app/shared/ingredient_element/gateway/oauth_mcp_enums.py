@@ -146,6 +146,7 @@ class HeterarchyMcpToolNameEnum(StrEnum):
     CREATE_AGENT_PROFILE = "heterarchy_create_agent_profile"
     UPDATE_AGENT_PROFILE = "heterarchy_update_agent_profile"
     CREATE_ORGANIZATION = "heterarchy_create_organization"
+    DELETE_ORGANIZATION = "heterarchy_delete_organization"
     CREATE_ORGANIZATION_TEAM = "heterarchy_create_organization_team"
     ADD_ORGANIZATION_TEAM_MEMBER = "heterarchy_add_organization_team_member"
     DELETE_ORGANIZATION_TEAM = "heterarchy_delete_organization_team"

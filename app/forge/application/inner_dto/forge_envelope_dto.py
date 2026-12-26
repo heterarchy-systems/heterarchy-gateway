@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from uuid import UUID
 
-from pydantic import JsonValue, TypeAdapter
+from pydantic import JsonValue
 
 from app.forge.application.inner_dto.types.forge_envelope_types import (
     ForgeCommandEnvelopeDict,
@@ -11,22 +11,22 @@ from app.forge.application.inner_dto.types.forge_envelope_types import (
     ForgeCommandResponseDict,
     ForgeDagRunSettlementReadbackDict,
     ForgeDagRunWorkspaceReadbackDict,
+    ForgeDirectTokenPrincipalDict,
     ForgeErrorDtoDict,
     ForgeErrorReadbackDict,
     ForgeFailureEnvelopeDict,
     ForgeLocatorDict,
-    ForgePrincipalDict,
+    ForgeOAuthGrantPrincipalDict,
     ForgeSessionActorDict,
     ForgeSuccessEnvelopeDict,
+    ForgeTrustedStdioPrincipalDict,
     ForgeWireErrorDict,
     ForgeWorkspaceScopeDict,
 )
 from app.forge.schema.types.forge_types import Int64
-from app.shared.filter_module.forge_filter import ForgePrincipalOptionalFilter
 from app.shared.ingredient_element.forge.forge_enums import (
     ForgeCommandOpEnum,
     ForgeErrorCodeEnum,
-    ForgePrincipalKindEnum,
     ForgeReadbackKindEnum,
 )
 
@@ -165,35 +165,69 @@ class ForgeWorkspaceScopeDto:
         return result
 
 
-_FORGE_PRINCIPAL_DICT_ADAPTER = TypeAdapter(ForgePrincipalDict)
-
-
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ForgePrincipalDto:
-    """Immutable principal DTO excluding absent Source option fields."""
+class ForgeTrustedStdioPrincipalDto:
+    """Immutable trusted stdio principal DTO omitting token_id and grant_id."""
 
-    kind: ForgePrincipalKindEnum
-    token_id: UUID | None
-    grant_id: UUID | None
-
-    def to_dict(self) -> ForgePrincipalDict:
-        """Serialize principal identity with Serde's omission rules.
+    def to_dict(self) -> ForgeTrustedStdioPrincipalDict:
+        """Serialize trusted_stdio principal matching Forge deny_unknown_fields.
 
         Args:
             None.
         Return:
-            Typed principal object.
+            Typed trusted_stdio principal dictionary.
         """
-        base = ForgePrincipalDict(kind=self.kind.value)
-        optional_fields = ForgePrincipalOptionalFilter(
-            token_id=self.token_id,
-            grant_id=self.grant_id,
-        ).to_body()
-        result = _FORGE_PRINCIPAL_DICT_ADAPTER.validate_python(
-            {**base, **optional_fields},
-            strict=True,
+        result: ForgeTrustedStdioPrincipalDict = ForgeTrustedStdioPrincipalDict(
+            kind="trusted_stdio",
         )
         return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ForgeDirectTokenPrincipalDto:
+    """Immutable direct token principal DTO carrying only token_id."""
+
+    token_id: UUID
+
+    def to_dict(self) -> ForgeDirectTokenPrincipalDict:
+        """Serialize direct_token principal matching Forge deny_unknown_fields.
+
+        Args:
+            None.
+        Return:
+            Typed direct_token principal dictionary.
+        """
+        result: ForgeDirectTokenPrincipalDict = ForgeDirectTokenPrincipalDict(
+            kind="direct_token",
+            token_id=str(self.token_id),
+        )
+        return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ForgeOAuthGrantPrincipalDto:
+    """Immutable OAuth grant principal DTO carrying only grant_id."""
+
+    grant_id: UUID
+
+    def to_dict(self) -> ForgeOAuthGrantPrincipalDict:
+        """Serialize oauth_grant principal matching Forge deny_unknown_fields.
+
+        Args:
+            None.
+        Return:
+            Typed oauth_grant principal dictionary.
+        """
+        result: ForgeOAuthGrantPrincipalDict = ForgeOAuthGrantPrincipalDict(
+            kind="oauth_grant",
+            grant_id=str(self.grant_id),
+        )
+        return result
+
+
+type ForgePrincipalDto = (
+    ForgeTrustedStdioPrincipalDto | ForgeDirectTokenPrincipalDto | ForgeOAuthGrantPrincipalDto
+)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

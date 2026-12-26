@@ -1,6 +1,6 @@
 """Provider-local validation for passive Runner CLI quota observations."""
 
-from app.console.application.console_cli_app import _normalize_cli_quotas_payload
+from app.console.application.console_cli_quota_app import _normalize_cli_quotas_payload
 from app.console.schema.cli.console_cli_schema import CliQuotasResponse
 from app.shared.ingredient_element.gateway.console_cli_enums import (
     CliQuotaIssueEnum,

@@ -3,10 +3,12 @@
 from functools import partial
 from typing import Annotated
 
-from pydantic import BeforeValidator
+from pydantic import BeforeValidator, Field
 
 from app.shared.ingredient_element.gateway.console_mcp_registry_enums import (
+    ConsoleMcpRegistryBudgetEnum,
     McpAccessClassEnum,
+    McpCliEngineTargetEnum,
     McpDiagnosticProbeStatusEnum,
     McpDiscoverySourceEnum,
     McpRegistryTransportEnum,
@@ -43,4 +45,18 @@ type WireMcpDiscoverySource = Annotated[
 type WireMcpDiagnosticProbeStatus = Annotated[
     McpDiagnosticProbeStatusEnum,
     BeforeValidator(partial(parse_wire_enum, McpDiagnosticProbeStatusEnum)),
+]
+
+type WireMcpCliEngineTarget = Annotated[
+    McpCliEngineTargetEnum,
+    BeforeValidator(partial(parse_wire_enum, McpCliEngineTargetEnum)),
+]
+
+type WireMcpServerSlug = Annotated[
+    str,
+    Field(
+        min_length=1,
+        max_length=int(ConsoleMcpRegistryBudgetEnum.MAX_SERVER_ID_CHARS),
+        pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$",
+    ),
 ]

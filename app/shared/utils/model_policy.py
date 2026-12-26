@@ -15,6 +15,7 @@ _RETIRED_EXACT_IDENTITIES: tuple[str, ...] = (
     "gpt-6-sol",
     "gemini-3.8-flash",
     "gemini-3-8-flash",
+    "gemini-4-argon",
 )
 _RETIRED_PREFIXES: tuple[str, ...] = (
     "gpt-5.",
@@ -22,6 +23,7 @@ _RETIRED_PREFIXES: tuple[str, ...] = (
     "gpt-6-sol-",
     "gemini-3.8-flash-",
     "gemini-3-8-flash-",
+    "gemini-4-argon-",
 )
 
 
@@ -61,14 +63,14 @@ def normalize_model_identity(*, model: str) -> str:
 
 
 def is_retired_model(*, model: str) -> bool:
-    """Return True when a model belongs to a retired family (GPT-5.x, GPT-6 Sol, Gemini 3.8 Flash).
+    """Return True when a model belongs to a retired family (GPT-5.x, GPT-6 Sol, Gemini 3.8 Flash, Gemini 4 Argon).
 
     Args:
         model: Candidate model identifier (with or without provider prefix, ``:effect``, or
             ``-effort`` suffix).
     Return:
         True if the model is retired; False for active models including ``gpt-6.1-sol``,
-        ``gpt-6.2-sol``, ``agy/claude-*``, and native ``claude-*`` models.
+        ``gpt-6.2-sol``, ``gemini-helium``, ``agy/claude-*``, and native ``claude-*`` models.
     """
     identity = normalize_model_identity(model=model)
     unprefixed = identity.removeprefix("agy/").removeprefix("claude/")
@@ -89,7 +91,8 @@ def require_active_model(*, model: str, label: str = "model") -> str:
     """
     if is_retired_model(model=model):
         raise ValueError(
-            f"{label} '{model}' is retired (GPT-5.x, GPT-6 Sol, and Gemini 3.8 Flash are retired)"
+            f"{label} '{model}' is retired "
+            "(GPT-5.x, GPT-6 Sol, Gemini 3.8 Flash, and Gemini 4 Argon are retired)"
         )
     result = model
     return result

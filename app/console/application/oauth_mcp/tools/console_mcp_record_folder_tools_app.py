@@ -84,7 +84,9 @@ def _item_kind_argument(*, arguments: ToolArguments) -> ConsoleFolderItemKindEnu
     try:
         return ConsoleFolderItemKindEnum(raw)
     except ValueError as error:
-        raise console_invalid_error(message="item_kind must be 'dag' or 'discussion'") from error
+        raise console_invalid_error(
+            message="item_kind must be 'dag', 'discussion', or 'organization'"
+        ) from error
 
 
 async def list_dag_run_records_mcp_tool(
@@ -111,7 +113,6 @@ async def list_dag_run_records_mcp_tool(
         if outcome.body_kind is UpstreamReplyKind.RESULT
         else []
     )
-    deleted = set(folders.deleted_item_ids)
     folder_by_item = {item.item_id: item.folder_id for item in folders.assignments}
     items = [
         DagRunRecordItem(
@@ -124,7 +125,6 @@ async def list_dag_run_records_mcp_tool(
             updated_at_ms=run.updated_at_ms,
         )
         for run in sorted(runs, key=lambda item: item.updated_at_ms, reverse=True)
-        if str(run.dag_run_id) not in deleted
     ]
     return render_mcp_json(
         model=DagRunRecordsResponse(
@@ -197,7 +197,6 @@ async def list_discussion_records_mcp_tool(
     listed = await ConsoleDiscussionApplication(
         orchestration_calling=orchestration_calling
     ).list_sessions(workspace_id=workspace_id)
-    deleted = set(folders.deleted_item_ids)
     folder_by_item = {item.item_id: item.folder_id for item in folders.assignments}
     items = [
         DiscussionRecordItem(
@@ -208,7 +207,6 @@ async def list_discussion_records_mcp_tool(
             updated_at_ms=entry.updated_at_ms,
         )
         for entry in listed.sessions
-        if entry.session_id not in deleted
     ]
     return render_mcp_json(model=DiscussionRecordsResponse(sessions=items, folders=folders.folders))
 

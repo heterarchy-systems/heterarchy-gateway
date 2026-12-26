@@ -29,6 +29,7 @@ from app.orchestration.schema.autonomy.orchestration_autonomy_scope_schema impor
 )
 from app.orchestration.schema.types.autonomy_types import UnsignedRevision
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
+from app.shared.base_schema import StrictSchemaModel
 from app.shared.types.wire_scalar_types import parse_wire_uuid
 from app.shared.utils.wire_type_validation import parse_wire_array, require_wire_object
 
@@ -116,25 +117,53 @@ def _parse_scope_register_response(
     return result
 
 
+class _ActiveScopeRecordValidity(StrictSchemaModel):
+    """Required-field validity vector for an active registered Workspace scope."""
+
+    workspace_matches: bool
+    workspace_non_nil: bool
+    location_non_nil: bool
+    location_revision_positive: bool
+    workspace_revision_positive: bool
+    locator_within_bounds: bool
+    active: bool
+    revision_positive: bool
+    generation_positive: bool
+    updated_at_non_negative: bool
+
+
+_VALID_ACTIVE_SCOPE_RECORD = _ActiveScopeRecordValidity(
+    workspace_matches=True,
+    workspace_non_nil=True,
+    location_non_nil=True,
+    location_revision_positive=True,
+    workspace_revision_positive=True,
+    locator_within_bounds=True,
+    active=True,
+    revision_positive=True,
+    generation_positive=True,
+    updated_at_non_negative=True,
+)
+
+
 def _active_scope_record_matches(
     scope: RegisteredWorkspaceScopeDto,
     expected_workspace_id: UUID,
 ) -> bool:
     locator_bytes = len(scope.locator.encode("utf-8"))
-    result = (
-        scope.workspace_id == expected_workspace_id
-        and scope.workspace_id.int != 0
-        and scope.location_id.int != 0
-        and scope.location_revision > 0
-        and scope.workspace_revision > 0
-        and locator_bytes > 0
-        and locator_bytes <= _MAX_LOCATOR_BYTES
-        and scope.active
-        and scope.revision > 0
-        and scope.generation > 0
-        and scope.updated_at_ms >= 0
+    observed = _ActiveScopeRecordValidity(
+        workspace_matches=scope.workspace_id == expected_workspace_id,
+        workspace_non_nil=scope.workspace_id.int != 0,
+        location_non_nil=scope.location_id.int != 0,
+        location_revision_positive=scope.location_revision > 0,
+        workspace_revision_positive=scope.workspace_revision > 0,
+        locator_within_bounds=0 < locator_bytes <= _MAX_LOCATOR_BYTES,
+        active=scope.active,
+        revision_positive=scope.revision > 0,
+        generation_positive=scope.generation > 0,
+        updated_at_non_negative=scope.updated_at_ms >= 0,
     )
-    return result
+    return observed == _VALID_ACTIVE_SCOPE_RECORD
 
 
 def _parse_scope_query_response(

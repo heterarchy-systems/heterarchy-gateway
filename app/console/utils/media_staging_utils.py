@@ -15,6 +15,7 @@ from app.console.exceptions.console_exceptions import (
     console_not_found_error,
 )
 from app.console.utils.runtime_settings_utils import (
+    cached_console_media_dir,
     effective_forbidden_build_roots,
     is_under_forbidden_build_root,
 )
@@ -60,7 +61,8 @@ def _is_under_forbidden_build_prefix(*, path: Path) -> bool:
 def resolve_media_staging_dir() -> Path:
     """Resolve the canonical local directory used to stage validated raster images.
 
-    Defaults to ``~/.heterarchy/runtime/media`` and never permits paths inside
+    Uses the startup-validated ``console_media_dir`` from ``GatewayRuntimeSettings`` when
+    configured, defaulting to ``~/.heterarchy/runtime/media``, and never permits paths inside
     configured excluded build root directories.
 
     Args:
@@ -68,10 +70,10 @@ def resolve_media_staging_dir() -> Path:
     Return:
         Canonical Path object pointing to the media staging directory.
     """
-    override = os.environ.get("GATEWAY_CONSOLE_MEDIA_DIR", "").strip()
+    override = cached_console_media_dir()
     candidate = (
-        Path(override).expanduser()
-        if override
+        override.expanduser()
+        if override is not None
         else Path.home() / ".heterarchy" / "runtime" / "media"
     )
     if _is_under_forbidden_build_prefix(path=candidate):

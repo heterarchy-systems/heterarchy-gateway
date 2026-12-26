@@ -28,6 +28,20 @@ class RedisRespError(Exception):
     """Raised when Redis returns an error frame or TCP transport fails."""
 
 
+def require_positive_int(*, value: int, label: str) -> int:
+    """Validate that an integer TTL, limit, window, or budget is strictly positive.
+
+    Args:
+        value: Integer parameter to check.
+        label: Parameter name included in ValueError messages.
+    Return:
+        Validated positive integer value.
+    """
+    if value <= 0:
+        raise ValueError(f"{label} must be a positive integer")
+    return value
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class RedisEndpoint:
     """Parsed TCP connection parameters from a redis:// URL."""

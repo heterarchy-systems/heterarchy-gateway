@@ -3,6 +3,14 @@
 from enum import IntEnum, StrEnum
 
 
+class HealthCheckStatusEnum(StrEnum):
+    """Tri-state readiness probe status for Gateway-owned dependencies."""
+
+    OK = "ok"
+    DISABLED = "disabled"
+    UNAVAILABLE = "unavailable"
+
+
 class SubsystemTierEnum(StrEnum):
     """Authority separation tier distinguishing core backends from auxiliary channels."""
 

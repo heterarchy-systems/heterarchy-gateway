@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from enum import StrEnum
 
 import httpx
 from fastapi import status
@@ -12,6 +11,7 @@ from typing_extensions import TypedDict
 
 from app.shared.api_calling_box.base_calling import BaseCalling
 from app.shared.ingredient_element.gateway.request_trace_enums import FailureScenario
+from app.shared.ingredient_element.gateway.runner_enums import RunnerCancelOutcomeEnum
 from app.shared.tracing.request_trace import RequestTrace
 from app.shared.types.base_types import JsonValue
 from app.shared.types.upstream_exchange import UpstreamExchangePolicy, UpstreamJsonExchange
@@ -19,18 +19,6 @@ from app.shared.types.upstream_exchange import UpstreamExchangePolicy, UpstreamJ
 _RUN_RESPONSE_MAX_BYTES = 4 * 1024 * 1024
 _SETTINGS_RESPONSE_MAX_BYTES = 256 * 1024
 _CONTROL_RESPONSE_MAX_BYTES = 64 * 1024
-
-
-class RunnerCancelOutcomeEnum(StrEnum):
-    """Closed classification of Runner POST /v1/runs/{run_id}/cancel results.
-
-    ``RUN_TERMINATION_CONFIRMED`` is reserved for stronger process-reclamation proof
-    (e.g. protected-run receipts) and is intentionally never emitted by this decoder.
-    """
-
-    CANCEL_SIGNAL_ACCEPTED = "cancel_signal_accepted"
-    RUN_TERMINATION_CONFIRMED = "run_termination_confirmed"
-    CANCEL_UNCONFIRMED = "cancel_unconfirmed"
 
 
 class RunnerCancelReceiptDict(TypedDict, total=True, closed=True):
@@ -200,6 +188,7 @@ class RunnerCalling(BaseCalling):
             service_name="runner",
             trace=trace,
             failure_scenario=failure_scenario,
+            authorization=None,
         )
 
     def with_trace(

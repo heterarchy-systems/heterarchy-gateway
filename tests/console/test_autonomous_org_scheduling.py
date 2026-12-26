@@ -427,7 +427,7 @@ def test_differential_autonomy_gate_approval_toggle_and_update_lifecycle(tmp_pat
     }
 
     created_by_case: dict[str, ScheduledJobItem] = {}
-    organization_route = ("GET", f"/internal/v1/workspaces/{ws_id}/organization")
+    organization_route = ("GET", f"/internal/v1/workspaces/{ws_id}/organizations")
     organization_reply = _workspace_organization_reply(
         workspace_id=ws_id, organization_id=native_org_id
     )
@@ -1083,30 +1083,41 @@ def test_team_roster_resolution_prior_summary_continuity_and_fail_closed_blockin
 def _workspace_organization_reply(
     *, workspace_id: str, organization_id: str
 ) -> tuple[int, JsonObject]:
-    """Build the B2 read naming the one ACTIVE Organization of a project workspace."""
+    """Build the multi-org workspace read naming an ACTIVE Organization of a project workspace."""
     return status.HTTP_200_OK, {
         "workspaceId": workspace_id,
-        "organization": {
-            "organizationId": organization_id,
-            "displayName": "Project Org",
-            "purpose": "",
-            "state": "ACTIVE",
-            "revision": 1,
-            "orchestrator": {
-                "profileId": str(uuid4()),
-                "participationId": str(uuid4()),
-                "displayName": None,
-            },
-            "createdAtMs": 1_700_000_000_000,
-            "updatedAtMs": 1_700_000_000_000,
-            "workspaceId": workspace_id,
-        },
-        "activity": {
-            "runningRuns": 0,
-            "openMissions": 0,
-            "openGovernance": 0,
-            "dispatchedTurns": 0,
-        },
+        "organizations": [
+            {
+                "organization": {
+                    "organizationId": organization_id,
+                    "displayName": "Project Org",
+                    "purpose": "",
+                    "state": "ACTIVE",
+                    "revision": 1,
+                    "orchestrator": {
+                        "profileId": str(uuid4()),
+                        "participationId": str(uuid4()),
+                        "displayName": None,
+                        "cliEngine": None,
+                        "modelId": None,
+                        "reasoningEffort": None,
+                    },
+                    "createdAtMs": 1_700_000_000_000,
+                    "updatedAtMs": 1_700_000_000_000,
+                    "workspaceId": workspace_id,
+                },
+                "activity": {
+                    "runningRuns": 0,
+                    "openMissions": 0,
+                    "openGovernance": 0,
+                    "dispatchedTurns": 0,
+                },
+                "latestWorkTitle": "Project Org",
+                "hasActiveWork": False,
+                "activeTeamCount": 1,
+                "totalMemberCount": 2,
+            }
+        ],
     }
 
 
@@ -1226,7 +1237,7 @@ def test_native_organization_team_schedules_resolve_from_ledger_without_fallback
         now_ms = now_epoch_ms()
         path = request.url.path
         seen_paths.append(path)
-        if request.method == "GET" and path == f"/internal/v1/workspaces/{ws_id}/organization":
+        if request.method == "GET" and path == f"/internal/v1/workspaces/{ws_id}/organizations":
             reply_status, reply = _workspace_organization_reply(
                 workspace_id=ws_id, organization_id=org_id
             )
@@ -1464,7 +1475,7 @@ def test_native_organization_team_schedules_resolve_from_ledger_without_fallback
         assert not [
             p
             for p in seen_paths
-            if p.startswith("/internal/v1/workspaces/") and not p.endswith("/organization")
+            if p.startswith("/internal/v1/workspaces/") and not p.endswith("/organizations")
         ]
         ledger_state["status"] = "ok"
 
@@ -2028,7 +2039,7 @@ def test_discussion_schedule_handoff_route_and_mcp_schedule_tools(tmp_path: Path
     def handler(request: httpx.Request) -> httpx.Response:
         now_ms = now_epoch_ms()
         path = request.url.path
-        if request.method == "GET" and path == f"/internal/v1/workspaces/{ws_id}/organization":
+        if request.method == "GET" and path == f"/internal/v1/workspaces/{ws_id}/organizations":
             reply_status, reply = _workspace_organization_reply(
                 workspace_id=ws_id, organization_id=native_org_id
             )

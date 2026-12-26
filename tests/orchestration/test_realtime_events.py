@@ -1,7 +1,7 @@
 """Dictionary-grouped SSE cursor, frame, and workspace-route contracts."""
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, MutableMapping
 from uuid import UUID
 
 import httpx
@@ -12,7 +12,6 @@ from app.orchestration.application.inner_dto.realtime_inner_dto import RealtimeS
 from app.orchestration.realtime import realtime_sse
 from app.orchestration.realtime.realtime_frame_parser import RealtimeSseFrameParser
 from app.orchestration.realtime.realtime_sse import open_realtime_stream
-from app.orchestration.schema.types.realtime_types import RealtimeAsgiMessage
 from app.shared.api_calling_box.orchestration_event_calling import (
     OrchestrationEventCalling,
 )
@@ -24,6 +23,9 @@ from app.shared.ingredient_element.orchestration.realtime_enums import (
 from app.shared.types.base_types import JsonObject
 from app.shared.types.json_contract import encode_json
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
+
+type _RealtimeAsgiMessageValue = str | int | bool | bytes | list[tuple[bytes, bytes]]
+type _RealtimeAsgiMessage = MutableMapping[str, _RealtimeAsgiMessageValue]
 
 _WORKSPACE_ID = "10000000-0000-0000-0000-000000000001"
 _SESSION_ID = "20000000-0000-0000-0000-000000000002"
@@ -220,7 +222,7 @@ def test_frame_parser_preserves_source_event_resync_and_sse_cursor() -> None:
     heartbeat = frames[1].to_dict()
     assert heartbeat["comment"] == "keep-alive"
     resync = frames[2].to_dict()
-    assert resync["cursor"] is None
+    assert "cursor" not in resync
     assert resync["eventName"] == "resync_required"
     assert resync["retryMs"] == 2000
     assert resync["resync"] == _RESYNC_DATA
@@ -495,13 +497,13 @@ def test_asgi_send_timeout_closes_open_source_response(
         response = await open_realtime_stream(caller, UUID(_WORKSPACE_ID), None, None)
         stream_started = asyncio.Event()
 
-        async def receive() -> RealtimeAsgiMessage:
+        async def receive() -> _RealtimeAsgiMessage:
             await asyncio.Event().wait()
             return {"type": "http.disconnect"}
 
         send_count = 0
 
-        async def send(message: RealtimeAsgiMessage) -> None:
+        async def send(message: _RealtimeAsgiMessage) -> None:
             nonlocal send_count
             send_count += 1
             if send_count == 1:
@@ -594,11 +596,11 @@ def test_asgi_23_disconnect_closes_source_response_and_recancel_repropagates() -
         )
         disconnect_trigger = asyncio.Event()
 
-        async def receive() -> RealtimeAsgiMessage:
+        async def receive() -> _RealtimeAsgiMessage:
             await disconnect_trigger.wait()
             return {"type": "http.disconnect"}
 
-        async def send(message: RealtimeAsgiMessage) -> None:
+        async def send(message: _RealtimeAsgiMessage) -> None:
             if message.get("type") == "http.response.body" and message.get("body"):
                 disconnect_trigger.set()
 

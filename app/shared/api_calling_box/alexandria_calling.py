@@ -39,6 +39,7 @@ class AlexandriaCalling(BaseCalling):
             service_name="alexandria",
             trace=trace,
             failure_scenario=failure_scenario,
+            authorization=None,
         )
 
     def with_trace(

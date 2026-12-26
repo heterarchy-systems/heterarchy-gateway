@@ -6,6 +6,10 @@ from typing import Annotated
 from pydantic import AliasChoices, Field, field_validator
 
 from app.console.schema.common.console_input_schema import ConsoleInputModel
+from app.console.schema.common.console_mcp_receipt_schema import (
+    MountedMcpReceiptItemSchema,
+    RunMcpExecutionReceiptSchema,
+)
 from app.console.utils.media_staging_utils import validate_staged_image_paths
 from app.shared.base_schema import StrictSchemaModel
 from app.shared.ingredient_element.gateway.console_chat_enums import (
@@ -219,6 +223,10 @@ class ConsoleChatResponse(StrictSchemaModel):
     latency_ms: Annotated[int, Field(description="CLI invocation latency.", ge=0)]
     created_at_ms: Annotated[int, Field(description="Reply epoch milliseconds.", ge=0)]
     messages: Annotated[list[ConsoleChatMessage], Field(description="Thread history.")]
+    mcp_receipt: Annotated[
+        RunMcpExecutionReceiptSchema | None,
+        Field(description="Verified per-run MCP connection and tool-call receipt from Runner."),
+    ]
 
 
 class ConsoleChatHistoryResponse(StrictSchemaModel):
@@ -251,6 +259,10 @@ class ConsoleChatStreamStartedEvent(StrictSchemaModel):
     web_search_enabled: Annotated[
         bool,
         Field(description="True when native live web search is enabled for this turn."),
+    ]
+    mounted_mcp_servers: Annotated[
+        list[MountedMcpReceiptItemSchema],
+        Field(description="Verified MCP server mount receipts emitted by Runner at turn start."),
     ]
 
 

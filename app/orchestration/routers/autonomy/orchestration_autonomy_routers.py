@@ -14,7 +14,6 @@ from app.orchestration.exceptions.orchestration_exceptions import (
     OrchestrationBackendErrorResponse,
 )
 from app.orchestration.exceptions.realtime_exceptions import SNAPSHOT_OUTPUT_STREAM_RESPONSES
-from app.orchestration.realtime.snapshot_output_relay import SnapshotOutputRelay
 from app.orchestration.realtime.snapshot_output_sse import (
     SnapshotOutputStreamingResponse,
     open_snapshot_output_stream,
@@ -186,7 +185,6 @@ async def stream_execution_snapshot_output_route(
     request: Request,
     filters: Annotated[ExecutionSnapshotOutputStreamFilter, Query()],
     calling: FromDishka[OrchestrationCalling],
-    output_relay: FromDishka[SnapshotOutputRelay],
 ) -> StreamingResponse:
     """Stream catch-up output and live deltas for a source-verified snapshot.
 
@@ -196,14 +194,12 @@ async def stream_execution_snapshot_output_route(
         request: Incoming request retaining duplicate/unknown query parameters.
         filters: Verified 5-field attempt key and non-negative ``fromOffset``.
         calling: Request-scoped Orchestration caller carrying authorization.
-        output_relay: Shared bounded snapshot output relay.
     Return:
         Streaming SSE response with source-owned pre-stream error propagation.
     """
     query = checked_query_filter(request=request, filters=filters)
     result = await open_snapshot_output_stream(
         orchestration_calling=calling,
-        output_relay=output_relay,
         workspace_id=workspace_id,
         snapshot_id=snapshot_id,
         filters=query,

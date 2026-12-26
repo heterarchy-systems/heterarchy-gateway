@@ -32,7 +32,7 @@ _SCOPE: dict[str, JsonValue] = {
 }
 _ACTOR_PUBLIC: dict[str, JsonValue] = {
     "session_id": _SESSION_ID,
-    "principal": {"kind": "trusted_stdio", "token_id": None, "grant_id": None},
+    "principal": {"kind": "trusted_stdio"},
     "workspace_id": _WORKSPACE_ID,
 }
 _ACTOR_SOURCE: dict[str, JsonValue] = {

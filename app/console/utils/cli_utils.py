@@ -68,12 +68,15 @@ _ASGI_TEST_TRANSPORT_PORT: Final[int] = 123
 
 
 def is_in_process_test_peer(*, request: Request) -> bool:
-    """Report whether the ASGI client tuple originates from an in-process test transport.
+    """Detect ASGI in-process test transports (Starlette ``testclient`` and HTTPX ``127.0.0.1:123``).
+
+    Required because Starlette ``TestClient`` and HTTPX ``ASGITransport`` send synthetic client
+    tuples paired with ``Host: testserver`` rather than real loopback sockets.
 
     Args:
         request: Incoming FastAPI request.
     Return:
-        True for Starlette TestClient (``testclient``) or httpx ASGITransport (``127.0.0.1:123``).
+        True for in-process ASGI test transports, else False.
     """
     if request.client is None:
         return False
@@ -298,9 +301,9 @@ def explicit_orchestration_authorization(*, request: Request) -> str | None:
     Return:
         Trimmed Authorization header string when present, else None.
     """
-    raw = request.headers.get("x-orchestration-authorization") or request.headers.get(
-        "authorization"
-    )
+    orch_auth = request.headers.get("x-orchestration-authorization")
+    bearer_auth = request.headers.get("authorization")
+    raw = orch_auth if orch_auth is not None and orch_auth.strip() else bearer_auth
     cleaned = raw.strip() if raw is not None and raw.strip() else None
     return cleaned
 

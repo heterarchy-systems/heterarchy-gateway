@@ -7,7 +7,6 @@ from pydantic import ConfigDict
 from app.shared.base_schema import StrictSchemaModel, _register_query_filter_base
 from app.shared.filter_module.types.filter_types import (
     FilterHeaderParams,
-    FilterQueryPairs,
     FilterQueryParams,
 )
 from app.shared.types.base_types import JsonObject, JsonValue
@@ -43,24 +42,6 @@ class BaseFilter(StrictSchemaModel):
         result: FilterQueryParams = {
             key: _query_value(value=value) for key, value in raw_params.items()
         }
-        return result
-
-    def to_query_pairs(self) -> FilterQueryPairs:
-        """Serialize configured criteria as ordered HTTP query key-value pairs.
-
-        Args:
-            None.
-        Return:
-            Ordered tuple of wire parameter pairs omitting None values.
-        """
-        raw_params = self.model_dump(mode="json", by_alias=True, exclude_none=True)
-        pairs: list[tuple[str, str]] = []
-        for key, value in raw_params.items():
-            if isinstance(value, list):
-                pairs.extend((key, _query_value(value=item)) for item in value)
-            else:
-                pairs.append((key, _query_value(value=value)))
-        result = tuple(pairs)
         return result
 
     def to_headers(self) -> FilterHeaderParams:

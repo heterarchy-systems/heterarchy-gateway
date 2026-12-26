@@ -7,7 +7,8 @@ from dishka.integrations.fastapi import FastapiProvider
 from fastapi import status
 from fastapi.testclient import TestClient
 
-from app.bootstrap import SharedProvider, create_app
+from app.bootstrap import create_app
+from app.bootstrap_providers import SharedProvider
 from app.diagnostics.application.diagnostics_app import (
     ContractCatalog,
     DiagnosticsLogConfig,

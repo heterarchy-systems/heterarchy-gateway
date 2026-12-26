@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -102,12 +103,19 @@ def _dag_run_wire(
     }
 
 
-def _team_entry_wire(*, team_id: str, name: str, purpose: str, max_members: int = 4) -> JsonObject:
+def _team_entry_wire(
+    *,
+    team_id: str,
+    name: str,
+    purpose: str,
+    max_members: int = 4,
+    organization_id: str = _ORG_ID,
+) -> JsonObject:
     """Build a strict OrganizationTeamDetailSchema wire payload."""
     return {
         "team": {
             "teamId": team_id,
-            "workspaceId": _ORG_ID,
+            "workspaceId": organization_id,
             "name": name,
             "purpose": purpose,
             "state": "active",
@@ -135,7 +143,7 @@ def _team_entry_wire(*, team_id: str, name: str, purpose: str, max_members: int 
         },
         "members": [
             {
-                "workspaceId": _ORG_ID,
+                "workspaceId": organization_id,
                 "teamId": team_id,
                 "participationId": "00000000-0000-7000-8000-000000000751",
                 "profileId": _MEMBER_1_ID,
@@ -148,7 +156,7 @@ def _team_entry_wire(*, team_id: str, name: str, purpose: str, max_members: int 
                 "leftAtMs": None,
             },
             {
-                "workspaceId": _ORG_ID,
+                "workspaceId": organization_id,
                 "teamId": team_id,
                 "participationId": "00000000-0000-7000-8000-000000000752",
                 "profileId": _MEMBER_2_ID,
@@ -454,7 +462,10 @@ def test_org_stop_cascade_delete_ceo_room_and_org_presets(
     monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
 
     aborted_runs: list[str] = []
-    purged_runs: list[str] = []
+    deleted_dag_runs: list[str] = []
+    deleted_collabs: list[str] = []
+    deleted_orgs: list[str] = []
+    created_orgs: list[str] = []
     deleted_teams: list[str] = []
     updated_profiles: list[str] = []
     created_teams: list[JsonObject] = []
@@ -474,7 +485,103 @@ def test_org_stop_cascade_delete_ceo_room_and_org_presets(
                     "reply": "현재 원팀은 NO_TRADE 상태로 현금을 안전하게 보존 중입니다.",
                     "latency_ms": 420,
                     "events": [],
+                    "mcp_receipt": {
+                        "servers": [
+                            {
+                                "server_id": "sky-backcraft",
+                                "transport": "streamable_http",
+                                "access_class": "write_capable",
+                                "read_only_tools": False,
+                                "bridged": False,
+                                "warm_running": False,
+                                "initialized": True,
+                                "tools_count": 12,
+                                "last_error": None,
+                                "tool_calls_ok": 1,
+                                "tool_calls_failed": 0,
+                                "tools_called": ["live_status"],
+                            }
+                        ]
+                    },
                 },
+            )
+        if request.method == "POST" and path == "/v1/runs/stream":
+            assert isinstance(body, dict)
+            runner_requests.append(body)
+            run_id_str = str(body["run_id"])
+            started_json = json.dumps(
+                {
+                    "run_id": run_id_str,
+                    "provider": "claude",
+                    "model_id": "claude-fable-5-2",
+                    "effect": "high",
+                    "workspace_bound": False,
+                    "web_search_enabled": False,
+                    "mounted_mcp_servers": [
+                        {
+                            "server_id": "sky-backcraft",
+                            "transport": "streamable_http",
+                            "access_class": "write_capable",
+                            "read_only_tools": False,
+                            "bridged": False,
+                            "warm_running": False,
+                            "initialized": True,
+                            "tools_count": 12,
+                            "last_error": None,
+                        }
+                    ],
+                }
+            )
+            mcp_event_json = json.dumps(
+                {
+                    "sequence": 1,
+                    "event_type": "mcp_bridge",
+                    "item_type": "mcp__sky-backcraft__live_status",
+                    "status": "ok",
+                    "action_kind": "tool",
+                    "action_label": "MCP 도구 호출 완료",
+                    "detail": "live_status ok",
+                    "reasoning_summary": None,
+                    "text_preview": None,
+                }
+            )
+            final_json = json.dumps(
+                {
+                    "run_id": run_id_str,
+                    "execution_status": "completed",
+                    "reply": "스트리밍 보고: sky-backcraft LIVE 상태 정상입니다.",
+                    "latency_ms": 310,
+                    "events": [],
+                    "mcp_receipt": {
+                        "servers": [
+                            {
+                                "server_id": "sky-backcraft",
+                                "transport": "streamable_http",
+                                "access_class": "write_capable",
+                                "read_only_tools": False,
+                                "bridged": False,
+                                "warm_running": False,
+                                "initialized": True,
+                                "tools_count": 12,
+                                "last_error": None,
+                                "tool_calls_ok": 1,
+                                "tool_calls_failed": 0,
+                                "tools_called": ["live_status"],
+                            }
+                        ]
+                    },
+                }
+            )
+            sse_body = (
+                f"event: started\ndata: {started_json}\n\n"
+                ": keepalive\n\n"
+                f"event: cli_event\ndata: {mcp_event_json}\n\n"
+                f"event: final\ndata: {final_json}\n\n"
+            )
+            return httpx.Response(
+                status.HTTP_200_OK,
+                headers={"content-type": "text/event-stream"},
+                content=sse_body.encode("utf-8"),
             )
         if request.method == "PUT" and path == "/v1/cli/config":
             return httpx.Response(status.HTTP_200_OK, json=body if isinstance(body, dict) else {})
@@ -482,6 +589,31 @@ def test_org_stop_cascade_delete_ceo_room_and_org_presets(
             return httpx.Response(
                 status.HTTP_200_OK,
                 json=_ledger_wire(include_teams=_TEAM_A_ID not in deleted_teams),
+            )
+        if (
+            request.method == "GET"
+            and path == f"/internal/v1/workspaces/{_WORKSPACE_ID}/organizations"
+        ):
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={
+                    "workspaceId": _WORKSPACE_ID,
+                    "organizations": [
+                        {
+                            "organization": _ledger_wire()["organization"],
+                            "activity": {
+                                "runningRuns": 1,
+                                "openMissions": 0,
+                                "openGovernance": 0,
+                                "dispatchedTurns": 0,
+                            },
+                            "latestWorkTitle": "1시간 실거래 복기",
+                            "hasActiveWork": True,
+                            "activeTeamCount": 2,
+                            "totalMemberCount": 3,
+                        }
+                    ],
+                },
             )
         if (
             request.method == "GET"
@@ -534,13 +666,93 @@ def test_org_stop_cascade_delete_ceo_room_and_org_presets(
                     title="Aborted run",
                 ),
             )
+        if request.method == "DELETE" and path.startswith(
+            f"/v1/workspaces/{_WORKSPACE_ID}/dag-runs/"
+        ):
+            run_id = path.rsplit("/", 1)[-1]
+            deleted_dag_runs.append(run_id)
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={"workspaceId": _WORKSPACE_ID, "dagRunId": run_id, "deleted": True},
+            )
+        if (
+            request.method == "DELETE"
+            and path == f"/v1/organizations/{_ORG_ID}/collaborations/{_COLLAB_ID}"
+        ):
+            deleted_collabs.append(_COLLAB_ID)
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={
+                    "organizationId": _ORG_ID,
+                    "collabSessionId": _COLLAB_ID,
+                    "deleted": True,
+                    "deletedDagRunIds": [_DAG_RUN_SETTLED_A],
+                },
+            )
+        if request.method == "DELETE" and path == f"/internal/v1/organizations/{_ORG_ID}":
+            deleted_orgs.append(_ORG_ID)
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={
+                    "organizationId": _ORG_ID,
+                    "deleted": True,
+                    "deletedDagRunIds": [_DAG_RUN_ACTIVE_B],
+                    "deletedTeamIds": [_TEAM_B_ID],
+                },
+            )
+        if request.method == "POST" and path == "/internal/v1/organizations/create":
+            assert isinstance(body, dict)
+            new_org_id = str(body["organizationId"])
+            created_orgs.append(new_org_id)
+            base_org = _ledger_wire()["organization"]
+            assert isinstance(base_org, dict)
+            base_orch = base_org["orchestrator"]
+            assert isinstance(base_orch, dict)
+            new_org = {
+                **base_org,
+                "organizationId": new_org_id,
+                "displayName": str(body["displayName"]),
+                "purpose": str(body["purpose"]),
+                "orchestrator": {
+                    **base_orch,
+                    "profileId": str(body["orchestratorProfileId"]),
+                },
+            }
+            return httpx.Response(
+                status.HTTP_201_CREATED,
+                json={"organization": new_org, "replayed": False},
+            )
         if (
             request.method == "POST"
-            and path == f"/internal/v1/workspaces/{_WORKSPACE_ID}/execution-snapshots/purge"
+            and path.startswith("/internal/v1/organizations/")
+            and path.endswith("/teams/create")
         ):
             assert isinstance(body, dict)
-            purged_runs.append(str(body["dagRunId"]))
-            return httpx.Response(status.HTTP_200_OK, json={"purgedCount": 1})
+            created_teams.append(body)
+            raw_max_members = body["maxMembers"]
+            if not isinstance(raw_max_members, int) or isinstance(raw_max_members, bool):
+                raise AssertionError("Expected an integer maxMembers request field")
+            target_org_id = path.split("/")[4]
+            return httpx.Response(
+                status.HTTP_201_CREATED,
+                json={
+                    "team": _team_entry_wire(
+                        team_id=str(body["teamId"]),
+                        name=str(body["name"]),
+                        purpose=str(body["purpose"]),
+                        max_members=raw_max_members,
+                        organization_id=target_org_id,
+                    ),
+                    "capacity": {
+                        "teamsUsed": 1,
+                        "teamsLimit": 4,
+                        "agentsUsed": 3,
+                        "agentsLimit": 20,
+                        "teamMembersLimit": 8,
+                    },
+                    "replayed": False,
+                },
+            )
         if (
             request.method == "POST"
             and path == f"/internal/v1/organizations/{_ORG_ID}/teams/{_TEAM_A_ID}/delete"
@@ -573,6 +785,31 @@ def test_org_stop_cascade_delete_ceo_room_and_org_presets(
                     effort="high",
                     persona_skill_id="persona-quant-ceo",
                 ),
+            )
+        if request.method == "POST" and path == "/internal/v1/agent-profiles":
+            assert isinstance(body, dict)
+            exec_pref = body.get("executionPreference")
+            assert isinstance(exec_pref, dict)
+            new_profile_id = str(uuid4())
+            return httpx.Response(
+                status.HTTP_201_CREATED,
+                json={
+                    "profile": _profile_wire(
+                        profile_id=new_profile_id,
+                        display_name=str(body["displayName"]),
+                        cli_engine=str(exec_pref["cliEngine"]),
+                        model_id=str(body["preferredModel"]),
+                        effort=str(body["preferredReasoning"]),
+                        persona_skill_id=(
+                            str(body["personaSkillId"])
+                            if body.get("personaSkillId") is not None
+                            else None
+                        ),
+                        request_id=str(body["requestId"]),
+                        revision=1,
+                    ),
+                    "created": True,
+                },
             )
         if request.method == "GET" and path == "/internal/v1/agent-profiles":
             return httpx.Response(
@@ -630,6 +867,7 @@ def test_org_stop_cascade_delete_ceo_room_and_org_presets(
             raw_max_members = body["maxMembers"]
             if not isinstance(raw_max_members, int) or isinstance(raw_max_members, bool):
                 raise AssertionError("Expected an integer maxMembers request field")
+            target_org_id = path.split("/")[4]
             return httpx.Response(
                 status.HTTP_201_CREATED,
                 json={
@@ -638,6 +876,7 @@ def test_org_stop_cascade_delete_ceo_room_and_org_presets(
                         name=str(body["name"]),
                         purpose=str(body["purpose"]),
                         max_members=raw_max_members,
+                        organization_id=target_org_id,
                     ),
                     "capacity": {
                         "teamsUsed": 1,
@@ -757,7 +996,23 @@ def test_org_stop_cascade_delete_ceo_room_and_org_presets(
         stop_org_data = json.loads(raw_stop)
         assert stop_org_data["aborted_dag_run_ids"] == [_DAG_RUN_ACTIVE_B]
 
-        # 3. CEO Room GET + POST + DELETE
+        # Register workspace-scoped write_capable HTTPS MCP server to verify RC-3 CEO mount.
+        reg_mcp = client.put(
+            "/diagnostics/console/mcp-registry/sky-backcraft",
+            json={
+                "serverId": "sky-backcraft",
+                "displayName": "Sky Backcraft Live",
+                "transport": "streamable_http",
+                "url": "https://skybackcraft.store/mcp",
+                "accessClass": "write_capable",
+                "scope": "workspace",
+                "workspaceIds": [_WORKSPACE_ID],
+                "enabled": True,
+            },
+        )
+        assert reg_mcp.status_code == status.HTTP_200_OK, reg_mcp.text
+
+        # 3. CEO Room GET + POST + STREAM + DELETE
         room_get = client.get(f"/diagnostics/console/organizations/{_ORG_ID}/ceo-room")
         assert room_get.status_code == status.HTTP_200_OK, room_get.text
         room_data = room_get.json()
@@ -774,14 +1029,38 @@ def test_org_stop_cascade_delete_ceo_room_and_org_presets(
         assert len(posted["messages"]) == 2
         assert posted["messages"][1]["role"] == "assistant"
         assert "NO_TRADE" in posted["messages"][1]["content"]
-        assert runner_requests[0]["approval_mode"] == "read-only"
+        assert posted["messages"][1]["mcp_receipt"]["servers"][0]["server_id"] == "sky-backcraft"
+        assert runner_requests[0]["approval_mode"] == "workspace-write"
+        assert runner_requests[0]["mcp_mount_policy"] == {
+            "server_ids": ["sky-backcraft"],
+            "require_read_only_mcp": False,
+        }
+        assert "sky-backcraft" in str(runner_requests[0]["prompt"])
         assert runner_requests[0]["model_id"] == "claude-fable-5-2"
+
+        stream_post = client.post(
+            f"/diagnostics/console/organizations/{_ORG_ID}/ceo-room/messages/stream",
+            json={"workspace_id": _WORKSPACE_ID, "content": "스트리밍으로 실시간 상태 알려줘"},
+        )
+        assert stream_post.status_code == status.HTTP_200_OK, stream_post.text
+        assert "event: started" in stream_post.text
+        assert "sky-backcraft" in stream_post.text
+        assert "event: cli_event" in stream_post.text
+        assert "mcp__sky-backcraft__live_status" in stream_post.text
+        assert "event: final" in stream_post.text
+        assert "스트리밍 보고: sky-backcraft LIVE 상태 정상입니다." in stream_post.text
+
+        room_after_stream = client.get(f"/diagnostics/console/organizations/{_ORG_ID}/ceo-room")
+        assert room_after_stream.status_code == status.HTTP_200_OK
+        after_msgs = room_after_stream.json()["messages"]
+        assert len(after_msgs) == 4
+        assert after_msgs[3]["mcp_receipt"]["servers"][0]["tools_called"] == ["live_status"]
 
         room_clear = client.delete(
             f"/diagnostics/console/organizations/{_ORG_ID}/ceo-room/messages"
         )
         assert room_clear.status_code == status.HTTP_200_OK
-        assert room_clear.json()["cleared_count"] == 2
+        assert room_clear.json()["cleared_count"] == 4
 
         # 4. Organization Presets CRUD + Apply (replaces existing team via cascade delete!)
         upsert = client.post(
@@ -831,6 +1110,14 @@ def test_org_stop_cascade_delete_ceo_room_and_org_presets(
         assert upsert.status_code == status.HTTP_200_OK, upsert.text
         assert len(upsert.json()["presets"]) == 1
 
+        # Seed DAG metadata before preset apply so we can verify genuine SQL hard-delete
+        for seed_id in (_DAG_RUN_ACTIVE_A, f"dag-run-{_DAG_RUN_ACTIVE_A}", _DAG_RUN_SETTLED_A):
+            seed_meta = client.post(
+                "/diagnostics/console/item-metadata",
+                json={"item_kind": "dag", "item_id": seed_id, "custom_title": "Seed DAG"},
+            )
+            assert seed_meta.status_code == status.HTTP_200_OK
+
         applied = client.post(
             "/diagnostics/console/organization-presets/test-quant-org/apply",
             json={
@@ -845,20 +1132,63 @@ def test_org_stop_cascade_delete_ceo_room_and_org_presets(
         assert apply_data["orchestrator_profile_id"] == _CEO_PROFILE_ID
         assert _CEO_PROFILE_ID in updated_profiles
         assert _TEAM_A_ID in deleted_teams
-        assert _DAG_RUN_ACTIVE_A in purged_runs
+        assert _DAG_RUN_ACTIVE_A in deleted_dag_runs
         assert len(apply_data["created_team_ids"]) == 1
         assert len(created_teams) == 1
 
-        # Verify cascade-deleted DAG runs were marked is_deleted=True in console_item_metadata
+        # Verify cascade-deleted DAG runs were genuinely hard-deleted from console_item_metadata
         meta_resp = client.get("/diagnostics/console/item-metadata")
         assert meta_resp.status_code == status.HTTP_200_OK
-        deleted_dag_keys = {
-            item["item_id"]
-            for item in meta_resp.json()["items"]
-            if item["item_kind"] == "dag" and item["is_deleted"]
+        remaining_dag_keys = {
+            item["item_id"] for item in meta_resp.json()["items"] if item["item_kind"] == "dag"
         }
-        assert _DAG_RUN_ACTIVE_A in deleted_dag_keys
-        assert f"dag-run-{_DAG_RUN_ACTIVE_A}" in deleted_dag_keys
+        assert _DAG_RUN_ACTIVE_A not in remaining_dag_keys
+        assert f"dag-run-{_DAG_RUN_ACTIVE_A}" not in remaining_dag_keys
+
+        # 5. Apply preset with create_new=True creates a second org alongside existing ones
+        applied_new = client.post(
+            "/diagnostics/console/organization-presets/test-quant-org/apply",
+            json={
+                "workspace_id": _WORKSPACE_ID,
+                "create_new": True,
+                "reuse_idle_profiles": True,
+            },
+        )
+        assert applied_new.status_code == status.HTTP_200_OK, applied_new.text
+        assert applied_new.json()["organization_id"] != _ORG_ID
+        assert applied_new.json()["organization_id"] in created_orgs
+
+        # 6. Collab session hard-delete cleans Console metadata for returned deletedDagRunIds
+        collab_del = client.delete(
+            f"/orchestrations/organizations/{_ORG_ID}/collaborations/{_COLLAB_ID}"
+        )
+        assert collab_del.status_code == status.HTTP_200_OK, collab_del.text
+        assert collab_del.json()["deleted"] is True
+        assert collab_del.json()["deletedDagRunIds"] == [_DAG_RUN_SETTLED_A]
+        assert deleted_collabs == [_COLLAB_ID]
+        meta_after_collab = client.get("/diagnostics/console/item-metadata").json()["items"]
+        assert all(item["item_id"] != _DAG_RUN_SETTLED_A for item in meta_after_collab)
+
+        # 7. Organization hard-delete cleans org metadata & CEO messages while preserving presets
+        org_meta_seed = client.post(
+            "/diagnostics/console/item-metadata",
+            json={"item_kind": "organization", "item_id": _ORG_ID, "custom_title": "Org Title"},
+        )
+        assert org_meta_seed.status_code == status.HTTP_200_OK
+        org_del = client.post(f"/diagnostics/console/organizations/{_ORG_ID}/delete")
+        assert org_del.status_code == status.HTTP_200_OK, org_del.text
+        org_del_data = org_del.json()
+        assert org_del_data["organization_id"] == _ORG_ID
+        assert org_del_data["deleted"] is True
+        assert org_del_data["deleted_dag_run_ids"] == [_DAG_RUN_ACTIVE_B]
+        assert org_del_data["deleted_team_ids"] == [_TEAM_B_ID]
+        assert deleted_orgs == [_ORG_ID]
+        meta_after_org = client.get("/diagnostics/console/item-metadata").json()["items"]
+        assert all(item["item_id"] != _ORG_ID for item in meta_after_org)
+        # Presets strictly survive organization deletion
+        presets_after = client.get("/diagnostics/console/organization-presets")
+        assert presets_after.status_code == status.HTTP_200_OK
+        assert [p["preset_id"] for p in presets_after.json()["presets"]] == ["test-quant-org"]
 
         # Delete preset
         del_resp = client.delete("/diagnostics/console/organization-presets/test-quant-org")

@@ -21,16 +21,10 @@ from app.console.schema.hub.console_team_preset_schema import (
     normalize_team_preset_id,
 )
 from app.console.utils.time_utils import next_monotonic_epoch_ms, now_epoch_ms
-from app.orchestration.application.inner_dto.orchestration_outcome_dto import (
-    OrchestrationOutcomeDto,
-)
 from app.orchestration.application.organization.organization_native_app import (
     OrganizationNativeApplication,
 )
 from app.orchestration.application.profile_app import ProfileApplication
-from app.orchestration.exceptions.orchestration_exceptions import (
-    OrchestrationBackendErrorResponse,
-)
 from app.orchestration.schema.organization.orchestration_native_organization_request_schema import (
     OrganizationTeamCreateRequest,
 )
@@ -44,10 +38,9 @@ from app.orchestration.schema.profile.orchestration_profile_schema import (
     ProfileListResponse,
     ProfileResponse,
 )
+from app.orchestration.utils.orchestration_route_utils import raise_on_orchestration_rejection
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
-from app.shared.exception import OrchestrationExcept
 from app.shared.filter_module.orchestration_filter import ProfileListFilter
-from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
 from app.shared.ingredient_element.orchestration.organization_enums import (
     OrganizationStateEnum,
     TeamMembershipStateEnum,
@@ -56,29 +49,6 @@ from app.shared.ingredient_element.orchestration.organization_enums import (
 from app.shared.types.base_types import JsonObject, JsonValue
 
 _NON_ASCII_SLUG_RE = re.compile(r"[^a-z0-9-]+")
-
-
-def _raise_on_upstream_rejection[ResultDictT](
-    *,
-    outcome: OrchestrationOutcomeDto[ResultDictT],
-) -> None:
-    """Re-raise an Orchestration rejection with its original status code and domain code.
-
-    Args:
-        outcome: Typed Orchestration outcome from an upstream call.
-    Return:
-        None when the call succeeded.
-    Raises:
-        OrchestrationExcept: Upstream call returned a domain rejection.
-    """
-    if outcome.body_kind is UpstreamReplyKind.ERROR:
-        rejection = OrchestrationBackendErrorResponse.model_validate(outcome.response)
-        raise OrchestrationExcept(
-            status_code=outcome.status_code,
-            code=rejection.code,
-            message=rejection.message,
-            retryable=rejection.retryable,
-        )
 
 
 def _build_stable_name(*, display_name: str, request_id: UUID) -> str:
@@ -310,7 +280,7 @@ async def _provision_profile_for_slot(
     }
     create_req = CreateProfileRequest.model_validate(wire_payload)
     outcome = await profile_app.create_profile(request=create_req)
-    _raise_on_upstream_rejection(outcome=outcome)
+    raise_on_orchestration_rejection(outcome=outcome)
     created = ProfileCreateResponse.model_validate(outcome.response)
     return str(created.profile.profile_id)
 
@@ -344,7 +314,7 @@ async def apply_team_preset(
     organization_uuid = UUID(payload.organization_id)
     org_app = OrganizationNativeApplication(calling=orchestration_calling)
     ledger_outcome = await org_app.fetch_ledger(organization_id=organization_uuid)
-    _raise_on_upstream_rejection(outcome=ledger_outcome)
+    raise_on_orchestration_rejection(outcome=ledger_outcome)
     ledger = OrganizationLedgerResponse.model_validate(ledger_outcome.response)
     if ledger.organization.state != OrganizationStateEnum.ACTIVE:
         raise console_conflict_error(
@@ -356,7 +326,7 @@ async def apply_team_preset(
     profiles: list[ProfileResponse] = []
     if payload.reuse_idle_profiles:
         profiles_outcome = await profile_app.fetch_profiles(filters=ProfileListFilter(limit=64))
-        _raise_on_upstream_rejection(outcome=profiles_outcome)
+        raise_on_orchestration_rejection(outcome=profiles_outcome)
         profiles = list(ProfileListResponse.model_validate(profiles_outcome.response).root)
 
     reused_profile_ids: list[str] = []
@@ -400,7 +370,7 @@ async def apply_team_preset(
         organization_id=organization_uuid,
         request=team_request,
     )
-    _raise_on_upstream_rejection(outcome=team_outcome)
+    raise_on_orchestration_rejection(outcome=team_outcome)
     team_mutation = OrganizationTeamMutationResponse.model_validate(team_outcome.response)
     return ApplyTeamPresetResponse(
         preset=preset,

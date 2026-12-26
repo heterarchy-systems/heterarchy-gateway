@@ -8,6 +8,7 @@ class ForgeCommandOpEnum(StrEnum):
 
     LOCATION_LIST = "location.list"
     LOCATION_REGISTER = "location.register"
+    LOCATION_REMOVE = "location.remove"
     WORKSPACE_LIST = "workspace.list"
     WORKSPACE_SCOPE_SNAPSHOT = "workspace.scope_snapshot"
     WORKSPACE_INVENTORY = "workspace.inventory"
@@ -53,6 +54,31 @@ class LocationStateEnum(StrEnum):
 
     ENABLED = "enabled"
     DISABLED = "disabled"
+
+
+class ForgeLocationRemovalModeKindEnum(StrEnum):
+    """Closed removal mode tags accepted by Forge location.remove."""
+
+    LIST_ONLY = "list_only"
+    DELETE_STATE = "delete_state"
+    PURGE_MISSING = "purge_missing"
+
+
+class ForgeLocationRemovalStateKindEnum(StrEnum):
+    """Closed expected-state tags accepted by Forge location.remove delete_state mode."""
+
+    ABSENT = "absent"
+    UNINITIALIZED = "uninitialized"
+    WORKSPACE = "workspace"
+
+
+class ForgeLocationRemovalCleanupEnum(StrEnum):
+    """Closed cleanup outcomes reported by Forge location.remove."""
+
+    LISTING_ONLY = "listing_only"
+    STATE_REMOVED = "state_removed"
+    STATE_ALREADY_ABSENT = "state_already_absent"
+    PURGED_MISSING = "purged_missing"
 
 
 class ActivityStateEnum(StrEnum):

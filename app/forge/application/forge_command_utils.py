@@ -10,9 +10,12 @@ from app.forge.application.inner_dto.forge_envelope_dto import (
     ForgeCommandEnvelopeDto,
     ForgeCommandOutcomeDto,
     ForgeCommandSuccessEnvelopeDto,
+    ForgeDirectTokenPrincipalDto,
     ForgeLocatorDto,
+    ForgeOAuthGrantPrincipalDto,
     ForgePrincipalDto,
     ForgeSessionActorDto,
+    ForgeTrustedStdioPrincipalDto,
     ForgeWorkspaceScopeDto,
 )
 from app.forge.exceptions.forge_exceptions import (
@@ -23,8 +26,11 @@ from app.forge.exceptions.forge_exceptions import (
 )
 from app.forge.schema.envelope.forge_envelope_schema import (
     ForgeCommandRequest,
+    ForgeDirectTokenPrincipal,
+    ForgeOAuthGrantPrincipal,
     ForgeSessionActor,
     ForgeSuccessEnvelope,
+    ForgeTrustedStdioPrincipal,
     ForgeWorkspaceScope,
 )
 from app.shared.api_calling_box.forge_calling import ForgeCalling
@@ -33,7 +39,6 @@ from app.shared.exception import ForgeExcept
 from app.shared.ingredient_element.forge.forge_enums import (
     ForgeCommandOpEnum,
     ForgeErrorCodeEnum,
-    ForgePrincipalKindEnum,
     ForgeReadbackKindEnum,
 )
 from app.shared.types.base_types import JsonObject
@@ -85,11 +90,15 @@ def session_actor_dto(actor: ForgeSessionActor) -> ForgeSessionActorDto:
         Immutable Forge Session actor DTO.
     """
     principal = actor.principal
-    principal_dto = ForgePrincipalDto(
-        kind=ForgePrincipalKindEnum(principal.kind),
-        token_id=principal.token_id,
-        grant_id=principal.grant_id,
-    )
+    principal_dto: ForgePrincipalDto
+    if isinstance(principal, ForgeTrustedStdioPrincipal):
+        principal_dto = ForgeTrustedStdioPrincipalDto()
+    elif isinstance(principal, ForgeDirectTokenPrincipal):
+        principal_dto = ForgeDirectTokenPrincipalDto(token_id=principal.token_id)
+    elif isinstance(principal, ForgeOAuthGrantPrincipal):
+        principal_dto = ForgeOAuthGrantPrincipalDto(grant_id=principal.grant_id)
+    else:
+        raise ValueError(f"Unsupported Forge principal type: {type(principal).__name__}")
     result = ForgeSessionActorDto(
         session_id=actor.session_id,
         principal=principal_dto,

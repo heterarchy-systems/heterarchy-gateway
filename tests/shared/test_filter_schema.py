@@ -37,23 +37,6 @@ def test_query_serialization_preserves_aliases_zero_false_and_omission() -> None
         assert filters.to_query_params() == expected
 
 
-def test_query_pairs_preserves_order_and_expands_repeated_list_values() -> None:
-    cases: dict[str, tuple[_WireQueryFilter, tuple[tuple[str, str], ...]]] = {
-        "scalar_and_list": (
-            _WireQueryFilter(sourceRevision=7, includeDone=True, tag=["alpha", "beta"]),
-            (
-                ("sourceRevision", "7"),
-                ("includeDone", "true"),
-                ("tag", "alpha"),
-                ("tag", "beta"),
-            ),
-        ),
-        "empty": (_WireQueryFilter(), ()),
-    }
-    for filters, expected in cases.values():
-        assert filters.to_query_pairs() == expected
-
-
 def test_header_serialization_omits_none_and_preserves_wire_header_names() -> None:
     cases: dict[str, tuple[RealtimeStreamHeaderFilter, dict[str, str]]] = {
         "all_headers": (

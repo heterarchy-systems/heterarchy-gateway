@@ -14,8 +14,8 @@ from app.console.application.hub.console_project_app import (
     delete_console_project_locked,
 )
 from app.console.application.hub.console_project_lock_registry import KeyedProjectLockRegistry
-from app.console.application.hub.console_project_scope_app import (
-    ConsoleProjectScopeApplication,
+from app.console.application.hub.console_project_scope_app import ConsoleProjectScopeApplication
+from app.console.application.hub.console_project_scope_intent_store import (
     list_scope_intent_records,
     verify_operator_bearer_authorization,
 )
@@ -418,7 +418,7 @@ async def resolve_schedule_run_route(
 async def list_item_metadata_route(
     session: FromDishka[AsyncSession],
 ) -> ConsoleItemMetaListResponse:
-    """List persisted rename, favorite, and deletion item metadata records."""
+    """List persisted rename, favorite, and metadata records."""
     result = await ConsoleHubApplication(session=session).list_item_metadata()
     return result
 
@@ -434,7 +434,7 @@ async def upsert_item_metadata_route(
     database: FromDishka[ConsoleDatabase],
     lock_registry: FromDishka[KeyedProjectLockRegistry],
 ) -> ConsoleItemMetaListResponse:
-    """Upsert rename, favorite, or soft-delete metadata for one console item."""
+    """Upsert rename, favorite, parent, or mode metadata for one console item."""
     result = await upsert_item_metadata_locked(
         database=database,
         lock_registry=lock_registry,
@@ -499,7 +499,7 @@ async def list_console_project_scope_intents_route(
     )
     await verify_operator_bearer_authorization(
         authorization=authorization,
-        local_auth_fallback_dir=runtime_settings.local_auth_fallback_dir,
+        local_auth=runtime_settings.local_auth,
     )
     result = await list_scope_intent_records(database=database, filters=checked)
     return result
@@ -538,14 +538,16 @@ async def delete_console_project_route(
     project_id: str,
     database: FromDishka[ConsoleDatabase],
     lock_registry: FromDishka[KeyedProjectLockRegistry],
+    forge_calling: FromDishka[ForgeCalling],
     orchestration_calling: FromDishka[OrchestrationCalling],
 ) -> ConsoleProjectsResponse:
-    """Archive the project's idle Organization, then delete its local registration."""
+    """Archive the project's idle Organizations, remove orphan Forge locations, and hard-delete."""
     result = await delete_console_project_locked(
         database=database,
         lock_registry=lock_registry,
         orchestration_calling=orchestration_calling,
         project_id=project_id,
+        forge_calling=forge_calling,
     )
     return result
 
@@ -560,14 +562,16 @@ async def batch_delete_console_projects_route(
     payload: BatchDeleteConsoleProjectsRequest,
     database: FromDishka[ConsoleDatabase],
     lock_registry: FromDishka[KeyedProjectLockRegistry],
+    forge_calling: FromDishka[ForgeCalling],
     orchestration_calling: FromDishka[OrchestrationCalling],
 ) -> BatchDeleteConsoleProjectsResponse:
-    """Archive the projects' idle Organizations, then batch-delete and tombstone atomically."""
+    """Archive the projects' idle Organizations, remove orphan Forge locations, and hard-delete."""
     result = await batch_delete_console_projects_locked(
         database=database,
         lock_registry=lock_registry,
         orchestration_calling=orchestration_calling,
         project_ids=payload.project_ids,
         expected_project=payload.expected_project,
+        forge_calling=forge_calling,
     )
     return result

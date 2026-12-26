@@ -8,15 +8,15 @@ from app.console.schema.common.console_input_schema import ConsoleInputModel
 from app.console.schema.discussion.console_discussion_blueprint_schema import (
     DagBlueprintHandoffSchema,
 )
-from app.console.schema.discussion.console_discussion_multiparty_schema import (
+from app.console.schema.discussion.console_discussion_multiparty_spec_schema import (
     DiscussionParticipantSpecInputSchema,
     DiscussionReferenceScopeInputSchema,
     ParticipantModelSwapInputSchema,
 )
-from app.console.schema.discussion.console_discussion_schema import (
-    DiscussionAdrReceiptSchema,
+from app.console.schema.discussion.console_discussion_request_schema import (
     DiscussionModelsInputSchema,
 )
+from app.console.schema.discussion.console_discussion_schema import DiscussionAdrReceiptSchema
 from app.console.schema.types.console_discussion_types import (
     WireDiscussionCitationKind,
     WireDiscussionContextPreset,

@@ -103,9 +103,12 @@ def _client(
     *,
     on_match: Callable[[httpx.Request], None] | None = None,
 ) -> TestClient:
-    client = GatewayTestClientBuilder().with_route_table(routes, on_match=on_match).build_client()
-    client.headers.update({"Authorization": "Bearer dashboard-caller"})
-    return client
+    return (
+        GatewayTestClientBuilder()
+        .with_route_table(routes, on_match=on_match)
+        .with_bearer_auth("dashboard-caller")
+        .build_client()
+    )
 
 
 def _request_body(request: httpx.Request) -> dict[str, JsonValue]:

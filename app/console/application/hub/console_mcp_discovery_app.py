@@ -43,7 +43,7 @@ from app.shared.ingredient_element.gateway.console_hub_enums import (
 from app.shared.redis.redis_store import RedisCacheStore
 from app.shared.types.base_types import JsonObject, JsonValue
 from app.shared.types.json_contract import decode_json
-from app.shared.utils.file_safety import read_bounded_utf8_text
+from app.shared.utils.file_safety import lstat_token, read_bounded_utf8_text
 
 _MCP_CONFIG_MAX_BYTES = 1_048_576
 
@@ -133,8 +133,8 @@ def _populate_antigravity_servers_from_map(
     items_by_id: dict[str, McpConnectionItem],
     servers: JsonObject,
     source_path: Path,
-    plugin_dir: Path | None = None,
-    manifest_name: str | None = None,
+    plugin_dir: Path | None,
+    manifest_name: str | None,
 ) -> None:
     """Populate items_by_id from one parsed Antigravity ``mcpServers`` map.
 
@@ -202,6 +202,8 @@ def _collect_antigravity_config_servers(items_by_id: dict[str, McpConnectionItem
             items_by_id=items_by_id,
             servers=servers,
             source_path=cfg_path,
+            plugin_dir=None,
+            manifest_name=None,
         )
 
 
@@ -440,21 +442,6 @@ def _sorted_child_dirs(*, root: Path, skip_hidden: bool) -> list[os.DirEntry[str
         return []
 
 
-def _lstat_token(*, path: Path) -> str:
-    """Read a lightweight non-following stat fingerprint token for one file or directory.
-
-    Args:
-        path: Candidate config file or directory path.
-    Return:
-        Deterministic stat token, or ``"0:0"`` when the path is absent or inaccessible.
-    """
-    try:
-        st = path.lstat()
-    except OSError:
-        return "0:0"
-    return f"{st.st_mtime_ns}:{st.st_ctime_ns}:{st.st_size}:{st.st_ino}:{st.st_mode}"
-
-
 def _append_plugin_dir_tokens(
     *,
     plugins_root: Path,
@@ -476,9 +463,9 @@ def _append_plugin_dir_tokens(
         plugin_dir = Path(entry.path)
         parts.extend(
             (
-                f"pd:{entry.name}:{_lstat_token(path=plugin_dir)}",
-                f"pm:{entry.name}:{_lstat_token(path=plugin_dir / 'mcp_config.json')}",
-                f"pj:{entry.name}:{_lstat_token(path=plugin_dir / 'plugin.json')}",
+                f"pd:{entry.name}:{lstat_token(path=plugin_dir)}",
+                f"pm:{entry.name}:{lstat_token(path=plugin_dir / 'mcp_config.json')}",
+                f"pj:{entry.name}:{lstat_token(path=plugin_dir / 'plugin.json')}",
             )
         )
     return True
@@ -504,8 +491,8 @@ def _append_schema_dir_tokens(
         if len(parts) + 3 > max_entries:
             return False
         schema_dir = Path(entry.path)
-        parts.append(f"sd:{entry.name}:{_lstat_token(path=schema_dir)}")
-        parts.append(f"si:{entry.name}:{_lstat_token(path=schema_dir / 'instructions.md')}")
+        parts.append(f"sd:{entry.name}:{lstat_token(path=schema_dir)}")
+        parts.append(f"si:{entry.name}:{lstat_token(path=schema_dir / 'instructions.md')}")
         try:
             with os.scandir(schema_dir) as child_it:
                 json_files = sorted(
@@ -525,7 +512,7 @@ def _append_schema_dir_tokens(
         for jf in json_files[:inspect_limit]:
             if len(parts) >= max_entries:
                 return False
-            parts.append(f"sj:{entry.name}/{jf.name}:{_lstat_token(path=Path(jf.path))}")
+            parts.append(f"sj:{entry.name}/{jf.name}:{lstat_token(path=Path(jf.path))}")
     return True
 
 
@@ -541,10 +528,10 @@ def compute_mcp_discovery_cache_key() -> str | None:
     codex_cfg, agy_cfg = codex_config_path(), antigravity_config_path()
     plugins_root, schemas_root = antigravity_plugins_root(), antigravity_mcp_schemas_root()
     parts: list[str] = [
-        f"codex:{codex_cfg}:{_lstat_token(path=codex_cfg)}",
-        f"agy:{agy_cfg}:{_lstat_token(path=agy_cfg)}",
-        f"plugins:{plugins_root}:{_lstat_token(path=plugins_root)}",
-        f"schemas:{schemas_root}:{_lstat_token(path=schemas_root)}",
+        f"codex:{codex_cfg}:{lstat_token(path=codex_cfg)}",
+        f"agy:{agy_cfg}:{lstat_token(path=agy_cfg)}",
+        f"plugins:{plugins_root}:{lstat_token(path=plugins_root)}",
+        f"schemas:{schemas_root}:{lstat_token(path=schemas_root)}",
     ]
     plugins_ok = _append_plugin_dir_tokens(
         plugins_root=plugins_root, parts=parts, max_entries=max_entries
@@ -560,16 +547,16 @@ def compute_mcp_discovery_cache_key() -> str | None:
 
 async def _list_mcp_connections_cached(
     *,
-    cache_store: RedisCacheStore | None,
+    cache_store: RedisCacheStore,
 ) -> McpConnectionsResponse:
     """Load MCP discovery inventory via mtime-keyed Redis single-flight caching.
 
     Args:
-        cache_store: Optional shared RedisCacheStore.
+        cache_store: Shared RedisCacheStore.
     Return:
         Cached or freshly scanned McpConnectionsResponse.
     """
-    if cache_store is None or not cache_store.pool.config.enabled:
+    if not cache_store.pool.config.enabled:
         return await asyncio.to_thread(build_mcp_connections_response)
     cache_key = await asyncio.to_thread(compute_mcp_discovery_cache_key)
     if cache_key is None:
@@ -594,22 +581,22 @@ async def _list_mcp_connections_cached(
 async def _upsert_mcp_connection_and_invalidate(
     *,
     payload: UpsertMcpConnectionRequest,
-    cache_store: RedisCacheStore | None,
+    cache_store: RedisCacheStore,
 ) -> McpConnectionsResponse:
     """Persist an MCP connection update and evict stale discovery cache keys.
 
     Args:
         payload: Validated MCP connection upsert request.
-        cache_store: Optional shared RedisCacheStore to evict.
+        cache_store: Shared RedisCacheStore to evict.
     Return:
         Updated McpConnectionsResponse.
     """
-    cache_active = cache_store is not None and cache_store.pool.config.enabled
+    cache_active = cache_store.pool.config.enabled
     previous_key = (
         await asyncio.to_thread(compute_mcp_discovery_cache_key) if cache_active else None
     )
     result = await asyncio.to_thread(upsert_mcp_connection, payload=payload)
-    if cache_store is not None and cache_active:
+    if cache_active:
         new_key = await asyncio.to_thread(compute_mcp_discovery_cache_key)
         evict_keys = tuple(dict.fromkeys(k for k in (previous_key, new_key) if k is not None))
         if evict_keys:
@@ -620,11 +607,11 @@ async def _upsert_mcp_connection_and_invalidate(
 class ConsoleMcpDiscoveryApplication:
     """Coordinate dynamic MCP server discovery and configuration synchronization."""
 
-    def __init__(self, *, cache_store: RedisCacheStore | None = None) -> None:
-        """Bind an optional shared RedisCacheStore for discovery caching.
+    def __init__(self, *, cache_store: RedisCacheStore) -> None:
+        """Bind the shared RedisCacheStore for discovery caching.
 
         Args:
-            cache_store: Optional application-scoped RedisCacheStore.
+            cache_store: Application-scoped RedisCacheStore.
         Return:
             None.
         """

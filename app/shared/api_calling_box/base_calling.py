@@ -23,7 +23,6 @@ from app.shared.types.upstream_exchange import (
     UpstreamJsonExchange,
 )
 
-_MAX_UPSTREAM_RESPONSE_BYTES = DEFAULT_UPSTREAM_EXCHANGE_POLICY.max_response_bytes
 _UPSTREAM_RESPONSE_CHUNK_BYTES = 65_536
 _UNCERTAIN_MUTATION_METHODS = ("POST", "PUT", "PATCH", "DELETE")
 _UNCERTAIN_MUTATION_ERRORS: tuple[type[Exception], ...] = (
@@ -92,7 +91,7 @@ class BaseCalling:
         trace: RequestTrace | None = None,
         failure_scenario: FailureScenario | None = None,
         *,
-        authorization: str | None = None,
+        authorization: str | None,
     ) -> None:
         """Initialize an upstream API caller.
 

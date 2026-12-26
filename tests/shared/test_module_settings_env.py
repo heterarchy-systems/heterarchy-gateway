@@ -153,7 +153,10 @@ def test_module_env_examples_cover_exact_schema_fields_and_load(
                     "runtime_log_dir",
                     "runtime_log_file",
                     "orchestration_log_filename",
-                    "local_auth_fallback_dir",
+                    "public_origin",
+                    "excluded_build_root",
+                    "rust_build_root",
+                    "console_media_dir",
                 }
                 if model is GatewayRuntimeSettings
                 else set()
@@ -162,26 +165,6 @@ def test_module_env_examples_cover_exact_schema_fields_and_load(
                 (
                     field.is_required()
                     or (name in optional_settings_fields and field.default is None)
-                    or (
-                        model is GatewayRuntimeSettings
-                        and name == "schedule_daemon_execution_enabled"
-                        and field.default is True
-                    )
-                    or (
-                        model is GatewayRuntimeSettings
-                        and name == "runner_url"
-                        and field.default == "http://127.0.0.1:8800"
-                    )
-                    or (
-                        model is GatewayRuntimeSettings
-                        and name == "alexandria_api_url"
-                        and field.default == "http://127.0.0.1:8000"
-                    )
-                    or (
-                        model is GatewayRuntimeSettings
-                        and name == "redis_url"
-                        and field.default == "redis://127.0.0.1:6379/0"
-                    )
                 )
                 and field.default_factory is None
                 for name, field in model.model_fields.items()

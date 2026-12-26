@@ -8,7 +8,6 @@ from app.console.application.hub.console_project_organization_app import (
 )
 from app.console.application.oauth_mcp.console_mcp_organization_tools_app import (
     canonical_uuid_argument,
-    raise_on_orchestration_rejection,
     render_mcp_json,
 )
 from app.console.application.oauth_mcp.tools.console_mcp_tool_arg_helpers import (
@@ -21,6 +20,9 @@ from app.console.application.oauth_mcp.tools.console_mcp_tool_arg_helpers import
 )
 from app.console.application.organization.console_org_control_app import (
     cascade_delete_organization_team,
+)
+from app.console.application.organization.console_org_delete_app import (
+    hard_delete_organization,
 )
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.schema.oauth_mcp.console_oauth_mcp_schema import (
@@ -43,6 +45,7 @@ from app.orchestration.schema.organization.orchestration_native_organization_sch
     OrganizationCreateResponse,
     OrganizationTeamMutationResponse,
 )
+from app.orchestration.utils.orchestration_route_utils import raise_on_orchestration_rejection
 from app.shared.api_calling_box.forge_calling import ForgeCalling
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.ingredient_element.orchestration.organization_enums import OrganizationLimitEnum
@@ -51,6 +54,11 @@ from app.shared.types.base_types import JsonObject, JsonValue
 CREATE_ORGANIZATION_DESCRIPTION = (
     "Provision a Console project's workspace scope and create (or idempotently replay) its "
     "Native Organization bound to an existing global Orchestrator Agent Profile."
+)
+DELETE_ORGANIZATION_DESCRIPTION = (
+    "Authoritatively hard-delete a Native Organization, its Teams, bound DAG runs, collab "
+    "sessions, schedules, and CEO chat history while strictly preserving global Agent Profiles, "
+    "Presets, Skill Packages, and Folders."
 )
 CREATE_ORGANIZATION_TEAM_DESCRIPTION = (
     "Form (or idempotently replay) a Native Organization Team from existing global Agent "
@@ -219,6 +227,25 @@ def add_organization_team_member_input_schema() -> McpToolInputSchema:
     return result
 
 
+def delete_organization_input_schema() -> McpToolInputSchema:
+    """Build input schema for heterarchy_delete_organization.
+
+    Args:
+        None.
+    Return:
+        McpToolInputSchema for authoritative Native Organization hard-deletion.
+    """
+    result = McpToolInputSchema(
+        type="object",
+        properties={
+            "organization_id": _ORGANIZATION_ID_PROPERTY,
+        },
+        required=["organization_id"],
+        additional_properties=False,
+    )
+    return result
+
+
 def delete_organization_team_input_schema() -> McpToolInputSchema:
     """Build input schema for heterarchy_delete_organization_team.
 
@@ -273,9 +300,9 @@ def _parse_team_member_wire_item(*, raw_item: JsonValue, index: int) -> JsonObje
 async def create_organization_mcp_tool(
     *,
     arguments: ToolArguments,
-    database: ConsoleDatabase | None,
-    lock_registry: KeyedProjectLockRegistry | None,
-    forge_calling: ForgeCalling | None,
+    database: ConsoleDatabase,
+    lock_registry: KeyedProjectLockRegistry,
+    forge_calling: ForgeCalling,
     orchestration_calling: OrchestrationCalling,
 ) -> str:
     """Resolve the Console project and create its Native Organization via project-scoped service.
@@ -289,10 +316,6 @@ async def create_organization_mcp_tool(
     Return:
         JSON text of OrganizationCreateResponse.
     """
-    if database is None or lock_registry is None or forge_calling is None:
-        raise ValueError(
-            "Organization creation requires ConsoleDatabase, project lock registry, and ForgeCalling"
-        )
     project_id = required_non_empty_str_argument(arguments=arguments, name="project_id")
     display_name = required_non_empty_str_argument(arguments=arguments, name="display_name")
     purpose = required_str_argument(arguments=arguments, name="purpose")
@@ -456,4 +479,28 @@ async def delete_organization_team_mcp_tool(
     result = render_mcp_json(
         model=OrganizationTeamMutationResponse.model_validate(outcome.response)
     )
+    return result
+
+
+async def delete_organization_mcp_tool(
+    arguments: ToolArguments,
+    session: AsyncSession,
+    orchestration_calling: OrchestrationCalling,
+) -> str:
+    """Authoritatively hard-delete a Native Organization while preserving global profiles.
+
+    Args:
+        arguments: Tool arguments carrying organization_id.
+        session: Open async console database session.
+        orchestration_calling: Request-scoped Orchestration caller.
+    Return:
+        JSON text of DeleteOrganizationResponse.
+    """
+    organization_id = canonical_uuid_argument(arguments=arguments, name="organization_id")
+    receipt = await hard_delete_organization(
+        session=session,
+        orchestration_calling=orchestration_calling,
+        organization_id=organization_id,
+    )
+    result = render_mcp_json(model=receipt)
     return result

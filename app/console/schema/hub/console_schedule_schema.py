@@ -1,6 +1,6 @@
 """Strict schedule triggers, actions, and occurrence receipts for the Console Hub."""
 
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -8,7 +8,7 @@ from pydantic import Field, JsonValue, field_validator, model_validator
 
 from app.console.schema.chat.console_chat_schema import ConsoleChatRequest
 from app.console.schema.common.console_input_schema import ConsoleInputModel
-from app.console.schema.discussion.console_discussion_schema import CreateDiscussionRequest
+from app.console.schema.discussion.console_discussion_request_schema import CreateDiscussionRequest
 from app.console.schema.types.console_schedule_types import (
     WireScheduleApprovalDecision,
     WireScheduleApprovalMode,
@@ -469,6 +469,20 @@ class ScheduledJobItem(StrictSchemaModel):
         ScheduleLivenessProjection | None,
         Field(description="Optional liveness counter and circuit breaker snapshot."),
     ]
+
+    @model_validator(mode="after")
+    def validate_team_and_organizer_invariants(self) -> Self:
+        """Enforce coupled Organization-Team and organizer field invariants on projected schedules.
+
+        Args:
+            None.
+        Return:
+            Validated ScheduledJobItem projection.
+        """
+        if self.organization_id is not None and self.team_id is None:
+            raise ValueError("ScheduledJobItem organization_id requires a non-null team_id")
+        result = self
+        return result
 
 
 class SchedulesResponse(StrictSchemaModel):

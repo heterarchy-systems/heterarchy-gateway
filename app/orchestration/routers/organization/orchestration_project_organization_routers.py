@@ -7,6 +7,7 @@ from app.console.application.hub.console_project_lock_registry import KeyedProje
 from app.console.application.hub.console_project_organization_app import (
     create_project_organization,
     read_project_organization,
+    read_project_organizations,
 )
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.orchestration.application.organization.organization_situation_board_app import (
@@ -22,6 +23,7 @@ from app.orchestration.schema.organization.orchestration_native_organization_req
 from app.orchestration.schema.organization.orchestration_native_organization_schema import (
     OrganizationCreateResponse,
     ProjectOrganizationResponse,
+    ProjectOrganizationsResponse,
 )
 from app.orchestration.schema.organization.orchestration_situation_board_schema import (
     ProjectSituationBoardResponse,
@@ -59,6 +61,32 @@ async def fetch_project_organization_route(
         outcome=outcome,
         response=response,
         response_model=ProjectOrganizationResponse,
+    )
+    return result
+
+
+@router.get(
+    "/{project_id}/organizations",
+    response_model=ProjectOrganizationsResponse | OrchestrationBackendErrorResponse,
+    responses=ORCHESTRATION_ERROR_RESPONSES,
+    status_code=status.HTTP_200_OK,
+)
+async def fetch_project_organizations_route(
+    project_id: str,
+    response: Response,
+    database: FromDishka[ConsoleDatabase],
+    orchestration_calling: FromDishka[OrchestrationCalling],
+) -> ProjectOrganizationsResponse | OrchestrationBackendErrorResponse:
+    """Read all ACTIVE Organizations of one Console project ordered newest first."""
+    outcome = await read_project_organizations(
+        database=database,
+        orchestration_calling=orchestration_calling,
+        project_id=project_id,
+    )
+    result = orchestration_http_response(
+        outcome=outcome,
+        response=response,
+        response_model=ProjectOrganizationsResponse,
     )
     return result
 

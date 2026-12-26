@@ -1,8 +1,18 @@
 """Symlink-aware, byte-bounded filesystem reading helpers."""
 
+import base64
+import binascii
 import os
 import stat
 from pathlib import Path
+
+_BLOCK_SCALAR_MARKERS: tuple[str, ...] = (">", ">-", "|", "|-")
+SKIPPED_SKILL_DIRECTORY_NAMES: tuple[str, ...] = (
+    ".git",
+    "node_modules",
+    "__pycache__",
+    ".venv",
+)
 
 
 def _open_regular_fd(
@@ -327,3 +337,175 @@ def read_bounded_tail_lines(
     bounded_lines: list[str] = all_lines[-tail_lines:] if tail_lines > 0 else []
     result = (True, size_bytes, bounded_lines)
     return result
+
+
+def lstat_token(*, path: Path) -> str:
+    """Read a non-following stat fingerprint token for one filesystem entry.
+
+    Args:
+        path: Candidate filesystem path.
+    Return:
+        Deterministic stat token, or ``"0:0"`` when absent or inaccessible.
+    """
+    try:
+        entry_stat = path.lstat()
+    except OSError:
+        return "0:0"
+    return (
+        f"{entry_stat.st_mtime_ns}:{entry_stat.st_ctime_ns}:"
+        f"{entry_stat.st_size}:{entry_stat.st_ino}:{entry_stat.st_mode}"
+    )
+
+
+def decode_forge_root_path(*, encoded: str) -> Path:
+    """Decode Forge URL-safe unpadded base64 workspace root path strictly.
+
+    Args:
+        encoded: URL-safe unpadded base64 path produced by Forge workspace.inventory.
+    Return:
+        Validated absolute Path without NUL bytes.
+    """
+    if not encoded or "=" in encoded:
+        raise ValueError("Forge root_path_base64 must be non-empty unpadded base64url")
+    padding = "=" * (-len(encoded) % 4)
+    try:
+        raw_bytes = base64.urlsafe_b64decode(encoded + padding)
+        decoded = raw_bytes.decode("utf-8", errors="strict")
+    except (binascii.Error, UnicodeDecodeError, ValueError) as error:
+        raise ValueError("Forge root_path_base64 is not valid UTF-8 base64url") from error
+    if "\x00" in decoded or not Path(decoded).is_absolute():
+        raise ValueError("Forge root_path_base64 must decode to an absolute path")
+    return Path(decoded)
+
+
+def is_confined_regular_path(*, candidate: Path, resolved_root: Path) -> bool:
+    """Verify a candidate exists without symlinks and resolves inside ``resolved_root``.
+
+    Args:
+        candidate: Directory or file path being inspected.
+        resolved_root: Canonical scan root boundary.
+    Return:
+        True only when non-symlink and confined within ``resolved_root``.
+    """
+    if candidate.is_symlink():
+        return False
+    try:
+        resolved = candidate.resolve(strict=True)
+    except OSError:
+        return False
+    return resolved.is_relative_to(resolved_root)
+
+
+def sorted_confined_subdirs(*, directory: Path, resolved_root: Path) -> tuple[Path, ...]:
+    """List non-symlink confined subdirectories in deterministic lexical order.
+
+    Args:
+        directory: Current directory being traversed.
+        resolved_root: Canonical root confining traversal.
+    Return:
+        Sorted confined child directory paths.
+    """
+    try:
+        children = sorted(directory.iterdir(), key=lambda entry: entry.name)
+    except OSError:
+        return ()
+    return tuple(
+        child
+        for child in children
+        if child.name not in SKIPPED_SKILL_DIRECTORY_NAMES
+        and is_confined_regular_path(candidate=child, resolved_root=resolved_root)
+        and child.is_dir()
+    )
+
+
+def strip_control_chars(*, value: str) -> str:
+    """Normalize whitespace and drop ASCII control characters from parsed metadata.
+
+    Args:
+        value: Raw metadata scalar extracted from frontmatter.
+    Return:
+        Single-line cleaned text free of control bytes.
+    """
+    cleaned = "".join(ch if ch >= " " and ch != "\x7f" else " " for ch in value)
+    return " ".join(cleaned.split())
+
+
+def unquote_frontmatter_scalar(*, raw_value: str) -> str:
+    """Remove matching outer single or double YAML quotes if present.
+
+    Args:
+        raw_value: Trimmed scalar value text.
+    Return:
+        Unquoted string value.
+    """
+    if len(raw_value) >= 2 and raw_value[0] == raw_value[-1] and raw_value[0] in {'"', "'"}:
+        return raw_value[1:-1]
+    return raw_value
+
+
+def extract_frontmatter_lines(*, text: str) -> tuple[list[str], list[str]] | None:
+    """Split text into lines inside leading ``---`` YAML frontmatter fences and body lines.
+
+    Args:
+        text: UTF-8 text read from SKILL.md.
+    Return:
+        ``(frontmatter_lines, body_lines)`` excluding delimiters, or None when unclosed/absent.
+    """
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return None
+    for index in range(1, len(lines)):
+        if lines[index].strip() in {"---", "..."}:
+            return (lines[1:index], lines[index + 1 :])
+    return None
+
+
+def consume_frontmatter_block_scalar(*, lines: list[str], start_index: int) -> tuple[str, int]:
+    """Consume indented multi-line YAML block scalar continuation lines.
+
+    Args:
+        lines: Frontmatter lines inside delimiters.
+        start_index: Line index immediately after the block scalar indicator.
+    Return:
+        ``(joined_text, next_line_index)``.
+    """
+    parts: list[str] = []
+    index = start_index
+    while index < len(lines):
+        raw_line = lines[index]
+        if not raw_line.strip():
+            index += 1
+            continue
+        if raw_line[0] not in {" ", "\t"}:
+            break
+        parts.append(raw_line.strip())
+        index += 1
+    return (" ".join(parts), index)
+
+
+def parse_frontmatter_fields(*, lines: list[str]) -> dict[str, str]:
+    """Parse flat top-level scalar fields from YAML frontmatter lines into cleaned strings.
+
+    Args:
+        lines: Frontmatter lines inside delimiters.
+    Return:
+        Mapping of lower-cased top-level keys to cleaned scalar string values.
+    """
+    parsed: dict[str, str] = {}
+    index = 0
+    while index < len(lines):
+        raw_line = lines[index]
+        index += 1
+        if not raw_line.strip() or raw_line[0] in {" ", "\t"} or raw_line.lstrip().startswith("#"):
+            continue
+        if ":" not in raw_line:
+            continue
+        key, raw_value = raw_line.split(":", 1)
+        key_clean = key.strip().lower()
+        value_clean = raw_value.strip()
+        if value_clean in _BLOCK_SCALAR_MARKERS:
+            value_clean, index = consume_frontmatter_block_scalar(lines=lines, start_index=index)
+        parsed[key_clean] = strip_control_chars(
+            value=unquote_frontmatter_scalar(raw_value=value_clean)
+        )
+    return parsed

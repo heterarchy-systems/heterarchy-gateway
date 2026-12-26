@@ -5,8 +5,6 @@ import logging
 import re
 import sys
 
-import pytest
-
 from app.shared.health.runner_json_formatter import (
     RunnerJsonLogFormatter,
     format_runner_target,
@@ -121,22 +119,14 @@ def test_runner_json_formatter_structures_uvicorn_access_and_exception_records()
     assert exc_parsed["fields"]["message"] == "upstream failed"
     assert "RuntimeError: runner stream closed" in exc_parsed["fields"]["error"]
 
-
-@pytest.mark.parametrize(
-    ("logger_name", "expected_target"),
-    [
-        ("uvicorn.access", "heterarchy_gateway::access"),
-        ("uvicorn.error", "heterarchy_gateway::uvicorn"),
-        ("uvicorn", "heterarchy_gateway::uvicorn"),
-        ("app", "heterarchy_gateway"),
-        ("app.bootstrap", "heterarchy_gateway::bootstrap"),
-        ("app.shared.redis.redis_store", "heterarchy_gateway::shared::redis::redis_store"),
-        ("httpx.client", "httpx::client"),
-    ],
-)
-def test_format_runner_target_maps_namespaces_deterministically(
-    logger_name: str,
-    expected_target: str,
-) -> None:
-    """Verify Rust tracing target mapping across gateway, uvicorn, and external logger names."""
-    assert format_runner_target(logger_name=logger_name) == expected_target
+    target_cases: dict[str, str] = {
+        "uvicorn.access": "heterarchy_gateway::access",
+        "uvicorn.error": "heterarchy_gateway::uvicorn",
+        "uvicorn": "heterarchy_gateway::uvicorn",
+        "app": "heterarchy_gateway",
+        "app.bootstrap": "heterarchy_gateway::bootstrap",
+        "app.shared.redis.redis_store": "heterarchy_gateway::shared::redis::redis_store",
+        "httpx.client": "httpx::client",
+    }
+    for logger_name, expected_target in target_cases.items():
+        assert format_runner_target(logger_name=logger_name) == expected_target

@@ -47,14 +47,11 @@ from sqlalchemy.engine import Connection, make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from alembic import command
-from app.bootstrap import SharedProvider, create_app
-from app.console.application.hub.console_project_lock_registry import KeyedProjectLockRegistry
+from app.bootstrap import create_app
+from app.bootstrap_providers import SharedProvider
 from app.console.application.hub.console_schedule_runner import ConsoleScheduleRunner
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.database.console_hub_orm import ScheduledOccurrenceORM
-from app.shared.api_calling_box.forge_calling import ForgeCalling
-from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
-from app.shared.api_calling_box.runner_calling import RunnerCalling
 from app.shared.redis.resp_wire import (
     close_stream_writer,
     encode_resp_command,
@@ -161,6 +158,7 @@ for raw in sys.stdin:
 """
 
 _MOCK_CLI_SOURCE = """\
+import hashlib
 import json
 import os
 import re
@@ -182,9 +180,38 @@ for idx, arg in enumerate(ARGS):
     elif arg.startswith("--model="):
         MODEL = arg.split("=", 1)[1]
 
+def collect_auth_env_audit():
+    leaked_keys = sorted(
+        key
+        for key in os.environ
+        if key in (
+            "HETERARCHY_ORCHESTRATION_BEARER_FILE",
+            "HETERARCHY_ORCHESTRATION_WORKER_BEARER_FILE",
+            "HETERARCHY_MCP_WRITE_INTENT_TOKEN",
+            "HETERARCHY_ORCHESTRATION_INTERNAL_TOKEN",
+        )
+        or (
+            "ORCHESTRATION" in key.upper()
+            and ("BEARER" in key.upper() or "TOKEN" in key.upper())
+        )
+        or "WRITE_INTENT" in key.upper()
+    )
+    env_value_sha256s = sorted(
+        {
+            hashlib.sha256(val.encode("utf-8")).hexdigest()
+            for val in os.environ.values()
+            if val
+        }
+    )
+    return leaked_keys, env_value_sha256s
+
 def record(entry):
+    leaked_keys, env_value_sha256s = collect_auth_env_audit()
+    enriched = dict(entry)
+    enriched["leaked_auth_env"] = leaked_keys
+    enriched["env_value_sha256s"] = env_value_sha256s
     with INV_LOG.open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps(entry) + "\\n")
+        handle.write(json.dumps(enriched) + "\\n")
 
 def emit(obj):
     sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\\n")
@@ -245,7 +272,14 @@ def handle_prompt(prompt_text, turn_model):
                 bridge_results.append({"call": "market_quote", "status": st_q, "body": body_q})
                 bridge_results.append({"call": "place_order", "status": st_o, "body": body_o})
 
-    if "Required Terminal Settlement Contract" in prompt_text:
+    acceptance_tokens = re.findall(r"\\[acceptance-pass #([0-9a-f]{6})\\]", prompt_text)
+    if acceptance_tokens:
+        acc_token = acceptance_tokens[-1]
+        reply = (
+            f"CRITERION mcp-write-intent #{acc_token}: met - "
+            "Verified market_quote, place_order CONFIRMED, and spoofed_mutator 403 MCP_TOOL_DENIED."
+        )
+    elif "Required Terminal Settlement Contract" in prompt_text:
         should_escalate = (
             (
                 "TRIGGER_ESCALATE_OWNER_DECISION" in prompt_text
@@ -1186,7 +1220,6 @@ async def _provision_cluster(*, tmp_path: Path, cleanup: AsyncExitStack) -> _E2E
     orch_env["HETERARCHY_ORCHESTRATION_BROKER_ADDR"] = (
         f"127.0.0.1:{broker_port}@127.0.0.1:{broker_ops_port}"
     )
-    orch_env["HETERARCHY_ORCHESTRATION_WORKER_BEARER_FILE"] = str(operator_bearer_file)
     orch_env["HETERARCHY_ORCHESTRATION_FORGE_SOURCE_CONFIG"] = str(forge_source_cfg_path)
     orch_env["HETERARCHY_RUNNER_ADDR"] = f"127.0.0.1:{runner_port}"
     orch_env["HETERARCHY_REDIS_URL"] = _REDIS_DB14_URL
@@ -1276,99 +1309,114 @@ async def test_v21_real_multiservice_e2e(tmp_path: Path) -> None:
             .with_redis_url(_REDIS_DB14_URL)
             .with_database_url(cluster.console_db_url)
             .with_local_auth_fallback_dir(path=cluster.creds_dir)
-            .with_schedule_daemon_execution(enabled=False)
+            .with_schedule_daemon_execution(enabled=True)
             .build()
         )
         gw_container = make_async_container(SharedProvider(gw_settings), FastapiProvider())
-        try:
-            gw_app = create_app(gw_settings, container=gw_container)
-            async with httpx.AsyncClient(timeout=httpx.Timeout(30.0)) as http:
-                await _wait_http_ready(
-                    client=http,
-                    url=f"{cluster.runner_url}/healthz",
-                    timeout_s=15.0,
-                    process=cluster.runner_proc,
-                    log_path=cluster.runner_log,
-                )
-                await _wait_http_ready(
-                    client=http,
-                    url=f"{cluster.orch_url}/internal/v1/agent-profiles",
-                    headers=orch_headers,
-                    timeout_s=20.0,
-                    process=cluster.orch_proc,
-                    log_path=cluster.orch_log,
-                )
+        gw_app = create_app(gw_settings, container=gw_container)
+        async with httpx.AsyncClient(timeout=httpx.Timeout(30.0)) as http:
+            await _wait_http_ready(
+                client=http,
+                url=f"{cluster.runner_url}/healthz",
+                timeout_s=15.0,
+                process=cluster.runner_proc,
+                log_path=cluster.runner_log,
+            )
+            await _wait_http_ready(
+                client=http,
+                url=f"{cluster.orch_url}/internal/v1/agent-profiles",
+                headers=orch_headers,
+                timeout_s=20.0,
+                process=cluster.orch_proc,
+                log_path=cluster.orch_log,
+            )
 
-                # Configure deterministic CLI wrappers & pinned stdio MCP server on real Runner + Orchestration.
-                runner_cfg = await http.put(
-                    f"{cluster.runner_url}/v1/cli/config",
+            async with (
+                gw_app.router.lifespan_context(gw_app),
+                httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=gw_app),
+                    base_url="http://127.0.0.1:7979",
+                    headers={"Authorization": f"Bearer {cluster.operator_token}"},
+                    timeout=httpx.Timeout(30.0),
+                ) as gw,
+            ):
+                ready_resp = await gw.get("/health/ready")
+                assert ready_resp.status_code == status.HTTP_200_OK, ready_resp.text
+
+                # Register deterministic CLI wrappers through Gateway (syncs Runner + Orchestration).
+                for tool_key, mock_path in (
+                    ("codex", cluster.mock_codex),
+                    ("claude", cluster.mock_claude),
+                    ("agy", cluster.mock_agy),
+                ):
+                    cli_path_resp = await gw.post(
+                        "/diagnostics/console/cli/path",
+                        json={"tool": tool_key, "path": str(mock_path)},
+                    )
+                    assert cli_path_resp.status_code == status.HTTP_200_OK, cli_path_resp.text
+
+                # Register pinned stdio MCP servers through Gateway MCP registry (syncs Runner).
+                ro_mcp_resp = await gw.put(
+                    "/diagnostics/console/mcp-registry/quant-sim-ro",
                     json={
-                        "codex_path": str(cluster.mock_codex),
-                        "claude_path": str(cluster.mock_claude),
-                        "agy_path": str(cluster.mock_agy),
-                        "mcp_servers": [
+                        "serverId": "quant-sim-ro",
+                        "displayName": "Quant Sim Read-Only",
+                        "transport": "stdio",
+                        "command": sys.executable,
+                        "args": [str(cluster.mcp_stub), str(cluster.mcp_log)],
+                        "envKeys": [],
+                        "pinnedTools": [
                             {
-                                "server_id": "quant-sim-ro",
-                                "transport": "stdio",
-                                "command": sys.executable,
-                                "args": [str(cluster.mcp_stub), str(cluster.mcp_log)],
-                                "access_class": "read_only",
-                                "scope": "global",
-                                "enabled": True,
-                                "pinned_tools": [
-                                    {
-                                        "tool_name": "market_quote",
-                                        "input_schema_hash": _canonical_schema_sha256(
-                                            schema=_MARKET_QUOTE_SCHEMA
-                                        ),
-                                        "access": "READ",
-                                    }
-                                ],
+                                "toolName": "market_quote",
+                                "inputSchemaHash": _canonical_schema_sha256(
+                                    schema=_MARKET_QUOTE_SCHEMA
+                                ),
+                                "access": "READ",
+                            }
+                        ],
+                        "accessClass": "read_only",
+                        "scope": "global",
+                        "workspaceIds": [],
+                        "enabled": True,
+                        "description": "E2E read-only market quote MCP server",
+                    },
+                )
+                assert ro_mcp_resp.status_code == status.HTTP_200_OK, ro_mcp_resp.text
+
+                rw_mcp_resp = await gw.put(
+                    "/diagnostics/console/mcp-registry/quant-sim",
+                    json={
+                        "serverId": "quant-sim",
+                        "displayName": "Quant Sim Write-Capable",
+                        "transport": "stdio",
+                        "command": sys.executable,
+                        "args": [str(cluster.mcp_stub), str(cluster.mcp_log)],
+                        "envKeys": [],
+                        "pinnedTools": [
+                            {
+                                "toolName": "market_quote",
+                                "inputSchemaHash": _canonical_schema_sha256(
+                                    schema=_MARKET_QUOTE_SCHEMA
+                                ),
+                                "access": "READ",
                             },
                             {
-                                "server_id": "quant-sim",
-                                "transport": "stdio",
-                                "command": sys.executable,
-                                "args": [str(cluster.mcp_stub), str(cluster.mcp_log)],
-                                "access_class": "write_capable",
-                                "scope": "global",
-                                "enabled": True,
-                                "pinned_tools": [
-                                    {
-                                        "tool_name": "market_quote",
-                                        "input_schema_hash": _canonical_schema_sha256(
-                                            schema=_MARKET_QUOTE_SCHEMA
-                                        ),
-                                        "access": "READ",
-                                    },
-                                    {
-                                        "tool_name": "place_order",
-                                        "input_schema_hash": _canonical_schema_sha256(
-                                            schema=_PLACE_ORDER_SCHEMA
-                                        ),
-                                        "access": "WRITE",
-                                    },
-                                ],
+                                "toolName": "place_order",
+                                "inputSchemaHash": _canonical_schema_sha256(
+                                    schema=_PLACE_ORDER_SCHEMA
+                                ),
+                                "access": "WRITE",
                             },
                         ],
+                        "accessClass": "write_capable",
+                        "scope": "global",
+                        "workspaceIds": [],
+                        "enabled": True,
+                        "description": "E2E write-capable order execution MCP server",
                     },
                 )
-                assert runner_cfg.status_code == status.HTTP_200_OK, runner_cfg.text
+                assert rw_mcp_resp.status_code == status.HTTP_200_OK, rw_mcp_resp.text
 
-                orch_cfg = await http.put(
-                    f"{cluster.orch_url}/internal/v1/cli-config",
-                    headers=orch_headers,
-                    json={
-                        "codexBinary": str(cluster.mock_codex),
-                        "claudeBinary": str(cluster.mock_claude),
-                        "agyBinary": str(cluster.mock_agy),
-                        "codexEnabled": True,
-                        "claudeEnabled": True,
-                        "agyEnabled": True,
-                        "jsonStream": True,
-                    },
-                )
-                assert orch_cfg.status_code == status.HTTP_200_OK, orch_cfg.text
                 effective_cli_config_resp = await http.get(f"{cluster.runner_url}/v1/cli/config")
                 assert effective_cli_config_resp.status_code == status.HTTP_200_OK, (
                     effective_cli_config_resp.text
@@ -1520,435 +1568,352 @@ async def test_v21_real_multiservice_e2e(tmp_path: Path) -> None:
                         t_resp.text
                     )
 
-                async with httpx.AsyncClient(
-                    transport=httpx.ASGITransport(app=gw_app),
-                    base_url="http://127.0.0.1:7979",
-                    headers={"Authorization": f"Bearer {cluster.operator_token}"},
-                    timeout=httpx.Timeout(30.0),
-                ) as gw:
-                    # ── E2E-1 (F3 + F2): Structured NO_TRADE settlement completes cleanly ──
-                    e2e1_invocation_baseline = len(_read_invocations(path=cluster.invocation_log))
-                    e2e1_sched = await gw.post(
-                        "/diagnostics/console/schedules",
-                        json={
-                            "title": "E2E1 Structured NO_TRADE",
-                            "workspace_id": _WORKSPACE_ID,
-                            "workspace_name": cluster.workspace_dir.name,
-                            "organization_id": org_id,
-                            "team_id": team_a_id,
-                            "skill_package_id": None,
-                            "trigger": {
-                                "kind": "cron",
-                                "cron_expression": "*/5 * * * *",
-                                "timezone": "Asia/Seoul",
-                            },
-                            "action": {
-                                "kind": "dag",
-                                "request": {
-                                    "scope": {
-                                        "workspace_id": _WORKSPACE_ID,
-                                        "workspace_revision": 1,
-                                        "locator": {
-                                            "location_id": _LOCATION_ID,
-                                            "expected_revision": 1,
-                                            "relative_root": cluster.workspace_dir.name,
-                                        },
-                                    },
-                                    "authority": None,
-                                    "count": 2,
-                                    "provider": "codex",
-                                    "model_id": "gpt-6.2-sol",
-                                    "effect": "high",
-                                    "prompt": "Evaluate market regime and emit NO_TRADE if no edge.",
-                                    "approval_mode": "ask_for_approval",
-                                    "agent_slots": [],
-                                    "excluded_model_ids": [],
-                                    "workspace_host_path": str(cluster.workspace_dir),
-                                    "staged_dag_waves": True,
-                                    "autonomous_coordinator": True,
-                                    "settlement_mode": "STRUCTURED_DECISION_RECEIPT",
-                                },
-                            },
-                            "on_parked": "safe_mode_tick",
-                            "max_consecutive_failures": 3,
+                sched_db = await gw_container.get(ConsoleDatabase)
+                sched_runner = await gw_container.get(ConsoleScheduleRunner)
+
+                # ── E2E-1 (F3 + F2): Structured NO_TRADE settlement completes cleanly ──
+                e2e1_invocation_baseline = len(_read_invocations(path=cluster.invocation_log))
+                e2e1_sched = await gw.post(
+                    "/diagnostics/console/schedules",
+                    json={
+                        "title": "E2E1 Structured NO_TRADE",
+                        "workspace_id": _WORKSPACE_ID,
+                        "workspace_name": cluster.workspace_dir.name,
+                        "organization_id": org_id,
+                        "team_id": team_a_id,
+                        "skill_package_id": None,
+                        "trigger": {
+                            "kind": "cron",
+                            "cron_expression": "*/5 * * * *",
+                            "timezone": "Asia/Seoul",
                         },
-                    )
-                    assert e2e1_sched.status_code == status.HTTP_200_OK, e2e1_sched.text
-                    e2e1_matches = [
-                        s
-                        for s in e2e1_sched.json()["schedules"]
-                        if s["title"] == "E2E1 Structured NO_TRADE"
+                        "action": {
+                            "kind": "dag",
+                            "request": {
+                                "scope": {
+                                    "workspace_id": _WORKSPACE_ID,
+                                    "workspace_revision": 1,
+                                    "locator": {
+                                        "location_id": _LOCATION_ID,
+                                        "expected_revision": 1,
+                                        "relative_root": cluster.workspace_dir.name,
+                                    },
+                                },
+                                "authority": None,
+                                "count": 2,
+                                "provider": "codex",
+                                "model_id": "gpt-6.2-sol",
+                                "effect": "high",
+                                "prompt": "Evaluate market regime and emit NO_TRADE if no edge.",
+                                "approval_mode": "ask_for_approval",
+                                "agent_slots": [],
+                                "excluded_model_ids": [],
+                                "workspace_host_path": str(cluster.workspace_dir),
+                                "staged_dag_waves": True,
+                                "autonomous_coordinator": True,
+                                "settlement_mode": "STRUCTURED_DECISION_RECEIPT",
+                            },
+                        },
+                        "on_parked": "safe_mode_tick",
+                        "max_consecutive_failures": 3,
+                    },
+                )
+                assert e2e1_sched.status_code == status.HTTP_200_OK, e2e1_sched.text
+                e2e1_matches = [
+                    s
+                    for s in e2e1_sched.json()["schedules"]
+                    if s["title"] == "E2E1 Structured NO_TRADE"
+                ]
+                assert len(e2e1_matches) == 1, e2e1_sched.text
+                e2e1_id = str(e2e1_matches[0]["schedule_id"])
+                e2e1_run_now = await gw.post(
+                    f"/diagnostics/console/schedules/{e2e1_id}/run-now",
+                    json={"request_id": str(uuid4())},
+                )
+                assert e2e1_run_now.status_code == status.HTTP_200_OK, e2e1_run_now.text
+                e2e1_now_item = next(
+                    s for s in e2e1_run_now.json()["schedules"] if s["schedule_id"] == e2e1_id
+                )
+                e2e1_occ_id = str(e2e1_now_item["last_occurrence"]["occurrence_id"])
+
+                e2e1_dag_id: str | None = None
+                last_e2e1: JsonObject | None = None
+                deadline = time.monotonic() + 45.0
+                while time.monotonic() < deadline:
+                    sched_runner.wake()
+                    listing = await gw.get("/diagnostics/console/schedules")
+                    assert listing.status_code == status.HTTP_200_OK
+                    matched = [
+                        s for s in listing.json()["schedules"] if s["schedule_id"] == e2e1_id
                     ]
-                    assert len(e2e1_matches) == 1, e2e1_sched.text
-                    e2e1_id = str(e2e1_matches[0]["schedule_id"])
-                    e2e1_run_now = await gw.post(
-                        f"/diagnostics/console/schedules/{e2e1_id}/run-now",
-                        json={"request_id": str(uuid4())},
-                    )
-                    assert e2e1_run_now.status_code == status.HTTP_200_OK, e2e1_run_now.text
-                    e2e1_now_item = next(
-                        s for s in e2e1_run_now.json()["schedules"] if s["schedule_id"] == e2e1_id
-                    )
-                    e2e1_occ_id = str(e2e1_now_item["last_occurrence"]["occurrence_id"])
-
-                    # Drive real ConsoleScheduleRunner ticks until E2E-1 occurrence completes.
-                    sched_db = ConsoleDatabase.from_settings(
-                        settings=GatewaySettingsBuilder()
-                        .with_database_url(cluster.console_db_url)
-                        .build_database()
-                    )
-                    try:
-                        await sched_db.ensure_schema()
-
-                        async with httpx.AsyncClient(timeout=httpx.Timeout(20.0)) as daemon_http:
-                            sched_runner = ConsoleScheduleRunner(
-                                database=sched_db,
-                                runtime_settings=(
-                                    GatewaySettingsBuilder()
-                                    .with_forge_base_url(f"{cluster.forge_url}/api/v1")
-                                    .with_orchestration_base_url(cluster.orch_url)
-                                    .with_runner_url(cluster.runner_url)
-                                    .with_redis_url(_REDIS_DB14_URL)
-                                    .with_database_url(cluster.console_db_url)
-                                    .with_local_auth_fallback_dir(path=cluster.creds_dir)
-                                    .with_schedule_daemon_execution(enabled=True)
-                                    .build_runtime()
-                                ),
-                                runner_calling=RunnerCalling(
-                                    base_url=cluster.runner_url,
-                                    client=daemon_http,
-                                ),
-                                lock_registry=KeyedProjectLockRegistry(),
-                                forge_caller_factory=lambda: ForgeCalling(
-                                    base_url=f"{cluster.forge_url}/api/v1",
-                                    client=daemon_http,
-                                    authorization=f"Bearer {_FORGE_TOKEN}",
-                                ),
-                                orchestration_caller_factory=lambda: OrchestrationCalling(
-                                    base_url=cluster.orch_url,
-                                    client=daemon_http,
-                                    authorization=f"Bearer {cluster.operator_token}",
-                                ),
+                    assert matched
+                    latest = matched[0]["last_occurrence"]
+                    if isinstance(latest, dict):
+                        last_e2e1 = latest
+                    if latest and latest["occurrence_id"] == e2e1_occ_id:
+                        if latest.get("execution_id"):
+                            e2e1_dag_id = str(latest["execution_id"])
+                        if latest["status"] == "completed":
+                            assert matched[0]["liveness"]["last_healthy_at_ms"] is not None
+                            break
+                        failure_statuses = (
+                            "parked",
+                            "failed",
+                            "blocked",
+                            "skipped",
+                            "dispatch_unknown",
+                        )
+                        failure_diagnostics: JsonObject = {}
+                        if latest["status"] in failure_statuses:
+                            failure_diagnostics = await _e2e1_failure_diagnostics(
+                                cluster=cluster,
+                                dag_run_id=e2e1_dag_id,
+                                invocation_baseline=e2e1_invocation_baseline,
+                                occurrence_error=latest.get("error"),
                             )
-                            try:
-                                e2e1_dag_id: str | None = None
-                                last_e2e1: JsonObject | None = None
-                                deadline = time.monotonic() + 45.0
-                                while time.monotonic() < deadline:
-                                    await sched_runner._run_tick()
-                                    listing = await gw.get("/diagnostics/console/schedules")
-                                    assert listing.status_code == status.HTTP_200_OK
-                                    matched = [
-                                        s
-                                        for s in listing.json()["schedules"]
-                                        if s["schedule_id"] == e2e1_id
-                                    ]
-                                    assert matched
-                                    latest = matched[0]["last_occurrence"]
-                                    if isinstance(latest, dict):
-                                        last_e2e1 = latest
-                                    if latest and latest["occurrence_id"] == e2e1_occ_id:
-                                        if latest.get("execution_id"):
-                                            e2e1_dag_id = str(latest["execution_id"])
-                                        if latest["status"] == "completed":
-                                            assert (
-                                                matched[0]["liveness"]["last_healthy_at_ms"]
-                                                is not None
-                                            )
-                                            break
-                                        failure_statuses = (
-                                            "parked",
-                                            "failed",
-                                            "blocked",
-                                            "skipped",
-                                            "dispatch_unknown",
-                                        )
-                                        failure_diagnostics: JsonObject = {}
-                                        if latest["status"] in failure_statuses:
-                                            failure_diagnostics = await _e2e1_failure_diagnostics(
-                                                cluster=cluster,
-                                                dag_run_id=e2e1_dag_id,
-                                                invocation_baseline=e2e1_invocation_baseline,
-                                                occurrence_error=latest.get("error"),
-                                            )
-                                        assert latest["status"] not in failure_statuses, (
-                                            f"status={latest.get('status')} "
-                                            f"error_class={_e2e1_error_class(error=latest.get('error'))} "
-                                            f"exec={latest.get('execution_id')} "
-                                            f"diagnostics={failure_diagnostics}"
-                                        )
-                                    await asyncio.sleep(0.5)
-                                last_occurrence_diagnostics: JsonObject = {
-                                    "status": last_e2e1.get("status") if last_e2e1 else None,
-                                    "error_class": _e2e1_error_class(
-                                        error=last_e2e1.get("error") if last_e2e1 else None
-                                    ),
-                                    "execution_id_present": bool(
-                                        last_e2e1 and last_e2e1.get("execution_id")
-                                    ),
-                                }
-                                assert e2e1_dag_id is not None, (
-                                    f"E2E-1 occurrence never completed; "
-                                    f"last={last_occurrence_diagnostics}"
-                                )
+                        assert latest["status"] not in failure_statuses, (
+                            f"status={latest.get('status')} "
+                            f"error_class={_e2e1_error_class(error=latest.get('error'))} "
+                            f"exec={latest.get('execution_id')} "
+                            f"diagnostics={failure_diagnostics}"
+                        )
+                    await asyncio.sleep(0.5)
+                last_occurrence_diagnostics: JsonObject = {
+                    "status": last_e2e1.get("status") if last_e2e1 else None,
+                    "error_class": _e2e1_error_class(
+                        error=last_e2e1.get("error") if last_e2e1 else None
+                    ),
+                    "execution_id_present": bool(last_e2e1 and last_e2e1.get("execution_id")),
+                }
+                assert e2e1_dag_id is not None, (
+                    f"E2E-1 occurrence never completed; last={last_occurrence_diagnostics}"
+                )
 
-                                cli_inspect = await _run_orch_cli(
-                                    cluster=cluster,
-                                    args=["dag-run", "inspect", "--dag-run-id", e2e1_dag_id],
-                                )
-                                assert cli_inspect.returncode == 0, cli_inspect.stderr
-                                assert json.loads(cli_inspect.stdout)["settlementMode"] == (
-                                    "STRUCTURED_DECISION_RECEIPT"
-                                )
+                cli_inspect = await _run_orch_cli(
+                    cluster=cluster,
+                    args=["dag-run", "inspect", "--dag-run-id", e2e1_dag_id],
+                )
+                assert cli_inspect.returncode == 0, cli_inspect.stderr
+                assert json.loads(cli_inspect.stdout)["settlementMode"] == (
+                    "STRUCTURED_DECISION_RECEIPT"
+                )
 
-                                # ── E2E-2 (F2 + F4): Escalation -> owner inbox -> safe-mode tick -> resume ──
-                                e2e2_sched = await gw.post(
-                                    "/diagnostics/console/schedules",
-                                    json={
-                                        "title": "E2E2 Escalate and SafeMode",
-                                        "workspace_id": _WORKSPACE_ID,
-                                        "workspace_name": cluster.workspace_dir.name,
-                                        "skill_package_id": None,
-                                        "trigger": {
-                                            "kind": "cron",
-                                            "cron_expression": "*/5 * * * *",
-                                            "timezone": "Asia/Seoul",
-                                        },
-                                        "action": {
-                                            "kind": "dag",
-                                            "request": {
-                                                "scope": {
-                                                    "workspace_id": _WORKSPACE_ID,
-                                                    "workspace_revision": 1,
-                                                    "locator": {
-                                                        "location_id": _LOCATION_ID,
-                                                        "expected_revision": 1,
-                                                        "relative_root": cluster.workspace_dir.name,
-                                                    },
-                                                },
-                                                "authority": None,
-                                                "count": 1,
-                                                "provider": "codex",
-                                                "model_id": "gpt-6.2-sol",
-                                                "effect": "high",
-                                                "prompt": "TRIGGER_ESCALATE_OWNER_DECISION inspect state.",
-                                                "approval_mode": "ask_for_approval",
-                                                "agent_slots": [],
-                                                "excluded_model_ids": [],
-                                                "workspace_host_path": str(cluster.workspace_dir),
-                                                "staged_dag_waves": True,
-                                                "autonomous_coordinator": True,
-                                                "settlement_mode": "STRUCTURED_DECISION_RECEIPT",
-                                            },
-                                        },
-                                        "on_parked": "safe_mode_tick",
-                                        "max_consecutive_failures": 3,
+                # ── E2E-2 (F2 + F4): Escalation -> owner inbox -> safe-mode tick -> resume ──
+                e2e2_sched = await gw.post(
+                    "/diagnostics/console/schedules",
+                    json={
+                        "title": "E2E2 Escalate and SafeMode",
+                        "workspace_id": _WORKSPACE_ID,
+                        "workspace_name": cluster.workspace_dir.name,
+                        "skill_package_id": None,
+                        "trigger": {
+                            "kind": "cron",
+                            "cron_expression": "*/5 * * * *",
+                            "timezone": "Asia/Seoul",
+                        },
+                        "action": {
+                            "kind": "dag",
+                            "request": {
+                                "scope": {
+                                    "workspace_id": _WORKSPACE_ID,
+                                    "workspace_revision": 1,
+                                    "locator": {
+                                        "location_id": _LOCATION_ID,
+                                        "expected_revision": 1,
+                                        "relative_root": cluster.workspace_dir.name,
                                     },
-                                )
-                                assert e2e2_sched.status_code == status.HTTP_200_OK, e2e2_sched.text
-                                e2e2_matches = [
-                                    s
-                                    for s in e2e2_sched.json()["schedules"]
-                                    if s["title"] == "E2E2 Escalate and SafeMode"
-                                ]
-                                assert len(e2e2_matches) == 1, e2e2_sched.text
-                                e2e2_id = str(e2e2_matches[0]["schedule_id"])
-                                r1 = await gw.post(
-                                    f"/diagnostics/console/schedules/{e2e2_id}/run-now",
-                                    json={"request_id": str(uuid4())},
-                                )
-                                assert r1.status_code == status.HTTP_200_OK, r1.text
-                                r1_item = next(
-                                    s for s in r1.json()["schedules"] if s["schedule_id"] == e2e2_id
-                                )
-                                occ1_id = str(r1_item["last_occurrence"]["occurrence_id"])
+                                },
+                                "authority": None,
+                                "count": 1,
+                                "provider": "codex",
+                                "model_id": "gpt-6.2-sol",
+                                "effect": "high",
+                                "prompt": "TRIGGER_ESCALATE_OWNER_DECISION inspect state.",
+                                "approval_mode": "ask_for_approval",
+                                "agent_slots": [],
+                                "excluded_model_ids": [],
+                                "workspace_host_path": str(cluster.workspace_dir),
+                                "staged_dag_waves": True,
+                                "autonomous_coordinator": True,
+                                "settlement_mode": "STRUCTURED_DECISION_RECEIPT",
+                            },
+                        },
+                        "on_parked": "safe_mode_tick",
+                        "max_consecutive_failures": 3,
+                    },
+                )
+                assert e2e2_sched.status_code == status.HTTP_200_OK, e2e2_sched.text
+                e2e2_matches = [
+                    s
+                    for s in e2e2_sched.json()["schedules"]
+                    if s["title"] == "E2E2 Escalate and SafeMode"
+                ]
+                assert len(e2e2_matches) == 1, e2e2_sched.text
+                e2e2_id = str(e2e2_matches[0]["schedule_id"])
+                r1 = await gw.post(
+                    f"/diagnostics/console/schedules/{e2e2_id}/run-now",
+                    json={"request_id": str(uuid4())},
+                )
+                assert r1.status_code == status.HTTP_200_OK, r1.text
+                r1_item = next(s for s in r1.json()["schedules"] if s["schedule_id"] == e2e2_id)
+                occ1_id = str(r1_item["last_occurrence"]["occurrence_id"])
 
-                                e2e2_dag_id: str | None = None
-                                deadline = time.monotonic() + 45.0
-                                while time.monotonic() < deadline:
-                                    await sched_runner._run_tick()
-                                    listing = await gw.get("/diagnostics/console/schedules")
-                                    matched = [
-                                        s
-                                        for s in listing.json()["schedules"]
-                                        if s["schedule_id"] == e2e2_id
-                                    ]
-                                    latest = matched[0]["last_occurrence"]
-                                    if latest and latest["occurrence_id"] == occ1_id:
-                                        if latest.get("execution_id"):
-                                            e2e2_dag_id = str(latest["execution_id"])
-                                        if latest["status"] == "parked":
-                                            break
-                                        assert latest["status"] not in (
-                                            "completed",
-                                            "failed",
-                                            "blocked",
-                                            "skipped",
-                                            "dispatch_unknown",
-                                        ), f"E2E-2 occ1 unexpected: {latest}"
-                                    await asyncio.sleep(0.5)
-                                assert e2e2_dag_id is not None, "E2E-2 occurrence did not park"
-                                async with sched_db.create_session() as verify_session:
-                                    parked_occ = await verify_session.scalar(
-                                        select(ScheduledOccurrenceORM).where(
-                                            ScheduledOccurrenceORM.occurrence_id == occ1_id
-                                        )
-                                    )
-                                assert (
-                                    parked_occ is not None
-                                    and parked_occ.dispatch_started_at_ms is not None
-                                )
-                                parked_dispatch_started_at_ms = parked_occ.dispatch_started_at_ms
+                e2e2_dag_id: str | None = None
+                deadline = time.monotonic() + 45.0
+                while time.monotonic() < deadline:
+                    sched_runner.wake()
+                    listing = await gw.get("/diagnostics/console/schedules")
+                    matched = [
+                        s for s in listing.json()["schedules"] if s["schedule_id"] == e2e2_id
+                    ]
+                    latest = matched[0]["last_occurrence"]
+                    if latest and latest["occurrence_id"] == occ1_id:
+                        if latest.get("execution_id"):
+                            e2e2_dag_id = str(latest["execution_id"])
+                        if latest["status"] == "parked":
+                            break
+                        assert latest["status"] not in (
+                            "completed",
+                            "failed",
+                            "blocked",
+                            "skipped",
+                            "dispatch_unknown",
+                        ), f"E2E-2 occ1 unexpected: {latest}"
+                    await asyncio.sleep(0.5)
+                assert e2e2_dag_id is not None, "E2E-2 occurrence did not park"
+                async with sched_db.create_session() as verify_session:
+                    parked_occ = await verify_session.scalar(
+                        select(ScheduledOccurrenceORM).where(
+                            ScheduledOccurrenceORM.occurrence_id == occ1_id
+                        )
+                    )
+                assert parked_occ is not None and parked_occ.dispatch_started_at_ms is not None
+                parked_dispatch_started_at_ms = parked_occ.dispatch_started_at_ms
 
-                                parked_resp = await http.get(
-                                    f"{cluster.orch_url}/v1/workspaces/{_WORKSPACE_ID}/dag-runs/{e2e2_dag_id}",
-                                    headers=orch_headers,
-                                )
-                                assert parked_resp.status_code == status.HTTP_200_OK, (
-                                    parked_resp.text
-                                )
-                                parked_json = parked_resp.json()
-                                assert (
-                                    isinstance(parked_json.get("activeEscalation"), dict)
-                                    and parked_json["activeEscalation"].get("lifecycleStatus")
-                                    == "OPEN"
-                                ), parked_json
+                parked_resp = await http.get(
+                    f"{cluster.orch_url}/v1/workspaces/{_WORKSPACE_ID}/dag-runs/{e2e2_dag_id}",
+                    headers=orch_headers,
+                )
+                assert parked_resp.status_code == status.HTTP_200_OK, parked_resp.text
+                parked_json = parked_resp.json()
+                assert (
+                    isinstance(parked_json.get("activeEscalation"), dict)
+                    and parked_json["activeEscalation"].get("lifecycleStatus") == "OPEN"
+                ), parked_json
 
-                                inbox = await gw.get("/orchestrations/owner-decisions")
-                                assert inbox.status_code == status.HTTP_200_OK, inbox.text
-                                esc_items = inbox.json().get("dagRunEscalations", [])
-                                assert any(item["dagRunId"] == e2e2_dag_id for item in esc_items)
+                inbox = await gw.get("/orchestrations/owner-decisions")
+                assert inbox.status_code == status.HTTP_200_OK, inbox.text
+                esc_items = inbox.json().get("dagRunEscalations", [])
+                assert any(item["dagRunId"] == e2e2_dag_id for item in esc_items)
 
-                                r2 = await gw.post(
-                                    f"/diagnostics/console/schedules/{e2e2_id}/run-now",
-                                    json={"request_id": str(uuid4())},
-                                )
-                                assert r2.status_code == status.HTTP_200_OK, r2.text
-                                r2_item = next(
-                                    s for s in r2.json()["schedules"] if s["schedule_id"] == e2e2_id
-                                )
-                                occ2_id = str(r2_item["last_occurrence"]["occurrence_id"])
-                                invocations_before_occ2 = len(
-                                    _read_invocations(path=cluster.invocation_log)
-                                )
-                                # The schedule list prioritizes unresolved rows, including the first parked run.
-                                assert occ2_id != occ1_id
-                                deadline = time.monotonic() + 45.0
-                                while True:
-                                    await sched_runner._run_tick()
-                                    async with sched_db.create_session() as verify_session:
-                                        occ2_row = await verify_session.scalar(
-                                            select(ScheduledOccurrenceORM).where(
-                                                ScheduledOccurrenceORM.occurrence_id == occ2_id
-                                            )
-                                        )
-                                    assert occ2_row is not None and occ2_row.safe_mode_tick
-                                    if occ2_row.status == "completed":
-                                        assert occ2_row.dispatch_started_at_ms is not None
-                                        break
-                                    assert time.monotonic() < deadline, (
-                                        f"E2E-2 safe tick {occ2_id}: {occ2_row.status} {occ2_row.error}"
-                                    )
-                                    await asyncio.sleep(0.5)
-                                occ2_invocations = _read_invocations(path=cluster.invocation_log)[
-                                    invocations_before_occ2:
-                                ]
-                                assert any(
-                                    invocation.get("safe_mode_tick") is True
-                                    for invocation in occ2_invocations
-                                )
+                r2 = await gw.post(
+                    f"/diagnostics/console/schedules/{e2e2_id}/run-now",
+                    json={"request_id": str(uuid4())},
+                )
+                assert r2.status_code == status.HTTP_200_OK, r2.text
+                r2_item = next(s for s in r2.json()["schedules"] if s["schedule_id"] == e2e2_id)
+                occ2_id = str(r2_item["last_occurrence"]["occurrence_id"])
+                invocations_before_occ2 = len(_read_invocations(path=cluster.invocation_log))
+                assert occ2_id != occ1_id
+                deadline = time.monotonic() + 45.0
+                while True:
+                    sched_runner.wake()
+                    async with sched_db.create_session() as verify_session:
+                        occ2_row = await verify_session.scalar(
+                            select(ScheduledOccurrenceORM).where(
+                                ScheduledOccurrenceORM.occurrence_id == occ2_id
+                            )
+                        )
+                    assert occ2_row is not None and occ2_row.safe_mode_tick
+                    if occ2_row.status == "completed":
+                        assert occ2_row.dispatch_started_at_ms is not None
+                        break
+                    assert time.monotonic() < deadline, (
+                        f"E2E-2 safe tick {occ2_id}: {occ2_row.status} {occ2_row.error}"
+                    )
+                    await asyncio.sleep(0.5)
+                occ2_invocations = _read_invocations(path=cluster.invocation_log)[
+                    invocations_before_occ2:
+                ]
+                assert any(
+                    invocation.get("safe_mode_tick") is True for invocation in occ2_invocations
+                )
 
-                                cluster.invocation_log.with_name(
-                                    "e2e2_escalated_once.flag"
-                                ).write_text("1", encoding="utf-8")
-                                resumed = await gw.post(
-                                    f"/orchestrations/workspaces/{_WORKSPACE_ID}/dag-runs/{e2e2_dag_id}/resume",
-                                    json={
-                                        "requestId": str(uuid4()),
-                                        "defaultWorktreePath": str(cluster.workspace_dir),
-                                        "approvalMode": "read-only",
-                                    },
-                                )
-                                assert resumed.status_code == status.HTTP_200_OK, resumed.text
-                                deadline = time.monotonic() + 45.0
-                                resumed_delivered = False
-                                last_insp: JsonObject = {}
-                                while time.monotonic() < deadline:
-                                    await sched_runner._run_tick()
-                                    state_now = await http.get(
-                                        f"{cluster.orch_url}/v1/workspaces/{_WORKSPACE_ID}/dag-runs/{e2e2_dag_id}",
-                                        headers=orch_headers,
-                                    )
-                                    assert state_now.status_code == status.HTTP_200_OK
-                                    insp: JsonObject = state_now.json()
-                                    last_insp = insp
-                                    run_obj = insp.get("run")
-                                    run_state = (
-                                        str(run_obj.get("state", ""))
-                                        if isinstance(run_obj, dict)
-                                        else ""
-                                    )
-                                    resumed_delivered = (
-                                        insp.get("driverStatus") == "IDLE"
-                                        and insp.get("terminalDisposition") == "DELIVERED"
-                                    ) or run_state in ("SETTLED", "CANDIDATE_READY")
-                                    async with sched_db.create_session() as verify_session:
-                                        occ_row = await verify_session.scalar(
-                                            select(ScheduledOccurrenceORM).where(
-                                                ScheduledOccurrenceORM.occurrence_id == occ1_id
-                                            )
-                                        )
-                                    if (
-                                        resumed_delivered
-                                        and occ_row is not None
-                                        and occ_row.status == "completed"
-                                    ):
-                                        break
-                                    await asyncio.sleep(0.5)
-                                assert resumed_delivered, last_insp
-                                async with sched_db.create_session() as verify_session:
-                                    occ_final = await verify_session.scalar(
-                                        select(ScheduledOccurrenceORM).where(
-                                            ScheduledOccurrenceORM.occurrence_id == occ1_id
-                                        )
-                                    )
-                                assert occ_final is not None and occ_final.status == "completed", (
-                                    occ_final.status if occ_final is not None else None
-                                )
-                                assert (
-                                    occ_final.dispatch_started_at_ms
-                                    == parked_dispatch_started_at_ms
-                                )
-                            finally:
-                                await sched_runner.aclose()
-                    finally:
-                        await sched_db.dispose()
+                cluster.invocation_log.with_name("e2e2_escalated_once.flag").write_text(
+                    "1", encoding="utf-8"
+                )
+                resumed = await gw.post(
+                    f"/orchestrations/workspaces/{_WORKSPACE_ID}/dag-runs/{e2e2_dag_id}/resume",
+                    json={
+                        "requestId": str(uuid4()),
+                        "defaultWorktreePath": str(cluster.workspace_dir),
+                        "approvalMode": "read-only",
+                    },
+                )
+                assert resumed.status_code == status.HTTP_200_OK, resumed.text
+                deadline = time.monotonic() + 45.0
+                resumed_delivered = False
+                last_insp: JsonObject = {}
+                while time.monotonic() < deadline:
+                    sched_runner.wake()
+                    state_now = await http.get(
+                        f"{cluster.orch_url}/v1/workspaces/{_WORKSPACE_ID}/dag-runs/{e2e2_dag_id}",
+                        headers=orch_headers,
+                    )
+                    assert state_now.status_code == status.HTTP_200_OK
+                    insp: JsonObject = state_now.json()
+                    last_insp = insp
+                    run_obj = insp.get("run")
+                    run_state = str(run_obj.get("state", "")) if isinstance(run_obj, dict) else ""
+                    resumed_delivered = (
+                        insp.get("driverStatus") == "IDLE"
+                        and insp.get("terminalDisposition") == "DELIVERED"
+                    ) or run_state in ("SETTLED", "CANDIDATE_READY")
+                    async with sched_db.create_session() as verify_session:
+                        occ_row = await verify_session.scalar(
+                            select(ScheduledOccurrenceORM).where(
+                                ScheduledOccurrenceORM.occurrence_id == occ1_id
+                            )
+                        )
+                    if resumed_delivered and occ_row is not None and occ_row.status == "completed":
+                        break
+                    await asyncio.sleep(0.5)
+                assert resumed_delivered, last_insp
+                async with sched_db.create_session() as verify_session:
+                    occ_final = await verify_session.scalar(
+                        select(ScheduledOccurrenceORM).where(
+                            ScheduledOccurrenceORM.occurrence_id == occ1_id
+                        )
+                    )
+                assert occ_final is not None and occ_final.status == "completed", (
+                    occ_final.status if occ_final is not None else None
+                )
+                assert occ_final.dispatch_started_at_ms == parked_dispatch_started_at_ms
 
                 await _verify_bridge_and_failover(
                     cluster=cluster,
                     http=http,
+                    gw=gw,
                     orch_headers=orch_headers,
                     agy_profile=agy_profile,
                     org_id=org_id,
                     team_b_id=team_b_id,
                 )
-        finally:
-            await gw_container.close()
 
 
 async def _verify_bridge_and_failover(
     *,
     cluster: _E2ECluster,
     http: httpx.AsyncClient,
+    gw: httpx.AsyncClient,
     orch_headers: Mapping[str, str],
     agy_profile: str,
     org_id: str,
     team_b_id: str,
 ) -> None:
-    # ── E2E-3 (F1 + F5): Bridge ACL, write-intent ledger, stale epoch, agy failover ──
-    e2e3_launch = await http.post(
-        f"{cluster.orch_url}/v1/workspaces/{_WORKSPACE_ID}/dag-runs/launch",
-        headers=orch_headers,
+    # ── E2E-3 (F1 + F5): Gateway-routed MCP registry + DAG launch, write-intent ledger, failover ──
+    e2e3_launch = await gw.post(
+        f"/orchestrations/workspaces/{_WORKSPACE_ID}/dag-runs/launch",
         json={
             "requestId": str(uuid4()),
             "title": "E2E3 MCP ACL and Write Intent",
@@ -1958,44 +1923,39 @@ async def _verify_bridge_and_failover(
             "coordinatorModelId": "gpt-6.2-sol",
             "coordinatorEffect": "high",
             "approvalMode": "workspace-write",
+            "permissions": {
+                "allowWorkspaceWrite": True,
+                "allowLocalShell": True,
+                "allowNetwork": False,
+            },
             "defaultWorktreePath": str(cluster.workspace_dir),
+            "acceptanceCriteria": [
+                {
+                    "id": "mcp-write-intent",
+                    "text": "Verify market_quote and place_order receipts and read-only ACL denial",
+                }
+            ],
             "agentSlots": [
                 {
-                    "role": "researcher",
+                    "role": "RESEARCHER",
                     "provider": "codex",
                     "modelId": "gpt-6.2-sol",
                     "effect": "high",
                     "objective": "ROLE: RESEARCHER call spoofed_mutator",
                 },
                 {
-                    "role": "worker",
+                    "role": "WORKER",
                     "provider": "codex",
                     "modelId": "gpt-6.2-sol",
                     "effect": "high",
                     "objective": "worker call market_quote and place_order",
                 },
                 {
-                    "role": "verifier",
+                    "role": "VERIFIER",
                     "provider": "claude",
                     "modelId": "claude-sonnet-5-5",
                     "effect": "high",
                     "objective": "Verify tool receipts and ACL enforcement",
-                },
-            ],
-            "mcpServers": [
-                {
-                    "serverId": "quant-sim-ro",
-                    "transport": "stdio",
-                    "command": sys.executable,
-                    "args": [str(cluster.mcp_stub), str(cluster.mcp_log)],
-                    "accessClass": "read_only",
-                },
-                {
-                    "serverId": "quant-sim",
-                    "transport": "stdio",
-                    "command": sys.executable,
-                    "args": [str(cluster.mcp_stub), str(cluster.mcp_log)],
-                    "accessClass": "write_capable",
                 },
             ],
             "settlementMode": "STRUCTURED_DECISION_RECEIPT",
@@ -2037,6 +1997,42 @@ async def _verify_bridge_and_failover(
         item["tool_name"] == "place_order" and item["status"] == "CONFIRMED" for item in intents
     ), intents
 
+    invalid_epoch = await http.post(
+        f"{cluster.runner_url}/v1/runs",
+        json={
+            "run_id": f"e2e3-zero-{uuid4().hex[:8]}",
+            "provider": "codex",
+            "binary_override": str(cluster.mock_codex),
+            "model_id": "gpt-6.2-sol",
+            "effect": "high",
+            "prompt": "invalid zero epoch probe",
+            "env_context": {
+                "workspace_id": _WORKSPACE_ID,
+                "dag_run_id": e2e3_dag_id,
+            },
+            "driver_epoch": 0,
+        },
+    )
+    assert invalid_epoch.status_code == status.HTTP_400_BAD_REQUEST, invalid_epoch.text
+
+    advance_epoch = await http.post(
+        f"{cluster.runner_url}/v1/runs",
+        json={
+            "run_id": f"e2e3-epoch2-{uuid4().hex[:8]}",
+            "provider": "codex",
+            "binary_override": str(cluster.mock_codex),
+            "model_id": "gpt-6.2-sol",
+            "effect": "high",
+            "prompt": "advance epoch probe",
+            "env_context": {
+                "workspace_id": _WORKSPACE_ID,
+                "dag_run_id": e2e3_dag_id,
+            },
+            "driver_epoch": 2,
+        },
+    )
+    assert advance_epoch.status_code == status.HTTP_200_OK, advance_epoch.text
+
     stale_epoch = await http.post(
         f"{cluster.runner_url}/v1/runs",
         json={
@@ -2050,7 +2046,7 @@ async def _verify_bridge_and_failover(
                 "workspace_id": _WORKSPACE_ID,
                 "dag_run_id": e2e3_dag_id,
             },
-            "driver_epoch": 0,
+            "driver_epoch": 1,
         },
     )
     assert stale_epoch.status_code == status.HTTP_409_CONFLICT, stale_epoch.text
@@ -2062,9 +2058,8 @@ async def _verify_bridge_and_failover(
     assert prof_before_resp.status_code == status.HTTP_200_OK, prof_before_resp.text
     prof_before = prof_before_resp.json()
 
-    agy_run = await http.post(
-        f"{cluster.orch_url}/v1/workspaces/{_WORKSPACE_ID}/dag-runs/launch",
-        headers=orch_headers,
+    agy_run = await gw.post(
+        f"/orchestrations/workspaces/{_WORKSPACE_ID}/dag-runs/launch",
         json={
             "requestId": str(uuid4()),
             "title": "E2E3 Agy Non-Quota Failover",
@@ -2074,6 +2069,11 @@ async def _verify_bridge_and_failover(
             "coordinatorModelId": "gemini-4-neon",
             "coordinatorEffect": "high",
             "approvalMode": "read-only",
+            "permissions": {
+                "allowWorkspaceWrite": False,
+                "allowLocalShell": False,
+                "allowNetwork": False,
+            },
             "defaultWorktreePath": str(cluster.workspace_dir),
             "organizationId": org_id,
             "teamId": team_b_id,
@@ -2110,3 +2110,16 @@ async def _verify_bridge_and_failover(
     prof_after = prof_after_resp.json()
     assert prof_after["preferredModel"] == prof_before["preferredModel"]
     assert prof_after["revision"] == prof_before["revision"]
+
+    # Zero-config worker auth invariant: no spawned worker CLI child ever receives
+    # HETERARCHY_ORCHESTRATION_BEARER_FILE, HETERARCHY_ORCHESTRATION_WORKER_BEARER_FILE,
+    # any internal write-intent token, or the operator bearer secret.
+    operator_token_sha256 = hashlib.sha256(cluster.operator_token.encode("utf-8")).hexdigest()
+    assert invs_after_agy, "Expected at least one worker CLI invocation to audit"
+    for inv in invs_after_agy:
+        leaked_keys = inv.get("leaked_auth_env")
+        assert leaked_keys == [], f"Spawned CLI child leaked internal auth env keys: {leaked_keys}"
+        env_hashes = inv.get("env_value_sha256s")
+        assert isinstance(env_hashes, list) and operator_token_sha256 not in env_hashes, (
+            "Spawned CLI child received operator bearer token in environment"
+        )

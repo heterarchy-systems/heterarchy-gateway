@@ -1,44 +1,22 @@
 """Strict read contracts for the Forge CEO dashboard."""
 
-from functools import partial
 from typing import Annotated
 
-from pydantic import BeforeValidator, ConfigDict, Field
+from pydantic import ConfigDict, Field
 
 from app.orchestration.schema.autonomy.orchestration_autonomy_scope_schema import (
     WorkspaceQueryScopeSchema,
 )
 from app.orchestration.schema.types.autonomy_types import UnixTimestampMs, UnsignedRevision
-from app.shared.base_schema import StrictSchemaModel
-from app.shared.ingredient_element.orchestration.forge_dashboard_enums import (
-    CanonicalDagStatusEnum,
-    DashboardDagNodeStatusEnum,
-    DashboardDagSourceStateEnum,
-    ForgeGoalStatusKindEnum,
-    ForgeGoalVerificationKindEnum,
+from app.orchestration.schema.types.forge_dashboard_types import (
+    CanonicalDagStatus,
+    DashboardDagNodeStatus,
+    DashboardDagSourceState,
+    ForgeGoalStatusKind,
+    ForgeGoalVerificationKind,
 )
-from app.shared.types.wire_scalar_types import WireUUID, parse_wire_enum
-
-type ForgeGoalStatusKind = Annotated[
-    ForgeGoalStatusKindEnum,
-    BeforeValidator(partial(parse_wire_enum, ForgeGoalStatusKindEnum)),
-]
-type ForgeGoalVerificationKind = Annotated[
-    ForgeGoalVerificationKindEnum,
-    BeforeValidator(partial(parse_wire_enum, ForgeGoalVerificationKindEnum)),
-]
-type DashboardDagNodeStatus = Annotated[
-    DashboardDagNodeStatusEnum,
-    BeforeValidator(partial(parse_wire_enum, DashboardDagNodeStatusEnum)),
-]
-type CanonicalDagStatus = Annotated[
-    CanonicalDagStatusEnum,
-    BeforeValidator(partial(parse_wire_enum, CanonicalDagStatusEnum)),
-]
-type DashboardDagSourceState = Annotated[
-    DashboardDagSourceStateEnum,
-    BeforeValidator(partial(parse_wire_enum, DashboardDagSourceStateEnum)),
-]
+from app.shared.base_schema import StrictSchemaModel
+from app.shared.types.wire_scalar_types import WireUUID
 
 
 class ForgeDashboardSourceResponse(StrictSchemaModel):

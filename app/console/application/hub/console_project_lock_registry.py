@@ -169,18 +169,6 @@ class KeyedProjectLockRegistry:
         self._default_max_retries = default_max_retries
         self._default_timeout_seconds = default_timeout_seconds
 
-    def active_key_count(self) -> int:
-        """Return the number of currently tracked lock keys for diagnostics and tests.
-
-        Args:
-            None.
-        Return:
-            Count of live lock entries in the registry.
-        """
-        with self._state_lock:
-            count = len(self._slots)
-        return count
-
     @asynccontextmanager
     async def acquire_ordered(
         self,

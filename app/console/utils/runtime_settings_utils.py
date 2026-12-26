@@ -1,7 +1,6 @@
 """Validation, normalization, and process-local cache helpers for Console runtime settings."""
 
 import ipaddress
-import os
 import re
 from pathlib import Path
 from typing import Final
@@ -14,9 +13,16 @@ _LOOPBACK_HOST_NAMES: Final[tuple[str, ...]] = ("127.0.0.1", "localhost", "::1")
 
 
 class _RuntimeSettingsCache:
-    """Process-local mirror of persisted Console runtime settings."""
+    """Process-local mirror of persisted and settings-bound Console runtime settings."""
 
-    __slots__ = ("excluded_build_root", "public_domain")
+    __slots__ = (
+        "env_console_media_dir",
+        "env_excluded_build_root",
+        "env_public_origin",
+        "env_rust_build_root",
+        "excluded_build_root",
+        "public_domain",
+    )
 
     def __init__(self) -> None:
         """Initialize empty process-local runtime settings slots.
@@ -28,6 +34,10 @@ class _RuntimeSettingsCache:
         """
         self.public_domain: str | None = None
         self.excluded_build_root: str | None = None
+        self.env_public_origin: str | None = None
+        self.env_excluded_build_root: str | None = None
+        self.env_rust_build_root: str | None = None
+        self.env_console_media_dir: Path | None = None
 
 
 _CACHE: Final[_RuntimeSettingsCache] = _RuntimeSettingsCache()
@@ -43,6 +53,45 @@ def reset_runtime_settings_cache() -> None:
     """
     _CACHE.public_domain = None
     _CACHE.excluded_build_root = None
+    _CACHE.env_public_origin = None
+    _CACHE.env_excluded_build_root = None
+    _CACHE.env_rust_build_root = None
+    _CACHE.env_console_media_dir = None
+
+
+def sync_runtime_env_defaults(
+    *,
+    public_origin: str | None,
+    excluded_build_root: str | None,
+    rust_build_root: str | None,
+    console_media_dir: Path | None,
+) -> None:
+    """Bind validated GatewayRuntimeSettings env defaults into process-local cache.
+
+    Args:
+        public_origin: Validated GATEWAY_PUBLIC_ORIGIN override or None.
+        excluded_build_root: Validated excluded build root override or None.
+        rust_build_root: Validated Rust build root override or None.
+        console_media_dir: Validated console media staging directory override or None.
+    Return:
+        None.
+    """
+    _CACHE.env_public_origin = public_origin
+    _CACHE.env_excluded_build_root = excluded_build_root
+    _CACHE.env_rust_build_root = rust_build_root
+    _CACHE.env_console_media_dir = console_media_dir
+
+
+def cached_console_media_dir() -> Path | None:
+    """Read the settings-bound staged media directory override from memory.
+
+    Args:
+        None.
+    Return:
+        Configured absolute Path override or None.
+    """
+    result = _CACHE.env_console_media_dir
+    return result
 
 
 def sync_cached_public_domain(*, value: str | None) -> None:
@@ -196,25 +245,19 @@ def normalize_excluded_build_root(*, raw: str | None) -> str | None:
 
 
 def load_env_public_origin() -> str | None:
-    """Read and normalize GATEWAY_PUBLIC_ORIGIN when set to a valid HTTPS public origin.
+    """Return the startup-validated GATEWAY_PUBLIC_ORIGIN bound from GatewayRuntimeSettings.
 
     Args:
         None.
     Return:
-        Normalized HTTPS origin from GATEWAY_PUBLIC_ORIGIN, or None when unset/invalid.
+        Normalized HTTPS origin from GatewayRuntimeSettings, or None when unset.
     """
-    raw_env = os.environ.get("GATEWAY_PUBLIC_ORIGIN", "").strip()
-    if not raw_env:
-        return None
-    try:
-        result = normalize_public_domain(raw=raw_env)
-    except ValueError:
-        return None
+    result = _CACHE.env_public_origin
     return result
 
 
 def effective_forbidden_build_roots(extra_root: str | None = None) -> tuple[Path, ...]:
-    """Resolve active excluded build root directories from runtime state and environment.
+    """Resolve active excluded build root directories from DB cache and GatewayRuntimeSettings.
 
     Args:
         extra_root: Optional explicit build root override evaluated ahead of cached/env roots.
@@ -224,16 +267,15 @@ def effective_forbidden_build_roots(extra_root: str | None = None) -> tuple[Path
     candidates = (
         extra_root,
         cached_excluded_build_root(),
-        os.environ.get("HETERARCHY_EXCLUDED_BUILD_ROOT"),
-        os.environ.get("HETERARCHY_RUST_BUILD_ROOT"),
+        _CACHE.env_excluded_build_root,
+        _CACHE.env_rust_build_root,
     )
     ordered: list[Path] = []
     seen: set[str] = set()
     for raw_candidate in candidates:
-        try:
-            normalized = normalize_excluded_build_root(raw=raw_candidate)
-        except ValueError:
-            normalized = None
+        if raw_candidate is None:
+            continue
+        normalized = normalize_excluded_build_root(raw=raw_candidate)
         if normalized is not None and normalized not in seen:
             seen.add(normalized)
             ordered.append(Path(normalized))

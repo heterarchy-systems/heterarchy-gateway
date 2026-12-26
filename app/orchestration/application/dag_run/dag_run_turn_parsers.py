@@ -5,6 +5,9 @@ from uuid import UUID
 
 from pydantic import JsonValue
 
+from app.orchestration.application.dag_run.dag_run_run_parsers import (
+    require_member_path_identity,
+)
 from app.orchestration.application.dag_run.dag_run_state_parsers import (
     parse_dag_run_event,
     parse_dag_run_member,
@@ -156,10 +159,12 @@ def _require_member_scope(
     Return:
         None.
     """
-    observed = (member.workspace_id, member.dag_run_id, member.member_id)
-    expected = (workspace_id, dag_run_id, member_id)
-    if observed != expected:
-        raise ValueError("DAG-run member response escaped the requested identity scope")
+    require_member_path_identity(
+        expected_workspace_id=workspace_id,
+        expected_dag_run_id=dag_run_id,
+        expected_member_id=member_id,
+        member=member,
+    )
 
 
 def _parse_claimed_batch(value: JsonValue) -> DagRunClaimedTurnBatchDto:

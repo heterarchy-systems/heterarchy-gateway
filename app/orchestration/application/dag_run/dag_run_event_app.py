@@ -4,9 +4,11 @@ from functools import partial
 from uuid import UUID
 
 from fastapi import status
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.hub.schedule.console_schedule_approval_app import (
     clear_parked_schedule_occurrences_for_dag_run,
+    clear_parked_schedule_occurrences_in_session,
 )
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.orchestration.application.dag_run.dag_run_event_parsers import (
@@ -233,7 +235,7 @@ class DagRunConvergenceApplication:
         dag_run_id: UUID,
         request: ConvergeDagRunRequest,
         *,
-        database: ConsoleDatabase | None = None,
+        database: ConsoleDatabase,
     ) -> OrchestrationOutcomeDto[ConvergeDagRunResponseDict]:
         """Record candidate digests and validate the source run echo.
 
@@ -241,7 +243,7 @@ class DagRunConvergenceApplication:
             workspace_id: Workspace UUID selected by the public route.
             dag_run_id: DAG-run UUID selected by the public route.
             request: Strictly validated convergence command.
-            database: Optional ConsoleDatabase for clearing linked parked schedule occurrences.
+            database: ConsoleDatabase for clearing linked parked schedule occurrences.
         Return:
             Source status and typed convergence response.
         """
@@ -259,7 +261,7 @@ class DagRunConvergenceApplication:
             workspace_id=workspace_id,
             exchange_policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
         )
-        if database is not None and result.body_kind is UpstreamReplyKind.RESULT:
+        if result.body_kind is UpstreamReplyKind.RESULT:
             await clear_parked_schedule_occurrences_for_dag_run(
                 database=database,
                 dag_run_id=dag_run_id,
@@ -273,7 +275,7 @@ class DagRunConvergenceApplication:
         dag_run_id: UUID,
         request: SettleDagRunRequest,
         *,
-        database: ConsoleDatabase | None = None,
+        database: ConsoleDatabase,
     ) -> OrchestrationOutcomeDto[ConvergeDagRunResponseDict]:
         """Settle a staged run and require the settled result.
 
@@ -281,7 +283,7 @@ class DagRunConvergenceApplication:
             workspace_id: Workspace UUID selected by the public route.
             dag_run_id: DAG-run UUID selected by the public route.
             request: Strictly validated settlement command.
-            database: Optional ConsoleDatabase for clearing linked parked schedule occurrences.
+            database: ConsoleDatabase for clearing linked parked schedule occurrences.
         Return:
             Source status and typed settled-run response.
         """
@@ -299,7 +301,7 @@ class DagRunConvergenceApplication:
             workspace_id=workspace_id,
             exchange_policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
         )
-        if database is not None and result.body_kind is UpstreamReplyKind.RESULT:
+        if result.body_kind is UpstreamReplyKind.RESULT:
             await clear_parked_schedule_occurrences_for_dag_run(
                 database=database,
                 dag_run_id=dag_run_id,
@@ -307,21 +309,19 @@ class DagRunConvergenceApplication:
             )
         return result
 
-    async def abort(
+    async def _send_abort(
         self,
+        *,
         workspace_id: UUID,
         dag_run_id: UUID,
         request: AbortDagRunRequest,
-        *,
-        database: ConsoleDatabase | None = None,
     ) -> OrchestrationOutcomeDto[DagRunDict]:
-        """Abort a run with the source-required empty JSON body.
+        """Submit POST /v1/workspaces/{workspace_id}/dag-runs/{dag_run_id}/abort.
 
         Args:
-            workspace_id: Workspace UUID selected by the public route.
-            dag_run_id: DAG-run UUID selected by the public route.
+            workspace_id: Workspace UUID selected by the caller.
+            dag_run_id: DAG-run UUID selected by the caller.
             request: Empty validated abort request.
-            database: Optional ConsoleDatabase for clearing linked parked schedule occurrences.
         Return:
             Source status and typed aborted run.
         """
@@ -339,9 +339,65 @@ class DagRunConvergenceApplication:
             workspace_id=workspace_id,
             exchange_policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
         )
-        if database is not None and result.body_kind is UpstreamReplyKind.RESULT:
+        return result
+
+    async def abort(
+        self,
+        workspace_id: UUID,
+        dag_run_id: UUID,
+        request: AbortDagRunRequest,
+        *,
+        database: ConsoleDatabase,
+    ) -> OrchestrationOutcomeDto[DagRunDict]:
+        """Abort a run and clear linked parked schedule occurrences via ConsoleDatabase.
+
+        Args:
+            workspace_id: Workspace UUID selected by the public route.
+            dag_run_id: DAG-run UUID selected by the public route.
+            request: Empty validated abort request.
+            database: ConsoleDatabase for clearing linked parked schedule occurrences.
+        Return:
+            Source status and typed aborted run.
+        """
+        result = await self._send_abort(
+            workspace_id=workspace_id,
+            dag_run_id=dag_run_id,
+            request=request,
+        )
+        if result.body_kind is UpstreamReplyKind.RESULT:
             await clear_parked_schedule_occurrences_for_dag_run(
                 database=database,
+                dag_run_id=dag_run_id,
+                aborted=True,
+            )
+        return result
+
+    async def abort_in_session(
+        self,
+        workspace_id: UUID,
+        dag_run_id: UUID,
+        request: AbortDagRunRequest,
+        *,
+        session: AsyncSession,
+    ) -> OrchestrationOutcomeDto[DagRunDict]:
+        """Abort a run and clear linked parked schedule occurrences within an open session.
+
+        Args:
+            workspace_id: Workspace UUID owning the run.
+            dag_run_id: DAG-run UUID to abort.
+            request: Empty validated abort request.
+            session: Open async console database session for parked occurrence cleanup.
+        Return:
+            Source status and typed aborted run.
+        """
+        result = await self._send_abort(
+            workspace_id=workspace_id,
+            dag_run_id=dag_run_id,
+            request=request,
+        )
+        if result.body_kind is UpstreamReplyKind.RESULT:
+            await clear_parked_schedule_occurrences_in_session(
+                session=session,
                 dag_run_id=dag_run_id,
                 aborted=True,
             )

@@ -10,6 +10,7 @@ from tests.console.test_console_org_controls_and_presets import _dag_run_wire
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
 
 _WS = "00000000-0000-7000-8000-000000000702"
+_ORG = "00000000-0000-7000-8000-000000000710"
 _TEAM = "00000000-0000-7000-8000-000000000711"
 _OPEN_RUN = "00000000-0000-7000-8000-000000000901"
 _DONE_RUN = "00000000-0000-7000-8000-000000000902"
@@ -17,8 +18,10 @@ _FOLDERS = "/diagnostics/console/item-folders"
 
 
 def test_record_folders_filing_and_fail_closed_cleanup() -> None:
-    """Folders file records, deleting a folder releases or deletes them, deletion stops open runs."""
+    """Folders file records, deleting a folder releases or hard-deletes them across Orchestration."""
     aborted: list[str] = []
+    deleted_runs: set[str] = set()
+    deleted_orgs: list[str] = []
 
     def handle(request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -34,10 +37,36 @@ def test_record_folders_filing_and_fail_closed_cleanup() -> None:
                 status.HTTP_200_OK,
                 json=_dag_run_wire(dag_run_id=run_id, state="ABORTED", team_id=_TEAM, title="Open"),
             )
+        if request.method == "DELETE" and path.startswith(f"/v1/workspaces/{_WS}/dag-runs/"):
+            run_id = path.rsplit("/", 1)[-1]
+            deleted_runs.add(run_id)
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={"workspaceId": _WS, "dagRunId": run_id, "deleted": True},
+            )
+        if request.method == "DELETE" and path == f"/internal/v1/organizations/{_ORG}":
+            deleted_orgs.append(_ORG)
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={
+                    "organizationId": _ORG,
+                    "deleted": True,
+                    "deletedDagRunIds": [_DONE_RUN],
+                    "deletedTeamIds": [_TEAM],
+                },
+            )
         if request.method == "GET" and path.endswith(f"/workspaces/{_WS}/dag-runs"):
             runs = [
-                _dag_run_wire(dag_run_id=_OPEN_RUN, state="ACTIVE", team_id=_TEAM, title="Open"),
-                _dag_run_wire(dag_run_id=_DONE_RUN, state="SETTLED", team_id=_TEAM, title="Done"),
+                run
+                for run in (
+                    _dag_run_wire(
+                        dag_run_id=_OPEN_RUN, state="ACTIVE", team_id=_TEAM, title="Open"
+                    ),
+                    _dag_run_wire(
+                        dag_run_id=_DONE_RUN, state="SETTLED", team_id=_TEAM, title="Done"
+                    ),
+                )
+                if run["dagRunId"] not in deleted_runs
             ]
             return httpx.Response(status.HTTP_200_OK, json={"runs": runs})
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": f"Unhandled {path}"})
@@ -89,14 +118,15 @@ def test_record_folders_filing_and_fail_closed_cleanup() -> None:
             _DONE_RUN: folder_id,
         }
 
-        # Deleting the folder with its records stops the open run and hides both records.
+        # Deleting the folder with its records stops the open run and hard-deletes both runs.
         deleted = client.post(f"{_FOLDERS}/{folder_id}/delete", json={"delete_items": True})
         assert deleted.status_code == status.HTTP_200_OK, deleted.text
         assert set(deleted.json()["deleted_item_ids"]) == {_OPEN_RUN, _DONE_RUN}
         assert aborted == [_OPEN_RUN]
+        assert deleted_runs == {_OPEN_RUN, _DONE_RUN}
         after = client.get(_FOLDERS, params={"item_kind": "dag", "workspace_id": _WS}).json()
         assert after["folders"] == [] and after["assignments"] == []
-        assert {_OPEN_RUN, _DONE_RUN} <= set(after["deleted_item_ids"])
+        assert "deleted_item_ids" not in after
         is_err, relisted = _call_mcp_tool(
             client=client,
             headers=headers,
@@ -104,6 +134,31 @@ def test_record_folders_filing_and_fail_closed_cleanup() -> None:
             arguments={"workspace_id": _WS},
         )
         assert not is_err and json.loads(relisted)["runs"] == []
+
+        # Organization folder CRUD, MCP move/list, and folder delete with delete_items=True.
+        org_folder = client.post(
+            _FOLDERS, json={"item_kind": "organization", "name": "퀀트 조직군", "workspace_id": _WS}
+        )
+        assert org_folder.status_code == status.HTTP_201_CREATED, org_folder.text
+        org_folder_id = org_folder.json()["folder_id"]
+        is_err_move, moved_org_mcp = _call_mcp_tool(
+            client=client,
+            headers=headers,
+            name="heterarchy_move_items_to_folder",
+            arguments={
+                "item_kind": "organization",
+                "item_ids": [_ORG],
+                "folder_id": org_folder_id,
+            },
+        )
+        assert not is_err_move, moved_org_mcp
+        assert {a["item_id"] for a in json.loads(moved_org_mcp)["assignments"]} == {_ORG}
+        org_folder_del = client.post(
+            f"{_FOLDERS}/{org_folder_id}/delete", json={"delete_items": True}
+        )
+        assert org_folder_del.status_code == status.HTTP_200_OK, org_folder_del.text
+        assert org_folder_del.json()["deleted_item_ids"] == [_ORG]
+        assert deleted_orgs == [_ORG]
 
         # Deleting a folder without its records only releases them back to default grouping.
         keep_id = client.post(_FOLDERS, json={"item_kind": "discussion", "name": "보관"}).json()[
@@ -125,4 +180,4 @@ def test_record_folders_filing_and_fail_closed_cleanup() -> None:
         )
         assert removed.json()["deleted_session_ids"] == ["disc-1"]
         discussions = client.get(_FOLDERS, params={"item_kind": "discussion"}).json()
-        assert "disc-1" in discussions["deleted_item_ids"]
+        assert "deleted_item_ids" not in discussions

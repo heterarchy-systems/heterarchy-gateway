@@ -91,17 +91,6 @@ class RedisPoolConfig:
     enabled: bool
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
-class RedisPoolMetrics:
-    """Point-in-time observability snapshot of pooled Redis socket reuse and lifecycle."""
-
-    idle_connections: int
-    created_connections: int
-    reused_connections: int
-    stale_retries: int
-    closed: bool
-
-
 def _build_pool_config(
     *,
     redis_url: str,
@@ -635,23 +624,6 @@ class RedisConnectionPool:
                 socket=socket,
                 healthy=True,
             )
-
-    def snapshot_metrics(self) -> RedisPoolMetrics:
-        """Capture an immutable point-in-time snapshot of pool connection counters.
-
-        Args:
-            None.
-        Return:
-            RedisPoolMetrics summarizing idle, created, reused, and stale-retry counts.
-        """
-        metrics = RedisPoolMetrics(
-            idle_connections=len(self._state.idle),
-            created_connections=self._state.created_connections,
-            reused_connections=self._state.reused_connections,
-            stale_retries=self._state.stale_retries,
-            closed=self._state.closed,
-        )
-        return metrics
 
     async def aclose(self) -> None:
         """Idempotently close the pool and shut down all idle TCP sockets cleanly.

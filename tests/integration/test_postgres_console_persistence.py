@@ -50,6 +50,7 @@ _EXPECTED_JSONB_COLUMNS: dict[str, tuple[str, ...]] = {
         "pinned_tools_json",
         "workspace_ids_json",
     ),
+    "organization_ceo_messages": ("mcp_receipt_json",),
 }
 
 _DROPPED_TABLES_0004: tuple[str, ...] = (
@@ -196,7 +197,8 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
         expected_tables = set(ConsoleOrmBase.metadata.tables.keys())
         assert tables - {"alembic_version"} == expected_tables
         assert set(_DROPPED_TABLES_0004).isdisjoint(tables)
-        assert current_rev == "0011_console_mcp_reviewed_tool_pins"
+        assert current_rev == "0013_drop_item_metadata_soft_delete"
+        assert "is_deleted" not in col_types["console_item_metadata"]
         assert "tls_enabled" not in col_types["broker_settings"]
         assert "probed_at_ms" not in col_types["broker_settings"]
 
@@ -259,7 +261,41 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
             current_rev = await conn.run_sync(
                 lambda sync_conn: MigrationContext.configure(sync_conn).get_current_revision()
             )
-            assert current_rev == "0011_console_mcp_reviewed_tool_pins"
+            assert current_rev == "0013_drop_item_metadata_soft_delete"
+            await conn.run_sync(
+                lambda sync_conn: _run_alembic_with_connection(
+                    connection=sync_conn,
+                    action="downgrade",
+                    target="0012_ceo_message_mcp_receipt",
+                )
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO console_item_metadata "
+                    "(item_kind, item_id, workspace_id, custom_title, is_favorite, is_deleted, "
+                    "parent_item_id, execution_mode, updated_at_ms) VALUES "
+                    "('dag', 'soft-deleted-dag', 'ws-1', NULL, FALSE, TRUE, NULL, NULL, 1), "
+                    "('dag', 'live-dag', 'ws-1', 'Live', TRUE, FALSE, NULL, NULL, 2)"
+                )
+            )
+            await conn.run_sync(
+                lambda sync_conn: _run_alembic_with_connection(
+                    connection=sync_conn,
+                    action="upgrade",
+                    target="head",
+                )
+            )
+            surviving = (
+                (
+                    await conn.execute(
+                        text("SELECT item_id FROM console_item_metadata ORDER BY item_id")
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            assert surviving == ["live-dag"]
+            await conn.execute(text("DELETE FROM console_item_metadata"))
 
         # Verify real PostgreSQL 17 ORM CRUD, JSONB persistence, and unique/check constraints.
         session_factory = async_sessionmaker(
@@ -318,7 +354,6 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
                     workspace_id="ws-1",
                     custom_title="PG Thread",
                     is_favorite=True,
-                    is_deleted=False,
                     parent_item_id="pg-proj-1",
                     execution_mode="chat",
                     updated_at_ms=1_700_000_000_003,
@@ -524,7 +559,7 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
                 )
             )
             assert restored_tables - {"alembic_version"} == expected_tables
-            assert restored_rev == "0011_console_mcp_reviewed_tool_pins"
+            assert restored_rev == "0013_drop_item_metadata_soft_delete"
     finally:
         await isolated_engine.dispose()
         async with admin_engine.begin() as admin_conn:

@@ -8,36 +8,45 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.console.application.runtime.console_runtime_settings_app import (
     assert_cli_providers_enabled,
 )
-from app.console.exceptions.console_exceptions import console_invalid_error
 from app.console.schema.discussion.console_discussion_harness_schema import (
     DiscussionHarnessResponse,
 )
-from app.console.schema.discussion.console_discussion_schema import (
+from app.console.schema.discussion.console_discussion_request_schema import (
     CreateDiscussionRequest,
-    DiscussionDeleteResponse,
     DiscussionInterventionRequest,
-    DiscussionListResponse,
-    DiscussionSessionResponse,
+    LegacyModelsRosterDto,
+    MultipartyRosterDto,
     UpdateDiscussionRequest,
 )
-from app.console.utils.discussion_payload_utils import (
+from app.console.schema.discussion.console_discussion_schema import (
+    DiscussionDeleteResponse,
+    DiscussionListResponse,
+    DiscussionSessionResponse,
+)
+from app.console.utils.discussion_request_validation_utils import (
     active_discussion_model_debater_count,
     collect_discussion_providers,
-    forward_orchestration_json,
-    normalize_discussion_harness_payload,
-    normalize_discussion_list_payload,
-    normalize_discussion_session_payload,
     validate_and_serialize_discussion_models,
     validate_and_serialize_discussion_participants,
     validate_discussion_call_budget,
     validate_discussion_path_segment,
 )
-from app.console.utils.discussion_skill_utils import (
+from app.console.utils.discussion_response_normalize_utils import (
+    normalize_discussion_harness_payload,
+    normalize_discussion_list_payload,
+    normalize_discussion_session_payload,
+)
+from app.console.utils.discussion_skill_create_utils import (
     collect_create_workspace_ids,
-    preload_console_project_paths,
     resolve_create_discussion_skills_sync,
 )
+from app.console.utils.discussion_skill_scanner_utils import preload_console_project_paths
+from app.console.utils.discussion_upstream_utils import forward_orchestration_json
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
+from app.shared.filter_module.console_filter import (
+    DiscussionHarnessPresetFilter,
+    UpstreamDiscussionListFilter,
+)
 from app.shared.types.base_types import JsonValue
 
 
@@ -58,7 +67,7 @@ async def _build_create_discussion_body(
     request: CreateDiscussionRequest,
     global_skill_roots: tuple[str, ...],
     plugin_skill_roots: tuple[str, ...],
-    session: AsyncSession | None,
+    session: AsyncSession,
 ) -> dict[str, JsonValue]:
     """Validate roster, 2N+3 call budget, and per-seat skills before upstream creation.
 
@@ -66,38 +75,36 @@ async def _build_create_discussion_body(
         request: Validated discussion creation request.
         global_skill_roots: Configured global skill directories from GatewayRuntimeSettings.
         plugin_skill_roots: Configured plugin skill directories from GatewayRuntimeSettings.
-        session: Optional request-scoped Console DB session for workspaceId resolution.
+        session: Request-scoped Console DB session for disabled-CLI policy and workspaceId lookup.
     Return:
         Canonical JSON body ready for Orchestration POST /v1/discussions.
     """
-    if request.models is None and request.participants is None:
-        raise console_invalid_error(
-            message="CreateDiscussionRequest must supply either participants or models."
-        )
-    if session is not None:
-        await assert_cli_providers_enabled(
-            session=session,
-            providers=collect_discussion_providers(
-                models=request.models,
-                participants=request.participants,
-            ),
-        )
+    roster = request.resolve_roster()
+    await assert_cli_providers_enabled(
+        session=session,
+        providers=collect_discussion_providers(
+            models=request.models,
+            participants=request.participants,
+        ),
+    )
     raw_body: dict[str, JsonValue] = dict(
         request.model_dump(mode="json", by_alias=True, exclude_none=True)
     )
-    if request.models is not None:
-        raw_body["models"] = validate_and_serialize_discussion_models(models=request.models)
-        if request.participants is None and request.models.c is None:
-            raw_body.pop("round1Mode", None)
-    if request.participants is not None:
-        raw_body["participants"] = validate_and_serialize_discussion_participants(
-            participants=request.participants
-        )
-        debater_count = sum(1 for seat in request.participants if str(seat.role) != "moderator")
-    elif request.models is not None:
-        debater_count = active_discussion_model_debater_count(models=request.models)
-    else:
-        debater_count = 2
+    match roster:
+        case MultipartyRosterDto():
+            if roster.legacy_models is not None:
+                raw_body["models"] = validate_and_serialize_discussion_models(
+                    models=roster.legacy_models
+                )
+            raw_body["participants"] = validate_and_serialize_discussion_participants(
+                participants=list(roster.participants)
+            )
+            debater_count = sum(1 for seat in roster.participants if str(seat.role) != "moderator")
+        case LegacyModelsRosterDto():
+            raw_body["models"] = validate_and_serialize_discussion_models(models=roster.models)
+            if roster.models.c is None:
+                raw_body.pop("round1Mode", None)
+            debater_count = active_discussion_model_debater_count(models=roster.models)
 
     validate_discussion_call_budget(
         debater_count=debater_count,
@@ -141,7 +148,7 @@ class ConsoleDiscussionApplication:
         Return:
             Validated DiscussionHarnessResponse served directly from Orchestration SSOT.
         """
-        params = {"preset": preset} if preset is not None else None
+        params = DiscussionHarnessPresetFilter(preset=preset).to_query_params() or None
         result = await forward_orchestration_json(
             calling=self._calling,
             method="GET",
@@ -161,7 +168,12 @@ class ConsoleDiscussionApplication:
         Return:
             DiscussionListResponse ordered by latest activity.
         """
-        params = {"workspaceId": workspace_id} if workspace_id is not None else None
+        params = (
+            UpstreamDiscussionListFilter.model_validate(
+                {"workspaceId": workspace_id}
+            ).to_query_params()
+            or None
+        )
         result = await forward_orchestration_json(
             calling=self._calling,
             method="GET",
@@ -177,17 +189,17 @@ class ConsoleDiscussionApplication:
         self,
         *,
         request: CreateDiscussionRequest,
+        session: AsyncSession,
         global_skill_roots: tuple[str, ...] = (),
         plugin_skill_roots: tuple[str, ...] = (),
-        session: AsyncSession | None = None,
     ) -> DiscussionSessionResponse:
         """Resolve attached skill contents locally (fail-closed) and create an Orchestration Discussion.
 
         Args:
             request: Validated discussion creation request.
+            session: Request-scoped Console DB session for CLI enabled checks and workspaceId lookup.
             global_skill_roots: Configured global skill directories from GatewayRuntimeSettings.
             plugin_skill_roots: Configured plugin skill directories from GatewayRuntimeSettings.
-            session: Optional request-scoped Console DB session for workspaceId lookup.
         Return:
             Created DiscussionSessionResponse snapshot from Orchestration.
         """

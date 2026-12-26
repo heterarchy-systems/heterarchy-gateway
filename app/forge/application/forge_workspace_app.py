@@ -18,6 +18,10 @@ from app.forge.application.inner_dto.forge_dag_dto import (
     ForgeDagSettleResultDto,
 )
 from app.forge.application.inner_dto.forge_envelope_dto import ForgeCommandOutcomeDto
+from app.forge.application.inner_dto.forge_location_remove_dto import (
+    ForgeLocationRemoveCommandDto,
+    ForgeLocationRemoveResultDto,
+)
 from app.forge.application.inner_dto.forge_workspace_dto import (
     ForgeActivityListCommandDto,
     ForgeActivityListResultDto,
@@ -25,6 +29,9 @@ from app.forge.application.inner_dto.forge_workspace_dto import (
     ForgeLocationListResultDto,
     ForgeWorkspaceListCommandDto,
     ForgeWorkspaceListResultDto,
+)
+from app.forge.application.inner_dto.types.forge_location_remove_types import (
+    ForgeLocationRemoveResultDict,
 )
 from app.forge.application.inner_dto.types.forge_workspace_types import (
     ForgeActivityListResultDict,
@@ -49,6 +56,9 @@ from app.forge.schema.dag.forge_dag_schema import (
 from app.forge.schema.location.forge_location_schema import (
     ForgeLocationListRequest,
     ForgeLocationListResult,
+    ForgeLocationRemovePayload,
+    ForgeLocationRemoveRequest,
+    ForgeLocationRemoveResult,
 )
 from app.forge.schema.workspace.forge_workspace_schema import (
     ForgeWorkspaceListPayload,
@@ -90,6 +100,27 @@ class ForgeWorkspaceApplication:
             operation=ForgeCommandOpEnum.LOCATION_LIST,
             payload=command.to_dict(),
             parse_result=_parse_location_list_result,
+        )
+        return result
+
+    async def remove_location(
+        self,
+        request: ForgeLocationRemoveRequest,
+    ) -> ForgeCommandOutcomeDto[ForgeLocationRemoveResultDict]:
+        """Remove or disable a registered Forge Location through location.remove.
+
+        Args:
+            request: Validated location.remove command envelope.
+        Return:
+            Typed Source response and preserved HTTP status.
+        """
+        command = ForgeLocationRemoveCommandDto.from_payload(payload=request.payload)
+        result = await execute_forge_operation(
+            calling=self._forge_calling,
+            request=request,
+            operation=ForgeCommandOpEnum.LOCATION_REMOVE,
+            payload=command.to_dict(),
+            parse_result=partial(_parse_location_remove_result, request.payload),
         )
         return result
 
@@ -195,6 +226,25 @@ def _parse_location_list_result(payload: JsonValue) -> ForgeLocationListResultDi
     """
     response = ForgeLocationListResult.model_validate(payload)
     result = ForgeLocationListResultDto.from_schema(result_schema=response).to_dict()
+    return result
+
+
+def _parse_location_remove_result(
+    request: ForgeLocationRemovePayload,
+    payload: JsonValue,
+) -> ForgeLocationRemoveResultDict:
+    """Validate and map location.remove's nested Source result object.
+
+    Args:
+        request: Validated location.remove payload carrying expected Location identity.
+        payload: Source result JSON value.
+    Return:
+        Closed Location removal result TypedDict.
+    """
+    response = ForgeLocationRemoveResult.model_validate(payload)
+    if response.location.location_id != request.location_id:
+        raise ValueError("Forge location.remove answered a different Location identity")
+    result = ForgeLocationRemoveResultDto.from_schema(result_schema=response).to_dict()
     return result
 
 

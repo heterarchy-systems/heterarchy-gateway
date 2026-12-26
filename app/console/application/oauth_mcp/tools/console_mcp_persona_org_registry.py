@@ -12,12 +12,15 @@ from app.console.application.oauth_mcp.tools.console_mcp_organization_mutation_t
     ADD_ORGANIZATION_TEAM_MEMBER_DESCRIPTION,
     CREATE_ORGANIZATION_DESCRIPTION,
     CREATE_ORGANIZATION_TEAM_DESCRIPTION,
+    DELETE_ORGANIZATION_DESCRIPTION,
     DELETE_ORGANIZATION_TEAM_DESCRIPTION,
     add_organization_team_member_input_schema,
     add_organization_team_member_mcp_tool,
     create_organization_input_schema,
     create_organization_team_input_schema,
     create_organization_team_mcp_tool,
+    delete_organization_input_schema,
+    delete_organization_mcp_tool,
     delete_organization_team_input_schema,
     delete_organization_team_mcp_tool,
 )
@@ -61,6 +64,7 @@ PERSONA_ORG_TOOL_SCHEMAS: dict[HeterarchyMcpToolNameEnum, McpToolInputSchema] = 
     HeterarchyMcpToolNameEnum.CREATE_AGENT_PROFILE: create_agent_profile_input_schema(),
     HeterarchyMcpToolNameEnum.UPDATE_AGENT_PROFILE: update_agent_profile_input_schema(),
     HeterarchyMcpToolNameEnum.CREATE_ORGANIZATION: create_organization_input_schema(),
+    HeterarchyMcpToolNameEnum.DELETE_ORGANIZATION: delete_organization_input_schema(),
     HeterarchyMcpToolNameEnum.CREATE_ORGANIZATION_TEAM: create_organization_team_input_schema(),
     HeterarchyMcpToolNameEnum.ADD_ORGANIZATION_TEAM_MEMBER: (
         add_organization_team_member_input_schema()
@@ -99,6 +103,11 @@ PERSONA_ORG_TOOLS: tuple[tuple[HeterarchyMcpToolNameEnum, str, ToolRunner | None
         HeterarchyMcpToolNameEnum.CREATE_ORGANIZATION,
         CREATE_ORGANIZATION_DESCRIPTION,
         None,
+    ),
+    (
+        HeterarchyMcpToolNameEnum.DELETE_ORGANIZATION,
+        DELETE_ORGANIZATION_DESCRIPTION,
+        delete_organization_mcp_tool,
     ),
     (
         HeterarchyMcpToolNameEnum.CREATE_ORGANIZATION_TEAM,

@@ -10,7 +10,9 @@ import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
 
+from app.console.utils.runtime_settings_utils import sync_runtime_env_defaults
 from app.shared.types.base_types import JsonObject, JsonValue
+from tests.shared.discussion_test_builder import write_executable
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
 
 _VALID_PNG_B64 = base64.b64encode(
@@ -66,15 +68,6 @@ class _UpstreamSyncRecorder:
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
 
 
-def _write_executable(directory: Path, name: str) -> Path:
-    """Create a minimal runnable POSIX shell script for CLI path validation tests."""
-    directory.mkdir(parents=True, exist_ok=True)
-    target = directory / name
-    target.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-    target.chmod(0o755)
-    return target
-
-
 def _build_runtime_client(
     *,
     tmp_path: Path,
@@ -85,14 +78,18 @@ def _build_runtime_client(
     state_dir = tmp_path / "state"
     state_dir.mkdir(parents=True, exist_ok=True)
     (state_dir / "operator.token").write_text("Bearer test-operator-token\n", encoding="utf-8")
-    monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(state_dir))
-    monkeypatch.setenv("GATEWAY_CONSOLE_MEDIA_DIR", str(tmp_path / "media"))
     monkeypatch.delenv("GATEWAY_PUBLIC_ORIGIN", raising=False)
     monkeypatch.delenv("GATEWAY_MCP_REQUIRE_OAUTH", raising=False)
     monkeypatch.delenv("HETERARCHY_EXCLUDED_BUILD_ROOT", raising=False)
     monkeypatch.delenv("HETERARCHY_RUST_BUILD_ROOT", raising=False)
     return (
         GatewayTestClientBuilder()
+        .with_local_state(
+            tmp_path,
+            monkeypatch=monkeypatch,
+            media_dir=True,
+            clear_fallback_dir=False,
+        )
         .with_local_auth_fallback_dir(path=state_dir)
         .with_handler(recorder.handle)
         .with_runner_config_handler(recorder.handle)
@@ -106,10 +103,10 @@ def test_runtime_settings_lifecycle_updates_oauth_mcp_origins_and_enforces_build
 ) -> None:
     """Verify default loopback state, domain/build-root activation, upstream sync, and clearing."""
     recorder = _UpstreamSyncRecorder()
-    allowed_agy = _write_executable(tmp_path / "allowed-bin", "agy")
-    allowed_claude = _write_executable(tmp_path / "allowed-bin", "claude")
+    allowed_agy = write_executable(directory=tmp_path / "allowed-bin", name="agy")
+    allowed_claude = write_executable(directory=tmp_path / "allowed-bin", name="claude")
     forbidden_dir = tmp_path / "ExternalSSD" / "RustBuild"
-    forbidden_codex = _write_executable(forbidden_dir / "bin", "codex")
+    forbidden_codex = write_executable(directory=forbidden_dir / "bin", name="codex")
 
     with _build_runtime_client(
         tmp_path=tmp_path,
@@ -261,7 +258,12 @@ def test_runtime_settings_lifecycle_updates_oauth_mcp_origins_and_enforces_build
         )
         assert chat_blocked.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
-        monkeypatch.setenv("GATEWAY_CONSOLE_MEDIA_DIR", f"{expected_root}/media")
+        sync_runtime_env_defaults(
+            public_origin=None,
+            excluded_build_root=None,
+            rust_build_root=None,
+            console_media_dir=Path(f"{expected_root}/media"),
+        )
         media_blocked = client.post(
             "/diagnostics/console/media",
             headers=_LOOPBACK_HEADERS,
@@ -276,7 +278,12 @@ def test_runtime_settings_lifecycle_updates_oauth_mcp_origins_and_enforces_build
             },
         )
         assert media_blocked.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-        monkeypatch.setenv("GATEWAY_CONSOLE_MEDIA_DIR", str(tmp_path / "media"))
+        sync_runtime_env_defaults(
+            public_origin=None,
+            excluded_build_root=None,
+            rust_build_root=None,
+            console_media_dir=tmp_path / "media",
+        )
 
         # 3) Clearing both settings restores None, disables loopback OAuth, and unblocks CLI path.
         cleared = client.put(
@@ -421,8 +428,12 @@ def test_runtime_settings_rejects_invalid_inputs_fail_closed_and_honors_env_fall
             headers=_LOOPBACK_HEADERS,
             json={"public_domain": None, "excluded_build_root": None},
         )
-        monkeypatch.setenv("GATEWAY_PUBLIC_ORIGIN", "https://env-mcp.example.com")
-        monkeypatch.setenv("HETERARCHY_EXCLUDED_BUILD_ROOT", "/Volumes/EnvSSD/RustBuild")
+        sync_runtime_env_defaults(
+            public_origin="https://env-mcp.example.com",
+            excluded_build_root="/Volumes/EnvSSD/RustBuild",
+            rust_build_root=None,
+            console_media_dir=tmp_path / "media",
+        )
 
         env_settings = client.get(
             "/diagnostics/console/runtime-settings",

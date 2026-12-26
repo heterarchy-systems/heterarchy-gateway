@@ -15,6 +15,27 @@ from app.shared.exception import OrchestrationExcept
 from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
 
 
+def raise_on_orchestration_rejection[ResultDictT](
+    *,
+    outcome: OrchestrationOutcomeDto[ResultDictT],
+) -> None:
+    """Re-raise an Orchestration rejection preserving its status code and domain code.
+
+    Args:
+        outcome: Typed Orchestration outcome from an upstream call.
+    Return:
+        None when the upstream call succeeded.
+    """
+    if outcome.body_kind is UpstreamReplyKind.ERROR:
+        error = OrchestrationBackendErrorResponse.model_validate(outcome.response)
+        raise OrchestrationExcept(
+            status_code=outcome.status_code,
+            code=error.code,
+            message=error.message,
+            retryable=error.retryable,
+        )
+
+
 def orchestration_http_response[ResultDictT, ResponseSchema: BaseModel](
     outcome: OrchestrationOutcomeDto[ResultDictT],
     response: Response,
@@ -50,3 +71,22 @@ def orchestration_http_response[ResultDictT, ResponseSchema: BaseModel](
         ) from error
     response.status_code = outcome.status_code
     return result
+
+
+def validate_workspace_scope(*, workspace_id: UUID, request_scope_workspace_id: UUID) -> None:
+    """Fail closed when a selector's scope differs from its route identity.
+
+    Args:
+        workspace_id: Workspace selected by the public route.
+        request_scope_workspace_id: Workspace carried by the source scope.
+    Return:
+        None.
+    """
+    if workspace_id.int == 0 or workspace_id != request_scope_workspace_id:
+        raise OrchestrationExcept(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="orchestration_invalid_request",
+            message="Forge dashboard scope does not match the Workspace path",
+            retryable=False,
+            workspace_id=workspace_id,
+        )

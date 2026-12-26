@@ -1,6 +1,6 @@
 """Closed wire dictionaries owned by the corresponding internal DTOs."""
 
-from typing import Literal, NotRequired
+from typing import Literal
 from uuid import UUID
 
 from pydantic import JsonValue
@@ -29,12 +29,29 @@ class ForgeWorkspaceScopeDict(TypedDict, total=True, closed=True):
     locator: ForgeLocatorDict
 
 
-class ForgePrincipalDict(TypedDict, total=True, closed=True):
-    """Serialized principal with Source-omitted absent identities."""
+class ForgeTrustedStdioPrincipalDict(TypedDict, total=True, closed=True):
+    """Serialized trusted_stdio principal omitting token_id and grant_id."""
 
-    kind: str
-    token_id: NotRequired[str]
-    grant_id: NotRequired[str]
+    kind: Literal["trusted_stdio"]
+
+
+class ForgeDirectTokenPrincipalDict(TypedDict, total=True, closed=True):
+    """Serialized direct_token principal carrying only token_id."""
+
+    kind: Literal["direct_token"]
+    token_id: str
+
+
+class ForgeOAuthGrantPrincipalDict(TypedDict, total=True, closed=True):
+    """Serialized oauth_grant principal carrying only grant_id."""
+
+    kind: Literal["oauth_grant"]
+    grant_id: str
+
+
+type ForgePrincipalDict = (
+    ForgeTrustedStdioPrincipalDict | ForgeDirectTokenPrincipalDict | ForgeOAuthGrantPrincipalDict
+)
 
 
 class ForgeSessionActorDict(TypedDict, total=True, closed=True):

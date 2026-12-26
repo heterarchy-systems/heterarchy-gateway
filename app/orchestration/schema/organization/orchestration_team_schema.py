@@ -4,13 +4,9 @@ from typing import Annotated
 
 from pydantic import Field, JsonValue, model_validator
 
-from app.orchestration.schema.autonomy.orchestration_autonomy_scope_schema import (
-    WorkspaceQueryScopeSchema,
-)
 from app.orchestration.schema.types.orchestration_types import TimestampMs
 from app.orchestration.schema.types.organization_types import (
     NonNilCanonicalOrganizationUUID,
-    PositiveTeamRevision,
     TeamMembershipState,
     TeamState,
     UnsignedTeamRevision,
@@ -219,64 +215,3 @@ class TeamMemberRecordSchema(StrictSchemaModel):
         """
         result = fill_optional_wire_keys(value=value, defaults=_TEAM_MEMBER_RECORD_OPTIONAL_KEYS)
         return result
-
-
-class TeamMutationReceiptSchema(StrictSchemaModel):
-    """Immutable Operations Team mutation receipt."""
-
-    team: Annotated[TeamRecordSchema, Field(description="Authoritative post-mutation Team record.")]
-    membership: Annotated[
-        TeamMemberRecordSchema | None,
-        Field(description="Optional affected membership record."),
-    ]
-    initial_members: Annotated[
-        list[TeamMemberRecordSchema],
-        Field(alias="initialMembers", description="Frozen initial Team roster when created."),
-    ]
-    created: Annotated[bool, Field(description="Whether this command inserted a new record.")]
-    replayed: Annotated[bool, Field(description="Whether this command replayed a prior receipt.")]
-
-
-class TeamRetireRequest(StrictSchemaModel):
-    """Operator-authorized request to retire one exact Team revision."""
-
-    scope: Annotated[
-        WorkspaceQueryScopeSchema,
-        Field(description="Forge/Workspace scope fence for this Team mutation."),
-    ]
-    request_id: Annotated[
-        NonNilCanonicalOrganizationUUID,
-        Field(alias="requestId", description="Stable idempotency request UUID."),
-    ]
-    team_id: Annotated[
-        NonNilCanonicalOrganizationUUID,
-        Field(alias="teamId", description="Target Team UUID matching the path."),
-    ]
-    expected_team_revision: Annotated[
-        PositiveTeamRevision,
-        Field(
-            alias="expectedTeamRevision",
-            description="Expected current Team revision for CAS protection.",
-        ),
-    ]
-
-
-class TeamMutationResponse(StrictSchemaModel):
-    """Complete source-fenced Team mutation envelope returned by Orchestration."""
-
-    scope: Annotated[
-        WorkspaceQueryScopeSchema,
-        Field(description="Echoed Forge/Workspace scope fence."),
-    ]
-    request_id: Annotated[
-        NonNilCanonicalOrganizationUUID,
-        Field(alias="requestId", description="Echoed idempotency request UUID."),
-    ]
-    team_id: Annotated[
-        NonNilCanonicalOrganizationUUID,
-        Field(alias="teamId", description="Echoed Team UUID."),
-    ]
-    mutation: Annotated[
-        TeamMutationReceiptSchema,
-        Field(description="Immutable Operations receipt for the Team mutation."),
-    ]

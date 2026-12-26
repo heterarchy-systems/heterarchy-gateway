@@ -5,7 +5,10 @@ from fastapi import APIRouter, Request, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.console.application.console_chat_app import ConsoleChatApplication
+from app.console.application.console_chat_app import (
+    ConsoleChatHistoryApplication,
+    ConsoleChatTurnApplication,
+)
 from app.console.application.console_chat_stream_app import ConsoleChatStreamApplication
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.exceptions.console_exceptions import CONSOLE_ERROR_RESPONSES
@@ -45,7 +48,7 @@ async def console_chat_route(
 ) -> ConsoleChatResponse:
     """Execute one local CLI chat turn via heterarchy-runner and persist its messages."""
     ensure_local_cli_chat_request(request=request)
-    result = await ConsoleChatApplication(
+    result = await ConsoleChatTurnApplication(
         database=database,
         runner_calling=runner_calling,
         runner_url=runtime_settings.runner_url,
@@ -98,7 +101,7 @@ async def console_chat_history_route(
 ) -> ConsoleChatHistoryResponse:
     """Load persisted chronological messages for one console chat thread."""
     ensure_local_cli_chat_request(request=request)
-    result = await ConsoleChatApplication(session=session).read_history(thread_id=thread_id)
+    result = await ConsoleChatHistoryApplication(session=session).read_history(thread_id=thread_id)
     return result
 
 
@@ -115,5 +118,7 @@ async def delete_console_chat_thread_route(
 ) -> ConsoleChatDeleteResponse:
     """Delete all persisted messages belonging to one console chat thread."""
     ensure_local_cli_chat_request(request=request)
-    result = await ConsoleChatApplication(session=session).delete_history(thread_id=thread_id)
+    result = await ConsoleChatHistoryApplication(session=session).delete_history(
+        thread_id=thread_id
+    )
     return result

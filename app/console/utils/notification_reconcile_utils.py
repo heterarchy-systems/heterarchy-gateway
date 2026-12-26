@@ -8,17 +8,17 @@ from fastapi import status
 from app.console.schema.notifications.console_notification_schema import (
     PublishConsoleNotificationRequest,
 )
-from app.console.utils.discussion_payload_utils import validate_discussion_path_segment
+from app.console.utils.discussion_request_validation_utils import validate_discussion_path_segment
 from app.console.utils.json_field_utils import (
     as_json_array,
     as_json_object,
     optional_non_empty_str,
 )
-from app.console.utils.notification_recovery_utils import (
+from app.console.utils.notification_key_utils import (
     NotificationRecipientNamespace,
     build_recipient_namespace,
-    persist_notification_atomically,
 )
+from app.console.utils.notification_mutation_utils import persist_notification_atomically
 from app.console.utils.redis_resp_client import RedisEndpoint
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.exception import BaseExcept
@@ -32,6 +32,7 @@ from app.shared.ingredient_element.gateway.console_notification_enums import (
     ConsoleNotificationTargetModeEnum,
     ConsoleNotificationToneEnum,
 )
+from app.shared.redis.redis_pool import RedisConnectionPool
 from app.shared.types.base_types import JsonObject
 from app.shared.types.upstream_exchange import UpstreamExchangePolicy
 
@@ -296,6 +297,7 @@ async def reconcile_session_completion(
     session_id: str,
     now_ms: int,
     timeout_seconds: float,
+    redis_pool: RedisConnectionPool,
     namespace: NotificationRecipientNamespace | None = None,
     is_missed_recovery: bool = False,
     publish_pubsub: bool = True,
@@ -351,6 +353,7 @@ async def reconcile_session_completion(
                 request=request,
                 now_ms=now_ms,
                 timeout_seconds=timeout_seconds,
+                redis_pool=redis_pool,
                 namespace=resolved_ns,
                 publish_pubsub=publish_pubsub,
             )
@@ -370,6 +373,7 @@ async def reconcile_missed_discussion_completions(
     orchestration_calling: OrchestrationCalling,
     now_ms: int,
     timeout_seconds: float,
+    redis_pool: RedisConnectionPool,
     namespace: NotificationRecipientNamespace | None = None,
     publish_pubsub: bool = False,
     fetch_multi_epoch_details: bool = False,
@@ -480,6 +484,7 @@ async def reconcile_missed_discussion_completions(
             request=request,
             now_ms=now_ms,
             timeout_seconds=timeout_seconds,
+            redis_pool=redis_pool,
             namespace=resolved_ns,
             publish_pubsub=publish_pubsub,
         )

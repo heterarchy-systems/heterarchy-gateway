@@ -9,7 +9,7 @@ from app.shared.ingredient_element.gateway.redis_cache_enums import (
     RedisSetOptionEnum,
 )
 from app.shared.redis.redis_pool import RedisConnectionPool
-from app.shared.redis.resp_wire import RedisRespError
+from app.shared.redis.resp_wire import RedisRespError, require_positive_int
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -20,20 +20,6 @@ class RedisRateLimitDecision(NamedTuple):
     allowed: bool
     current_count: int
     retry_after_seconds: int
-
-
-def _require_positive_int(*, value: int, label: str) -> int:
-    """Validate that an integer TTL, limit, or window is strictly positive.
-
-    Args:
-        value: Integer parameter to check.
-        label: Parameter name included in ValueError messages.
-    Return:
-        Validated positive integer value.
-    """
-    if value <= 0:
-        raise ValueError(f"{label} must be a positive integer")
-    return value
 
 
 def _format_segment_key(
@@ -206,7 +192,7 @@ async def _evaluate_rate_limit_window(
         )
     except RedisRespError, OSError, TimeoutError:
         if fail_open:
-            _LOGGER.debug("Redis rate-limit check failed open for key %s", window_key)
+            _LOGGER.warning("Redis rate-limit check failed open for key %s", window_key)
             return RedisRateLimitDecision(allowed=True, current_count=0, retry_after_seconds=0)
         raise
 
@@ -255,7 +241,7 @@ class RedisCoordinationStore:
         Return:
             True when Redis stored the secret, otherwise False.
         """
-        validated_ttl = _require_positive_int(value=ttl_seconds, label="ttl_seconds")
+        validated_ttl = require_positive_int(value=ttl_seconds, label="ttl_seconds")
         secret_key = _format_segment_key(
             pool=self.pool,
             segment=RedisKeyPrefixEnum.EPHEMERAL_SEGMENT,
@@ -314,8 +300,8 @@ class RedisCoordinationStore:
         Return:
             RedisRateLimitDecision ``(allowed, current_count, retry_after_seconds)``.
         """
-        validated_limit = _require_positive_int(value=limit, label="limit")
-        validated_window = _require_positive_int(value=window_seconds, label="window_seconds")
+        validated_limit = require_positive_int(value=limit, label="limit")
+        validated_window = require_positive_int(value=window_seconds, label="window_seconds")
         window_key = _format_segment_key(
             pool=self.pool,
             segment=RedisKeyPrefixEnum.RATE_LIMIT_SEGMENT,

@@ -327,7 +327,7 @@ async def _probe_and_invalidate(
     sync_status: str,
     orchestration_calling: OrchestrationCalling,
     broker_probe_loopback_host: str | None,
-    cache_store: RedisCacheStore | None,
+    cache_store: RedisCacheStore,
 ) -> BrokerSettingsResponse:
     """Run a live Broker probe and invalidate any cached topology reads.
 
@@ -337,7 +337,7 @@ async def _probe_and_invalidate(
         sync_status: Orchestration sync status reported in the probe response.
         orchestration_calling: Shared Orchestration caller carrying pool and authorization.
         broker_probe_loopback_host: Optional loopback host alias for TCP probes.
-        cache_store: Optional shared RedisCacheStore to evict.
+        cache_store: Shared RedisCacheStore to evict.
     Return:
         Freshly probed BrokerSettingsResponse.
     """
@@ -347,7 +347,7 @@ async def _probe_and_invalidate(
         orchestration_calling=orchestration_calling,
         broker_probe_loopback_host=broker_probe_loopback_host,
     )
-    if cache_store is not None and cache_store.pool.config.enabled:
+    if cache_store.pool.config.enabled:
         keys = tuple(
             dict.fromkeys(
                 _broker_read_cache_key(
@@ -369,7 +369,7 @@ async def _read_broker_settings_cached(
     session: AsyncSession,
     orchestration_calling: OrchestrationCalling,
     broker_probe_loopback_host: str | None,
-    cache_store: RedisCacheStore | None,
+    cache_store: RedisCacheStore,
 ) -> BrokerSettingsResponse:
     """Load Broker settings and coalesce live probes via Redis single-flight caching.
 
@@ -377,7 +377,7 @@ async def _read_broker_settings_cached(
         session: Open async console database session.
         orchestration_calling: Shared Orchestration caller carrying pool and authorization.
         broker_probe_loopback_host: Optional loopback host alias for TCP probes.
-        cache_store: Optional shared RedisCacheStore.
+        cache_store: Shared RedisCacheStore.
     Return:
         Cached or freshly probed BrokerSettingsResponse.
     """
@@ -391,7 +391,7 @@ async def _read_broker_settings_cached(
             broker_probe_loopback_host=broker_probe_loopback_host,
         )
 
-    if cache_store is None or not cache_store.pool.config.enabled:
+    if not cache_store.pool.config.enabled:
         return await _probe_live()
     cache_key = _broker_read_cache_key(
         settings=settings,
@@ -463,16 +463,16 @@ class ConsoleBrokerApplication:
         *,
         session: AsyncSession,
         orchestration_calling: OrchestrationCalling,
+        cache_store: RedisCacheStore,
         broker_probe_loopback_host: str | None = None,
-        cache_store: RedisCacheStore | None = None,
     ) -> None:
         """Bind the request-scoped database session, Orchestration caller, and cache store.
 
         Args:
             session: Open async console database session.
             orchestration_calling: Shared Orchestration caller carrying pool and authorization.
+            cache_store: Shared RedisCacheStore for Broker probe caching.
             broker_probe_loopback_host: Compose-only alias used for loopback TCP probes.
-            cache_store: Optional shared RedisCacheStore for Broker probe caching.
         Return:
             None.
         """

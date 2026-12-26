@@ -161,17 +161,19 @@ class UpsertSkillPackageRequest(StrictSchemaModel):
 
 
 class ConsoleItemMeta(StrictSchemaModel):
-    """Persisted rename, favorite, deletion, parent, and mode metadata for a console item."""
+    """Persisted rename, favorite, parent, and mode metadata for a console item."""
 
     item_kind: Annotated[
         str,
-        Field(description="Item category: thread, dag, or workspace."),
+        Field(description="Item category: thread, dag, discussion, workspace, or organization."),
     ]
-    item_id: Annotated[str, Field(description="Target threadId, dagRunId/goalId, or workspaceId.")]
+    item_id: Annotated[
+        str,
+        Field(description="Target threadId, dagRunId/goalId, sessionId, workspaceId, or orgId."),
+    ]
     workspace_id: Annotated[str | None, Field(description="Optional workspace ID.")]
     custom_title: Annotated[str | None, Field(description="User-edited title override.")]
     is_favorite: Annotated[bool, Field(description="Whether pinned as a favorite.")]
-    is_deleted: Annotated[bool, Field(description="Whether hidden/deleted by user.")]
     parent_item_id: Annotated[
         str | None,
         Field(description="Optional parent discussion session ID or parent thread ID."),
@@ -184,18 +186,18 @@ class ConsoleItemMeta(StrictSchemaModel):
 
 
 class ConsoleItemMetaListResponse(StrictSchemaModel):
-    """All persisted rename, favorite, and deletion records."""
+    """All persisted rename, favorite, and metadata records."""
 
     items: Annotated[list[ConsoleItemMeta], Field(description="Persisted item metadata rows.")]
 
 
 class UpsertConsoleItemMetaRequest(ConsoleInputModel):
-    """Create or update rename, favorite, deletion, parent, or mode metadata for one item."""
+    """Create or update rename, favorite, parent, or mode metadata for one item."""
 
     item_kind: Annotated[
         str,
         Field(
-            description="Item category: thread, dag, or workspace.",
+            description="Item category: thread, dag, discussion, workspace, or organization.",
             min_length=1,
             max_length=32,
         ),
@@ -208,7 +210,6 @@ class UpsertConsoleItemMetaRequest(ConsoleInputModel):
         str | None, Field(description="Optional custom title override.", max_length=240)
     ] = None
     is_favorite: Annotated[bool | None, Field(description="Optional favorite flag.")] = None
-    is_deleted: Annotated[bool | None, Field(description="Optional soft-delete flag.")] = None
     parent_item_id: Annotated[
         str | None, Field(description="Optional parent item ID.", max_length=200)
     ] = None
@@ -443,15 +444,11 @@ class BatchDeleteConsoleProjectsRequest(ConsoleInputModel):
 
 
 class BatchDeleteConsoleProjectsResponse(StrictSchemaModel):
-    """Remaining persisted Console projects and currently hidden workspace IDs."""
+    """Remaining persisted Console projects after atomic batch deletion."""
 
     projects: Annotated[
         list[ConsoleProjectItem],
         Field(description="Remaining persisted local projects registered in the Console."),
-    ]
-    hidden_workspace_ids: Annotated[
-        list[str],
-        Field(description="Workspace identifiers marked deleted in Console metadata."),
     ]
 
 

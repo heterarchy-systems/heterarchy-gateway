@@ -8,7 +8,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from fastapi import status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.console.application.console_cli_app import ConsoleCliApplication
+from app.console.application.console_cli_app import ConsoleCliSettingsApplication
 from app.console.schema.dag_run.console_dag_run_schema import (
     ConsoleDagTargetSchema,
     ConsoleLaunchAgentSlotSchema,
@@ -435,7 +435,7 @@ async def verify_cli_providers_ready(
     Return:
         None when all required CLI providers are ready.
     """
-    settings = await ConsoleCliApplication(
+    settings = await ConsoleCliSettingsApplication(
         session=session,
         runner_calling=runner_calling,
         orchestration_calling=orchestration_calling,
@@ -460,11 +460,15 @@ async def verify_cli_providers_ready(
 def resolve_console_permissions(
     *,
     approval_mode: ConsoleChatApprovalModeEnum | None,
+    ceo_full_delegation: bool = False,
+    has_writable_mcp: bool = False,
 ) -> ExecutionPermissionsSchema:
     """Map Console launch approval mode to explicit CLI execution permission flags.
 
     Args:
         approval_mode: Optional normalized CLI approval mode.
+        ceo_full_delegation: True when CEO full delegation authorizes operational MCP writes.
+        has_writable_mcp: True when registered write-capable MCP servers are bound to this launch.
     Return:
         Validated ExecutionPermissionsSchema matching composer approval semantics.
     """
@@ -483,7 +487,7 @@ def resolve_console_permissions(
     return ExecutionPermissionsSchema(
         allowWorkspaceWrite=True,
         allowLocalShell=True,
-        allowNetwork=False,
+        allowNetwork=ceo_full_delegation or has_writable_mcp,
     )
 
 

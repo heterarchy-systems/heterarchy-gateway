@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Query, Request, status
 from fastapi.responses import StreamingResponse
 
 from app.console.application.notifications.console_notification_app import (
-    ConsoleNotificationApplication,
+    ConsoleNotificationMutationApplication,
 )
 from app.console.application.notifications.console_notification_reconciler import (
     ConsoleNotificationReconciler,
@@ -16,6 +16,7 @@ from app.console.application.notifications.console_notification_relay import (
     open_notification_pubsub_response,
 )
 from app.console.application.notifications.console_notification_triage_app import (
+    ConsoleNotificationQueryApplication,
     ConsoleNotificationTriageApplication,
 )
 from app.console.exceptions.console_exceptions import CONSOLE_ERROR_RESPONSES
@@ -34,7 +35,7 @@ from app.console.utils.cli_utils import (
     ensure_local_cli_chat_request,
     explicit_orchestration_authorization,
 )
-from app.console.utils.notification_recovery_utils import local_notification_recipient_id
+from app.console.utils.notification_key_utils import local_notification_recipient_id
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.redis.redis_pool import RedisConnectionPool
 from app.shared.settings_modules.gateway_settings import GatewayRuntimeSettings
@@ -47,17 +48,6 @@ router = APIRouter(
     route_class=DishkaRoute,
     dependencies=[Depends(ensure_local_cli_chat_request)],
 )
-
-
-def _recipient_id_from_request() -> str:
-    """Resolve the stable namespace from the local OS account.
-
-    Args:
-        None.
-    Return:
-        Stable recipient identifier for this local OS account.
-    """
-    return local_notification_recipient_id()
 
 
 @router.get(
@@ -87,12 +77,12 @@ async def list_console_notifications_route(
         ConsoleNotificationListResponse containing matching newest-first items.
     """
     validated_filters = checked_query_filter(request=request, filters=filters)
-    recipient_id = _recipient_id_from_request()
+    recipient_id = local_notification_recipient_id()
     reconciler.register_recipient(
         recipient_id=recipient_id,
         authorization=explicit_orchestration_authorization(request=request),
     )
-    result = await ConsoleNotificationTriageApplication(
+    result = await ConsoleNotificationQueryApplication(
         redis_url=runtime_settings.redis_url,
         orchestration_calling=orchestration_calling,
         recipient_id=recipient_id,
@@ -121,7 +111,7 @@ async def triage_console_notifications_route(
     Return:
         ConsoleNotificationTriageResponse summarizing affected IDs, unread count, and revision.
     """
-    recipient_id = _recipient_id_from_request()
+    recipient_id = local_notification_recipient_id()
     result = await ConsoleNotificationTriageApplication(
         redis_url=runtime_settings.redis_url,
         recipient_id=recipient_id,
@@ -139,12 +129,14 @@ async def triage_console_notifications_route(
 async def publish_console_notification_route(
     payload: PublishConsoleNotificationRequest,
     runtime_settings: FromDishka[GatewayRuntimeSettings],
+    redis_pool: FromDishka[RedisConnectionPool],
 ) -> ConsoleNotificationItem:
     """Persist a notification with 3-day Redis TTL and broadcast over Redis Pub/Sub."""
-    recipient_id = _recipient_id_from_request()
-    result = await ConsoleNotificationApplication(
+    recipient_id = local_notification_recipient_id()
+    result = await ConsoleNotificationMutationApplication(
         redis_url=runtime_settings.redis_url,
         recipient_id=recipient_id,
+        redis_pool=redis_pool,
     ).publish_notification(request=payload)
     return result
 
@@ -160,8 +152,8 @@ async def mark_all_console_notifications_read_route(
     redis_pool: FromDishka[RedisConnectionPool],
 ) -> ConsoleNotificationMutationResponse:
     """Mark all active notifications read in Redis and broadcast READ_ALL."""
-    recipient_id = _recipient_id_from_request()
-    result = await ConsoleNotificationApplication(
+    recipient_id = local_notification_recipient_id()
+    result = await ConsoleNotificationMutationApplication(
         redis_url=runtime_settings.redis_url,
         recipient_id=recipient_id,
         redis_pool=redis_pool,
@@ -181,8 +173,8 @@ async def mark_console_notification_read_route(
     redis_pool: FromDishka[RedisConnectionPool],
 ) -> ConsoleNotificationMutationResponse:
     """Mark one notification read in Redis and broadcast UPDATED."""
-    recipient_id = _recipient_id_from_request()
-    result = await ConsoleNotificationApplication(
+    recipient_id = local_notification_recipient_id()
+    result = await ConsoleNotificationMutationApplication(
         redis_url=runtime_settings.redis_url,
         recipient_id=recipient_id,
         redis_pool=redis_pool,
@@ -202,8 +194,8 @@ async def delete_console_notification_route(
     redis_pool: FromDishka[RedisConnectionPool],
 ) -> ConsoleNotificationMutationResponse:
     """Delete one notification from Redis and broadcast DELETED."""
-    recipient_id = _recipient_id_from_request()
-    result = await ConsoleNotificationApplication(
+    recipient_id = local_notification_recipient_id()
+    result = await ConsoleNotificationMutationApplication(
         redis_url=runtime_settings.redis_url,
         recipient_id=recipient_id,
         redis_pool=redis_pool,
@@ -219,12 +211,14 @@ async def delete_console_notification_route(
 )
 async def clear_console_notifications_route(
     runtime_settings: FromDishka[GatewayRuntimeSettings],
+    redis_pool: FromDishka[RedisConnectionPool],
 ) -> ConsoleNotificationMutationResponse:
     """Clear all stored Console notifications from Redis and broadcast CLEARED."""
-    recipient_id = _recipient_id_from_request()
-    result = await ConsoleNotificationApplication(
+    recipient_id = local_notification_recipient_id()
+    result = await ConsoleNotificationMutationApplication(
         redis_url=runtime_settings.redis_url,
         recipient_id=recipient_id,
+        redis_pool=redis_pool,
     ).clear_all()
     return result
 
@@ -246,7 +240,7 @@ async def stream_console_notifications_route(
     redis_pool: FromDishka[RedisConnectionPool],
 ) -> StreamingResponse:
     """Open an SSE stream relaying live Redis Pub/Sub notification frames."""
-    recipient_id = _recipient_id_from_request()
+    recipient_id = local_notification_recipient_id()
     reconciler.register_recipient(
         recipient_id=recipient_id,
         authorization=explicit_orchestration_authorization(request=request),

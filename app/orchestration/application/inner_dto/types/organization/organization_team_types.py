@@ -2,12 +2,8 @@
 
 from typing_extensions import TypedDict
 
-from app.orchestration.application.inner_dto.types.autonomy.autonomy_scope_types import (
-    WorkspaceQueryScopeDict,
-)
 from app.orchestration.schema.types.orchestration_types import TimestampMs
 from app.orchestration.schema.types.organization_types import (
-    PositiveTeamRevision,
     UnsignedTeamRevision,
 )
 
@@ -92,31 +88,3 @@ class TeamMemberRecordDict(TypedDict, total=True, closed=True):
     revision: UnsignedTeamRevision
     joinedAtMs: TimestampMs
     leftAtMs: TimestampMs | None
-
-
-class TeamMutationReceiptDict(TypedDict, total=True, closed=True):
-    """Complete camelCase Team mutation receipt dictionary."""
-
-    team: TeamRecordDict
-    membership: TeamMemberRecordDict | None
-    initialMembers: list[TeamMemberRecordDict]
-    created: bool
-    replayed: bool
-
-
-class TeamRetireRequestDict(TypedDict, total=True, closed=True):
-    """Complete camelCase Team retirement command dictionary."""
-
-    scope: WorkspaceQueryScopeDict
-    requestId: str
-    teamId: str
-    expectedTeamRevision: PositiveTeamRevision
-
-
-class TeamMutationResponseDict(TypedDict, total=True, closed=True):
-    """Complete camelCase Team mutation response dictionary."""
-
-    scope: WorkspaceQueryScopeDict
-    requestId: str
-    teamId: str
-    mutation: TeamMutationReceiptDict

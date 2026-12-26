@@ -199,9 +199,12 @@ def _build_client(
     on_match: Callable[[httpx.Request], None] | None = None,
 ) -> TestClient:
     """Build an isolated Gateway test client and upstream route table."""
-    client = GatewayTestClientBuilder().with_route_table(routes, on_match=on_match).build_client()
-    client.headers["Authorization"] = "Bearer dag-run-turn-test"
-    return client
+    return (
+        GatewayTestClientBuilder()
+        .with_route_table(routes, on_match=on_match)
+        .with_bearer_auth("dag-run-turn-test")
+        .build_client()
+    )
 
 
 def _request_cases() -> dict[str, tuple[str, str, dict[str, JsonValue], JsonValue]]:
@@ -797,7 +800,7 @@ def test_turn_application_propagates_transport_cancellation() -> None:
     async def execute() -> None:
         transport = _CancellationTransport()
         async with httpx.AsyncClient(transport=transport, timeout=1.0) as client:
-            calling = OrchestrationCalling(client, "http://orchestration.test")
+            calling = OrchestrationCalling(client, "http://orchestration.test", authorization=None)
             application = DagRunTurnApplication(calling)
             request = adapter.validate_python(dispatch_body)
             await application.dispatch_turn(
@@ -837,6 +840,9 @@ def test_model_switch_rejects_retired_models_and_allows_active_models() -> None:
         "gpt-6-sol-high",
         "gemini-3.8-flash",
         "gemini-3-8-flash-high",
+        "gemini-4-argon",
+        "agy/gemini-4-argon",
+        "gemini-4-argon-high",
     ):
         forwarded: list[httpx.Request] = []
         client = _build_client({}, on_match=forwarded.append)
@@ -845,7 +851,13 @@ def test_model_switch_rejects_retired_models_and_allows_active_models() -> None:
         assert response.status_code == 422, retired_model
         assert forwarded == [], retired_model
 
-    for active_model in ("gpt-6.1-sol", "gpt-6.2-sol", "gemini-4-argon"):
+    for active_model in (
+        "gpt-6.1-sol",
+        "gpt-6.2-sol",
+        "gemini-helium",
+        "claude-opus-5-6",
+        "claude-sonnet-5-6",
+    ):
         captured: list[httpx.Request] = []
         client = _build_client({("POST", source_path): (200, receipt)}, on_match=captured.append)
         with client:

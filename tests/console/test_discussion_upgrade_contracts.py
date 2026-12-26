@@ -9,7 +9,7 @@ from fastapi import status
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from app.console.schema.discussion.console_discussion_multiparty_schema import (
+from app.console.schema.discussion.console_discussion_multiparty_outcome_schema import (
     DiscussionAssistantReceiptSchema,
 )
 from app.shared.types.base_types import JsonObject, JsonValue
@@ -22,10 +22,9 @@ def _build_client(
     monkeypatch: pytest.MonkeyPatch,
     handler: httpx.MockTransport,
 ) -> TestClient:
-    monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
-    monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
     return (
         GatewayTestClientBuilder()
+        .with_local_state(tmp_path, monkeypatch=monkeypatch)
         .with_alexandria_api_url("http://127.0.0.1:8000")
         .with_handler(handler.handle_request)
         .build_client()

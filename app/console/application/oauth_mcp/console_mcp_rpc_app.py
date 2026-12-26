@@ -1,7 +1,5 @@
 """Transport-free Streamable HTTP MCP authentication, metadata, and JSON-RPC dispatch."""
 
-import os
-
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.hub.console_project_lock_registry import KeyedProjectLockRegistry
@@ -47,29 +45,36 @@ from app.shared.ingredient_element.gateway.oauth_mcp_enums import (
     McpJsonRpcErrorCodeEnum,
     McpRpcMethodEnum,
 )
+from app.shared.redis.redis_store import RedisCacheStore
 from app.shared.types.base_types import JsonValue
 from app.shared.types.json_contract import decode_json
 
 
-def _mcp_auth_required(*, context: McpHttpRequestContext) -> bool:
+def _mcp_auth_required(*, context: McpHttpRequestContext, mcp_require_oauth: bool) -> bool:
     """Decide whether the MCP endpoint requires an active OAuth bearer token.
 
     Args:
         context: Transport-free MCP request context.
+        mcp_require_oauth: Explicit GatewayRuntimeSettings flag requiring OAuth on local requests.
     Return:
         True when bearer authentication is mandatory.
     """
-    flag = os.environ.get("GATEWAY_MCP_REQUIRE_OAUTH", "").strip().lower() in {"1", "true", "yes"}
-    result = flag or context.is_proxied
+    result = mcp_require_oauth or context.is_proxied
     return result
 
 
-async def enforce_mcp_auth(*, session: AsyncSession, context: McpHttpRequestContext) -> None:
+async def enforce_mcp_auth(
+    *,
+    session: AsyncSession,
+    context: McpHttpRequestContext,
+    mcp_require_oauth: bool,
+) -> None:
     """Validate the bearer token or raise 401 pointing at protected resource metadata.
 
     Args:
         session: Open async console database session.
         context: Transport-free MCP request context.
+        mcp_require_oauth: Explicit GatewayRuntimeSettings flag requiring OAuth on local requests.
     Return:
         None.
     Raises:
@@ -79,7 +84,7 @@ async def enforce_mcp_auth(*, session: AsyncSession, context: McpHttpRequestCont
     presented = token.strip() if scheme.lower() == "bearer" else ""
     if presented and await access_token_is_active(session=session, token=presented):
         return
-    if presented or _mcp_auth_required(context=context):
+    if presented or _mcp_auth_required(context=context, mcp_require_oauth=mcp_require_oauth):
         challenge = f'{AUTH_SCHEME} resource_metadata="{context.origin}/.well-known/oauth-protected-resource/mcp"'
         raise console_unauthorized_error(
             message="a valid OAuth bearer token is required for this MCP endpoint",
@@ -118,24 +123,26 @@ async def _tools_call(
     params: dict[str, JsonValue],
     session: AsyncSession,
     orchestration_calling: OrchestrationCalling,
+    forge_calling: ForgeCalling,
+    schedule_runner: ConsoleScheduleRunner,
+    database: ConsoleDatabase,
+    lock_registry: KeyedProjectLockRegistry,
+    cache_store: RedisCacheStore,
     broker_probe_loopback_host: str | None = None,
-    forge_calling: ForgeCalling | None = None,
-    schedule_runner: ConsoleScheduleRunner | None = None,
-    database: ConsoleDatabase | None = None,
-    lock_registry: KeyedProjectLockRegistry | None = None,
 ) -> McpJsonRpcResponse:
-    """Execute tools/call over async ORM state and OrchestrationCaller.
+    """Execute tools/call over async ORM state and upstream callers.
 
     Args:
         request_id: Request id.
         params: tools/call params.
         session: Open async console database session.
         orchestration_calling: Shared Orchestration caller carrying pool and authorization.
+        forge_calling: Forge caller for DAG schedule and Organization scope lookups.
+        schedule_runner: ConsoleScheduleRunner woken on schedule mutations.
+        database: Application-scoped ConsoleDatabase owner for Organization creation.
+        lock_registry: Project/workspace lock registry for Organization creation.
+        cache_store: Shared RedisCacheStore for Broker probe caching.
         broker_probe_loopback_host: Compose-only alias for loopback Broker probes.
-        forge_calling: Optional Forge caller for DAG schedule and Organization scope lookups.
-        schedule_runner: Optional ConsoleScheduleRunner woken on schedule mutations.
-        database: Optional application-scoped ConsoleDatabase owner for Organization creation.
-        lock_registry: Optional project/workspace lock registry for Organization creation.
     Return:
         McpJsonRpcResponse.
     """
@@ -153,11 +160,12 @@ async def _tools_call(
         arguments=arguments,
         session=session,
         orchestration_calling=orchestration_calling,
-        broker_probe_loopback_host=broker_probe_loopback_host,
         forge_calling=forge_calling,
         schedule_runner=schedule_runner,
         database=database,
         lock_registry=lock_registry,
+        cache_store=cache_store,
+        broker_probe_loopback_host=broker_probe_loopback_host,
     )
     result = rpc_result_response(request_id=request_id, result_payload=tool_output)
     return result
@@ -168,11 +176,12 @@ async def _dispatch_rpc(
     message: dict[str, JsonValue],
     session: AsyncSession,
     orchestration_calling: OrchestrationCalling,
+    forge_calling: ForgeCalling,
+    schedule_runner: ConsoleScheduleRunner,
+    database: ConsoleDatabase,
+    lock_registry: KeyedProjectLockRegistry,
+    cache_store: RedisCacheStore,
     broker_probe_loopback_host: str | None = None,
-    forge_calling: ForgeCalling | None = None,
-    schedule_runner: ConsoleScheduleRunner | None = None,
-    database: ConsoleDatabase | None = None,
-    lock_registry: KeyedProjectLockRegistry | None = None,
 ) -> McpJsonRpcResponse:
     """Dispatch one JSON-RPC request to its MCP method handler.
 
@@ -180,11 +189,12 @@ async def _dispatch_rpc(
         message: JSON-RPC request object carrying an id.
         session: Open async console database session.
         orchestration_calling: Shared Orchestration caller carrying pool and authorization.
+        forge_calling: Forge caller for DAG schedule and Organization scope lookups.
+        schedule_runner: ConsoleScheduleRunner woken on schedule mutations.
+        database: Application-scoped ConsoleDatabase owner for Organization creation.
+        lock_registry: Project/workspace lock registry for Organization creation.
+        cache_store: Shared RedisCacheStore for Broker probe caching.
         broker_probe_loopback_host: Compose-only alias for loopback Broker probes.
-        forge_calling: Optional Forge caller for DAG schedule and Organization scope lookups.
-        schedule_runner: Optional ConsoleScheduleRunner woken on schedule mutations.
-        database: Optional application-scoped ConsoleDatabase owner for Organization creation.
-        lock_registry: Optional project/workspace lock registry for Organization creation.
     Return:
         McpJsonRpcResponse.
     """
@@ -209,11 +219,12 @@ async def _dispatch_rpc(
             params=params,
             session=session,
             orchestration_calling=orchestration_calling,
-            broker_probe_loopback_host=broker_probe_loopback_host,
             forge_calling=forge_calling,
             schedule_runner=schedule_runner,
             database=database,
             lock_registry=lock_registry,
+            cache_store=cache_store,
+            broker_probe_loopback_host=broker_probe_loopback_host,
         )
     result = rpc_error_response(
         request_id=request_id,
@@ -228,11 +239,13 @@ async def handle_mcp_rpc(
     session: AsyncSession,
     context: McpHttpRequestContext,
     orchestration_calling: OrchestrationCalling,
+    forge_calling: ForgeCalling,
+    schedule_runner: ConsoleScheduleRunner,
+    database: ConsoleDatabase,
+    lock_registry: KeyedProjectLockRegistry,
+    cache_store: RedisCacheStore,
+    mcp_require_oauth: bool,
     broker_probe_loopback_host: str | None = None,
-    forge_calling: ForgeCalling | None = None,
-    schedule_runner: ConsoleScheduleRunner | None = None,
-    database: ConsoleDatabase | None = None,
-    lock_registry: KeyedProjectLockRegistry | None = None,
 ) -> McpRpcOutcome:
     """Verify OAuth when required and execute one Streamable HTTP MCP JSON-RPC request.
 
@@ -240,15 +253,21 @@ async def handle_mcp_rpc(
         session: Open async console database session.
         context: Transport-free MCP request context carrying raw JSON body.
         orchestration_calling: Shared Orchestration caller carrying pool and authorization.
+        forge_calling: Forge caller for DAG schedule and Organization scope lookups.
+        schedule_runner: ConsoleScheduleRunner woken on schedule mutations.
+        database: Application-scoped ConsoleDatabase owner for Organization creation.
+        lock_registry: Project/workspace lock registry for Organization creation.
+        cache_store: Shared RedisCacheStore for Broker probe caching.
+        mcp_require_oauth: Explicit GatewayRuntimeSettings flag requiring OAuth on local requests.
         broker_probe_loopback_host: Compose-only alias for loopback Broker probes.
-        forge_calling: Optional Forge caller for DAG schedule and Organization scope lookups.
-        schedule_runner: Optional ConsoleScheduleRunner woken on schedule mutations.
-        database: Optional application-scoped ConsoleDatabase owner for Organization creation.
-        lock_registry: Optional project/workspace lock registry for Organization creation.
     Return:
         McpRpcOutcome carrying JSON-RPC response or notification acceptance signal.
     """
-    await enforce_mcp_auth(session=session, context=context)
+    await enforce_mcp_auth(
+        session=session,
+        context=context,
+        mcp_require_oauth=mcp_require_oauth,
+    )
     try:
         message = decode_json(payload=context.raw_body)
     except ValueError:
@@ -277,50 +296,19 @@ async def handle_mcp_rpc(
         message=message_obj,
         session=session,
         orchestration_calling=orchestration_calling,
-        broker_probe_loopback_host=broker_probe_loopback_host,
         forge_calling=forge_calling,
         schedule_runner=schedule_runner,
         database=database,
         lock_registry=lock_registry,
+        cache_store=cache_store,
+        broker_probe_loopback_host=broker_probe_loopback_host,
     )
     result = McpRpcOutcome(response=response, accepted_notification=False)
     return result
 
 
-class ConsoleMcpRpcApplication:
-    """Coordinate Streamable HTTP MCP endpoint metadata and JSON-RPC 2.0 execution."""
-
-    def __init__(
-        self,
-        *,
-        session: AsyncSession | None = None,
-        orchestration_calling: OrchestrationCalling | None = None,
-        broker_probe_loopback_host: str | None = None,
-        forge_calling: ForgeCalling | None = None,
-        schedule_runner: ConsoleScheduleRunner | None = None,
-        database: ConsoleDatabase | None = None,
-        lock_registry: KeyedProjectLockRegistry | None = None,
-    ) -> None:
-        """Bind optional request-scoped session and upstream callers.
-
-        Args:
-            session: Open async console database session for POST /mcp.
-            orchestration_calling: Shared Orchestration caller for POST /mcp.
-            broker_probe_loopback_host: Compose-only alias for loopback Broker probes.
-            forge_calling: Optional Forge caller for DAG schedule and Organization scope lookups.
-            schedule_runner: Optional ConsoleScheduleRunner woken on schedule mutations.
-            database: Optional application-scoped ConsoleDatabase owner for Organization creation.
-            lock_registry: Optional project/workspace lock registry for Organization creation.
-        Return:
-            None.
-        """
-        self._session = session
-        self._orchestration_calling = orchestration_calling
-        self._broker_probe_loopback_host = broker_probe_loopback_host
-        self._forge_calling = forge_calling
-        self._schedule_runner = schedule_runner
-        self._database = database
-        self._lock_registry = lock_registry
+class ConsoleMcpInfoApplication:
+    """Serve Streamable HTTP MCP endpoint discovery metadata without stateful dependencies."""
 
     def inspect_info(self, *, context: McpHttpRequestContext) -> McpInfoOutcome:
         """Describe the Streamable HTTP MCP endpoint or signal 405 for SSE-only GET requests.
@@ -333,6 +321,48 @@ class ConsoleMcpRpcApplication:
         result = handle_mcp_info(context=context)
         return result
 
+
+class ConsoleMcpRpcApplication:
+    """Coordinate Streamable HTTP MCP JSON-RPC 2.0 execution with required collaborators."""
+
+    def __init__(
+        self,
+        *,
+        session: AsyncSession,
+        orchestration_calling: OrchestrationCalling,
+        forge_calling: ForgeCalling,
+        schedule_runner: ConsoleScheduleRunner,
+        database: ConsoleDatabase,
+        lock_registry: KeyedProjectLockRegistry,
+        cache_store: RedisCacheStore,
+        mcp_require_oauth: bool,
+        broker_probe_loopback_host: str | None = None,
+    ) -> None:
+        """Bind required request-scoped session, upstream callers, cache, and auth policy.
+
+        Args:
+            session: Open async console database session for POST /mcp.
+            orchestration_calling: Shared Orchestration caller for POST /mcp.
+            forge_calling: Forge caller for DAG schedule and Organization scope lookups.
+            schedule_runner: ConsoleScheduleRunner woken on schedule mutations.
+            database: Application-scoped ConsoleDatabase owner for Organization creation.
+            lock_registry: Project/workspace lock registry for Organization creation.
+            cache_store: Shared RedisCacheStore for Broker probe caching.
+            mcp_require_oauth: Explicit GatewayRuntimeSettings flag requiring OAuth locally.
+            broker_probe_loopback_host: Compose-only alias for loopback Broker probes.
+        Return:
+            None.
+        """
+        self._session = session
+        self._orchestration_calling = orchestration_calling
+        self._forge_calling = forge_calling
+        self._schedule_runner = schedule_runner
+        self._database = database
+        self._lock_registry = lock_registry
+        self._cache_store = cache_store
+        self._mcp_require_oauth = mcp_require_oauth
+        self._broker_probe_loopback_host = broker_probe_loopback_host
+
     async def dispatch_rpc(self, *, context: McpHttpRequestContext) -> McpRpcOutcome:
         """Verify OAuth and execute one Streamable HTTP MCP JSON-RPC request.
 
@@ -341,16 +371,16 @@ class ConsoleMcpRpcApplication:
         Return:
             McpRpcOutcome.
         """
-        if self._session is None or self._orchestration_calling is None:
-            raise RuntimeError("ConsoleMcpRpcApplication.dispatch_rpc requires session and caller")
         result = await handle_mcp_rpc(
             session=self._session,
             context=context,
             orchestration_calling=self._orchestration_calling,
-            broker_probe_loopback_host=self._broker_probe_loopback_host,
             forge_calling=self._forge_calling,
             schedule_runner=self._schedule_runner,
             database=self._database,
             lock_registry=self._lock_registry,
+            cache_store=self._cache_store,
+            mcp_require_oauth=self._mcp_require_oauth,
+            broker_probe_loopback_host=self._broker_probe_loopback_host,
         )
         return result

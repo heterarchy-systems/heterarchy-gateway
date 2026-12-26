@@ -14,6 +14,11 @@ from app.console.application.inner_dto.types.console_wire_types import (
     RunnerRunRequestWireDict,
 )
 from app.console.schema.chat.console_chat_schema import ConsoleChatEvent, ConsoleChatRequest
+from app.console.schema.common.console_mcp_receipt_schema import (
+    MountedMcpExecutionSummarySchema,
+    MountedMcpReceiptItemSchema,
+    RunMcpExecutionReceiptSchema,
+)
 from app.console.utils.json_field_utils import (
     as_json_array,
     as_json_object,
@@ -28,6 +33,7 @@ from app.shared.ingredient_element.gateway.console_chat_enums import (
     ConsoleChatExecutionStatusEnum,
     ConsoleCliProviderEnum,
 )
+from app.shared.ingredient_element.gateway.console_mcp_registry_enums import McpAccessClassEnum
 from app.shared.types.base_types import JsonObject, JsonValue
 from app.shared.types.http_types import is_http_busy_status
 
@@ -56,7 +62,163 @@ _CLI_ERROR_LABELS: dict[ConsoleCliProviderEnum, str] = {
     ConsoleCliProviderEnum.CLAUDE: "Claude Code CLI",
 }
 
+_RUNNER_ACCESS_CLASS_VALUES: tuple[str, ...] = tuple(member.value for member in McpAccessClassEnum)
 _DEFAULT_BLOCKING_HTTP_TIMEOUT_SECONDS = 2700.0
+
+
+def parse_runner_error_envelope(*, payload: JsonValue) -> tuple[str | None, str | None]:
+    """Decode Runner ErrorEnvelope ``{code, message}`` safely from an arbitrary JSON payload.
+
+    Args:
+        payload: Decoded JSON response payload from heterarchy-runner.
+    Return:
+        Tuple ``(error_code, message)`` with trimmed non-empty strings or None.
+    """
+    obj = as_json_object(value=payload)
+    if obj is None:
+        empty: tuple[str | None, str | None] = (None, None)
+        return empty
+    code = optional_non_empty_str(value=obj.get("code"))
+    message = optional_non_empty_str(value=obj.get("message"))
+    result = (code.upper() if code is not None else None, message)
+    return result
+
+
+def _parse_tool_name_list(*, raw: JsonValue, max_items: int) -> list[str]:
+    """Parse an optional JSON array of MCP tool names into a bounded deduplicated list.
+
+    Args:
+        raw: Raw JSON value for ``available_tools`` or ``tools_called`` (may be omitted/None).
+        max_items: Maximum number of distinct tool names to retain.
+    Return:
+        Ordered list of trimmed bounded tool names, or empty list when absent or malformed.
+    """
+    arr = as_json_array(value=raw)
+    if arr is None:
+        empty: list[str] = []
+        return empty
+    seen: set[str] = set()
+    names: list[str] = []
+    for tool_item in arr[:max_items]:
+        tool_name = bounded_optional_str(value=tool_item, limit=160)
+        if tool_name is not None and tool_name not in seen:
+            seen.add(tool_name)
+            names.append(tool_name)
+    return names
+
+
+def _parse_mounted_mcp_item(*, entry: JsonValue) -> MountedMcpReceiptItemSchema | None:
+    """Validate one MountedMcpReceiptItem JSON object emitted on Runner `started` events.
+
+    Args:
+        entry: Raw JSON array item from ``CliRunStartedEvent.mounted_mcp_servers``.
+    Return:
+        Validated MountedMcpReceiptItemSchema or None for malformed entries.
+    """
+    obj = as_json_object(value=entry)
+    if obj is None:
+        return None
+    server_id = bounded_optional_str(value=obj.get("server_id"), limit=128)
+    transport = bounded_optional_str(value=obj.get("transport"), limit=64)
+    raw_access = optional_non_empty_str(value=obj.get("access_class"))
+    if server_id is None or transport is None or raw_access not in _RUNNER_ACCESS_CLASS_VALUES:
+        return None
+    raw_tools_count = optional_strict_int(value=obj.get("tools_count"))
+    available_tools = _parse_tool_name_list(raw=obj.get("available_tools"), max_items=128)
+    tools_count = (
+        max(0, raw_tools_count)
+        if raw_tools_count is not None
+        else (len(available_tools) if available_tools else None)
+    )
+    item = MountedMcpReceiptItemSchema(
+        server_id=server_id,
+        transport=transport,
+        access_class=McpAccessClassEnum(raw_access),
+        read_only_tools=obj.get("read_only_tools") is True,
+        bridged=obj.get("bridged") is True,
+        warm_running=obj.get("warm_running") is True,
+        initialized=obj.get("initialized") is True,
+        tools_count=tools_count,
+        available_tools=available_tools,
+        last_error=bounded_optional_str(value=obj.get("last_error"), limit=400),
+    )
+    return item
+
+
+def parse_mounted_mcp_receipt_items(*, raw: JsonValue) -> list[MountedMcpReceiptItemSchema]:
+    """Parse Runner ``CliRunStartedEvent.mounted_mcp_servers`` into strict receipt items.
+
+    Args:
+        raw: Raw JSON value for ``mounted_mcp_servers`` (may be omitted/None).
+    Return:
+        Ordered bounded list of validated MountedMcpReceiptItemSchema entries.
+    """
+    arr = as_json_array(value=raw)
+    if arr is None:
+        empty: list[MountedMcpReceiptItemSchema] = []
+        return empty
+    items: list[MountedMcpReceiptItemSchema] = []
+    for entry in arr[:64]:
+        parsed = _parse_mounted_mcp_item(entry=entry)
+        if parsed is not None:
+            items.append(parsed)
+    return items
+
+
+def _parse_mounted_mcp_summary(*, entry: JsonValue) -> MountedMcpExecutionSummarySchema | None:
+    """Validate one MountedMcpExecutionSummary entry inside Runner ``mcp_receipt.servers``.
+
+    Args:
+        entry: Raw JSON object describing one server's verified execution counts.
+    Return:
+        Validated MountedMcpExecutionSummarySchema or None when malformed.
+    """
+    base = _parse_mounted_mcp_item(entry=entry)
+    obj = as_json_object(value=entry)
+    if base is None or obj is None:
+        return None
+    ok_raw = optional_strict_int(value=obj.get("tool_calls_ok"))
+    failed_raw = optional_strict_int(value=obj.get("tool_calls_failed"))
+    tools_called = _parse_tool_name_list(raw=obj.get("tools_called"), max_items=64)
+    summary = MountedMcpExecutionSummarySchema(
+        server_id=base.server_id,
+        transport=base.transport,
+        access_class=McpAccessClassEnum(base.access_class),
+        read_only_tools=base.read_only_tools,
+        bridged=base.bridged,
+        warm_running=base.warm_running,
+        initialized=base.initialized,
+        tools_count=base.tools_count,
+        available_tools=list(base.available_tools),
+        last_error=base.last_error,
+        tool_calls_ok=max(0, ok_raw) if ok_raw is not None else 0,
+        tool_calls_failed=max(0, failed_raw) if failed_raw is not None else 0,
+        tools_called=tools_called,
+    )
+    return summary
+
+
+def parse_run_mcp_execution_receipt(*, raw: JsonValue) -> RunMcpExecutionReceiptSchema | None:
+    """Parse Runner ``CliRunResponse.mcp_receipt`` into a strict RunMcpExecutionReceiptSchema.
+
+    Args:
+        raw: Raw JSON value for ``mcp_receipt`` (may be None/omitted).
+    Return:
+        Validated RunMcpExecutionReceiptSchema or None when absent or malformed.
+    """
+    obj = as_json_object(value=raw)
+    if obj is None:
+        return None
+    servers_raw = as_json_array(value=obj.get("servers"))
+    if servers_raw is None:
+        return None
+    summaries: list[MountedMcpExecutionSummarySchema] = []
+    for entry in servers_raw[:64]:
+        parsed = _parse_mounted_mcp_summary(entry=entry)
+        if parsed is not None:
+            summaries.append(parsed)
+    receipt = RunMcpExecutionReceiptSchema(servers=summaries)
+    return receipt
 
 
 def parse_optional_workspace_uuid_str(*, workspace_id: str | None) -> str | None:
@@ -90,9 +252,9 @@ def build_runner_run_payload(
     prompt: str,
     workspace_path: str | None,
     timeout_seconds: float | None,
+    mcp_mount_policy: RunnerMcpMountPolicyWireDict,
     runner_effect: str | None = None,
     mcp_profile_hash: str | None = None,
-    mcp_mount_policy: RunnerMcpMountPolicyWireDict | None = None,
 ) -> RunnerRunRequestWireDict:
     """Build a strict heterarchy-runner RunRequest payload from a validated chat turn.
 
@@ -103,10 +265,10 @@ def build_runner_run_payload(
         prompt: Skill-enriched and budget-bounded prompt string.
         workspace_path: Verified local directory path or None.
         timeout_seconds: Optional turn timeout in seconds.
+        mcp_mount_policy: Explicit per-run MCP mount server_ids and read-only enforcement.
         runner_effect: Optional translated native CLI runner effort token overriding
             ``request.effect`` when a custom catalog effect key is selected.
         mcp_profile_hash: Optional workspace/role MCP profile hash isolating warm sessions.
-        mcp_mount_policy: Optional per-run MCP mount server_ids and read-only enforcement.
     Return:
         Closed RunnerRunRequestWireDict matching Runner POST /v1/runs schema.
     """
@@ -126,13 +288,12 @@ def build_runner_run_payload(
         prompt=prompt,
         timeout_ms=timeout_ms,
         image_paths=image_paths_wire,
+        mcp_mount_policy=mcp_mount_policy,
     )
     if canonical_workspace_id is not None:
         result["env_context"] = RunnerRunEnvContextWireDict(workspace_id=canonical_workspace_id)
     if mcp_profile_hash is not None:
         result["mcp_profile_hash"] = mcp_profile_hash
-    if mcp_mount_policy is not None:
-        result["mcp_mount_policy"] = mcp_mount_policy
     return result
 
 
@@ -250,6 +411,7 @@ def parse_runner_run_response(
             events=(),
             diagnostic="Invalid CliRunResponse payload from heterarchy-runner",
             latency_ms=max(0, fallback_latency_ms),
+            mcp_receipt=None,
         )
         return fallback_result
     raw_status = optional_non_empty_str(value=obj.get("execution_status"))
@@ -278,6 +440,7 @@ def parse_runner_run_response(
         events=_parse_runner_events(raw_events=obj.get("events")),
         diagnostic=optional_non_empty_str(value=obj.get("diagnostic")),
         latency_ms=latency_ms,
+        mcp_receipt=parse_run_mcp_execution_receipt(raw=obj.get("mcp_receipt")),
     )
     return result
 
@@ -332,6 +495,7 @@ def runner_http_failure_result(
         events=(),
         diagnostic=f"Runner returned HTTP {status_code}",
         latency_ms=max(0, latency_ms),
+        mcp_receipt=None,
     )
     return result
 
@@ -399,6 +563,7 @@ def runner_transport_failure_result(
             events=(),
             diagnostic=error.message,
             latency_ms=max(0, latency_ms),
+            mcp_receipt=None,
         ),
         unreachable_url,
     )

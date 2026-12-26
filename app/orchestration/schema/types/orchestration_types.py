@@ -18,7 +18,6 @@ from app.shared.types.wire_scalar_types import (
 )
 from app.shared.types.wire_scalar_types import (
     NonNilWireUUID,
-    WireUUID,
     parse_wire_enum,
 )
 from app.shared.types.wire_scalar_types import (
@@ -28,8 +27,7 @@ from app.shared.types.wire_scalar_types import (
     UInt64 as WireUInt64,
 )
 
-type ProfileUUID = WireUUID
-type McpGrant = WireUUID
+type McpGrant = NonNilWireUUID
 Int64 = WireInt64
 type ProfileRevision = Annotated[Int64, Field(ge=1)]
 UInt32 = WireUInt32

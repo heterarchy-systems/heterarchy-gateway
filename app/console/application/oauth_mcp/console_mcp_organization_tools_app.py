@@ -11,22 +11,15 @@ from app.console.schema.oauth_mcp.console_oauth_mcp_schema import (
     McpToolPropertySchema,
 )
 from app.console.schema.types.console_oauth_mcp_types import ToolArguments
-from app.orchestration.application.inner_dto.orchestration_outcome_dto import (
-    OrchestrationOutcomeDto,
-)
 from app.orchestration.application.organization.organization_native_app import (
     OrganizationNativeApplication,
-)
-from app.orchestration.exceptions.orchestration_exceptions import (
-    OrchestrationBackendErrorResponse,
 )
 from app.orchestration.schema.organization.orchestration_native_organization_schema import (
     OrganizationLedgerResponse,
     OrganizationListResponse,
 )
+from app.orchestration.utils.orchestration_route_utils import raise_on_orchestration_rejection
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
-from app.shared.exception import OrchestrationExcept
-from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
 
 
 def list_organizations_input_schema() -> McpToolInputSchema:
@@ -63,27 +56,6 @@ def organization_ledger_input_schema() -> McpToolInputSchema:
         additional_properties=False,
     )
     return result
-
-
-def raise_on_orchestration_rejection[ResultDictT](
-    *,
-    outcome: OrchestrationOutcomeDto[ResultDictT],
-) -> None:
-    """Re-raise an Orchestration rejection with its original status and code.
-
-    Args:
-        outcome: Typed Orchestration outcome of one read.
-    Return:
-        None when the outcome carries a result.
-    """
-    if outcome.body_kind is UpstreamReplyKind.ERROR:
-        error = OrchestrationBackendErrorResponse.model_validate(outcome.response)
-        raise OrchestrationExcept(
-            status_code=outcome.status_code,
-            code=error.code,
-            message=error.message,
-            retryable=error.retryable,
-        )
 
 
 def render_mcp_json(model: BaseModel) -> str:

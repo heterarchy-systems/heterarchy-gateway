@@ -1,7 +1,6 @@
 """Security hardening regression tests covering ingress, path confinement, MCP, OAuth, broker, and RESP2."""
 
 import asyncio
-import base64
 import hashlib
 import os
 import stat
@@ -17,17 +16,24 @@ from fastapi import status
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.console.application.hub.console_project_lock_registry import KeyedProjectLockRegistry
+from app.console.application.hub.console_schedule_runner import ConsoleScheduleRunner
 from app.console.application.oauth_mcp.console_mcp_tools_app import call_mcp_tool
+from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.utils.chat_context_utils import (
     resolve_attached_skill_instructions,
     resolve_chat_working_directory,
 )
 from app.console.utils.oauth_http_utils import resolve_rate_limit_subject
+from app.shared.api_calling_box.forge_calling import ForgeCalling
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
+from app.shared.api_calling_box.runner_calling import RunnerCalling
 from app.shared.ingredient_element.gateway.oauth_mcp_enums import (
     OAuthRateLimitBudgetEnum,
     OAuthRedisKeyEnum,
 )
+from app.shared.redis.redis_pool import RedisConnectionPool
+from app.shared.redis.redis_store import RedisCacheStore
 from app.shared.redis.resp_wire import (
     MAX_RESP_ARRAY_LEN,
     MAX_RESP_BULK_BYTES,
@@ -35,14 +41,8 @@ from app.shared.redis.resp_wire import (
     RedisRespError,
     read_resp_frame,
 )
+from tests.shared.discussion_test_builder import pkce_pair
 from tests.shared.gateway_test_builder import GatewaySettingsBuilder, GatewayTestClientBuilder
-
-
-def _pkce_pair() -> tuple[str, str]:
-    verifier = "security-regression-pkce-verifier-0123456789-abcdefghij"
-    digest = hashlib.sha256(verifier.encode("ascii")).digest()
-    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
-    return verifier, challenge
 
 
 @pytest.mark.asyncio
@@ -160,9 +160,12 @@ def test_workspace_confinement_blocks_sensitive_dirs_root_and_chat_skill_symlink
     (excluded_dir / "artifact.txt").write_text("build-output\n", encoding="utf-8")
 
     monkeypatch.setenv("HOME", str(fake_home))
-    monkeypatch.setenv("HETERARCHY_EXCLUDED_BUILD_ROOT", str(excluded_dir))
 
-    with GatewayTestClientBuilder().build_client() as client:
+    with (
+        GatewayTestClientBuilder()
+        .with_excluded_build_root(str(excluded_dir))
+        .build_client() as client
+    ):
         for forbidden_dir, target_file in (
             ("/", "etc/hosts"),
             ("/etc", "hosts"),
@@ -362,7 +365,9 @@ async def test_oauth_hardening_escalation_open_redirect_binding_rate_limit_and_t
                 "token_endpoint_auth_method": "client_secret_post",
             },
         ).json()
-        verifier, challenge = _pkce_pair()
+        verifier, challenge = pkce_pair(
+            verifier="security-regression-pkce-verifier-0123456789-abcdefghij"
+        )
         auth_resp = client.get(
             "/oauth/authorize",
             params={
@@ -502,13 +507,46 @@ async def test_oauth_hardening_escalation_open_redirect_binding_rate_limit_and_t
         calling = OrchestrationCalling(
             client=http_client,
             base_url="http://127.0.0.1:8798",
+            authorization=None,
         )
-        tool_result = await call_mcp_tool(
-            name="heterarchy_list_skill_packages",
-            arguments={},
-            session=db_session,
-            orchestration_calling=calling,
+        forge_calling = ForgeCalling(
+            client=http_client,
+            base_url="http://127.0.0.1:8797/api/v1",
+            authorization=None,
         )
+        runner_calling = RunnerCalling(client=http_client, base_url="http://127.0.0.1:8800")
+        runtime_settings = GatewaySettingsBuilder().build_runtime()
+        database = ConsoleDatabase.from_settings(settings=GatewaySettingsBuilder().build_database())
+        lock_registry = KeyedProjectLockRegistry()
+        schedule_runner = ConsoleScheduleRunner(
+            database=database,
+            runtime_settings=runtime_settings,
+            runner_calling=runner_calling,
+            lock_registry=lock_registry,
+            forge_caller_factory=lambda: forge_calling,
+            orchestration_caller_factory=lambda: calling,
+        )
+        redis_pool = RedisConnectionPool(
+            redis_url="redis://127.0.0.1:1/0",
+            key_prefix="test:sec:",
+            enabled=False,
+        )
+        cache_store = RedisCacheStore(pool=redis_pool)
+        try:
+            tool_result = await call_mcp_tool(
+                name="heterarchy_list_skill_packages",
+                arguments={},
+                session=db_session,
+                orchestration_calling=calling,
+                forge_calling=forge_calling,
+                schedule_runner=schedule_runner,
+                database=database,
+                lock_registry=lock_registry,
+                cache_store=cache_store,
+            )
+        finally:
+            await redis_pool.aclose()
+            await database.dispose()
         assert tool_result.is_error is True
         assert "secret-pg-password-leak" not in tool_result.content[0].text
         assert tool_result.content[0].text == (

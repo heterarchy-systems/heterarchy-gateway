@@ -288,6 +288,11 @@ def _migrate_console_projects_and_schedules_sync(
     for column_name, pg_ddl in _CONSOLE_ITEM_METADATA_COLUMN_MIGRATIONS:
         if column_name not in existing_meta_cols:
             connection.execute(pg_ddl)
+    if "is_deleted" in existing_meta_cols:
+        connection.execute(text("DELETE FROM console_item_metadata WHERE is_deleted = true"))
+        connection.execute(
+            text("ALTER TABLE console_item_metadata DROP COLUMN IF EXISTS is_deleted")
+        )
     meta_indexes = {
         index["name"]
         for index in inspector.get_indexes("console_item_metadata")
@@ -387,6 +392,18 @@ def _migrate_console_projects_and_schedules_sync(
         for column_name, ddl_stmt in _CONSOLE_MCP_SERVERS_COLUMN_MIGRATIONS:
             if column_name not in existing_mcp_cols:
                 connection.execute(ddl_stmt)
+
+    if "organization_ceo_messages" in existing_tables:
+        existing_ceo_cols = {
+            col["name"] for col in inspector.get_columns("organization_ceo_messages")
+        }
+        if "mcp_receipt_json" not in existing_ceo_cols:
+            connection.execute(
+                text(
+                    "ALTER TABLE organization_ceo_messages "
+                    "ADD COLUMN IF NOT EXISTS mcp_receipt_json JSONB"
+                )
+            )
 
 
 def _ensure_console_schema_sync(connection: Connection) -> None:

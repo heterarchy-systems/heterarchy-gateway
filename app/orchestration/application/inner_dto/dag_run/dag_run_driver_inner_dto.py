@@ -139,6 +139,7 @@ class LaunchDagRunMcpServerDto:
     args: tuple[str, ...]
     url: str | None
     access_class: McpAccessClassEnum
+    has_read_pin: bool
 
     def to_dict(self) -> LaunchDagRunMcpServerRequestDict:
         """Serialize one MCP server entry while omitting unset optional keys and empty args.
@@ -157,6 +158,7 @@ class LaunchDagRunMcpServerDto:
             command=self.command,
             args=list(self.args) if self.args else None,
             url=self.url,
+            has_read_pin=True if self.has_read_pin else None,
         ).to_body()
         result = _LAUNCH_MCP_SERVER_REQUEST_ADAPTER.validate_python(
             {**base, **optional_fields},
@@ -219,15 +221,58 @@ class LaunchDagRunScopedSourceDto:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class DagRunExecutionContractDto:
+    """Grouped execution style, plan, and staffing policy for autonomous DAG-run launch."""
+
+    execution_style: DagRunExecutionStyleEnum | None
+    execution_plan: ExecutionPlanKindEnum | None
+    staffing_policy: StaffingPolicyKindEnum | None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DagRunForgeContextDto:
+    """Grouped Forge workspace scope, source repositories, lease session, and participant."""
+
+    scope: WorkspaceQueryScopeDto | None
+    scoped_source: LaunchDagRunScopedSourceDto | None
+    forge_session_id: UUID | None
+    participant_id: UUID | None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DagRunWaveResumeSpecDto:
+    """Grouped staged-wave continuation parameters carried across multi-wave DAG runs."""
+
+    start_from_wave_index: UInt32 | None
+    prior_wave_context: str | None
+    reused_roster_names: tuple[str, ...] | None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DagRunTeamStaffingBindingDto:
+    """Grouped Organization Team staffing binding requiring a non-null team_id."""
+
+    team_id: UUID
+    organization_id: UUID | None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DagRunCeoDelegationSpecDto:
+    """Grouped settlement lane and CEO degraded-settlement delegation policy."""
+
+    settlement_mode: DagSettlementModeEnum | None
+    ceo_full_delegation: bool | None
+    allow_degraded_ceo_settlement: bool | None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class LaunchAutonomousDagRunCommandDto:
     """Immutable source command for launching an autonomous DAG run."""
 
     request_id: UUID
     title: str | None
     prompt: str
-    execution_style: DagRunExecutionStyleEnum | None
-    execution_plan: ExecutionPlanKindEnum | None
-    staffing_policy: StaffingPolicyKindEnum | None
+    execution_contract: DagRunExecutionContractDto
     count: UInt32
     coordinator_provider: CliEngineEnum
     coordinator_model_id: str
@@ -237,22 +282,14 @@ class LaunchAutonomousDagRunCommandDto:
     approval_mode: ConsoleChatApprovalModeEnum | None
     permissions: ExecutionPermissionsDto | None
     default_worktree_path: str
-    scope: WorkspaceQueryScopeDto | None
-    scoped_source: LaunchDagRunScopedSourceDto | None
-    forge_session_id: UUID | None
-    participant_id: UUID | None
-    start_from_wave_index: UInt32 | None
-    prior_wave_context: str | None
-    reused_roster_names: tuple[str, ...] | None
-    team_id: UUID | None
-    organization_id: UUID | None
+    forge_context: DagRunForgeContextDto
+    wave_resume: DagRunWaveResumeSpecDto | None
+    team_binding: DagRunTeamStaffingBindingDto | None
     acceptance_criteria: tuple[DagRunAcceptanceCriterionInputDto, ...] | None
     capture_baseline: bool | None
     task_lane: DagRunTaskLaneEnum | None
     mcp_servers: tuple[LaunchDagRunMcpServerDto, ...] | None
-    settlement_mode: DagSettlementModeEnum | None
-    ceo_full_delegation: bool | None
-    allow_degraded_ceo_settlement: bool | None
+    ceo_delegation: DagRunCeoDelegationSpecDto
 
     def to_dict(self) -> LaunchAutonomousDagRunRequestDict:
         """Serialize the launch command while omitting None optional wire keys.
@@ -282,11 +319,13 @@ class LaunchAutonomousDagRunCommandDto:
             else None
         )
         scope_payload: JsonObject | None = (
-            validate_json_object(value=self.scope.to_dict()) if self.scope is not None else None
+            validate_json_object(value=self.forge_context.scope.to_dict())
+            if self.forge_context.scope is not None
+            else None
         )
         scoped_source_payload: JsonObject | None = (
-            validate_json_object(value=self.scoped_source.to_dict())
-            if self.scoped_source is not None
+            validate_json_object(value=self.forge_context.scoped_source.to_dict())
+            if self.forge_context.scoped_source is not None
             else None
         )
         criteria_payloads: list[JsonObject] | None = (
@@ -302,11 +341,13 @@ class LaunchAutonomousDagRunCommandDto:
             if self.mcp_servers
             else None
         )
+        wave_resume = self.wave_resume
+        team_binding = self.team_binding
         optional_fields = LaunchDagRunOptionalFilter(
             title=self.title,
-            execution_style=self.execution_style,
-            execution_plan=self.execution_plan,
-            staffing_policy=self.staffing_policy,
+            execution_style=self.execution_contract.execution_style,
+            execution_plan=self.execution_contract.execution_plan,
+            staffing_policy=self.execution_contract.staffing_policy,
             agent_slots=slot_payloads,
             excluded_models=(
                 list(self.excluded_models) if self.excluded_models is not None else None
@@ -315,22 +356,28 @@ class LaunchAutonomousDagRunCommandDto:
             permissions=permissions_payload,
             scope=scope_payload,
             scoped_source=scoped_source_payload,
-            forge_session_id=self.forge_session_id,
-            participant_id=self.participant_id,
-            start_from_wave_index=self.start_from_wave_index,
-            prior_wave_context=self.prior_wave_context,
-            reused_roster_names=(
-                list(self.reused_roster_names) if self.reused_roster_names is not None else None
+            forge_session_id=self.forge_context.forge_session_id,
+            participant_id=self.forge_context.participant_id,
+            start_from_wave_index=(
+                wave_resume.start_from_wave_index if wave_resume is not None else None
             ),
-            team_id=self.team_id,
-            organization_id=self.organization_id,
+            prior_wave_context=(
+                wave_resume.prior_wave_context if wave_resume is not None else None
+            ),
+            reused_roster_names=(
+                list(wave_resume.reused_roster_names)
+                if wave_resume is not None and wave_resume.reused_roster_names is not None
+                else None
+            ),
+            team_id=team_binding.team_id if team_binding is not None else None,
+            organization_id=team_binding.organization_id if team_binding is not None else None,
             acceptance_criteria=criteria_payloads,
             capture_baseline=self.capture_baseline,
             task_lane=self.task_lane,
             mcp_servers=mcp_server_payloads,
-            settlement_mode=self.settlement_mode,
-            ceo_full_delegation=self.ceo_full_delegation,
-            allow_degraded_ceo_settlement=self.allow_degraded_ceo_settlement,
+            settlement_mode=self.ceo_delegation.settlement_mode,
+            ceo_full_delegation=self.ceo_delegation.ceo_full_delegation,
+            allow_degraded_ceo_settlement=self.ceo_delegation.allow_degraded_ceo_settlement,
         ).to_body()
         result = _LAUNCH_DAG_RUN_REQUEST_ADAPTER.validate_python(
             {**base, **optional_fields},

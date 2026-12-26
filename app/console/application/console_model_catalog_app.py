@@ -7,7 +7,7 @@ from app.console.exceptions.console_exceptions import (
     console_service_unavailable_error,
 )
 from app.console.schema.model_catalog.console_model_catalog_schema import ModelCatalogResponse
-from app.console.utils.discussion_payload_utils import forward_orchestration_json
+from app.console.utils.discussion_upstream_utils import forward_orchestration_json
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.exception import OrchestrationExcept
 from app.shared.utils.model_policy import NATIVE_RUNNER_EFFORTS
@@ -78,7 +78,7 @@ class ConsoleModelCatalogApplication:
 async def resolve_runner_effect(
     *,
     effect: str,
-    orchestration_calling: OrchestrationCalling | None,
+    orchestration_calling: OrchestrationCalling,
 ) -> str:
     """Resolve a catalog reasoning effect key to a native heterarchy-runner effort token.
 
@@ -88,17 +88,13 @@ async def resolve_runner_effect(
 
     Args:
         effect: Requested reasoning effect slug from the Console client.
-        orchestration_calling: Optional request-scoped Orchestration caller for custom effects.
+        orchestration_calling: Request-scoped Orchestration caller for custom effects.
     Return:
         Validated native CLI runner effort token accepted by heterarchy-runner.
     """
     normalized = effect.strip().lower()
     if normalized in NATIVE_RUNNER_EFFORTS:
         return normalized
-    if orchestration_calling is None:
-        raise console_service_unavailable_error(
-            message=f"Model catalog is unavailable to resolve custom reasoning effect '{effect}'."
-        )
     try:
         catalog = await ConsoleModelCatalogApplication(
             orchestration_calling=orchestration_calling

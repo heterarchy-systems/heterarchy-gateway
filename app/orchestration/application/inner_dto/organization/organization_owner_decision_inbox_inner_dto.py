@@ -9,7 +9,6 @@ from app.orchestration.application.inner_dto.organization.organization_governanc
 from app.orchestration.application.inner_dto.organization.organization_governance_recall_inner_dto import (
     OrganizationGovernanceNamedActorDto,
     OrganizationRecallReviewDto,
-    optional_uuid,
 )
 from app.orchestration.application.inner_dto.organization.organization_native_inner_dto import (
     OrganizationDto,
@@ -36,19 +35,16 @@ from app.shared.ingredient_element.orchestration.dag_run_enums import (
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class OpenOwnerDecisionItemDto:
-    """Immutable open owner decision item from backend B6."""
+class TeamOpenOwnerDecisionItemDto:
+    """Immutable OPEN Team owner decision (non-recall) with mandatory non-null team fields."""
 
     organization: OrganizationDto
-    team_id: UUID | None
-    team_name: str | None
-    team_decision: OrganizationOwnerDecisionDto | None
-    review: OrganizationRecallReviewDto | None
-    leader: OrganizationGovernanceNamedActorDto | None
-    orchestrator_decision: OrchestratorDecisionDto | None
+    team_id: UUID
+    team_name: str
+    team_decision: OrganizationOwnerDecisionDto
 
     def to_dict(self) -> OpenOwnerDecisionItemDict:
-        """Serialize the open owner decision item using source camelCase keys.
+        """Serialize the non-recall Team open decision using source camelCase keys.
 
         Args:
             None.
@@ -57,16 +53,87 @@ class OpenOwnerDecisionItemDto:
         """
         result = OpenOwnerDecisionItemDict(
             organization=self.organization.to_dict(),
-            teamId=optional_uuid(value=self.team_id),
+            teamId=str(self.team_id),
             teamName=self.team_name,
-            teamDecision=self.team_decision.to_dict() if self.team_decision is not None else None,
-            review=self.review.to_dict() if self.review is not None else None,
-            leader=self.leader.to_dict() if self.leader is not None else None,
-            orchestratorDecision=self.orchestrator_decision.to_dict()
-            if self.orchestrator_decision is not None
-            else None,
+            teamDecision=self.team_decision.to_dict(),
+            review=None,
+            leader=None,
+            orchestratorDecision=None,
         )
         return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RecallReviewOpenOwnerDecisionItemDto:
+    """Immutable OPEN Team recall-review decision carrying mandatory review and leader context."""
+
+    organization: OrganizationDto
+    team_id: UUID
+    team_name: str
+    team_decision: OrganizationOwnerDecisionDto
+    review: OrganizationRecallReviewDto
+    leader: OrganizationGovernanceNamedActorDto
+
+    def to_dict(self) -> OpenOwnerDecisionItemDict:
+        """Serialize the Team recall-review open decision using source camelCase keys.
+
+        Args:
+            None.
+        Return:
+            Complete camelCase open owner decision item dictionary.
+        """
+        result = OpenOwnerDecisionItemDict(
+            organization=self.organization.to_dict(),
+            teamId=str(self.team_id),
+            teamName=self.team_name,
+            teamDecision=self.team_decision.to_dict(),
+            review=self.review.to_dict(),
+            leader=self.leader.to_dict(),
+            orchestratorDecision=None,
+        )
+        return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class OrchestratorOpenOwnerDecisionItemDto:
+    """Immutable OPEN Orchestrator owner decision with zero unrelated Team fields."""
+
+    organization: OrganizationDto
+    orchestrator_decision: OrchestratorDecisionDto
+
+    def to_dict(self) -> OpenOwnerDecisionItemDict:
+        """Serialize the Orchestrator open decision using source camelCase keys.
+
+        Args:
+            None.
+        Return:
+            Complete camelCase open owner decision item dictionary.
+        """
+        result = OpenOwnerDecisionItemDict(
+            organization=self.organization.to_dict(),
+            teamId=None,
+            teamName=None,
+            teamDecision=None,
+            review=None,
+            leader=None,
+            orchestratorDecision=self.orchestrator_decision.to_dict(),
+        )
+        return result
+
+
+type OpenOwnerDecisionItemDto = (
+    TeamOpenOwnerDecisionItemDto
+    | RecallReviewOpenOwnerDecisionItemDto
+    | OrchestratorOpenOwnerDecisionItemDto
+)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ConsoleProjectBindingDto:
+    """Paired non-null Console project identifier and display name bound to a workspace."""
+
+    project_id: str
+    project_name: str
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

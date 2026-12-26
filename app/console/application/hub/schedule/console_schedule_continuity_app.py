@@ -27,6 +27,7 @@ from app.console.schema.discussion.console_discussion_schema import DiscussionSe
 from app.console.schema.hub.console_schedule_schema import ReportScheduleOccurrenceRequest
 from app.console.utils.time_utils import now_epoch_ms
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
+from app.shared.base_schema import StrictSchemaModel
 from app.shared.ingredient_element.gateway.console_discussion_enums import DiscussionTurnRoleEnum
 from app.shared.ingredient_element.gateway.console_hub_enums import (
     ScheduleBudgetEnum,
@@ -34,6 +35,59 @@ from app.shared.ingredient_element.gateway.console_hub_enums import (
     ScheduleReportStatusEnum,
 )
 from app.shared.ingredient_element.orchestration.dag_run_enums import SettlementQualityEnum
+
+_TERMINAL_REPORT_STATUSES: tuple[ScheduleReportStatusEnum, ...] = (
+    ScheduleReportStatusEnum.COMPLETED,
+    ScheduleReportStatusEnum.FAILED,
+    ScheduleReportStatusEnum.PARKED,
+)
+
+
+class _TerminalConflictSnapshot(StrictSchemaModel):
+    """Required-field snapshot verifying an idempotent terminal 409 conflict readback."""
+
+    claim_token: str
+    execution_id: str
+    status: str
+    error: str | None
+    result_summary: str | None
+
+
+def _matches_terminal_conflict_readback(
+    *,
+    current: ScheduledOccurrenceORM | None,
+    claim_id: str,
+    expected_execution_id: str | None,
+    report_status: ScheduleReportStatusEnum,
+    expected_error: str | None,
+    expected_summary: str | None,
+) -> bool:
+    """Return True when a 409 conflict reflects the exact terminal transition already stored."""
+    if current is None or current.claim_token is None or current.execution_id is None:
+        return False
+    if expected_execution_id is None or report_status not in _TERMINAL_REPORT_STATUSES:
+        return False
+    effective_summary = (
+        expected_summary if report_status == ScheduleReportStatusEnum.COMPLETED else None
+    )
+    current_summary = (
+        current.result_summary if report_status == ScheduleReportStatusEnum.COMPLETED else None
+    )
+    observed = _TerminalConflictSnapshot(
+        claim_token=current.claim_token,
+        execution_id=current.execution_id,
+        status=current.status,
+        error=current.error,
+        result_summary=current_summary,
+    )
+    expected = _TerminalConflictSnapshot(
+        claim_token=claim_id,
+        execution_id=expected_execution_id,
+        status=report_status.value,
+        error=expected_error,
+        result_summary=effective_summary,
+    )
+    return observed == expected
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -297,23 +351,13 @@ async def report_occurrence_transition(
                 occurrence_id,
                 populate_existing=True,
             )
-        if (
-            current is not None
-            and current.claim_token == claim_id
-            and expected_execution_id is not None
-            and report_status
-            in {
-                ScheduleReportStatusEnum.COMPLETED,
-                ScheduleReportStatusEnum.FAILED,
-                ScheduleReportStatusEnum.PARKED,
-            }
-            and current.execution_id == expected_execution_id
-            and current.status == report_status.value
-            and current.error == expected_error
-            and (
-                report_status != ScheduleReportStatusEnum.COMPLETED
-                or current.result_summary == expected_summary
-            )
+        if _matches_terminal_conflict_readback(
+            current=current,
+            claim_id=claim_id,
+            expected_execution_id=expected_execution_id,
+            report_status=report_status,
+            expected_error=expected_error,
+            expected_summary=expected_summary,
         ):
             return
         raise

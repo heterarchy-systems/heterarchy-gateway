@@ -24,7 +24,7 @@ from app.console.application.hub.schedule.console_schedule_continuity_app import
     resolve_scheduled_chat_thread_id,
     validate_optional_workspace_path,
 )
-from app.console.application.hub.schedule.console_schedule_dag_executor import (
+from app.console.application.hub.schedule.console_schedule_dag_launch_app import (
     execute_scheduled_dag_on_backend,
 )
 from app.console.application.hub.schedule.console_schedule_dag_scope_app import (
@@ -60,7 +60,7 @@ from app.console.application.runtime.console_runtime_settings_app import load_cl
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.database.console_hub_orm import ScheduledOccurrenceORM
 from app.console.schema.chat.console_chat_schema import ConsoleChatRequest
-from app.console.schema.discussion.console_discussion_schema import CreateDiscussionRequest
+from app.console.schema.discussion.console_discussion_request_schema import CreateDiscussionRequest
 from app.console.schema.hub.console_schedule_schema import (
     ClaimScheduleOccurrenceRequest,
     PendingScheduleRun,
@@ -102,7 +102,7 @@ async def _execute_claimed_chat(
     database: ConsoleDatabase,
     runtime_settings: GatewayRuntimeSettings,
     runner_calling: RunnerCalling,
-    orchestration_calling: OrchestrationCalling | None,
+    orchestration_calling: OrchestrationCalling,
     pending: PendingScheduleRun,
     claim_token: str,
     action: ScheduledChatAction,
@@ -113,7 +113,7 @@ async def _execute_claimed_chat(
         database: Application-scoped ConsoleDatabase owner.
         runtime_settings: Gateway runtime settings containing runner URL and timeouts.
         runner_calling: Authenticated Runner HTTP client.
-        orchestration_calling: Optional Orchestration caller for live leader resolution.
+        orchestration_calling: Authenticated Orchestration caller for live leader resolution.
         pending: Claimed PendingScheduleRun metadata.
         claim_token: Active occurrence claim UUID string.
         action: Validated ScheduledChatAction payload.
@@ -169,10 +169,6 @@ async def _execute_claimed_chat(
         team_id=run_ctx.team_id,
     )
     if native_target is not None:
-        if orchestration_calling is None:
-            raise ScheduleBlockedPreflightError(
-                "Orchestration caller is required for Organization schedule execution"
-            )
         async with database.create_session() as cli_session:
             enabled_map = await load_cli_enabled_map(session=cli_session)
         organizer = await resolve_organization_schedule_organizer(
@@ -395,10 +391,10 @@ async def _execute_claimed_occurrence(
     *,
     database: ConsoleDatabase,
     runtime_settings: GatewayRuntimeSettings,
-    runner_calling: RunnerCalling | None,
-    lock_registry: KeyedProjectLockRegistry | None,
-    forge_caller_factory: Callable[[], ForgeCalling] | None,
-    orchestration_caller_factory: Callable[[], OrchestrationCalling] | None,
+    runner_calling: RunnerCalling,
+    lock_registry: KeyedProjectLockRegistry,
+    forge_caller_factory: Callable[[], ForgeCalling],
+    orchestration_caller_factory: Callable[[], OrchestrationCalling],
     pending: PendingScheduleRun,
     claim_token: str,
     action: ScheduledAction,
@@ -408,10 +404,10 @@ async def _execute_claimed_occurrence(
     Args:
         database: Application-scoped ConsoleDatabase owner.
         runtime_settings: Gateway runtime settings.
-        runner_calling: Optional Runner HTTP client for Chat occurrences.
-        lock_registry: Optional project lock registry for write DAG occurrences.
-        forge_caller_factory: Optional factory creating Forge callers for DAG occurrences.
-        orchestration_caller_factory: Optional factory creating Orchestration callers.
+        runner_calling: Runner HTTP client for Chat occurrences and DAG MCP sync.
+        lock_registry: Project lock registry for write DAG occurrences.
+        forge_caller_factory: Factory creating Forge callers for DAG occurrences.
+        orchestration_caller_factory: Factory creating Orchestration callers.
         pending: Claimed PendingScheduleRun metadata.
         claim_token: Active occurrence claim UUID string.
         action: Validated ScheduledAction union payload.
@@ -419,11 +415,9 @@ async def _execute_claimed_occurrence(
         None.
     """
     occurrence_id = pending.occurrence.occurrence_id
-    calling = orchestration_caller_factory() if orchestration_caller_factory is not None else None
+    calling = orchestration_caller_factory()
     try:
         if isinstance(action, ScheduledChatAction):
-            if runner_calling is None:
-                raise ScheduleBlockedPreflightError("Runner caller is not configured")
             await _execute_claimed_chat(
                 database=database,
                 runtime_settings=runtime_settings,
@@ -434,8 +428,6 @@ async def _execute_claimed_occurrence(
                 action=action,
             )
         elif isinstance(action, ScheduledDiscussionAction):
-            if calling is None:
-                raise ScheduleBlockedPreflightError("Orchestration caller is not configured")
             await _execute_claimed_discussion(
                 database=database,
                 runtime_settings=runtime_settings,
@@ -445,8 +437,6 @@ async def _execute_claimed_occurrence(
                 action=action,
             )
         elif isinstance(action, ScheduledDagAction):
-            if calling is None or forge_caller_factory is None or lock_registry is None:
-                raise ScheduleBlockedPreflightError("DAG schedule callers are not configured")
             run_ctx = await load_prior_occurrence_context(
                 database=database,
                 schedule_id=pending.occurrence.schedule_id,
@@ -489,6 +479,7 @@ async def _execute_claimed_occurrence(
                 team_id=team_uuid,
                 organizer_profile_id=run_ctx.organizer_profile_id,
                 max_tick_duration_seconds=run_ctx.max_tick_duration_seconds,
+                runner_calling=runner_calling,
             )
     except RunnerMcpConfigPendingError as sync_error:
         await report_occurrence_transition(
@@ -535,10 +526,10 @@ async def spawn_pending_schedule_occurrences(
     database: ConsoleDatabase,
     daemon_executor_id: UUID,
     runtime_settings: GatewayRuntimeSettings,
-    runner_calling: RunnerCalling | None,
-    lock_registry: KeyedProjectLockRegistry | None,
-    forge_caller_factory: Callable[[], ForgeCalling] | None,
-    orchestration_caller_factory: Callable[[], OrchestrationCalling] | None,
+    runner_calling: RunnerCalling,
+    lock_registry: KeyedProjectLockRegistry,
+    forge_caller_factory: Callable[[], ForgeCalling],
+    orchestration_caller_factory: Callable[[], OrchestrationCalling],
     max_to_claim: int,
     active_occurrence_ids: set[str],
 ) -> dict[str, asyncio.Task[None]]:
@@ -548,10 +539,10 @@ async def spawn_pending_schedule_occurrences(
         database: Application-scoped ConsoleDatabase owner.
         daemon_executor_id: Daemon executor UUID claiming due occurrences.
         runtime_settings: Gateway runtime settings.
-        runner_calling: Optional Runner HTTP client.
-        lock_registry: Optional project lock registry.
-        forge_caller_factory: Optional Forge caller factory.
-        orchestration_caller_factory: Optional Orchestration caller factory.
+        runner_calling: Pooled Runner HTTP client.
+        lock_registry: Canonical project lock registry.
+        forge_caller_factory: Factory producing Forge callers.
+        orchestration_caller_factory: Factory producing Orchestration callers.
         max_to_claim: Maximum number of occurrences to claim on this tick.
         active_occurrence_ids: Occurrence identifiers already running in background tasks.
     Return:

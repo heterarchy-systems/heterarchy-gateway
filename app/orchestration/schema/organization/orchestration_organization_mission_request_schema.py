@@ -4,7 +4,7 @@ from typing import Annotated, Self
 
 from pydantic import Field, model_validator
 
-from app.orchestration.application.inner_dto.organization.organization_mission_inner_dto import (
+from app.orchestration.application.inner_dto.organization.organization_mission_command_inner_dto import (
     OrganizationMissionCandidateEvidenceRecordCommandDto,
     OrganizationMissionCandidateResponseRecordCommandDto,
     OrganizationMissionCloseCommandDto,

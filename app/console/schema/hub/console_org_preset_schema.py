@@ -194,6 +194,21 @@ class ApplyOrganizationPresetRequest(ConsoleInputModel):
         str,
         Field(description="Target canonical workspace UUID.", min_length=1, max_length=128),
     ]
+    organization_id: Annotated[
+        str | None,
+        Field(
+            description="Optional target existing Organization UUID inside workspace_id.",
+            max_length=128,
+        ),
+    ] = None
+    create_new: Annotated[
+        bool,
+        Field(
+            description=(
+                "When True, create a brand-new Organization in workspace_id alongside existing ones."
+            )
+        ),
+    ] = False
     organization_name: Annotated[
         str | None,
         Field(description="Optional Organization display name override.", max_length=128),
@@ -219,6 +234,22 @@ class ApplyOrganizationPresetRequest(ConsoleInputModel):
         Return:
             Canonical lowercase hyphenated UUID string.
         """
+        parsed = require_non_nil_uuid(value=parse_wire_uuid(value=value.strip()))
+        result = str(parsed)
+        return result
+
+    @field_validator("organization_id")
+    @classmethod
+    def validate_optional_organization_id(cls, value: str | None) -> str | None:
+        """Require a canonical non-nil Organization UUID when explicitly provided.
+
+        Args:
+            value: Optional raw Organization UUID string.
+        Return:
+            Canonical lowercase hyphenated UUID string or None.
+        """
+        if value is None or not value.strip():
+            return None
         parsed = require_non_nil_uuid(value=parse_wire_uuid(value=value.strip()))
         result = str(parsed)
         return result

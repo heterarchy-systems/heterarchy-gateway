@@ -219,6 +219,13 @@ class LaunchDagRunMcpServerOptionalFilter(BaseFilter):
         str | None,
         Field(description="Optional Streamable HTTP endpoint URL."),
     ] = None
+    has_read_pin: Annotated[
+        bool | None,
+        Field(
+            alias="hasReadPin",
+            description="Optional true marker when bridged server has >=1 READ pin.",
+        ),
+    ] = None
 
 
 class LaunchDagRunOptionalFilter(BaseFilter):

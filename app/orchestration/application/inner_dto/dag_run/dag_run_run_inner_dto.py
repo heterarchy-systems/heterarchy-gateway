@@ -26,6 +26,7 @@ from app.orchestration.application.inner_dto.types.dag_run.dag_run_run_types imp
     DagRunEscalationDict,
     DagRunInspectionResponseDict,
     DagRunListResponseDict,
+    DeleteDagRunResponseDict,
     ForgeCreateDagRunRequestDict,
     ForgeCreateDagRunResponseDict,
     KillDagRunMemberRequestDict,
@@ -360,5 +361,29 @@ class KillDagRunMemberInnerDto:
         """
         result = KillDagRunMemberResponseDict(
             killedMembers=[member.to_dict() for member in self.killed_members]
+        )
+        return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DeleteDagRunInnerDto:
+    """Immutable authoritative DAG-run hard-delete receipt."""
+
+    workspace_id: UUID
+    dag_run_id: UUID
+    deleted: bool
+
+    def to_dict(self) -> DeleteDagRunResponseDict:
+        """Serialize the DAG-run hard-delete receipt in camelCase wire form.
+
+        Args:
+            None.
+        Return:
+            Complete camelCase DAG-run delete receipt dictionary.
+        """
+        result = DeleteDagRunResponseDict(
+            workspaceId=str(self.workspace_id),
+            dagRunId=str(self.dag_run_id),
+            deleted=self.deleted,
         )
         return result

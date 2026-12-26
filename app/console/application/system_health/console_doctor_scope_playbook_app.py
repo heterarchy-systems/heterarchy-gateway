@@ -9,10 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.hub.console_project_app import load_console_projects
 from app.console.application.hub.console_project_lock_registry import KeyedProjectLockRegistry
-from app.console.application.hub.console_project_scope_app import (
-    ConsoleProjectScopeApplication,
-    list_scope_intent_records,
-)
+from app.console.application.hub.console_project_scope_app import ConsoleProjectScopeApplication
+from app.console.application.hub.console_project_scope_intent_store import list_scope_intent_records
 from app.console.application.notifications.console_notification_reconciler import (
     ConsoleNotificationReconciler,
 )

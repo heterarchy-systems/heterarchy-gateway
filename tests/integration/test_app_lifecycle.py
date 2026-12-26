@@ -84,7 +84,11 @@ def test_health_probes_distinguish_process_and_database(
             assert readiness.json() == {"status": "ready" if database_available else "not_ready"}
             assert heartbeat.json() == {
                 **readiness.json(),
-                "checks": {"database": "ok" if database_available else "unavailable"},
+                "checks": {
+                    "database": "ok" if database_available else "unavailable",
+                    "redis": "ok",
+                    "local_auth": "disabled",
+                },
             }
 
 

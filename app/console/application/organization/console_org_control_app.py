@@ -7,18 +7,13 @@ from sqlalchemy import delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.console_discussion_app import ConsoleDiscussionApplication
-from app.console.application.hub.folders.console_record_cleanup_app import (
-    tombstone_console_items,
-)
-from app.console.application.hub.schedule.console_schedule_approval_app import (
-    clear_parked_schedule_occurrences_in_session,
-)
-from app.console.application.organization.console_org_cleanup_app import (
-    purge_unlocked_orchestration_team_rows,
-)
 from app.console.database.console_hub_orm import (
     ScheduledOccurrenceORM,
     ScheduleORM,
+)
+from app.console.database.console_item_cleanup_db import (
+    hard_delete_console_dag_run_rows,
+    hard_delete_console_discussion_rows,
 )
 from app.console.exceptions.console_exceptions import console_not_found_error
 from app.console.schema.hub.console_org_control_schema import (
@@ -26,7 +21,6 @@ from app.console.schema.hub.console_org_control_schema import (
     StopOrganizationTeamResponse,
 )
 from app.console.utils.time_utils import now_epoch_ms
-from app.orchestration.application.autonomy.autonomy_snapshot_app import AutonomySnapshotApplication
 from app.orchestration.application.dag_run.dag_run_event_app import DagRunConvergenceApplication
 from app.orchestration.application.dag_run.dag_run_run_app import DagRunApplication
 from app.orchestration.application.inner_dto.orchestration_outcome_dto import (
@@ -38,24 +32,19 @@ from app.orchestration.application.inner_dto.types.organization.organization_nat
 from app.orchestration.application.organization.organization_native_app import (
     OrganizationNativeApplication,
 )
-from app.orchestration.exceptions.orchestration_exceptions import (
-    OrchestrationBackendErrorResponse,
-)
 from app.orchestration.schema.dag_run.orchestration_dag_run_event_schema import AbortDagRunRequest
 from app.orchestration.schema.dag_run.orchestration_dag_run_run_schema import (
     DagRunInspectionResponse,
     DagRunListResponse,
 )
 from app.orchestration.schema.dag_run.orchestration_dag_run_state_schema import DagRunSchema
-from app.orchestration.schema.execution.orchestration_execution_schema import (
-    PurgeExecutionSnapshotsByDagRunRequest,
-)
 from app.orchestration.schema.organization.orchestration_native_organization_request_schema import (
     OrganizationTeamDeleteRequest,
 )
 from app.orchestration.schema.organization.orchestration_native_organization_schema import (
     OrganizationLedgerResponse,
 )
+from app.orchestration.utils.orchestration_route_utils import raise_on_orchestration_rejection
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.exception import BaseExcept, OrchestrationExcept
 from app.shared.filter_module.orchestration_filter import (
@@ -63,7 +52,6 @@ from app.shared.filter_module.orchestration_filter import (
     DagRunListFilter,
 )
 from app.shared.ingredient_element.gateway.console_hub_enums import (
-    ConsoleItemKindEnum,
     ScheduleExecutionKindEnum,
 )
 from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
@@ -75,29 +63,6 @@ _OPEN_DAG_STATES: tuple[str, ...] = (
     DagRunStateEnum.REPLAN_REQUESTED.value,
     DagRunStateEnum.HUMAN_REVIEW.value,
 )
-
-
-def _raise_on_upstream_rejection[ResultDictT](
-    *,
-    outcome: OrchestrationOutcomeDto[ResultDictT],
-) -> None:
-    """Raise OrchestrationExcept preserving status and domain code when upstream rejects.
-
-    Args:
-        outcome: Typed Orchestration outcome from an upstream call.
-    Return:
-        None when the upstream call succeeded.
-    Raises:
-        OrchestrationExcept: Upstream returned a domain error payload.
-    """
-    if outcome.body_kind is UpstreamReplyKind.ERROR:
-        rejection = OrchestrationBackendErrorResponse.model_validate(outcome.response)
-        raise OrchestrationExcept(
-            status_code=outcome.status_code,
-            code=rejection.code,
-            message=rejection.message,
-            retryable=rejection.retryable,
-        )
 
 
 async def _fetch_org_ledger(
@@ -116,7 +81,7 @@ async def _fetch_org_ledger(
     outcome = await OrganizationNativeApplication(calling=orchestration_calling).fetch_ledger(
         organization_id=organization_id
     )
-    _raise_on_upstream_rejection(outcome=outcome)
+    raise_on_orchestration_rejection(outcome=outcome)
     return OrganizationLedgerResponse.model_validate(outcome.response)
 
 
@@ -158,7 +123,7 @@ async def _list_workspace_dag_runs(
         filters=DagRunListFilter(limit=MAX_DAG_RUN_LIST_SIZE),
     )
     if outcome.body_kind is not UpstreamReplyKind.RESULT:
-        _raise_on_upstream_rejection(outcome=outcome)
+        raise_on_orchestration_rejection(outcome=outcome)
     return list(DagRunListResponse.model_validate(outcome.response).runs)
 
 
@@ -167,7 +132,7 @@ async def _abort_dag_runs(
     orchestration_calling: OrchestrationCalling,
     workspace_id: UUID,
     runs: list[DagRunSchema],
-    session: AsyncSession | None = None,
+    session: AsyncSession,
 ) -> list[str]:
     """Abort open runs and list only those confirmed aborted by this request.
 
@@ -175,7 +140,7 @@ async def _abort_dag_runs(
         orchestration_calling: Request-scoped Orchestration caller.
         workspace_id: Target workspace UUID.
         runs: Matching DAG-run records to inspect and abort when open.
-        session: Optional Console session used to clear linked parked schedule occurrences.
+        session: Open Console session used to clear linked parked schedule occurrences.
     Return:
         Ordered list of newly confirmed aborted DAG-run UUID strings. Terminal 409 readbacks
         are omitted.
@@ -186,21 +151,22 @@ async def _abort_dag_runs(
     for run in runs:
         if str(run.state) not in _OPEN_DAG_STATES:
             continue
-        outcome = await convergence_app.abort(
+        outcome = await convergence_app.abort_in_session(
             workspace_id=workspace_id,
             dag_run_id=run.dag_run_id,
             request=AbortDagRunRequest(),
+            session=session,
         )
         if outcome.status_code == status.HTTP_409_CONFLICT:
             readback = await dag_run_app.inspect_dag_run(
                 workspace_id=workspace_id,
                 dag_run_id=run.dag_run_id,
             )
-            _raise_on_upstream_rejection(outcome=readback)
+            raise_on_orchestration_rejection(outcome=readback)
             current_run = DagRunInspectionResponse.model_validate(readback.response).run
             if str(current_run.state) in _OPEN_DAG_STATES:
                 if outcome.body_kind is UpstreamReplyKind.ERROR:
-                    _raise_on_upstream_rejection(outcome=outcome)
+                    raise_on_orchestration_rejection(outcome=outcome)
                 raise OrchestrationExcept(
                     status_code=status.HTTP_409_CONFLICT,
                     code="orchestration_invalid_payload",
@@ -211,7 +177,7 @@ async def _abort_dag_runs(
             continue
 
         if outcome.body_kind is not UpstreamReplyKind.RESULT:
-            _raise_on_upstream_rejection(outcome=outcome)
+            raise_on_orchestration_rejection(outcome=outcome)
         aborted_run = DagRunSchema.model_validate(outcome.response)
         if str(aborted_run.state) != DagRunStateEnum.ABORTED.value:
             raise OrchestrationExcept(
@@ -220,12 +186,6 @@ async def _abort_dag_runs(
                 message="Orchestration did not confirm the DAG run was aborted",
                 retryable=False,
                 workspace_id=workspace_id,
-            )
-        if session is not None:
-            await clear_parked_schedule_occurrences_in_session(
-                session=session,
-                dag_run_id=run.dag_run_id,
-                aborted=True,
             )
         aborted.append(str(run.dag_run_id))
     return aborted
@@ -424,7 +384,6 @@ async def cascade_delete_organization_team(
     if outcome.body_kind is not UpstreamReplyKind.RESULT:
         return outcome
 
-    now_ms = now_epoch_ms()
     team_schedules = list(
         await session.scalars(select(ScheduleORM).where(ScheduleORM.team_id == team_id_str))
     )
@@ -453,32 +412,16 @@ async def cascade_delete_organization_team(
         )
         await session.execute(delete(ScheduleORM).where(ScheduleORM.schedule_id.in_(schedule_ids)))
 
-    meta_items: list[tuple[str, str]] = []
+    dag_run_app = DagRunApplication(calling=orchestration_calling)
     for run in team_dag_runs:
-        run_id_str = str(run.dag_run_id)
-        meta_items.append((ConsoleItemKindEnum.DAG.value, run_id_str))
-        meta_items.append((ConsoleItemKindEnum.DAG.value, f"dag-run-{run_id_str}"))
-    for disc_id in discussion_ids:
-        meta_items.append((ConsoleItemKindEnum.DISCUSSION.value, disc_id))
-
-    await tombstone_console_items(
-        session=session,
-        workspace_id=str(workspace_id),
-        items=meta_items,
-        now_ms=now_ms,
-    )
-    await session.commit()
-
-    if team_dag_runs:
-        snapshot_app = AutonomySnapshotApplication(orchestration_calling=orchestration_calling)
-        for run in team_dag_runs:
-            try:
-                await snapshot_app.purge_execution_snapshots(
-                    workspace_id=workspace_id,
-                    request=PurgeExecutionSnapshotsByDagRunRequest(dagRunId=run.dag_run_id),
-                )
-            except BaseExcept, OrchestrationExcept:
-                continue
+        try:
+            await dag_run_app.delete_dag_run(
+                workspace_id=workspace_id,
+                dag_run_id=run.dag_run_id,
+                session=session,
+            )
+        except BaseExcept, OrchestrationExcept:
+            continue
 
     if discussion_ids:
         discussion_app = ConsoleDiscussionApplication(orchestration_calling=orchestration_calling)
@@ -488,10 +431,13 @@ async def cascade_delete_organization_team(
             except BaseExcept, OrchestrationExcept:
                 continue
 
-    await purge_unlocked_orchestration_team_rows(
+    await hard_delete_console_dag_run_rows(
         session=session,
-        team_id=team_id,
-        dag_run_ids=tuple(run.dag_run_id for run in team_dag_runs),
-        discussion_session_ids=tuple(sorted(discussion_ids)),
+        dag_run_ids=[run.dag_run_id for run in team_dag_runs],
     )
+    await hard_delete_console_discussion_rows(
+        session=session,
+        session_ids=sorted(discussion_ids),
+    )
+    await session.commit()
     return outcome

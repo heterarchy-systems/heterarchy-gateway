@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from uuid import UUID
 
@@ -18,12 +19,19 @@ from app.console.application.hub.schedule.console_schedule_dag_scope_app import 
 from app.console.application.hub.schedule.console_schedule_team_app import (
     ResolvedMemberModel,
     fetch_profiles_by_id,
+    rebuild_discussion_request,
 )
 from app.console.exceptions.console_exceptions import console_conflict_error, console_invalid_error
+from app.console.schema.chat.console_chat_schema import ConsoleChatRequest
+from app.console.schema.discussion.console_discussion_request_schema import (
+    DiscussionModelsInputSchema,
+    DiscussionSeatSpecInputSchema,
+)
 from app.console.schema.hub.console_schedule_schema import (
     ScheduledAction,
     ScheduledChatAction,
     ScheduledDagAction,
+    ScheduledDagRequest,
     ScheduledDiscussionAction,
 )
 from app.orchestration.application.dag_run.dag_run_run_app import (
@@ -38,6 +46,7 @@ from app.orchestration.application.organization.organization_native_app import (
 )
 from app.orchestration.schema.profile.orchestration_profile_schema import ProfileResponse
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
+from app.shared.exception import OrchestrationExcept
 from app.shared.exception.base_exception import BaseExcept
 from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleCliProviderEnum
 from app.shared.ingredient_element.gateway.console_discussion_enums import (
@@ -50,6 +59,8 @@ from app.shared.ingredient_element.orchestration.organization_enums import (
 )
 from app.shared.ingredient_element.orchestration.profile_enums import ProfileLifecycleStateEnum
 from app.shared.utils.model_policy import is_retired_model, is_valid_effect_key
+
+_LOGGER = logging.getLogger(__name__)
 
 _VALID_CLI_PROVIDERS = {item.value for item in ConsoleCliProviderEnum}
 
@@ -247,7 +258,12 @@ async def resolve_dag_caller_profile_id(
             workspace_id=ws_uuid,
             dag_run_id=run_uuid,
         )
-    except BaseExcept, RuntimeError, ValueError:
+    except (OrchestrationExcept, BaseExcept) as error:
+        _LOGGER.warning(
+            "Failed to inspect DAG run %s while resolving schedule caller profile: %s",
+            run_uuid,
+            error.code,
+        )
         return None
     if outcome.body_kind is not UpstreamReplyKind.RESULT or "members" not in outcome.response:
         return None
@@ -479,42 +495,75 @@ def bind_organizer_model_onto_action(
         Updated ScheduledAction whose primary/coordinator/moderator seat uses organizer's model.
     """
     if isinstance(action, ScheduledChatAction):
+        chat_req = action.request
         return ScheduledChatAction(
             kind="chat",
-            request=action.request.model_copy(
-                update={
-                    "provider": ConsoleCliProviderEnum(organizer.provider),
-                    "model_id": organizer.model_id,
-                    "effect": organizer.effect,
-                }
+            request=ConsoleChatRequest(
+                thread_id=chat_req.thread_id,
+                workspace_id=chat_req.workspace_id,
+                workspace_name=chat_req.workspace_name,
+                workspace_path=chat_req.workspace_path,
+                message=chat_req.message,
+                model_id=organizer.model_id,
+                provider=ConsoleCliProviderEnum(organizer.provider),
+                effect=organizer.effect,
+                fast_mode=chat_req.fast_mode,
+                enable_web_search=chat_req.enable_web_search,
+                approval_mode=chat_req.approval_mode,
+                attached_skills=chat_req.attached_skills,
+                image_paths=chat_req.image_paths,
             ),
         )
     if isinstance(action, ScheduledDagAction):
+        dag_req = action.request
         return ScheduledDagAction(
             kind="dag",
-            request=action.request.model_copy(
-                update={
-                    "provider": ConsoleCliProviderEnum(organizer.provider),
-                    "model_id": organizer.model_id,
-                    "effect": organizer.effect,
-                }
+            request=ScheduledDagRequest(
+                scope=dag_req.scope,
+                authority=dag_req.authority,
+                count=dag_req.count,
+                provider=ConsoleCliProviderEnum(organizer.provider),
+                model_id=organizer.model_id,
+                effect=organizer.effect,
+                prompt=dag_req.prompt,
+                approval_mode=dag_req.approval_mode,
+                agent_slots=list(dag_req.agent_slots),
+                excluded_model_ids=list(dag_req.excluded_model_ids),
+                workspace_host_path=dag_req.workspace_host_path,
+                staged_dag_waves=dag_req.staged_dag_waves,
+                autonomous_coordinator=dag_req.autonomous_coordinator,
+                settlement_mode=dag_req.settlement_mode,
+                ceo_full_delegation=dag_req.ceo_full_delegation,
+                allow_degraded_ceo_settlement=dag_req.allow_degraded_ceo_settlement,
             ),
         )
     disc_req = action.request
     if disc_req.models is not None:
-        updated_mod = disc_req.models.moderator.model_copy(
-            update={
-                "id": organizer.model_id,
-                "label": f"{organizer.display_name} · {organizer.role}"[:120],
-                "provider": DiscussionSeatProviderEnum(organizer.provider),
-                "model_id": organizer.model_id,
-                "effect": organizer.effect,
-            }
+        mod = disc_req.models.moderator
+        updated_mod = DiscussionSeatSpecInputSchema(
+            id=organizer.model_id,
+            label=f"{organizer.display_name} · {organizer.role}"[:120],
+            provider=DiscussionSeatProviderEnum(organizer.provider),
+            modelId=organizer.model_id,
+            effect=organizer.effect,
+            assistantCount=mod.assistant_count,
+            assistant=mod.assistant,
+            attachedSkills=list(mod.attached_skills),
+        )
+        updated_models = DiscussionModelsInputSchema(
+            a=disc_req.models.a,
+            moderator=updated_mod,
+            b=disc_req.models.b,
+            c=disc_req.models.c,
+            d=disc_req.models.d,
+            e=disc_req.models.e,
         )
         return ScheduledDiscussionAction(
             kind="discussion",
-            request=disc_req.model_copy(
-                update={"models": disc_req.models.model_copy(update={"moderator": updated_mod})}
+            request=rebuild_discussion_request(
+                request=disc_req,
+                models=updated_models,
+                participants=disc_req.participants,
             ),
         )
     return action

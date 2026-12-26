@@ -3,8 +3,11 @@
 from app.orchestration.application.inner_dto.realtime_inner_dto import (
     OrchestrationRealtimeEventDto,
     OrchestrationResyncNoticeDto,
+    RealtimeCommentFrameDto,
+    RealtimeEventFrameDto,
     RealtimeLagDetailsDto,
     RealtimeLagReasonDto,
+    RealtimeResyncFrameDto,
     RealtimeSseFrameDto,
 )
 from app.orchestration.schema.realtime.orchestration_realtime_event_schema import (
@@ -21,7 +24,6 @@ from app.shared.ingredient_element.orchestration.realtime_enums import (
     RealtimeRetryDigitLimitEnum,
     RealtimeSourceChunkByteLimitEnum,
     RealtimeSseEventNameEnum,
-    RealtimeSseFrameKindEnum,
 )
 from app.shared.sse.sse_streaming import encode_sse_frame as encode_shared_sse_frame
 from app.shared.types.base_types import JsonValue
@@ -42,7 +44,7 @@ def _check_wire_frame_size(frame: bytes) -> bytes:
     return result
 
 
-def encode_event_frame(frame: RealtimeSseFrameDto) -> bytes:
+def encode_event_frame(frame: RealtimeEventFrameDto) -> bytes:
     """Encode one state-change event and its source resume cursor.
 
     Args:
@@ -50,12 +52,8 @@ def encode_event_frame(frame: RealtimeSseFrameDto) -> bytes:
     Return:
         Complete SSE event bytes.
     """
-    if (
-        frame.event is None
-        or frame.event_name is not RealtimeSseEventNameEnum.STATE_CHANGED
-        or frame.cursor is None
-    ):
-        raise ValueError("Realtime event frame is incomplete")
+    if frame.event_name is not RealtimeSseEventNameEnum.STATE_CHANGED:
+        raise ValueError("Realtime event frame has an unexpected SSE event name")
     data = encode_json(value=validate_json_object(value=frame.event.to_dict())).decode("utf-8")
     result = encode_shared_sse_frame(
         event=frame.event_name.value,
@@ -66,7 +64,7 @@ def encode_event_frame(frame: RealtimeSseFrameDto) -> bytes:
     return result
 
 
-def encode_resync_frame(frame: RealtimeSseFrameDto) -> bytes:
+def encode_resync_frame(frame: RealtimeResyncFrameDto) -> bytes:
     """Encode the source's terminal resync event and retry guidance.
 
     Args:
@@ -74,12 +72,8 @@ def encode_resync_frame(frame: RealtimeSseFrameDto) -> bytes:
     Return:
         Complete terminal SSE event bytes.
     """
-    if (
-        frame.resync is None
-        or frame.event_name is not RealtimeSseEventNameEnum.RESYNC_REQUIRED
-        or frame.retry_ms is None
-    ):
-        raise ValueError("Realtime resync frame is incomplete")
+    if frame.event_name is not RealtimeSseEventNameEnum.RESYNC_REQUIRED:
+        raise ValueError("Realtime resync frame has an unexpected SSE event name")
     data = encode_json(value=validate_json_object(value=frame.resync.to_dict())).decode("utf-8")
     result = encode_shared_sse_frame(
         event=frame.event_name.value,
@@ -90,7 +84,7 @@ def encode_resync_frame(frame: RealtimeSseFrameDto) -> bytes:
     return result
 
 
-def encode_comment_frame(frame: RealtimeSseFrameDto) -> bytes:
+def encode_comment_frame(frame: RealtimeCommentFrameDto) -> bytes:
     """Encode one source comment or keepalive frame.
 
     Args:
@@ -98,30 +92,26 @@ def encode_comment_frame(frame: RealtimeSseFrameDto) -> bytes:
     Return:
         Complete SSE comment bytes.
     """
-    if frame.comment is None:
-        raise ValueError("Realtime comment frame is incomplete")
     lines = frame.comment.split("\n")
     result = "".join(f":{line}\n" for line in lines).encode("utf-8") + b"\n"
     return _check_wire_frame_size(frame=result)
 
 
-def encode_sse_frame(frame: RealtimeSseFrameDto) -> bytes:
+def encode_realtime_sse_frame(frame: RealtimeSseFrameDto) -> bytes:
     """Encode one validated source frame in SSE wire form.
 
     Args:
-        frame: Validated source event, resync, comment, or end marker.
+        frame: Validated source event, resync, or comment frame.
     Return:
         Bounded UTF-8 SSE frame bytes.
     """
-    match frame.kind:
-        case RealtimeSseFrameKindEnum.EVENT:
+    match frame:
+        case RealtimeEventFrameDto():
             result = encode_event_frame(frame=frame)
-        case RealtimeSseFrameKindEnum.RESYNC:
+        case RealtimeResyncFrameDto():
             result = encode_resync_frame(frame=frame)
-        case RealtimeSseFrameKindEnum.COMMENT:
+        case RealtimeCommentFrameDto():
             result = encode_comment_frame(frame=frame)
-        case RealtimeSseFrameKindEnum.END:
-            result = b""
     return result
 
 
@@ -258,16 +248,7 @@ class RealtimeSseFrameParser:
         """
         if not self._data_lines:
             if self._comment_lines:
-                frame = RealtimeSseFrameDto(
-                    kind=RealtimeSseFrameKindEnum.COMMENT,
-                    event_name=None,
-                    cursor=None,
-                    sequence=None,
-                    retry_ms=None,
-                    comment="\n".join(self._comment_lines),
-                    event=None,
-                    resync=None,
-                )
+                frame = RealtimeCommentFrameDto(comment="\n".join(self._comment_lines))
                 return frame
             return None
         event_name = RealtimeSseEventNameEnum(self._event_name)
@@ -330,15 +311,11 @@ class RealtimeSseFrameParser:
             occurred_at_ms=schema.occurred_at_ms,
         )
         cursor = f"{event.epoch}:{event.sequence}"
-        result = RealtimeSseFrameDto(
-            kind=RealtimeSseFrameKindEnum.EVENT,
+        result = RealtimeEventFrameDto(
             event_name=RealtimeSseEventNameEnum.STATE_CHANGED,
             cursor=cursor,
             sequence=event.sequence,
-            retry_ms=None,
-            comment=None,
             event=event,
-            resync=None,
         )
         return result
 
@@ -371,14 +348,9 @@ class RealtimeSseFrameParser:
             current_epoch=schema.current_epoch,
             last_delivered_sequence=schema.last_delivered_sequence,
         )
-        result = RealtimeSseFrameDto(
-            kind=RealtimeSseFrameKindEnum.RESYNC,
+        result = RealtimeResyncFrameDto(
             event_name=RealtimeSseEventNameEnum.RESYNC_REQUIRED,
-            cursor=None,
-            sequence=None,
             retry_ms=retry_ms,
-            comment=None,
-            event=None,
             resync=notice,
         )
         return result

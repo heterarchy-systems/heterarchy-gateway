@@ -29,7 +29,7 @@ class ForgeCalling(BaseCalling):
         trace: RequestTrace | None = None,
         failure_scenario: FailureScenario | None = None,
         *,
-        authorization: str | None = None,
+        authorization: str | None,
     ) -> None:
         """Initialize the Forge API caller.
 

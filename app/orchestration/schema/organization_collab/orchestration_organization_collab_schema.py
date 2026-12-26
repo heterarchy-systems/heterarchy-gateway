@@ -317,3 +317,27 @@ class OrganizationCollabInspectionResponse(StrictSchemaModel):
             description="Ordered CEO full-delegation arbitration receipts.",
         ),
     ]
+
+
+class DeleteOrganizationCollabResponse(StrictSchemaModel):
+    """Authoritative hard-delete receipt for one 2-tier Organization collaboration session."""
+
+    organization_id: Annotated[
+        NonNilCanonicalOrganizationUUID,
+        Field(alias="organizationId", description="Owning Organization UUID."),
+    ]
+    collab_session_id: Annotated[
+        NonNilCanonicalOrganizationUUID,
+        Field(alias="collabSessionId", description="Target collaboration session UUID."),
+    ]
+    deleted: Annotated[
+        bool,
+        Field(description="True when the collaboration session existed and was hard-deleted."),
+    ]
+    deleted_dag_run_ids: Annotated[
+        list[NonNilCanonicalOrganizationUUID],
+        Field(
+            alias="deletedDagRunIds",
+            description="Child Team DAG-run UUIDs hard-deleted alongside the session.",
+        ),
+    ]

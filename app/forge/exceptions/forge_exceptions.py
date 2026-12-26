@@ -11,11 +11,12 @@ from app.forge.application.inner_dto.forge_envelope_dto import (
     ForgeDagRunWorkspaceReadbackDto,
     ForgeWireErrorDto,
 )
-from app.forge.schema.envelope.forge_envelope_schema import (
+from app.forge.schema.types.forge_types import (
     ForgeApiVersion,
+    ForgeErrorCode,
     ForgeFailureFlag,
+    ForgeUUID,
 )
-from app.forge.schema.types.forge_types import ForgeErrorCode, ForgeUUID
 from app.shared.base_schema import StrictSchemaModel
 from app.shared.exception.forge_exception import ForgeErrorResponse
 from app.shared.ingredient_element.forge.forge_enums import (

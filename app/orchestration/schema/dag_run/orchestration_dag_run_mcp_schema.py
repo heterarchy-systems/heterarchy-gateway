@@ -30,6 +30,7 @@ _MCP_SERVER_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
     ("command", None),
     ("args", []),
     ("url", None),
+    ("hasReadPin", False),
 )
 
 
@@ -185,6 +186,15 @@ class LaunchDagRunMcpServerSchema(StrictSchemaModel):
             description="Closed capability class: read_only or write_capable.",
         ),
     ]
+    has_read_pin: Annotated[
+        bool,
+        Field(
+            alias="hasReadPin",
+            description=(
+                "True when a bridged (non-HTTPS) server carries at least one reviewed READ pin."
+            ),
+        ),
+    ]
 
     @model_validator(mode="before")
     @classmethod
@@ -247,5 +257,6 @@ class LaunchDagRunMcpServerSchema(StrictSchemaModel):
             args=tuple(self.args) if transport == McpRegistryTransportEnum.STDIO else (),
             url=cleaned_url,
             access_class=McpAccessClassEnum(self.access_class),
+            has_read_pin=self.has_read_pin,
         )
         return result

@@ -16,16 +16,21 @@ from app.console.exceptions.console_exceptions import CONSOLE_ERROR_RESPONSES
 from app.console.schema.discussion.console_discussion_harness_schema import (
     DiscussionHarnessResponse,
 )
-from app.console.schema.discussion.console_discussion_schema import (
+from app.console.schema.discussion.console_discussion_request_schema import (
     CreateDiscussionRequest,
-    DiscussionDeleteResponse,
     DiscussionInterventionRequest,
-    DiscussionListResponse,
-    DiscussionSessionResponse,
     UpdateDiscussionRequest,
 )
-from app.console.utils.cli_utils import ensure_local_cli_chat_request
-from app.console.utils.notification_recovery_utils import local_notification_recipient_id
+from app.console.schema.discussion.console_discussion_schema import (
+    DiscussionDeleteResponse,
+    DiscussionListResponse,
+    DiscussionSessionResponse,
+)
+from app.console.utils.cli_utils import (
+    ensure_local_cli_chat_request,
+    explicit_orchestration_authorization,
+)
+from app.console.utils.notification_key_utils import local_notification_recipient_id
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.api_calling_box.orchestration_event_calling import OrchestrationEventCalling
 from app.shared.filter_module.console_filter import (
@@ -41,23 +46,6 @@ router = APIRouter(
     route_class=DishkaRoute,
     dependencies=[Depends(ensure_local_cli_chat_request)],
 )
-
-
-def _discussion_recipient_context(*, request: Request) -> tuple[str, str | None]:
-    """Extract recipient scope and explicit caller authorization from Discussion HTTP requests.
-
-    Args:
-        request: Incoming FastAPI HTTP request.
-    Return:
-        Tuple ``(recipient_id, explicit_authorization)``.
-    """
-    orch_auth = request.headers.get("x-orchestration-authorization")
-    bearer_auth = request.headers.get("authorization")
-    recipient_id = local_notification_recipient_id()
-    raw = orch_auth if orch_auth is not None and orch_auth.strip() else bearer_auth
-    cleaned_auth = raw.strip() if raw is not None and raw.strip() else None
-    pair = (recipient_id, cleaned_auth)
-    return pair
 
 
 @router.get(
@@ -109,7 +97,8 @@ async def create_discussion_route(
     reconciler: FromDishka[ConsoleNotificationReconciler],
 ) -> DiscussionSessionResponse:
     """Create and launch a Discussion Arena session in Orchestration."""
-    recipient_id, explicit_auth = _discussion_recipient_context(request=request)
+    recipient_id = local_notification_recipient_id()
+    explicit_auth = explicit_orchestration_authorization(request=request)
     reconciler.register_recipient(recipient_id=recipient_id, authorization=explicit_auth)
     result = await ConsoleDiscussionApplication(
         orchestration_calling=orchestration_calling
@@ -226,7 +215,8 @@ async def stream_discussion_route(
     reconciler: FromDishka[ConsoleNotificationReconciler],
 ) -> StreamingResponse:
     """Pass through the live Orchestration Discussion Arena SSE stream."""
-    recipient_id, explicit_auth = _discussion_recipient_context(request=request)
+    recipient_id = local_notification_recipient_id()
+    explicit_auth = explicit_orchestration_authorization(request=request)
     reconciler.register_recipient(recipient_id=recipient_id, authorization=explicit_auth)
 
     async def _on_done() -> None:

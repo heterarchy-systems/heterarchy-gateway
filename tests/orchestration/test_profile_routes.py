@@ -977,7 +977,7 @@ def test_profile_mutation_checks_all_source_identity_echoes() -> None:
 
 
 def test_profile_routes_reject_retired_models_on_write_but_preserve_historical_reads() -> None:
-    """Reject GPT-5.x, GPT-6 Sol, and Gemini 3.8 Flash on writes while keeping active & readback intact."""
+    """Reject GPT-5.x, GPT-6 Sol, Gemini 3.8 Flash, and Gemini 4 Argon on writes while keeping active & readback intact."""
     retired_models = (
         "gpt-5.6-sol",
         "gpt-5.6-terra",
@@ -985,6 +985,9 @@ def test_profile_routes_reject_retired_models_on_write_but_preserve_historical_r
         "gpt-6-sol-high",
         "gemini-3.8-flash",
         "gemini-3-8-flash-high",
+        "gemini-4-argon",
+        "agy/gemini-4-argon",
+        "gemini-4-argon-high",
     )
     with GatewayTestClientBuilder().build_client() as client:
         for model in retired_models:
@@ -1009,7 +1012,13 @@ def test_profile_routes_reject_retired_models_on_write_but_preserve_historical_r
             )
             assert update_resp.status_code == 422, ("update", model)
 
-    active_models = ("gpt-6.1-sol", "gpt-6.2-sol", "gemini-4-argon")
+    active_models = (
+        "gpt-6.1-sol",
+        "gpt-6.2-sol",
+        "gemini-helium",
+        "claude-opus-5-6",
+        "claude-sonnet-5-6",
+    )
     for model in active_models:
         captured: list[httpx.Request] = []
         client = make_client(

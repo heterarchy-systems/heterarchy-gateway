@@ -3,7 +3,6 @@
 import asyncio
 from pathlib import Path
 from urllib.parse import urlsplit
-from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,6 +13,7 @@ from app.console.application.mcp_registry.console_mcp_discovery_parsers import (
     build_affinity_targets,
     build_candidate_from_entry,
     load_project_scan_roots,
+    read_claude_project_mcp_tables,
     read_json_mcp_table,
     read_toml_mcp_table,
 )
@@ -30,7 +30,10 @@ from app.console.utils.json_field_utils import as_json_object
 from app.console.utils.mcp_parser_utils import (
     antigravity_config_path,
     antigravity_plugins_root,
+    claude_code_config_path,
+    claude_desktop_config_path,
     codex_config_path,
+    gemini_cli_settings_path,
     read_plugin_manifest_meta,
 )
 from app.console.utils.runtime_settings_utils import is_forbidden_workspace_directory
@@ -140,9 +143,9 @@ def _collect_from_table(
     registered_ids: set[str],
     excluded_build_root: str | None,
     affinity_targets: tuple[WorkspaceAffinityTarget, ...],
-    explicit_workspace_id: str | None = None,
-    plugin_dir: Path | None = None,
-    manifest_name: str | None = None,
+    explicit_workspace_id: str | None,
+    plugin_dir: Path | None,
+    manifest_name: str | None,
 ) -> None:
     """Iterate one parsed MCP server table and merge valid candidates into ``by_id``.
 
@@ -337,13 +340,21 @@ def _scan_all_candidates_sync(
         unimportableReason=None,
     )
 
+    claude_cfg = claude_code_config_path()
+    claude_proj_tables = read_claude_project_mcp_tables(cfg_path=claude_cfg)
+
     for project in projects:
         project_dir = Path(project.host_path)
         if not is_non_symlink_directory(path=project_dir):
             continue
-        if is_forbidden_workspace_directory(resolved_dir=project_dir.resolve(strict=False)):
+        resolved_dir = project_dir.resolve(strict=False)
+        if is_forbidden_workspace_directory(resolved_dir=resolved_dir):
             continue
-        for json_cfg in (project_dir / ".mcp.json", project_dir / ".cursor" / "mcp.json"):
+        for json_cfg in (
+            project_dir / ".mcp.json",
+            project_dir / ".cursor" / "mcp.json",
+            project_dir / ".gemini" / "settings.json",
+        ):
             _collect_from_table(
                 table=read_json_mcp_table(cfg_path=json_cfg),
                 by_id=by_id,
@@ -353,6 +364,8 @@ def _scan_all_candidates_sync(
                 excluded_build_root=excluded_build_root,
                 affinity_targets=affinity_targets,
                 explicit_workspace_id=project.workspace_id,
+                plugin_dir=None,
+                manifest_name=None,
             )
         ws_codex_cfg = project_dir / ".codex" / "config.toml"
         _collect_from_table(
@@ -364,6 +377,23 @@ def _scan_all_candidates_sync(
             excluded_build_root=excluded_build_root,
             affinity_targets=affinity_targets,
             explicit_workspace_id=project.workspace_id,
+            plugin_dir=None,
+            manifest_name=None,
+        )
+        claude_ws_table = claude_proj_tables.get(str(project_dir)) or claude_proj_tables.get(
+            str(resolved_dir)
+        )
+        _collect_from_table(
+            table=claude_ws_table,
+            by_id=by_id,
+            source=McpDiscoverySourceEnum.WORKSPACE_CONFIG,
+            source_path=claude_cfg,
+            registered_ids=registered_ids,
+            excluded_build_root=excluded_build_root,
+            affinity_targets=affinity_targets,
+            explicit_workspace_id=project.workspace_id,
+            plugin_dir=None,
+            manifest_name=None,
         )
 
     codex_cfg = codex_config_path()
@@ -375,18 +405,38 @@ def _scan_all_candidates_sync(
         registered_ids=registered_ids,
         excluded_build_root=excluded_build_root,
         affinity_targets=affinity_targets,
+        explicit_workspace_id=None,
+        plugin_dir=None,
+        manifest_name=None,
     )
 
-    agy_cfg = antigravity_config_path()
-    _collect_from_table(
-        table=read_json_mcp_table(cfg_path=agy_cfg),
-        by_id=by_id,
-        source=McpDiscoverySourceEnum.ANTIGRAVITY_GLOBAL,
-        source_path=agy_cfg,
-        registered_ids=registered_ids,
-        excluded_build_root=excluded_build_root,
-        affinity_targets=affinity_targets,
-    )
+    for claude_global_cfg in (claude_cfg, claude_desktop_config_path()):
+        _collect_from_table(
+            table=read_json_mcp_table(cfg_path=claude_global_cfg),
+            by_id=by_id,
+            source=McpDiscoverySourceEnum.CLAUDE_GLOBAL,
+            source_path=claude_global_cfg,
+            registered_ids=registered_ids,
+            excluded_build_root=excluded_build_root,
+            affinity_targets=affinity_targets,
+            explicit_workspace_id=None,
+            plugin_dir=None,
+            manifest_name=None,
+        )
+
+    for agy_json_cfg in (antigravity_config_path(), gemini_cli_settings_path()):
+        _collect_from_table(
+            table=read_json_mcp_table(cfg_path=agy_json_cfg),
+            by_id=by_id,
+            source=McpDiscoverySourceEnum.ANTIGRAVITY_GLOBAL,
+            source_path=agy_json_cfg,
+            registered_ids=registered_ids,
+            excluded_build_root=excluded_build_root,
+            affinity_targets=affinity_targets,
+            explicit_workspace_id=None,
+            plugin_dir=None,
+            manifest_name=None,
+        )
     plugins_root = antigravity_plugins_root()
     if is_non_symlink_directory(path=plugins_root):
         for child in sorted(plugins_root.iterdir(), key=lambda item: item.name.lower()):
@@ -402,6 +452,7 @@ def _scan_all_candidates_sync(
                 registered_ids=registered_ids,
                 excluded_build_root=excluded_build_root,
                 affinity_targets=affinity_targets,
+                explicit_workspace_id=None,
                 plugin_dir=child,
                 manifest_name=manifest_name,
             )
@@ -423,20 +474,17 @@ async def discover_mcp_candidates(
     *,
     session: AsyncSession,
     registered_servers: list[ConsoleMcpServerItem],
-    excluded_build_root: str | None = None,
-    workspace_id: UUID | None = None,
+    excluded_build_root: str | None,
 ) -> list[DiscoveredMcpCandidateItem]:
     """Discover built-in, Codex, Antigravity, and workspace-local MCP candidates off-loop.
 
     Args:
         session: Open async console database session used to load registered projects.
         registered_servers: Complete registered catalog items for ``alreadyRegistered`` flags.
-        excluded_build_root: Optional active excluded build root path.
-        workspace_id: Optional target workspace UUID hint.
+        excluded_build_root: Active excluded build root path, or None when unset.
     Return:
         Deterministically ordered list of DiscoveredMcpCandidateItem entries.
     """
-    _ = workspace_id
     stmt = select(ConsoleProjectORM).order_by(
         ConsoleProjectORM.updated_at_ms.desc(),
         ConsoleProjectORM.project_id.asc(),

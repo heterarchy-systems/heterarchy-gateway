@@ -7,6 +7,7 @@ import pytest
 from fastapi import status
 from pydantic import JsonValue
 
+from app.console.utils.runtime_settings_utils import sync_runtime_env_defaults
 from app.shared.types.base_types import JsonObject
 from app.shared.types.json_contract import decode_json
 from tests.orchestration.test_dag_run_routes import (
@@ -972,7 +973,6 @@ def test_launch_dag_run_injects_scoped_r2_mcp_servers_syncs_runner_and_validates
         ),
         ("exceeds_max_16", too_many),
     ]
-    monkeypatch.setenv("HETERARCHY_EXCLUDED_BUILD_ROOT", "/Volumes/256.SSD/RustBuild")
     for case_id, bad_servers in invalid_mcp_cases:
         captured_bad: list[httpx.Request] = []
         with make_client(
@@ -982,6 +982,12 @@ def test_launch_dag_run_injects_scoped_r2_mcp_servers_syncs_runner_and_validates
             _launch_response_payload(driver_status="RUNNING"),
             captured_bad,
         ) as client:
+            sync_runtime_env_defaults(
+                public_origin=None,
+                excluded_build_root="/Volumes/256.SSD/RustBuild",
+                rust_build_root=None,
+                console_media_dir=None,
+            )
             bad_resp = client.post(
                 _GATEWAY_LAUNCH_PATH,
                 json=request_with_field(_minimal_launch_request(), "mcpServers", bad_servers),

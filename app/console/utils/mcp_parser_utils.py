@@ -1,5 +1,7 @@
 """Path resolution, schema description extraction, and catalog helpers for MCP discovery."""
 
+import os
+import sys
 from pathlib import Path
 
 from app.console.schema.hub.console_hub_schema import McpCatalogTemplate, McpConnectionItem
@@ -30,6 +32,55 @@ def codex_config_path() -> Path:
         Path to ~/.codex/config.toml.
     """
     result = Path.home() / ".codex" / "config.toml"
+    return result
+
+
+def claude_code_config_path() -> Path:
+    """Resolve the user's Claude Code CLI ~/.claude.json path.
+
+    Args:
+        None.
+    Return:
+        Path to ~/.claude.json.
+    """
+    result = Path.home() / ".claude.json"
+    return result
+
+
+def claude_desktop_config_path() -> Path:
+    """Resolve the user's platform-specific Claude Desktop claude_desktop_config.json path.
+
+    Args:
+        None.
+    Return:
+        Path to Claude Desktop's MCP configuration file for macOS, Windows, or Linux.
+    """
+    if sys.platform == "darwin":
+        result = (
+            Path.home()
+            / "Library"
+            / "Application Support"
+            / "Claude"
+            / "claude_desktop_config.json"
+        )
+    elif sys.platform == "win32":
+        appdata = os.environ.get("APPDATA")
+        base_dir = Path(appdata) if appdata else (Path.home() / "AppData" / "Roaming")
+        result = base_dir / "Claude" / "claude_desktop_config.json"
+    else:
+        result = Path.home() / ".config" / "Claude" / "claude_desktop_config.json"
+    return result
+
+
+def gemini_cli_settings_path() -> Path:
+    """Resolve the user's Gemini CLI ~/.gemini/settings.json path.
+
+    Args:
+        None.
+    Return:
+        Path to ~/.gemini/settings.json.
+    """
+    result = Path.home() / ".gemini" / "settings.json"
     return result
 
 

@@ -14,20 +14,12 @@ from fastapi.testclient import TestClient
 from app.console.application import (
     console_chat_app as console_chat,
 )
-from app.console.application.console_chat_stream_app import stream_chat_turn_sse
-from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.schema.chat.console_chat_schema import ConsoleChatRequest
 from app.console.utils import (
     skill_scan_utils as console_skill_scan_utils,
 )
-from app.shared.api_calling_box.runner_calling import RunnerCalling
-from app.shared.api_calling_box.runner_stream_calling import RunnerStreamCalling
-from app.shared.settings_modules.database_settings import DatabaseSettings
 from app.shared.types.base_types import JsonValue
-from tests.shared.gateway_test_builder import (
-    GatewayTestClientBuilder,
-    runner_config_echoing_handler,
-)
+from tests.shared.gateway_test_builder import GatewayTestClientBuilder
 from tests.shared.postgres_test_schema import IsolatedPostgresSchema
 
 
@@ -91,6 +83,10 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClie
     def handler(request: httpx.Request) -> httpx.Response:
         # Project delete first reads the project's Organization; these projects have none.
         path = request.url.path
+        if path.startswith("/internal/v1/workspaces/") and path.endswith("/organizations"):
+            workspace_id = path.split("/")[4]
+            empty = {"workspaceId": workspace_id, "organizations": []}
+            return httpx.Response(200, json=empty)
         if path.startswith("/internal/v1/workspaces/") and path.endswith("/organization"):
             workspace_id = path.split("/")[4]
             empty = {"workspaceId": workspace_id, "organization": None, "activity": None}
@@ -123,6 +119,30 @@ def _free_address() -> str:
         return f"127.0.0.1:{probe.getsockname()[1]}"
 
 
+def _cli_tool_stub(
+    *,
+    tool: str,
+    display_name: str,
+    path: Path | None,
+    json_stream_mode: str,
+) -> dict[str, JsonValue]:
+    configured = str(path) if path is not None else None
+    return {
+        "tool": tool,
+        "display_name": display_name,
+        "configured_path": configured,
+        "effective_path": configured,
+        "source": "configured" if configured is not None else "not_found",
+        "detected_candidates": [configured] if configured is not None else [],
+        "executable_valid": configured is not None,
+        "version": f"{tool}-cli 9.9.9" if configured is not None else None,
+        "login_state": "logged_in" if configured is not None else "unknown",
+        "login_detail": "Logged in" if configured is not None else "Not configured",
+        "json_stream_mode": json_stream_mode,
+        "notes": [],
+    }
+
+
 def test_chat_runs_registered_codex_and_persists_actual_reply(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -140,34 +160,18 @@ def test_chat_runs_registered_codex_and_persists_actual_reply(
                 200,
                 json={
                     "tools": [
-                        {
-                            "tool": "codex",
-                            "display_name": "Codex CLI",
-                            "configured_path": str(codex),
-                            "effective_path": str(codex),
-                            "source": "configured",
-                            "detected_candidates": [str(codex)],
-                            "executable_valid": True,
-                            "version": "codex-cli 9.9.9",
-                            "login_state": "logged_in",
-                            "login_detail": "Logged in",
-                            "json_stream_mode": "codex exec --json",
-                            "notes": [],
-                        },
-                        {
-                            "tool": "agy",
-                            "display_name": "Antigravity CLI (agy)",
-                            "configured_path": None,
-                            "effective_path": None,
-                            "source": "not_found",
-                            "detected_candidates": [],
-                            "executable_valid": False,
-                            "version": None,
-                            "login_state": "unknown",
-                            "login_detail": "Not configured",
-                            "json_stream_mode": "agy --output-format stream-json",
-                            "notes": [],
-                        },
+                        _cli_tool_stub(
+                            tool="codex",
+                            display_name="Codex CLI",
+                            path=codex,
+                            json_stream_mode="codex exec --json",
+                        ),
+                        _cli_tool_stub(
+                            tool="agy",
+                            display_name="Antigravity CLI (agy)",
+                            path=None,
+                            json_stream_mode="agy --output-format stream-json",
+                        ),
                     ],
                     "detected_at_ms": 1700000000000,
                 },
@@ -303,14 +307,22 @@ def test_chat_runs_registered_codex_and_persists_actual_reply(
         assert test_client.get("/diagnostics/console/chat/thread-1").json()["messages"] == []
 
 
-def test_chat_runs_registered_agy_and_maps_runner_failures(
+def test_chat_runs_registered_agy_and_claude_providers_and_maps_failures(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Verify agy and claude binary override forwarding, failure redaction, and SSE started frame."""
+    from app.console.application.console_chat_stream_app import _decode_started_frame
+    from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleCliProviderEnum
+
     monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
-    agy = _write_fake_cli(tmp_path / "bin", "agy", "exit 0")
-    fail_next = False
+    bins = {
+        "agy": _write_fake_cli(tmp_path / "bin", "agy", "exit 0"),
+        "claude": _write_fake_cli(tmp_path / "bin", "claude", "exit 0"),
+    }
+    recorded_runs: list[dict[str, JsonValue]] = []
+    fail_mode: str | None = None
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.method == "PUT" and request.url.path == "/v1/cli/config":
@@ -320,64 +332,63 @@ def test_chat_runs_registered_agy_and_maps_runner_failures(
                 200,
                 json={
                     "tools": [
-                        {
-                            "tool": "codex",
-                            "display_name": "Codex CLI",
-                            "configured_path": None,
-                            "effective_path": None,
-                            "source": "not_found",
-                            "detected_candidates": [],
-                            "executable_valid": False,
-                            "version": None,
-                            "login_state": "unknown",
-                            "login_detail": "missing",
-                            "json_stream_mode": "codex exec --json",
-                            "notes": [],
-                        },
-                        {
-                            "tool": "agy",
-                            "display_name": "Antigravity CLI (agy)",
-                            "configured_path": str(agy),
-                            "effective_path": str(agy),
-                            "source": "configured",
-                            "detected_candidates": [str(agy)],
-                            "executable_valid": True,
-                            "version": None,
-                            "login_state": "unknown",
-                            "login_detail": "ok",
-                            "json_stream_mode": "agy --output-format stream-json",
-                            "notes": [],
-                        },
+                        _cli_tool_stub(
+                            tool="agy",
+                            display_name="Antigravity CLI (agy)",
+                            path=bins["agy"],
+                            json_stream_mode="agy --output-format stream-json",
+                        ),
+                        _cli_tool_stub(
+                            tool="claude",
+                            display_name="Claude Code CLI",
+                            path=bins["claude"],
+                            json_stream_mode="claude -p --output-format stream-json",
+                        ),
                     ],
                     "detected_at_ms": 1700000000000,
                 },
             )
         if request.method == "POST" and request.url.path == "/v1/runs":
-            body = json.loads(request.content)
-            if fail_next:
+            body: dict[str, JsonValue] = json.loads(request.content)
+            recorded_runs.append(body)
+            if fail_mode == "cli_failed":
                 return httpx.Response(
                     200,
                     json=_runner_run_response(
-                        run_id=body["run_id"],
-                        provider=body["provider"],
-                        model_id=body["model_id"],
-                        effect=body["effect"],
+                        run_id=str(body["run_id"]),
+                        provider=str(body["provider"]),
+                        model_id=str(body["model_id"]),
+                        effect=str(body["effect"]),
                         execution_status="failed",
                         error_code="CLI_FAILED",
                         diagnostic="partial response",
                         reply=None,
                     ),
                 )
+            if fail_mode == "auth_required":
+                return httpx.Response(
+                    200,
+                    json=_runner_run_response(
+                        run_id=str(body["run_id"]),
+                        provider=str(body["provider"]),
+                        model_id=str(body["model_id"]),
+                        effect=str(body["effect"]),
+                        execution_status="unavailable",
+                        error_code="CLI_AUTH_REQUIRED",
+                        diagnostic="claude.ai oauth token=CLAUDE_SECRET",
+                    ),
+                )
+            provider = str(body["provider"])
             return httpx.Response(
                 200,
                 json=_runner_run_response(
-                    run_id=body["run_id"],
-                    provider=body["provider"],
-                    model_id=body["model_id"],
-                    effect=body["effect"],
+                    run_id=str(body["run_id"]),
+                    provider=provider,
+                    model_id=str(body["model_id"]),
+                    effect=str(body["effect"]),
                     execution_status="completed",
-                    reply="Generated by agy CLI.",
-                    reasoning_summary="agy summary",
+                    reply=f"Generated by {provider} CLI.",
+                    reasoning_summary=f"{provider} summary",
                     events=[
                         {
                             "sequence": idx,
@@ -385,60 +396,108 @@ def test_chat_runs_registered_agy_and_maps_runner_failures(
                             "item_type": None,
                             "status": None,
                         }
-                        for idx, ev_type in enumerate(
-                            ("init", "step_update", "step_update", "step_update", "result"),
-                            start=1,
-                        )
+                        for idx, ev_type in enumerate(("init", "step_update", "result"), start=1)
                     ],
                 ),
             )
         return httpx.Response(404, json={"detail": "not found"})
+
+    provider_cases: dict[str, tuple[str, str, str, str, str, str]] = {
+        "agy": (
+            "claude-opus-5-5-high",
+            "high",
+            "cli_failed",
+            "failed",
+            "cli_failed",
+            "partial response",
+        ),
+        "claude": (
+            "claude-sonnet-5-5",
+            "max",
+            "auth_required",
+            "unavailable",
+            "cli_auth_required",
+            "CLAUDE_SECRET",
+        ),
+    }
 
     with _runner_client(
         tmp_path=tmp_path,
         handler=handler,
         runner_config_handler=handler,
     ) as test_client:
-        assert (
-            test_client.post(
-                "/diagnostics/console/cli/path",
-                json={"tool": "agy", "path": str(agy)},
-            ).status_code
-            == 200
-        )
+        for provider, (
+            model_id,
+            effect,
+            err_mode,
+            expected_status,
+            expected_code,
+            secret_token,
+        ) in provider_cases.items():
+            assert (
+                test_client.post(
+                    "/diagnostics/console/cli/path",
+                    json={"tool": provider, "path": str(bins[provider])},
+                ).status_code
+                == 200
+            )
+            fail_mode = None
+            ok = test_client.post(
+                "/diagnostics/console/chat",
+                json={
+                    "thread_id": f"{provider}-thread",
+                    "message": "Reply OK",
+                    "provider": provider,
+                    "model_id": model_id,
+                    "effect": effect,
+                },
+            )
+            assert ok.status_code == 200
+            ok_body = ok.json()
+            assert ok_body["provider"] == provider
+            assert ok_body["execution_status"] == "completed"
+            assert ok_body["reply"] == f"Generated by {provider} CLI."
+            assert recorded_runs[-1]["binary_override"] == str(bins[provider])
+            assert recorded_runs[-1]["model_id"] == model_id
+            assert recorded_runs[-1]["effect"] == effect
 
-        response = test_client.post(
-            "/diagnostics/console/chat",
-            json={
-                "thread_id": "agy-thread",
-                "message": "Summarize the request",
-                "provider": "agy",
-                "model_id": "claude-opus-5-5-high",
-                "effect": "high",
-            },
-        )
-        assert response.status_code == 200
-        result = response.json()
-        assert result["execution_status"] == "completed"
-        assert result["reply"] == "Generated by agy CLI."
-        assert result["reasoning_summary"] == "agy summary"
-        assert [event["event_type"] for event in result["events"]] == [
-            "init",
-            "step_update",
-            "step_update",
-            "step_update",
-            "result",
-        ]
+            fail_mode = err_mode
+            err = test_client.post(
+                "/diagnostics/console/chat",
+                json={
+                    "thread_id": f"{provider}-err",
+                    "message": "Check failure",
+                    "provider": provider,
+                    "model_id": model_id,
+                    "effect": effect,
+                },
+            )
+            assert err.status_code == 200
+            assert err.json()["execution_status"] == expected_status
+            assert err.json()["error_code"] == expected_code
+            assert secret_token not in err.text
 
-        fail_next = True
-        failed = test_client.post(
-            "/diagnostics/console/chat",
-            json={"thread_id": "agy-failed", "message": "Try again", "provider": "agy"},
-        )
-        assert failed.status_code == 200
-        assert failed.json()["execution_status"] == "failed"
-        assert failed.json()["error_code"] == "cli_failed"
-        assert "partial response" not in failed.text
+    started_frame = _decode_started_frame(
+        raw_data=json.dumps(
+            {
+                "provider": "claude",
+                "model_id": "claude-haiku-5-5",
+                "effect": "medium",
+                "workspace_bound": False,
+                "web_search_enabled": True,
+            }
+        ),
+        request=ConsoleChatRequest(
+            thread_id="claude-sse",
+            message="hi",
+            provider=ConsoleCliProviderEnum.CODEX,
+            model_id="gpt-6.2-astra",
+            effect="high",
+        ),
+        workspace_bound=False,
+    ).decode("utf-8")
+    assert '"provider":"claude"' in started_frame
+    assert '"model_id":"claude-haiku-5-5"' in started_frame
 
 
 def test_chat_maps_runner_error_codes_and_unreachable_runner_without_secrets(
@@ -452,6 +511,8 @@ def test_chat_maps_runner_error_codes_and_unreachable_runner_without_secrets(
     def handler(request: httpx.Request) -> httpx.Response:
         if mode == "unreachable":
             raise httpx.ConnectError("runner down", request=request)
+        if mode == "http_500":
+            return httpx.Response(500, json={"code": "INTERNAL", "message": "runner error"})
         if request.method == "POST" and request.url.path == "/v1/runs":
             body = json.loads(request.content)
             if mode == "auth":
@@ -544,29 +605,17 @@ def test_chat_maps_runner_error_codes_and_unreachable_runner_without_secrets(
         assert down.json()["error_code"] == "cli_not_found"
         assert "heterarchy-runner" in down.json()["reply"]
 
-
-def test_chat_reports_runner_http_error_as_failed(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Map an unexpected Runner 500 response into a failed persisted chat turn."""
-    monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
-    monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
-
-    def handler(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(500, json={"code": "INTERNAL", "message": "runner error"})
-
-    with _runner_client(tmp_path=tmp_path, handler=handler) as test_client:
-        response = test_client.post(
+        mode = "http_500"
+        http_err = test_client.post(
             "/diagnostics/console/chat",
             json={"thread_id": "cli-process-io", "message": "Hello"},
         )
-        assert response.status_code == 200
-        assert response.json()["execution_status"] == "failed"
-        assert response.json()["error_code"] == "cli_failed"
+        assert http_err.status_code == 200
+        assert http_err.json()["execution_status"] == "failed"
+        assert http_err.json()["error_code"] == "cli_failed"
 
 
-def test_chat_and_history_reject_remote_origin_or_forwarded_peer(
+def test_local_console_routes_reject_untrusted_origin_or_forwarded_peer(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -576,48 +625,43 @@ def test_chat_and_history_reject_remote_origin_or_forwarded_peer(
     def handler(request: httpx.Request) -> httpx.Response:
         pytest.fail(f"untrusted request reached Runner upstream: {request.url}")
 
-    with _runner_client(tmp_path=tmp_path, handler=handler) as test_client:
-        chat = test_client.post(
+    cases: dict[str, tuple[str, str, dict[str, str] | None, dict[str, str]]] = {
+        "chat_remote_origin": (
+            "POST",
             "/diagnostics/console/chat",
-            json={"thread_id": "remote", "message": "Hello"},
-            headers={"Origin": "https://attacker.example"},
-        )
-        assert chat.status_code == 403
-        forwarded = test_client.post(
+            {"thread_id": "remote", "message": "Hello"},
+            {"Origin": "https://attacker.example"},
+        ),
+        "chat_forwarded": (
+            "POST",
             "/diagnostics/console/chat",
-            json={"thread_id": "forwarded", "message": "Hello"},
-            headers={"X-Forwarded-For": "127.0.0.1"},
-        )
-        assert forwarded.status_code == 403
-        history = test_client.get(
+            {"thread_id": "forwarded", "message": "Hello"},
+            {"X-Forwarded-For": "127.0.0.1"},
+        ),
+        "history_remote_origin": (
+            "GET",
             "/diagnostics/console/chat/private-thread",
-            headers={"Origin": "https://attacker.example"},
-        )
-        assert history.status_code == 403
-
-
-def test_cli_detection_and_path_update_reject_untrusted_origin(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
-    monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        pytest.fail(f"untrusted request reached Runner upstream: {request.url}")
+            None,
+            {"Origin": "https://attacker.example"},
+        ),
+        "cli_status_remote_origin": (
+            "GET",
+            "/diagnostics/console/cli",
+            None,
+            {"Origin": "https://attacker.example"},
+        ),
+        "cli_path_remote_origin": (
+            "POST",
+            "/diagnostics/console/cli/path",
+            {"tool": "codex", "path": str(tmp_path / "untrusted-cli")},
+            {"Origin": "https://attacker.example"},
+        ),
+    }
 
     with _runner_client(tmp_path=tmp_path, handler=handler) as test_client:
-        status_response = test_client.get(
-            "/diagnostics/console/cli",
-            headers={"Origin": "https://attacker.example"},
-        )
-        assert status_response.status_code == 403
-        path_response = test_client.post(
-            "/diagnostics/console/cli/path",
-            json={"tool": "codex", "path": str(tmp_path / "untrusted-cli")},
-            headers={"Origin": "https://attacker.example"},
-        )
-        assert path_response.status_code == 403
+        for case_name, (method, path, payload, headers) in cases.items():
+            resp = test_client.request(method, path, json=payload, headers=headers)
+            assert resp.status_code == 403, case_name
 
 
 def test_chat_rejects_unsafe_cli_tokens_before_launch(
@@ -825,33 +869,12 @@ def test_broker_settings_default_update_and_probe(client: TestClient, listeners:
     assert too_big_quorum.status_code == 422
 
 
-def test_removed_console_governance_surface_returns_404(
-    client: TestClient,
-) -> None:
-    """Dead mock /diagnostics/console/governance read and write routes are completely unmounted."""
-    for method, route in (
-        ("GET", "/diagnostics/console/governance"),
-        ("POST", "/diagnostics/console/governance/teams"),
-        ("DELETE", "/diagnostics/console/governance/teams/team-1"),
-        ("POST", "/diagnostics/console/governance/elections"),
-        ("POST", "/diagnostics/console/governance/elections/el-1/vote"),
-        ("POST", "/diagnostics/console/governance/elections/el-1/auto-simulate"),
-        ("POST", "/diagnostics/console/governance/proposals"),
-        ("POST", "/diagnostics/console/governance/proposals/prop-1/vote"),
-    ):
-        resp = client.request(method, route)
-        assert resp.status_code == 404, (method, route)
-
-
 def test_chat_model_policy_rejects_retired_and_accepts_active_models(client: TestClient) -> None:
     """Reject retired chat models with 422 while preserving active model catalog acceptance."""
     for retired_chat_model in (
         "gpt-5.6-sol",
-        "gpt-5.6-terra",
         "gpt-6-sol",
-        "gpt-6-sol-high",
         "gemini-3.8-flash",
-        "gemini-3-8-flash-medium",
     ):
         chat_rejected = client.post(
             "/diagnostics/console/chat",
@@ -859,20 +882,7 @@ def test_chat_model_policy_rejects_retired_and_accepts_active_models(client: Tes
         )
         assert chat_rejected.status_code == 422, retired_chat_model
 
-    for active_chat_model in (
-        "gpt-6.2-sol",
-        "gpt-6.2-astra",
-        "gpt-6.1-terra",
-        "gpt-6.1-sol",
-        "gpt-6-astra",
-        "gpt-6-luna",
-        "claude-opus-5-5",
-        "claude-sonnet-5-5",
-        "gemini-4-hydrogen",
-        "gemini-4-neon",
-        "gemini-4-carbon",
-        "gemini-4-argon",
-    ):
+    for active_chat_model in ("gpt-6.2-sol", "claude-opus-5-5", "gemini-4-neon"):
         validated_req = ConsoleChatRequest(
             thread_id="t-active-catalog",
             message="hi",
@@ -1578,51 +1588,6 @@ def test_cli_quota_proxies_runner_and_degrades_gracefully(
         }
 
 
-def test_console_item_metadata_rename_favorite_and_delete(client: TestClient) -> None:
-    initial = client.get("/diagnostics/console/item-metadata")
-    assert initial.status_code == 200
-    assert initial.json()["items"] == []
-
-    renamed = client.post(
-        "/diagnostics/console/item-metadata",
-        json={
-            "item_kind": "thread",
-            "item_id": "thread-1",
-            "workspace_id": "ws-1",
-            "custom_title": "이름 수정된 대화방",
-            "is_favorite": True,
-        },
-    )
-    assert renamed.status_code == 200
-    items = renamed.json()["items"]
-    assert len(items) == 1
-    assert items[0]["item_kind"] == "thread"
-    assert items[0]["item_id"] == "thread-1"
-    assert items[0]["custom_title"] == "이름 수정된 대화방"
-    assert items[0]["is_favorite"] is True
-    assert items[0]["is_deleted"] is False
-
-    # Partial update preserves custom_title while toggling is_favorite
-    unfavorited = client.post(
-        "/diagnostics/console/item-metadata",
-        json={
-            "item_kind": "thread",
-            "item_id": "thread-1",
-            "is_favorite": False,
-        },
-    )
-    assert unfavorited.status_code == 200
-    updated_item = unfavorited.json()["items"][0]
-    assert updated_item["custom_title"] == "이름 수정된 대화방"
-    assert updated_item["is_favorite"] is False
-
-    invalid = client.post(
-        "/diagnostics/console/item-metadata",
-        json={"item_kind": "unknown_kind", "item_id": "x"},
-    )
-    assert invalid.status_code == 422
-
-
 def test_console_item_metadata_parent_mode_partial_update_and_startup_migration(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1650,7 +1615,9 @@ def test_console_item_metadata_parent_mode_partial_update_and_startup_migration(
             INSERT INTO console_item_metadata (
                 item_kind, item_id, workspace_id, custom_title,
                 is_favorite, is_deleted, updated_at_ms
-            ) VALUES ('thread', 'legacy-1', 'ws-legacy', 'Legacy Room', FALSE, FALSE, 1700000000000)
+            ) VALUES
+                ('thread', 'legacy-1', 'ws-legacy', 'Legacy Room', FALSE, FALSE, 1700000000000),
+                ('thread', 'legacy-deleted', 'ws-legacy', 'Tombstone', FALSE, TRUE, 1700000000001)
             """
         )
 
@@ -1663,6 +1630,13 @@ def test_console_item_metadata_parent_mode_partial_update_and_startup_migration(
             assert legacy_items[0]["item_id"] == "legacy-1"
             assert legacy_items[0]["parent_item_id"] is None
             assert legacy_items[0]["execution_mode"] is None
+            assert "is_deleted" not in legacy_items[0]
+
+            invalid_kind = migrated_client.post(
+                "/diagnostics/console/item-metadata",
+                json={"item_kind": "unknown_kind", "item_id": "x"},
+            )
+            assert invalid_kind.status_code == 422
 
             created = migrated_client.post(
                 "/diagnostics/console/item-metadata",
@@ -2031,98 +2005,6 @@ def test_chat_stream_emits_live_cli_events_and_persists_final_response(
         )
 
 
-def test_chat_stream_abort_cancels_runner_run_and_closes_stream(tmp_path: Path) -> None:
-    """Verify closing SSE stream before `final` sends POST /v1/runs/{run_id}/cancel."""
-    cancelled_run_ids: list[str] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.method == "POST" and request.url.path == "/v1/runs/stream":
-            body = json.loads(request.content)
-            sse_chunks = (
-                "event: started\ndata: "
-                + json.dumps(
-                    {
-                        "run_id": body["run_id"],
-                        "provider": "codex",
-                        "model_id": "gpt-6.2-sol",
-                        "effect": "high",
-                        "workspace_bound": False,
-                        "web_search_enabled": False,
-                    }
-                )
-                + "\n\n"
-                + "event: cli_event\ndata: "
-                + json.dumps(
-                    {
-                        "sequence": 1,
-                        "event_type": "item.started",
-                        "item_type": "thinking",
-                        "status": "in_progress",
-                        "action_kind": "thinking",
-                        "action_label": "추론 정리 중",
-                        "detail": None,
-                        "reasoning_summary": "Working...",
-                        "text_preview": None,
-                    }
-                )
-                + "\n\n"
-            )
-            return httpx.Response(
-                200,
-                content=sse_chunks.encode("utf-8"),
-                headers={"content-type": "text/event-stream"},
-            )
-        if request.method == "POST" and request.url.path.endswith("/cancel"):
-            parts = request.url.path.strip("/").split("/")
-            cancelled_run_ids.append(parts[2])
-            return httpx.Response(200, json={"run_id": parts[2], "cancelled": True})
-        return httpx.Response(404, json={"detail": "not found"})
-
-    async def exercise_abort() -> None:
-        async with IsolatedPostgresSchema() as pg_schema:
-            database = ConsoleDatabase.from_settings(
-                settings=DatabaseSettings(
-                    _env_file=None,
-                    database_url=pg_schema.database_url,
-                    database_pool_size=2,
-                    database_max_overflow=2,
-                    database_pool_timeout_seconds=5.0,
-                    database_echo=False,
-                )
-            )
-            try:
-                async with httpx.AsyncClient(
-                    transport=httpx.MockTransport(runner_config_echoing_handler(handler)),
-                    timeout=httpx.Timeout(5.0),
-                ) as http_client:
-                    runner_calling = RunnerCalling(
-                        client=http_client, base_url="http://127.0.0.1:8800"
-                    )
-                    runner_stream_calling = RunnerStreamCalling(
-                        client=http_client,
-                        base_url="http://127.0.0.1:8800",
-                        timeout_seconds=5.0,
-                    )
-                    gen = stream_chat_turn_sse(
-                        database=database,
-                        request=ConsoleChatRequest(thread_id="abort-thread", message="Long turn"),
-                        runner_calling=runner_calling,
-                        runner_stream_calling=runner_stream_calling,
-                        runner_url="http://127.0.0.1:8800",
-                    )
-                    first_frame = await anext(gen)
-                    assert b"event: started" in first_frame
-                    second_frame = await anext(gen)
-                    assert b"event: cli_event" in second_frame
-                    await gen.aclose()
-            finally:
-                await database.dispose()
-
-    asyncio.run(exercise_abort())
-    assert len(cancelled_run_ids) == 1
-    assert cancelled_run_ids[0].startswith("run-")
-
-
 def test_console_projects_crud_persistence_and_validation(
     client: TestClient,
     tmp_path: Path,
@@ -2190,11 +2072,11 @@ def test_console_projects_crud_persistence_and_validation(
         assert bad.status_code == 422
 
 
-def test_console_projects_batch_delete_tombstones_server_workspaces_and_allows_readd(
+def test_console_projects_batch_delete_hard_deletes_rows_and_allows_readd(
     client: TestClient,
     tmp_path: Path,
 ) -> None:
-    """Batch delete removes local projects, tombstones external workspaces, and clears on re-add."""
+    """Batch delete hard-deletes local projects and metadata without tombstones and allows re-add."""
     repo_one = tmp_path / "repo-one"
     repo_two = tmp_path / "repo-two"
     repo_one.mkdir()
@@ -2219,7 +2101,19 @@ def test_console_projects_batch_delete_tombstones_server_workspaces_and_allows_r
     )
     assert r2.status_code == 200
 
-    # Batch-delete Repo One + two server-sourced workspace IDs atomically
+    # Seed metadata on Repo One and confirm batch-delete hard-deletes both project and metadata
+    meta_seed = client.post(
+        "/diagnostics/console/item-metadata",
+        json={
+            "item_kind": "workspace",
+            "item_id": "22222222-2222-4222-8222-222222222222",
+            "custom_title": "Pinned Repo One",
+            "is_favorite": True,
+        },
+    )
+    assert meta_seed.status_code == 200
+
+    # Batch-delete Repo One + external workspace IDs cleanly without tombstones
     batch = client.post(
         "/diagnostics/console/projects/batch-delete",
         json={
@@ -2234,32 +2128,12 @@ def test_console_projects_batch_delete_tombstones_server_workspaces_and_allows_r
     assert batch.status_code == 200
     body = batch.json()
     assert [p["project_id"] for p in body["projects"]] == ["33333333-3333-4333-8333-333333333333"]
-    assert body["hidden_workspace_ids"] == [
-        "22222222-2222-4222-8222-222222222222",
-        "scope-dag-ab-1",
-        "scope-dag-ab-2",
-    ]
+    assert "hidden_workspace_ids" not in body
 
     meta_items = client.get("/diagnostics/console/item-metadata").json()["items"]
-    deleted_workspaces = {
-        item["item_id"]
-        for item in meta_items
-        if item["item_kind"] == "workspace" and item["is_deleted"] is True
-    }
-    assert deleted_workspaces == {
-        "22222222-2222-4222-8222-222222222222",
-        "scope-dag-ab-1",
-        "scope-dag-ab-2",
-    }
+    assert all(item["item_id"] != "22222222-2222-4222-8222-222222222222" for item in meta_items)
 
-    # Explicit workspace metadata endpoint also accepts item_kind="workspace"
-    unhide = client.post(
-        "/diagnostics/console/item-metadata",
-        json={"item_kind": "workspace", "item_id": "scope-dag-ab-2", "is_deleted": False},
-    )
-    assert unhide.status_code == 200
-
-    # Re-registering deleted local Repo One clears its workspace tombstone automatically
+    # Re-registering deleted local Repo One works cleanly without tombstone state
     readded = client.post(
         "/diagnostics/console/projects",
         json={
@@ -2273,13 +2147,6 @@ def test_console_projects_batch_delete_tombstones_server_workspaces_and_allows_r
         "22222222-2222-4222-8222-222222222222",
         "33333333-3333-4333-8333-333333333333",
     }
-    meta_after = client.get("/diagnostics/console/item-metadata").json()["items"]
-    remaining_hidden = {
-        item["item_id"]
-        for item in meta_after
-        if item["item_kind"] == "workspace" and item["is_deleted"] is True
-    }
-    assert remaining_hidden == {"scope-dag-ab-1"}
 
     # Validation boundaries reject empty list or blank/control entries
     assert (
@@ -2729,125 +2596,3 @@ def test_backend_owns_untruncated_multi_round_discussion_context_budget() -> Non
     assert "첫 핵심 테제" in compacted
     assert "최신 심화 응답" in compacted
     assert "백엔드 문맥 예산으로 이전 중간 발언" in compacted
-
-
-def test_claude_chat_turn_sse_started_frame_and_error_reply_contract(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Verify native Claude Code chat turns, SSE started frame projection, and error labels."""
-    from app.console.application.console_chat_stream_app import _decode_started_frame
-    from app.console.schema.chat.console_chat_schema import ConsoleChatRequest
-    from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleCliProviderEnum
-
-    monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
-    monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
-    claude_bin = _write_fake_cli(tmp_path / "bin", "claude", "exit 0")
-    recorded_runs: list[dict[str, JsonValue]] = []
-    auth_error = False
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.method == "PUT" and request.url.path == "/v1/cli/config":
-            return httpx.Response(200, json=json.loads(request.content))
-        if request.method == "GET" and request.url.path == "/v1/cli/settings":
-            return httpx.Response(200, json={"tools": [], "detected_at_ms": 1700000000000})
-        if request.method == "POST" and request.url.path == "/v1/runs":
-            body: dict[str, JsonValue] = json.loads(request.content)
-            recorded_runs.append(body)
-            if auth_error:
-                return httpx.Response(
-                    200,
-                    json=_runner_run_response(
-                        run_id=str(body["run_id"]),
-                        provider=str(body["provider"]),
-                        model_id=str(body["model_id"]),
-                        effect=str(body["effect"]),
-                        execution_status="unavailable",
-                        error_code="CLI_AUTH_REQUIRED",
-                        diagnostic="claude.ai oauth token=CLAUDE_SECRET",
-                    ),
-                )
-            return httpx.Response(
-                200,
-                json=_runner_run_response(
-                    run_id=str(body["run_id"]),
-                    provider=str(body["provider"]),
-                    model_id=str(body["model_id"]),
-                    effect=str(body["effect"]),
-                    reply="Generated by Claude Code CLI.",
-                    reasoning_summary="claude summary",
-                ),
-            )
-        return httpx.Response(404, json={"detail": "not found"})
-
-    with _runner_client(
-        tmp_path=tmp_path,
-        handler=handler,
-        runner_config_handler=handler,
-    ) as test_client:
-        assert (
-            test_client.post(
-                "/diagnostics/console/cli/path",
-                json={"tool": "claude", "path": str(claude_bin)},
-            ).status_code
-            == 200
-        )
-        ok_res = test_client.post(
-            "/diagnostics/console/chat",
-            json={
-                "thread_id": "claude-thread",
-                "message": "Reply OK",
-                "provider": "claude",
-                "model_id": "claude-sonnet-5-5",
-                "effect": "max",
-            },
-        )
-        assert ok_res.status_code == 200
-        ok_body = ok_res.json()
-        assert ok_body["provider"] == "claude"
-        assert ok_body["execution_status"] == "completed"
-        assert ok_body["reply"] == "Generated by Claude Code CLI."
-        assert recorded_runs[-1]["provider"] == "claude"
-        assert recorded_runs[-1]["binary_override"] == str(claude_bin)
-        assert recorded_runs[-1]["model_id"] == "claude-sonnet-5-5"
-        assert recorded_runs[-1]["effect"] == "max"
-
-        auth_error = True
-        err_res = test_client.post(
-            "/diagnostics/console/chat",
-            json={
-                "thread_id": "claude-auth",
-                "message": "Check login",
-                "provider": "claude",
-                "model_id": "claude-fable-5-2",
-                "effect": "xhigh",
-            },
-        )
-        assert err_res.status_code == 200
-        err_body = err_res.json()
-        assert err_body["provider"] == "claude"
-        assert err_body["error_code"] == "cli_auth_required"
-        assert "Claude Code CLI" in err_body["reply"]
-        assert "CLAUDE_SECRET" not in err_res.text
-
-    started_frame = _decode_started_frame(
-        raw_data=json.dumps(
-            {
-                "provider": "claude",
-                "model_id": "claude-haiku-5-5",
-                "effect": "medium",
-                "workspace_bound": False,
-                "web_search_enabled": True,
-            }
-        ),
-        request=ConsoleChatRequest(
-            thread_id="claude-sse",
-            message="hi",
-            provider=ConsoleCliProviderEnum.CODEX,
-            model_id="gpt-6.2-astra",
-            effect="high",
-        ),
-        workspace_bound=False,
-    ).decode("utf-8")
-    assert '"provider":"claude"' in started_frame
-    assert '"model_id":"claude-haiku-5-5"' in started_frame

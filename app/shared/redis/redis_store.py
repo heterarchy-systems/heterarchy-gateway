@@ -15,23 +15,9 @@ from app.shared.ingredient_element.gateway.redis_cache_enums import (
     RedisSetOptionEnum,
 )
 from app.shared.redis.redis_pool import RedisConnectionPool
-from app.shared.redis.resp_wire import RedisRespError, bounded_close_timeout
+from app.shared.redis.resp_wire import RedisRespError, bounded_close_timeout, require_positive_int
 
 _LOGGER = logging.getLogger(__name__)
-
-
-def _require_positive_int(*, value: int, label: str) -> int:
-    """Validate that an integer TTL or budget parameter is strictly positive.
-
-    Args:
-        value: Integer parameter to validate.
-        label: Parameter name included in ValueError messages.
-    Return:
-        The validated positive integer value.
-    """
-    if value <= 0:
-        raise ValueError(f"{label} must be a positive integer")
-    return value
 
 
 def _require_non_negative_int(*, value: int, label: str) -> int:
@@ -374,7 +360,7 @@ class RedisCacheStore:
         Return:
             True when Redis acknowledged the write, otherwise False.
         """
-        validated_ttl = _require_positive_int(value=ttl_seconds, label="ttl_seconds")
+        validated_ttl = require_positive_int(value=ttl_seconds, label="ttl_seconds")
         formatted_key = self.pool.format_key(key=key)
         result = await _write_str_to_pool(
             pool=self.pool,
@@ -431,9 +417,9 @@ class RedisCacheStore:
         Return:
             Cached, coalesced, or freshly computed UTF-8 payload string.
         """
-        validated_ttl = _require_positive_int(value=ttl_seconds, label="ttl_seconds")
-        validated_lock_ttl = _require_positive_int(value=lock_ttl_ms, label="lock_ttl_ms")
-        validated_poll_ms = _require_positive_int(
+        validated_ttl = require_positive_int(value=ttl_seconds, label="ttl_seconds")
+        validated_lock_ttl = require_positive_int(value=lock_ttl_ms, label="lock_ttl_ms")
+        validated_poll_ms = require_positive_int(
             value=poll_interval_ms,
             label="poll_interval_ms",
         )

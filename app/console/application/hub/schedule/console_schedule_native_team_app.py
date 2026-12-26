@@ -25,7 +25,7 @@ from app.console.application.hub.schedule.organizer.console_schedule_organizer_a
 )
 from app.console.application.runtime.console_runtime_settings_app import load_cli_enabled_map
 from app.console.database.console_db_engine import ConsoleDatabase
-from app.console.schema.discussion.console_discussion_schema import (
+from app.console.schema.discussion.console_discussion_request_schema import (
     CreateDiscussionRequest,
     DiscussionSeatSpecInputSchema,
 )
@@ -35,7 +35,6 @@ from app.orchestration.application.organization.organization_native_app import (
 )
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.exception.base_exception import BaseExcept
-from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleCliProviderEnum
 from app.shared.ingredient_element.gateway.console_discussion_enums import (
     DiscussionSeatProviderEnum,
 )
@@ -269,7 +268,7 @@ async def apply_native_team_roster_to_discussion_request(
     request: CreateDiscussionRequest,
     target: NativeTeamTarget,
     orchestration_calling: OrchestrationCalling,
-    database: ConsoleDatabase | None = None,
+    database: ConsoleDatabase,
     organizer_profile_id: str | None = None,
 ) -> CreateDiscussionRequest:
     """Seat the bound schedule organizer (or team leader/CEO) as Moderator and members as debaters.
@@ -278,15 +277,13 @@ async def apply_native_team_roster_to_discussion_request(
         request: Base CreateDiscussionRequest configured on the schedule.
         target: Native Organization and Team bound on the schedule.
         orchestration_calling: Authenticated Orchestration caller.
-        database: Optional ConsoleDatabase owner for CLI enabled check.
+        database: ConsoleDatabase owner for CLI enabled check.
         organizer_profile_id: Optional bound organizer Agent Profile UUID hosting this schedule.
     Return:
         CreateDiscussionRequest staffed exclusively from the Organization ledger without fallbacks.
     """
-    enabled_map, _ = await resolve_disabled_cli_model_ids(
-        orchestration_calling=orchestration_calling,
-        database=database,
-    )
+    async with database.create_session() as db_session:
+        enabled_map = await load_cli_enabled_map(session=db_session)
     roster = await resolve_native_team_roster(
         calling=orchestration_calling,
         target=target,
@@ -342,30 +339,19 @@ class ResolvedScheduledDagLaunchModelConfig:
     excluded_models: list[str] | None
 
 
-async def resolve_disabled_cli_model_ids(
+async def _collect_disabled_cli_model_ids(
     *,
     orchestration_calling: OrchestrationCalling,
-    database: ConsoleDatabase | None = None,
-    session: AsyncSession | None = None,
+    enabled_map: dict[str, bool],
 ) -> tuple[dict[str, bool], tuple[str, ...]]:
-    """Load CLI enabled flags and collect active catalog model IDs for disabled CLI providers.
+    """Collect active catalog model IDs belonging to disabled CLI providers.
 
     Args:
         orchestration_calling: Authenticated Orchestration caller for model catalog lookup.
-        database: Optional ConsoleDatabase owner used when no session is supplied.
-        session: Optional open async console database session.
+        enabled_map: Loaded per-CLI enabled flags keyed by provider name.
     Return:
         Tuple of ``(enabled_map, disabled_model_ids)``.
     """
-    enabled_map: dict[str, bool]
-    if session is not None:
-        enabled_map = await load_cli_enabled_map(session=session)
-    elif database is not None:
-        async with database.create_session() as db_session:
-            enabled_map = await load_cli_enabled_map(session=db_session)
-    else:
-        enabled_map = {provider.value: True for provider in ConsoleCliProviderEnum}
-
     if all(enabled_map.values()):
         return (enabled_map, ())
     try:
@@ -383,6 +369,27 @@ async def resolve_disabled_cli_model_ids(
         )
     )
     return (enabled_map, disabled_ids)
+
+
+async def resolve_disabled_cli_model_ids(
+    *,
+    orchestration_calling: OrchestrationCalling,
+    session: AsyncSession,
+) -> tuple[dict[str, bool], tuple[str, ...]]:
+    """Load CLI enabled flags from ``session`` and collect active catalog IDs for disabled CLIs.
+
+    Args:
+        orchestration_calling: Authenticated Orchestration caller for model catalog lookup.
+        session: Open async console database session.
+    Return:
+        Tuple of ``(enabled_map, disabled_model_ids)``.
+    """
+    enabled_map = await load_cli_enabled_map(session=session)
+    result = await _collect_disabled_cli_model_ids(
+        orchestration_calling=orchestration_calling,
+        enabled_map=enabled_map,
+    )
+    return result
 
 
 async def resolve_scheduled_dag_launch_model_config(
@@ -409,9 +416,11 @@ async def resolve_scheduled_dag_launch_model_config(
     Return:
         ResolvedScheduledDagLaunchModelConfig with verified coordinator and merged exclusions.
     """
-    enabled_map, disabled_models = await resolve_disabled_cli_model_ids(
+    async with database.create_session() as db_session:
+        loaded_enabled_map = await load_cli_enabled_map(session=db_session)
+    enabled_map, disabled_models = await _collect_disabled_cli_model_ids(
         orchestration_calling=orchestration_calling,
-        database=database,
+        enabled_map=loaded_enabled_map,
     )
     provider = str(request.provider)
     model_id = request.model_id

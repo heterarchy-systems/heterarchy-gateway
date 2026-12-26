@@ -73,12 +73,13 @@ class CliLoginStateEnum(StrEnum):
 
 
 class ConsoleItemKindEnum(StrEnum):
-    """Categories of console items that support rename, favorite, and deletion metadata."""
+    """Categories of console items that support rename, favorite, and folder metadata."""
 
     THREAD = "thread"
     DAG = "dag"
     DISCUSSION = "discussion"
     WORKSPACE = "workspace"
+    ORGANIZATION = "organization"
 
 
 class ConsoleFolderItemKindEnum(StrEnum):
@@ -86,6 +87,7 @@ class ConsoleFolderItemKindEnum(StrEnum):
 
     DAG = "dag"
     DISCUSSION = "discussion"
+    ORGANIZATION = "organization"
 
 
 class CeoExecutiveReportKindEnum(StrEnum):
@@ -274,14 +276,10 @@ class ScheduleBudgetEnum(IntEnum):
     RUNNER_INTERVAL_MS = 2_000
     DISCUSSION_MONITOR_INTERVAL_MS = 1_000
     EPHEMERAL_WRITE_LEASE_TTL_MS = 3_600_000
-    DAG_RUN_TURN_STARTUP_TIMEOUT_MS = 15_000
     DAG_RUN_TURN_EXECUTION_TIMEOUT_MS = 86_400_000
-    DAG_RUN_TURN_TERMINATION_GRACE_MS = 5_000
-    DISPATCH_UNKNOWN_AFTER_MS = 300_000
     PENDING_RUN_LIMIT = 64
     DUE_SCHEDULE_LIMIT = 64
     CRON_SEARCH_DAYS = 3_294
-    REPORT_ERROR_MAX_CHARS = 1_000
     MAX_CONCURRENT_EXECUTIONS = 8
     MIN_AUTONOMOUS_WRITE_CRON_INTERVAL_MS = 3_600_000
     RECENT_OCCURRENCES_LIMIT = 10

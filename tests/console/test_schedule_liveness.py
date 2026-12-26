@@ -23,7 +23,7 @@ from app.console.application.hub.schedule.console_schedule_approval_app import (
 from app.console.application.hub.schedule.console_schedule_continuity_app import (
     report_occurrence_transition,
 )
-from app.console.application.hub.schedule.console_schedule_dag_executor import (
+from app.console.application.hub.schedule.console_schedule_dag_monitor_app import (
     monitor_scheduled_dag_until_terminal,
 )
 from app.console.application.hub.schedule.console_schedule_reconciler_app import (
@@ -220,6 +220,7 @@ def test_circuit_breaker_failure_degraded_and_provider_exemption(tmp_path: Path)
                 calling = OrchestrationCalling(
                     client=http_client,
                     base_url="https://orchestration.test",
+                    authorization=None,
                 )
                 schedule_id = "sched-cb-1"
                 session.add(
@@ -813,6 +814,7 @@ def test_orphan_recovery_continues_after_one_occurrence_conflict(
         calling = OrchestrationCalling(
             client=calling_client,
             base_url="https://orchestration.test",
+            authorization=None,
         )
         try:
             async with database.create_session() as session:
@@ -929,7 +931,9 @@ def test_monitor_scheduled_dag_retries_transient_polls_and_aborts_on_timeout(
                 await session.commit()
 
             async with httpx.AsyncClient(transport=httpx.MockTransport(_retry_handler)) as cli_a:
-                calling_a = OrchestrationCalling(client=cli_a, base_url="https://orch.test")
+                calling_a = OrchestrationCalling(
+                    client=cli_a, base_url="https://orch.test", authorization=None
+                )
                 await monitor_scheduled_dag_until_terminal(
                     database=database,
                     orchestration_calling=calling_a,
@@ -958,7 +962,9 @@ def test_monitor_scheduled_dag_retries_transient_polls_and_aborts_on_timeout(
                     lambda _req: httpx.Response(status.HTTP_503_SERVICE_UNAVAILABLE, text="down")
                 )
             ) as cli_b:
-                calling_b = OrchestrationCalling(client=cli_b, base_url="https://orch.test")
+                calling_b = OrchestrationCalling(
+                    client=cli_b, base_url="https://orch.test", authorization=None
+                )
                 with pytest.raises(RuntimeError, match="transient"):
                     await monitor_scheduled_dag_until_terminal(
                         database=database,
@@ -1039,7 +1045,9 @@ def test_monitor_scheduled_dag_retries_transient_polls_and_aborts_on_timeout(
                 await session.commit()
 
             async with httpx.AsyncClient(transport=httpx.MockTransport(_timeout_handler)) as cli_c:
-                calling_c = OrchestrationCalling(client=cli_c, base_url="https://orch.test")
+                calling_c = OrchestrationCalling(
+                    client=cli_c, base_url="https://orch.test", authorization=None
+                )
                 await monitor_scheduled_dag_until_terminal(
                     database=database,
                     orchestration_calling=calling_c,
@@ -1191,7 +1199,9 @@ def test_tier0_multi_window_skip_forced_audit_and_scout_miss(tmp_path: Path) -> 
                 async with httpx.AsyncClient(
                     transport=httpx.MockTransport(_settled_handler), base_url="https://orch.test"
                 ) as cli:
-                    calling = OrchestrationCalling(client=cli, base_url="https://orch.test")
+                    calling = OrchestrationCalling(
+                        client=cli, base_url="https://orch.test", authorization=None
+                    )
                     await report_schedule_occurrence(
                         session=session,
                         occurrence_id=forced_occ.occurrence_id,
@@ -1240,7 +1250,7 @@ def test_indeterminate_settlement_parks_occurrence_and_deadman_shows_in_circuits
     )
     from app.console.application.hub.console_schedule_runner import ConsoleScheduleRunner
     from app.console.application.hub.console_scheduled_run_app import create_manual_occurrence
-    from app.console.application.hub.schedule.console_schedule_dag_executor import (
+    from app.console.application.hub.schedule.console_schedule_dag_launch_app import (
         INDETERMINATE_PARKED_ERROR,
     )
 
@@ -1352,9 +1362,28 @@ def test_indeterminate_settlement_parks_occurrence_and_deadman_shows_in_circuits
             async with httpx.AsyncClient(
                 transport=httpx.MockTransport(_handler), base_url="https://orch.test"
             ) as cli:
-                calling = OrchestrationCalling(client=cli, base_url="https://orch.test")
+                from app.console.application.hub.console_project_lock_registry import (
+                    KeyedProjectLockRegistry,
+                )
+                from app.shared.api_calling_box.forge_calling import ForgeCalling
+                from app.shared.api_calling_box.runner_calling import RunnerCalling
+                from tests.shared.gateway_test_builder import GatewaySettingsBuilder
+
+                calling = OrchestrationCalling(
+                    client=cli, base_url="https://orch.test", authorization=None
+                )
+                forge_calling = ForgeCalling(
+                    client=cli,
+                    base_url="https://forge.test/api/v1",
+                    authorization=None,
+                )
+                runner_calling = RunnerCalling(client=cli, base_url="http://127.0.0.1:8800")
                 runner = ConsoleScheduleRunner(
                     database=database,
+                    runtime_settings=GatewaySettingsBuilder().build_runtime(),
+                    runner_calling=runner_calling,
+                    lock_registry=KeyedProjectLockRegistry(),
+                    forge_caller_factory=lambda: forge_calling,
                     orchestration_caller_factory=lambda: calling,
                 )
                 runner._reconciled = True

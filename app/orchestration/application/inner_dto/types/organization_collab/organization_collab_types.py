@@ -137,3 +137,12 @@ class OrganizationCollabInspectionResponseDict(TypedDict, total=True, closed=Tru
     teamRuns: list[OrganizationCollabTeamRunDict]
     packets: list[OrganizationCollabPacketDict]
     delegatedReceipts: list[OrganizationCollabDelegatedReceiptDict]
+
+
+class DeleteOrganizationCollabResponseDict(TypedDict, total=True, closed=True):
+    """Complete camelCase 2-tier collaboration hard-delete receipt dictionary."""
+
+    organizationId: str
+    collabSessionId: str
+    deleted: bool
+    deletedDagRunIds: list[str]

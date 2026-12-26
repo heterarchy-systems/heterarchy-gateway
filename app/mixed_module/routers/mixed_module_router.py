@@ -137,10 +137,6 @@ async def mixed_workspace_skills_route(
     trace_store: FromDishka[TraceStore],
     session: FromDishka[AsyncSession],
     cache_store: FromDishka[RedisCacheStore],
-    forge_authorization: Annotated[
-        str | None,
-        Header(alias="X-Forge-Authorization"),
-    ] = None,
     failure_scenario: Annotated[
         FailureScenario | None,
         Header(alias="X-BFF-Failure"),
@@ -157,7 +153,6 @@ async def mixed_workspace_skills_route(
         trace_store: Bounded request trace storage.
         session: Open async console database session for local Console project lookup.
         cache_store: Shared RedisCacheStore for mtime-keyed skill catalog caching.
-        forge_authorization: Optional ``X-Forge-Authorization`` (required for non-Console Forge workspaces).
         failure_scenario: Optional development failure injection scenario.
     Return:
         Validated skills catalog or preserved dependency failure response.
@@ -172,7 +167,6 @@ async def mixed_workspace_skills_route(
         request=request,
         response=response,
         filters=filters,
-        forge_authorization=forge_authorization,
         failure_scenario=failure_scenario,
     )
     return result

@@ -6,15 +6,18 @@ from uuid import UUID
 
 from fastapi import status
 from pydantic import JsonValue
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.mcp_registry.console_mcp_dag_launch_app import (
     resolve_launch_mcp_servers_from_database,
 )
 from app.console.database.console_db_engine import ConsoleDatabase
+from app.console.database.console_item_cleanup_db import hard_delete_console_dag_run_rows
 from app.orchestration.application.inner_dto.orchestration_outcome_dto import (
     OrchestrationOutcomeDto,
 )
 from app.orchestration.application.inner_dto.organization_collab.organization_collab_inner_dto import (
+    DeleteOrganizationCollabResponseDto,
     OrganizationCollabDelegatedReceiptDto,
     OrganizationCollabInspectionResponseDto,
     OrganizationCollabLaunchCommandDto,
@@ -24,6 +27,7 @@ from app.orchestration.application.inner_dto.organization_collab.organization_co
     OrganizationCollabTeamRunDto,
 )
 from app.orchestration.application.inner_dto.types.organization_collab.organization_collab_types import (
+    DeleteOrganizationCollabResponseDict,
     OrganizationCollabInspectionResponseDict,
     OrganizationCollabListResponseDict,
 )
@@ -34,6 +38,7 @@ from app.orchestration.schema.organization_collab.orchestration_organization_col
     OrganizationCollabLaunchRequest,
 )
 from app.orchestration.schema.organization_collab.orchestration_organization_collab_schema import (
+    DeleteOrganizationCollabResponse,
     OrganizationCollabDelegatedReceiptSchema,
     OrganizationCollabInspectionResponse,
     OrganizationCollabListResponse,
@@ -47,6 +52,7 @@ from app.shared.filter_module.orchestration_filter import (
     MAX_ORG_COLLAB_LIST_SIZE,
     OrganizationCollabListFilter,
 )
+from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
 from app.shared.ingredient_element.orchestration.organization_collab_enums import (
     OrganizationCollabDelegationTriggerEnum,
     OrganizationCollabPacketKindEnum,
@@ -175,35 +181,70 @@ def _to_delegated_receipt_dto(
     return result
 
 
-def _validate_session_scope(
+def _validate_list_session_scope(
     *,
     session: OrganizationCollabSessionSchema,
     expected_organization_id: UUID,
-    expected_collab_session_id: UUID | None = None,
-    expected_workspace_id: UUID | None = None,
-    expected_request_id: UUID | None = None,
 ) -> None:
-    """Fence a collaboration session response to its requested Organization and identities.
+    """Fence a listed collaboration session to its requested Organization path.
 
     Args:
         session: Validated collaboration session schema.
         expected_organization_id: Organization UUID selected by the route path.
-        expected_collab_session_id: Optional session UUID selected by inspect path.
-        expected_workspace_id: Optional workspace UUID from launch command.
-        expected_request_id: Optional request UUID from launch command.
     Return:
         None.
     """
     if session.organization_id != expected_organization_id:
         raise ValueError("Collaboration session escaped its Organization path")
-    if (
-        expected_collab_session_id is not None
-        and session.collab_session_id != expected_collab_session_id
-    ):
+
+
+def _validate_inspect_session_scope(
+    *,
+    session: OrganizationCollabSessionSchema,
+    expected_organization_id: UUID,
+    expected_collab_session_id: UUID,
+) -> None:
+    """Fence an inspected collaboration session to its Organization and session UUIDs.
+
+    Args:
+        session: Validated collaboration session schema.
+        expected_organization_id: Organization UUID selected by the route path.
+        expected_collab_session_id: Session UUID selected by the inspect path.
+    Return:
+        None.
+    """
+    _validate_list_session_scope(
+        session=session,
+        expected_organization_id=expected_organization_id,
+    )
+    if session.collab_session_id != expected_collab_session_id:
         raise ValueError("Collaboration inspection answered a different collabSessionId")
-    if expected_workspace_id is not None and session.workspace_id != expected_workspace_id:
+
+
+def _validate_launch_session_scope(
+    *,
+    session: OrganizationCollabSessionSchema,
+    expected_organization_id: UUID,
+    expected_workspace_id: UUID,
+    expected_request_id: UUID,
+) -> None:
+    """Fence a launched collaboration session to its Organization, workspace, and request IDs.
+
+    Args:
+        session: Validated collaboration session schema.
+        expected_organization_id: Organization UUID selected by the route path.
+        expected_workspace_id: Workspace UUID from the launch command.
+        expected_request_id: Request UUID from the launch command.
+    Return:
+        None.
+    """
+    _validate_list_session_scope(
+        session=session,
+        expected_organization_id=expected_organization_id,
+    )
+    if session.workspace_id != expected_workspace_id:
         raise ValueError("Collaboration launch answered a different workspaceId")
-    if expected_request_id is not None and session.request_id != expected_request_id:
+    if session.request_id != expected_request_id:
         raise ValueError("Collaboration launch answered a different requestId")
 
 
@@ -226,7 +267,7 @@ def _parse_collab_list(
     if len(schema.sessions) > max_result_count:
         raise ValueError("Collaboration list exceeded the requested result limit")
     for session in schema.sessions:
-        _validate_session_scope(
+        _validate_list_session_scope(
             session=session,
             expected_organization_id=expected_organization_id,
         )
@@ -236,33 +277,17 @@ def _parse_collab_list(
     return result
 
 
-def _parse_collab_inspection(
-    payload: JsonValue,
+def _to_inspection_dict(
     *,
-    expected_organization_id: UUID,
-    expected_collab_session_id: UUID | None = None,
-    expected_workspace_id: UUID | None = None,
-    expected_request_id: UUID | None = None,
+    schema: OrganizationCollabInspectionResponse,
 ) -> OrganizationCollabInspectionResponseDict:
-    """Parse and scope-check a collaboration launch or inspection response.
+    """Serialize a validated collaboration inspection response into camelCase wire form.
 
     Args:
-        payload: Decoded Orchestration JSON payload.
-        expected_organization_id: Organization UUID selected by the route path.
-        expected_collab_session_id: Optional session UUID selected by inspect path.
-        expected_workspace_id: Optional workspace UUID from launch command.
-        expected_request_id: Optional request UUID from launch command.
+        schema: Scope-checked OrganizationCollabInspectionResponse.
     Return:
         Validated camelCase collaboration inspection response dictionary.
     """
-    schema = OrganizationCollabInspectionResponse.model_validate(payload)
-    _validate_session_scope(
-        session=schema.session,
-        expected_organization_id=expected_organization_id,
-        expected_collab_session_id=expected_collab_session_id,
-        expected_workspace_id=expected_workspace_id,
-        expected_request_id=expected_request_id,
-    )
     session_id = schema.session.collab_session_id
     result = OrganizationCollabInspectionResponseDto(
         session=_to_session_dto(session=schema.session),
@@ -279,23 +304,105 @@ def _parse_collab_inspection(
     return result
 
 
+def _parse_collab_launch(
+    payload: JsonValue,
+    *,
+    expected_organization_id: UUID,
+    expected_workspace_id: UUID,
+    expected_request_id: UUID,
+) -> OrganizationCollabInspectionResponseDict:
+    """Parse and launch-fence a collaboration launch response.
+
+    Args:
+        payload: Decoded Orchestration JSON payload.
+        expected_organization_id: Organization UUID selected by the route path.
+        expected_workspace_id: Workspace UUID from launch command.
+        expected_request_id: Request UUID from launch command.
+    Return:
+        Validated camelCase collaboration inspection response dictionary.
+    """
+    schema = OrganizationCollabInspectionResponse.model_validate(payload)
+    _validate_launch_session_scope(
+        session=schema.session,
+        expected_organization_id=expected_organization_id,
+        expected_workspace_id=expected_workspace_id,
+        expected_request_id=expected_request_id,
+    )
+    result = _to_inspection_dict(schema=schema)
+    return result
+
+
+def _parse_collab_inspection(
+    payload: JsonValue,
+    *,
+    expected_organization_id: UUID,
+    expected_collab_session_id: UUID,
+) -> OrganizationCollabInspectionResponseDict:
+    """Parse and inspect-fence a collaboration inspection response.
+
+    Args:
+        payload: Decoded Orchestration JSON payload.
+        expected_organization_id: Organization UUID selected by the route path.
+        expected_collab_session_id: Session UUID selected by inspect path.
+    Return:
+        Validated camelCase collaboration inspection response dictionary.
+    """
+    schema = OrganizationCollabInspectionResponse.model_validate(payload)
+    _validate_inspect_session_scope(
+        session=schema.session,
+        expected_organization_id=expected_organization_id,
+        expected_collab_session_id=expected_collab_session_id,
+    )
+    result = _to_inspection_dict(schema=schema)
+    return result
+
+
+def _parse_collab_delete(
+    payload: JsonValue,
+    *,
+    expected_organization_id: UUID,
+    expected_collab_session_id: UUID,
+) -> DeleteOrganizationCollabResponseDict:
+    """Parse and fence a collaboration hard-delete response.
+
+    Args:
+        payload: Decoded Orchestration JSON payload.
+        expected_organization_id: Organization UUID selected by the route path.
+        expected_collab_session_id: Session UUID selected by the delete path.
+    Return:
+        Validated camelCase collaboration hard-delete receipt dictionary.
+    """
+    schema = DeleteOrganizationCollabResponse.model_validate(payload)
+    if schema.organization_id != expected_organization_id:
+        raise ValueError("Collaboration delete answered a different organizationId")
+    if schema.collab_session_id != expected_collab_session_id:
+        raise ValueError("Collaboration delete answered a different collabSessionId")
+    result = DeleteOrganizationCollabResponseDto(
+        organization_id=schema.organization_id,
+        collab_session_id=schema.collab_session_id,
+        deleted=schema.deleted,
+        deleted_dag_run_ids=tuple(schema.deleted_dag_run_ids),
+    ).to_dict()
+    return result
+
+
 async def _resolve_effective_collab_launch_command(
     *,
     request: OrganizationCollabLaunchRequest,
-    database: ConsoleDatabase | None,
-    runner_calling: RunnerCalling | None,
+    database: ConsoleDatabase,
+    runner_calling: RunnerCalling,
 ) -> OrganizationCollabLaunchCommandDto:
     """Resolve workspace-scoped R2 MCP servers when omitted on collaboration launch.
 
     Args:
         request: Strictly validated public collaboration launch request.
-        database: Optional ConsoleDatabase used to load R2 MCP catalog rows.
-        runner_calling: Optional pooled Runner caller for best-effort CLI config sync.
+        database: ConsoleDatabase used to load R2 MCP catalog rows.
+        runner_calling: Pooled Runner caller for mandatory CLI config sync.
     Return:
         OrganizationCollabLaunchCommandDto carrying injected or explicit MCP servers.
     """
     command: OrganizationCollabLaunchCommandDto = request.to_inner_dto()
-    if request.mcp_servers is not None or database is None:
+    if request.mcp_servers is not None:
         return command
     resolved_servers = await resolve_launch_mcp_servers_from_database(
         database=database,
@@ -329,16 +436,16 @@ class OrganizationCollabApplication:
         *,
         organization_id: UUID,
         request: OrganizationCollabLaunchRequest,
-        database: ConsoleDatabase | None = None,
-        runner_calling: RunnerCalling | None = None,
+        database: ConsoleDatabase,
+        runner_calling: RunnerCalling,
     ) -> OrchestrationOutcomeDto[OrganizationCollabInspectionResponseDict]:
         """Launch or replay a 2-tier Organization collaboration session in Orchestration.
 
         Args:
             organization_id: Canonical Organization UUID from the public route.
             request: Strict public collaboration launch request.
-            database: Optional ConsoleDatabase for R2 MCP catalog resolution when omitted.
-            runner_calling: Optional Runner caller for best-effort MCP config reconciliation.
+            database: ConsoleDatabase for R2 MCP catalog resolution when omitted.
+            runner_calling: Runner caller for mandatory MCP config reconciliation.
         Return:
             Original source HTTP status and typed inspection result or backend rejection.
         """
@@ -353,7 +460,7 @@ class OrganizationCollabApplication:
             method="POST",
             path=path,
             parse_result=partial(
-                _parse_collab_inspection,
+                _parse_collab_launch,
                 expected_organization_id=organization_id,
                 expected_workspace_id=request.workspace_id,
                 expected_request_id=request.request_id,
@@ -419,3 +526,41 @@ class OrganizationCollabApplication:
             ),
         )
         return result
+
+    async def delete_collaboration(
+        self,
+        *,
+        organization_id: UUID,
+        collab_session_id: UUID,
+        session: AsyncSession,
+    ) -> OrchestrationOutcomeDto[DeleteOrganizationCollabResponseDict]:
+        """Authoritatively hard-delete one collaboration session and clean Console metadata.
+
+        Args:
+            organization_id: Canonical Organization UUID from the public route.
+            collab_session_id: Canonical collaboration session UUID from the public route.
+            session: Open async Console database session for child DAG-run cleanup.
+        Return:
+            Original source HTTP status and typed delete receipt or backend rejection.
+        """
+        path = f"/v1/organizations/{organization_id}/collaborations/{collab_session_id}"
+        outcome = await execute_orchestration_operation(
+            calling=self._calling,
+            method="DELETE",
+            path=path,
+            parse_result=partial(
+                _parse_collab_delete,
+                expected_organization_id=organization_id,
+                expected_collab_session_id=collab_session_id,
+            ),
+            result_statuses=(status.HTTP_200_OK,),
+        )
+        if outcome.body_kind is UpstreamReplyKind.RESULT and "deletedDagRunIds" in outcome.response:
+            deleted_run_ids = outcome.response["deletedDagRunIds"]
+            if deleted_run_ids:
+                await hard_delete_console_dag_run_rows(
+                    session=session,
+                    dag_run_ids=deleted_run_ids,
+                )
+                await session.commit()
+        return outcome

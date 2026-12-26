@@ -63,7 +63,7 @@ def validate_redacted_env_keys(*, env_keys: list[str]) -> None:
         seen.add(raw_key)
 
 
-def _validate_stdio_transport(
+def validate_stdio_transport(
     *,
     command: str | None,
     args: list[str],
@@ -95,7 +95,7 @@ def _validate_stdio_transport(
             )
 
 
-def _validate_http_transport(
+def validate_http_transport(
     *,
     command: str | None,
     args: list[str],
@@ -208,6 +208,6 @@ def validate_mcp_server_payload(
             "workspaceIds must contain 1..=32 unique non-nil UUIDs when scope is 'workspace'"
         )
     if transport == McpRegistryTransportEnum.STDIO:
-        _validate_stdio_transport(command=command, args=args, url=url)
+        validate_stdio_transport(command=command, args=args, url=url)
     else:
-        _validate_http_transport(command=command, args=args, url=url)
+        validate_http_transport(command=command, args=args, url=url)

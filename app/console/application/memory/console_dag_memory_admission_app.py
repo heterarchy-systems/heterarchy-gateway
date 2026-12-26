@@ -24,7 +24,7 @@ from app.console.schema.memory.console_dag_memory_schema import (
     MemoryProvenanceSchema,
     PendingMemoryAdmissionsResponse,
 )
-from app.console.utils.discussion_payload_utils import normalize_adr_vault_path
+from app.console.utils.discussion_request_validation_utils import normalize_adr_vault_path
 from app.console.utils.time_utils import now_epoch_ms
 from app.shared.api_calling_box.alexandria_calling import AlexandriaCalling
 from app.shared.exception import BaseExcept

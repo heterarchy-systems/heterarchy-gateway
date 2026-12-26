@@ -14,6 +14,7 @@ from app.shared.ingredient_element.gateway.console_discussion_enums import (
     DiscussionContextPresetEnum,
 )
 from app.shared.types.base_types import JsonObject, JsonValue
+from tests.shared.discussion_test_builder import write_skill_md as _write_skill_md
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
 
 
@@ -25,23 +26,14 @@ def _build_client(
     global_skill_roots: tuple[str, ...] = (),
     plugin_skill_roots: tuple[str, ...] = (),
 ) -> TestClient:
-    monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
-    monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
     return (
         GatewayTestClientBuilder()
+        .with_local_state(tmp_path, monkeypatch=monkeypatch)
         .with_alexandria_api_url("http://127.0.0.1:8000")
         .with_global_skill_roots(global_skill_roots)
         .with_plugin_skill_roots(plugin_skill_roots)
         .with_handler(handler.handle_request)
         .build_client()
-    )
-
-
-def _write_skill_md(*, skill_dir: Path, name: str, description: str, body: str) -> None:
-    skill_dir.mkdir(parents=True, exist_ok=True)
-    (skill_dir / "SKILL.md").write_text(
-        f"---\nname: {name}\ndescription: {description}\n---\n{body}\n",
-        encoding="utf-8",
     )
 
 

@@ -1,7 +1,7 @@
 """Forge wire-type aliases preserving Rust bounds and strict JSON scalars."""
 
 from functools import partial
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BeforeValidator, Field
 
@@ -14,6 +14,7 @@ from app.shared.ingredient_element.forge.forge_enums import (
     DagRunWorkspaceModeEnum,
     ForgeCommandOpEnum,
     ForgeErrorCodeEnum,
+    ForgeLocationRemovalCleanupEnum,
     ForgePrincipalKindEnum,
     LocationStateEnum,
     SettlementJournalStateEnum,
@@ -57,6 +58,10 @@ type ForgePrincipalKind = Annotated[
 type LocationState = Annotated[
     LocationStateEnum,
     BeforeValidator(partial(parse_wire_enum, LocationStateEnum)),
+]
+type ForgeLocationRemovalCleanup = Annotated[
+    ForgeLocationRemovalCleanupEnum,
+    BeforeValidator(partial(parse_wire_enum, ForgeLocationRemovalCleanupEnum)),
 ]
 type ActivityState = Annotated[
     ActivityStateEnum,
@@ -104,6 +109,27 @@ type SettlementJournalState = Annotated[
 ]
 
 type WriterLeaseRevision = Annotated[Int64, Field(gt=0)]
+
+
+def _require_true(value: JsonValue) -> Literal[True]:
+    """Reject non-boolean values before the success literal discriminator."""
+    if type(value) is not bool or value is not True:
+        raise ValueError("Forge success discriminator must be boolean true")
+    result: Literal[True] = True
+    return result
+
+
+def _require_false(value: JsonValue) -> Literal[False]:
+    """Reject non-boolean values before the failure literal discriminator."""
+    if type(value) is not bool or value is not False:
+        raise ValueError("Forge failure discriminator must be boolean false")
+    result: Literal[False] = False
+    return result
+
+
+type ForgeApiVersion = Annotated[int, Field(strict=True, ge=1, le=1)]
+type ForgeSuccessFlag = Annotated[Literal[True], BeforeValidator(_require_true)]
+type ForgeFailureFlag = Annotated[Literal[False], BeforeValidator(_require_false)]
 
 
 def validate_found_boolean(value: JsonValue, *, resource: str) -> JsonValue:

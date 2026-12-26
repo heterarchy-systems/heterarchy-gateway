@@ -1,6 +1,6 @@
 """Closed wire dictionaries owned by the corresponding internal Forge DAG-run DTOs."""
 
-from typing import Literal, NotRequired
+from typing import Literal
 from uuid import UUID
 
 from typing_extensions import TypedDict
@@ -46,11 +46,11 @@ class ForgeDagRunMemberCapturePayloadDict(TypedDict, total=True, closed=True):
 
 
 class ForgeDagRunConvergenceCandidateDict(TypedDict, total=True, closed=True):
-    """Convergence candidate serialized with Serde's omitted optional keys."""
+    """Convergence candidate serialized with required fencing expectations."""
 
     member_id: str
-    expected_output_commit_oid: NotRequired[str]
-    expected_diff_digest: NotRequired[str]
+    expected_output_commit_oid: str
+    expected_diff_digest: str
 
 
 class ForgeDagRunConvergePayloadDict(TypedDict, total=True, closed=True):
@@ -67,13 +67,13 @@ class ForgeDagRunSettlePayloadDict(TypedDict, total=True, closed=True):
     """Closed request body for `dag_run.settle`."""
 
     scope: ForgeWorkspaceScopeDict
-    activity_id: str | None
+    activity_id: str
     actor: ForgeSessionActorDict
     coordinator_agent_id: str
     dag_run_id: str
     settlement_id: str
     converged_commit_oid: str
-    expected_diff_digest: str | None
+    expected_diff_digest: str
     settled_at_ms: int
 
 
@@ -90,17 +90,6 @@ class ForgeDagRunPurgePayloadDict(TypedDict, total=True, closed=True):
     scope: ForgeWorkspaceScopeDict
     actor: ForgeSessionActorDict
     dag_run_id: str
-
-
-ForgeDagRunCommandPayloadDict = (
-    ForgeDagRunWorkspaceProvisionPayloadDict
-    | ForgeDagRunWorkspaceGetPayloadDict
-    | ForgeDagRunMemberCapturePayloadDict
-    | ForgeDagRunConvergePayloadDict
-    | ForgeDagRunSettlePayloadDict
-    | ForgeDagRunSettlementGetPayloadDict
-    | ForgeDagRunPurgePayloadDict
-)
 
 
 class ForgeDagRunMemberOutputResponseDict(TypedDict, total=True, closed=True):

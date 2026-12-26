@@ -7,12 +7,17 @@ from typing import Literal, Self
 from uuid import uuid4
 
 import httpx
+import pytest
 from dishka import Provider, Scope, make_async_container, provide
 from dishka.integrations.fastapi import FastapiProvider
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
-from app.bootstrap import SharedProvider, _forwarded_authorization, create_app
+from app.bootstrap import create_app
+from app.bootstrap_providers import (
+    SharedProvider,
+    _forwarded_authorization,
+)
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.shared.api_calling_box.orchestration_event_calling import OrchestrationEventCalling
 from app.shared.redis.redis_pool import RedisConnectionPool
@@ -22,6 +27,9 @@ from app.shared.settings_modules.gateway_settings import (
     GatewayRuntimeSettings,
     GatewayServerSettings,
     GatewaySettings,
+    LocalAuthConfig,
+    LocalAuthDirectory,
+    LocalAuthDisabled,
 )
 from app.shared.settings_modules.orchestration_settings import OrchestrationSettings
 from app.shared.types.base_types import JsonValue
@@ -155,7 +163,7 @@ class _MockHttpProvider(Provider):
             authorization=_forwarded_authorization(
                 request=request,
                 mixed_header_name="x-orchestration-authorization",
-                local_auth_fallback_dir=runtime_settings.local_auth_fallback_dir,
+                local_auth=runtime_settings.local_auth,
             ),
             timeout_seconds=runtime_settings.http_timeout_seconds,
             transport=httpx.MockTransport(self._handler),
@@ -181,6 +189,7 @@ class GatewaySettingsBuilder:
         self._orchestration_base_url = "https://orchestration.example.test"
         self._failure_simulation_enabled = False
         self._schedule_daemon_execution_enabled = False
+        self._mcp_require_oauth = False
         self._http_timeout_seconds = 5.0
         self._max_connections = 20
         self._max_keepalive_connections = 5
@@ -188,7 +197,11 @@ class GatewaySettingsBuilder:
         self._global_skill_roots: list[str] = []
         self._plugin_skill_roots: list[str] = []
         self._broker_probe_loopback_host: Literal["host.docker.internal"] | None = None
-        self._local_auth_fallback_dir: Path | None = None
+        self._local_auth: LocalAuthConfig = LocalAuthDisabled(mode="disabled")
+        self._public_origin: str | None = None
+        self._excluded_build_root: str | None = None
+        self._rust_build_root: str | None = None
+        self._console_media_dir: Path | None = None
         self._runner_url = "http://127.0.0.1:8800"
         self._alexandria_api_url = "http://127.0.0.1:8000"
         self._redis_url = "redis://127.0.0.1:6379/0"
@@ -199,6 +212,27 @@ class GatewaySettingsBuilder:
         self._database_max_overflow = 2
         self._database_pool_timeout_seconds = 5.0
         self._database_echo = False
+
+    @classmethod
+    def unit_isolated(cls) -> Self:
+        """Create a unit-test settings builder with daemon execution and local auth disabled."""
+        return cls()
+
+    @classmethod
+    def prod_parity(
+        cls,
+        *,
+        auth_dir: Path,
+        redis_url: str | None = None,
+        mcp_require_oauth: bool = True,
+    ) -> Self:
+        """Create a production-parity settings builder with daemon, local auth, and Redis active."""
+        builder = cls()
+        builder.with_schedule_daemon_execution(enabled=True)
+        builder.with_mcp_require_oauth(enabled=mcp_require_oauth)
+        builder.with_local_auth_fallback_dir(path=auth_dir)
+        builder.with_redis_url(redis_url or default_test_redis_url())
+        return builder
 
     def with_forge_base_url(self, value: str) -> Self:
         self._forge_base_url = value
@@ -214,6 +248,10 @@ class GatewaySettingsBuilder:
 
     def with_schedule_daemon_execution(self, *, enabled: bool) -> Self:
         self._schedule_daemon_execution_enabled = enabled
+        return self
+
+    def with_mcp_require_oauth(self, *, enabled: bool) -> Self:
+        self._mcp_require_oauth = enabled
         return self
 
     def with_connection_pool(self, *, max_connections: int, max_keepalive: int) -> Self:
@@ -240,8 +278,32 @@ class GatewaySettingsBuilder:
         self._broker_probe_loopback_host = host
         return self
 
+    def with_local_auth(self, *, config: LocalAuthConfig) -> Self:
+        self._local_auth = config
+        return self
+
     def with_local_auth_fallback_dir(self, *, path: Path | None) -> Self:
-        self._local_auth_fallback_dir = path
+        self._local_auth = (
+            LocalAuthDisabled(mode="disabled")
+            if path is None
+            else LocalAuthDirectory(mode="directory", directory=path)
+        )
+        return self
+
+    def with_public_origin(self, value: str | None) -> Self:
+        self._public_origin = value
+        return self
+
+    def with_excluded_build_root(self, value: str | None) -> Self:
+        self._excluded_build_root = value
+        return self
+
+    def with_rust_build_root(self, value: str | None) -> Self:
+        self._rust_build_root = value
+        return self
+
+    def with_console_media_dir(self, path: Path | None) -> Self:
+        self._console_media_dir = path
         return self
 
     def with_runner_url(self, value: str) -> Self:
@@ -274,6 +336,7 @@ class GatewaySettingsBuilder:
             _env_file=None,
             failure_simulation_enabled=self._failure_simulation_enabled,
             schedule_daemon_execution_enabled=self._schedule_daemon_execution_enabled,
+            mcp_require_oauth=self._mcp_require_oauth,
             http_timeout_seconds=self._http_timeout_seconds,
             max_connections=self._max_connections,
             max_keepalive_connections=self._max_keepalive_connections,
@@ -281,7 +344,11 @@ class GatewaySettingsBuilder:
             global_skill_roots=self._global_skill_roots,
             plugin_skill_roots=self._plugin_skill_roots,
             broker_probe_loopback_host=self._broker_probe_loopback_host,
-            local_auth_fallback_dir=self._local_auth_fallback_dir,
+            local_auth=self._local_auth,
+            public_origin=self._public_origin,
+            excluded_build_root=self._excluded_build_root,
+            rust_build_root=self._rust_build_root,
+            console_media_dir=self._console_media_dir,
             runner_url=self._runner_url,
             alexandria_api_url=self._alexandria_api_url,
             redis_url=self._redis_url,
@@ -320,6 +387,28 @@ class GatewayTestClientBuilder:
         self._owns_database_schema = True
         self._handler: RequestHandler = _default_handler
         self._runner_config_handler: RequestHandler | None = None
+        self._default_headers: dict[str, str] = {}
+
+    def with_bearer_auth(self, token: str) -> Self:
+        """Attach a default Authorization Bearer header to built TestClients."""
+        self._default_headers["Authorization"] = f"Bearer {token}"
+        return self
+
+    def with_local_state(
+        self,
+        tmp_path: Path,
+        *,
+        monkeypatch: pytest.MonkeyPatch,
+        media_dir: bool = False,
+        clear_fallback_dir: bool = True,
+    ) -> Self:
+        """Isolate GATEWAY_RUNTIME_STATE_DIR (and optional media dir) inside ``tmp_path``."""
+        monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
+        if media_dir:
+            self.with_console_media_dir(tmp_path / "media")
+        if clear_fallback_dir:
+            self.with_local_auth_fallback_dir(path=None)
+        return self
 
     def with_failure_simulation(self, *, enabled: bool) -> Self:
         self._settings_builder.with_failure_simulation(enabled=enabled)
@@ -327,6 +416,26 @@ class GatewayTestClientBuilder:
 
     def with_schedule_daemon_execution(self, *, enabled: bool) -> Self:
         self._settings_builder.with_schedule_daemon_execution(enabled=enabled)
+        return self
+
+    def with_mcp_require_oauth(self, *, enabled: bool) -> Self:
+        self._settings_builder.with_mcp_require_oauth(enabled=enabled)
+        return self
+
+    def with_public_origin(self, value: str | None) -> Self:
+        self._settings_builder.with_public_origin(value)
+        return self
+
+    def with_excluded_build_root(self, value: str | None) -> Self:
+        self._settings_builder.with_excluded_build_root(value)
+        return self
+
+    def with_rust_build_root(self, value: str | None) -> Self:
+        self._settings_builder.with_rust_build_root(value)
+        return self
+
+    def with_console_media_dir(self, path: Path | None) -> Self:
+        self._settings_builder.with_console_media_dir(path)
         return self
 
     def with_global_skill_roots(self, roots: tuple[str, ...]) -> Self:
@@ -426,4 +535,7 @@ class GatewayTestClientBuilder:
         return create_app(settings, container=container)
 
     def build_client(self) -> TestClient:
-        return TestClient(self.build_app())
+        client = TestClient(self.build_app())
+        if self._default_headers:
+            client.headers.update(self._default_headers)
+        return client

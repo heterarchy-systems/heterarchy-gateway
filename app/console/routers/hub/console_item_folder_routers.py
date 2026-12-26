@@ -25,6 +25,8 @@ from app.console.schema.hub.console_item_folder_schema import (
     DeleteDagRunRecordsResponse,
     DeleteDiscussionRecordsRequest,
     DeleteDiscussionRecordsResponse,
+    DeleteOrganizationRecordsRequest,
+    DeleteOrganizationRecordsResponse,
     MoveConsoleItemsToFolderRequest,
     RenameConsoleItemFolderRequest,
     StopDagRunRecordRequest,
@@ -179,3 +181,21 @@ async def delete_discussion_records_route(
     return await ConsoleRecordCleanupApplication(
         session=session, orchestration_calling=orchestration_calling
     ).delete_discussions(payload=payload)
+
+
+@router.post(
+    "/organization-records/delete",
+    response_model=DeleteOrganizationRecordsResponse,
+    status_code=status.HTTP_200_OK,
+    responses=CONSOLE_ERROR_RESPONSES,
+)
+async def delete_organization_records_route(
+    payload: DeleteOrganizationRecordsRequest,
+    session: FromDishka[AsyncSession],
+    orchestration_calling: FromDishka[OrchestrationCalling],
+) -> DeleteOrganizationRecordsResponse:
+    """Authoritatively hard-delete Native Organizations (preserving Agent Profiles & Presets)."""
+    result = await ConsoleRecordCleanupApplication(
+        session=session, orchestration_calling=orchestration_calling
+    ).delete_organizations(payload=payload)
+    return result

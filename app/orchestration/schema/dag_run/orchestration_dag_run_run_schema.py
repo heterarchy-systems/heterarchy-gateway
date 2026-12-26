@@ -690,6 +690,23 @@ class KillDagRunMemberResponse(StrictSchemaModel):
     ]
 
 
+class DeleteDagRunResponse(StrictSchemaModel):
+    """Authoritative hard-delete receipt from DELETE /v1/workspaces/{id}/dag-runs/{id}."""
+
+    workspace_id: Annotated[
+        NonNilCanonicalDagRunUUID,
+        Field(alias="workspaceId", description="Workspace UUID owning the DAG run."),
+    ]
+    dag_run_id: Annotated[
+        NonNilCanonicalDagRunUUID,
+        Field(alias="dagRunId", description="Target DAG-run UUID."),
+    ]
+    deleted: Annotated[
+        bool,
+        Field(description="True when the DAG run existed and was hard-deleted."),
+    ]
+
+
 class DagRunScopeIdentity(StrictSchemaModel):
     """Comparable run identity used to check source path echoes."""
 

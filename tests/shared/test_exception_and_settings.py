@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Annotated, ClassVar
 from uuid import UUID
 
@@ -19,6 +20,7 @@ from app.shared.settings_modules.gateway_settings import (
     GatewayRuntimeSettings,
     GatewayServerSettings,
     GatewaySettings,
+    LocalAuthDisabled,
 )
 from app.shared.settings_modules.orchestration_settings import OrchestrationSettings
 from tests.shared.gateway_test_builder import GatewaySettingsBuilder
@@ -129,6 +131,24 @@ def test_settings_boundaries_reject_missing_and_invalid_inputs(
             .with_global_skill_roots(tuple(f"/opt/skills/root-{index}" for index in range(17)))
             .build()
         ),
+        "daemon_enabled_without_local_auth": lambda: (
+            GatewaySettingsBuilder()
+            .with_schedule_daemon_execution(enabled=True)
+            .with_local_auth(config=LocalAuthDisabled(mode="disabled"))
+            .build_runtime()
+        ),
+        "public_origin_loopback_rejected": lambda: (
+            GatewaySettingsBuilder().with_public_origin("https://127.0.0.1").build_runtime()
+        ),
+        "excluded_build_root_relative_rejected": lambda: (
+            GatewaySettingsBuilder().with_excluded_build_root("relative/path").build_runtime()
+        ),
+        "console_media_dir_under_excluded_root": lambda: (
+            GatewaySettingsBuilder()
+            .with_excluded_build_root("/Volumes/256.SSD/RustBuild")
+            .with_console_media_dir(Path("/Volumes/256.SSD/RustBuild/media"))
+            .build_runtime()
+        ),
     }
 
     for builder in invalid_cases.values():
@@ -218,12 +238,16 @@ def test_runner_url_defaults_env_alias_and_loopback_validation(
     env_runtime = GatewayRuntimeSettings(
         _env_file=None,
         failure_simulation_enabled=False,
+        schedule_daemon_execution_enabled=False,
+        mcp_require_oauth=False,
         http_timeout_seconds=5.0,
         max_connections=10,
         max_keepalive_connections=5,
         trace_capacity=20,
         global_skill_roots=[],
         plugin_skill_roots=[],
+        local_auth=LocalAuthDisabled(mode="disabled"),
+        redis_url="redis://127.0.0.1:6379/0",
     )
     assert env_runtime.runner_url == "http://localhost:8899"
     assert env_runtime.alexandria_api_url == "http://127.0.0.1:8011"

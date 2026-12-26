@@ -5,8 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from uuid import UUID
 
-from pydantic import TypeAdapter
-
 from app.forge.application.inner_dto.forge_envelope_dto import ForgeSessionActorDto
 from app.forge.application.inner_dto.types.forge_dag_run_types import (
     ForgeDagRunConvergenceCandidateDict,
@@ -37,7 +35,6 @@ from app.forge.schema.dag_run.workspace.forge_dag_run_workspace_schema import (
     ForgeDagRunWorkspaceGetRequest,
     ForgeDagRunWorkspaceProvisionRequest,
 )
-from app.shared.filter_module.forge_filter import ForgeConvergenceCandidateOptionalFilter
 from app.shared.ingredient_element.forge.forge_enums import DagRunWorkspaceModeEnum
 
 
@@ -194,33 +191,26 @@ class ForgeDagRunMemberCaptureCommandDto:
         return result
 
 
-_FORGE_CONVERGENCE_CANDIDATE_ADAPTER = TypeAdapter(ForgeDagRunConvergenceCandidateDict)
-
-
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ForgeDagRunConvergenceCandidateDto:
     """Immutable member output expectation used by convergence."""
 
     member_id: UUID
-    expected_output_commit_oid: str | None
-    expected_diff_digest: str | None
+    expected_output_commit_oid: str
+    expected_diff_digest: str
 
     def to_dict(self) -> ForgeDagRunConvergenceCandidateDict:
-        """Serialize only non-null candidate fields, matching Forge Serde.
+        """Serialize required candidate fencing fields matching Forge wire contract.
 
         Args:
             None.
         Return:
-            Closed candidate payload with absent optional members omitted.
+            Closed candidate payload dictionary.
         """
-        base = ForgeDagRunConvergenceCandidateDict(member_id=str(self.member_id))
-        optional_fields = ForgeConvergenceCandidateOptionalFilter(
+        result: ForgeDagRunConvergenceCandidateDict = ForgeDagRunConvergenceCandidateDict(
+            member_id=str(self.member_id),
             expected_output_commit_oid=self.expected_output_commit_oid,
             expected_diff_digest=self.expected_diff_digest,
-        ).to_body()
-        result = _FORGE_CONVERGENCE_CANDIDATE_ADAPTER.validate_python(
-            {**base, **optional_fields},
-            strict=True,
         )
         return result
 
@@ -291,13 +281,13 @@ class ForgeDagRunSettleCommandDto:
     """Immutable command body settling a converged DAG run."""
 
     scope: ForgeWorkspaceScopeDict
-    activity_id: UUID | None
+    activity_id: UUID
     actor: ForgeSessionActorDict
     coordinator_agent_id: UUID
     dag_run_id: UUID
     settlement_id: UUID
     converged_commit_oid: str
-    expected_diff_digest: str | None
+    expected_diff_digest: str
     settled_at_ms: int
 
     @classmethod
@@ -339,7 +329,7 @@ class ForgeDagRunSettleCommandDto:
         """
         result: ForgeDagRunSettlePayloadDict = ForgeDagRunSettlePayloadDict(
             scope=self.scope,
-            activity_id=str(self.activity_id) if self.activity_id is not None else None,
+            activity_id=str(self.activity_id),
             actor=self.actor,
             coordinator_agent_id=str(self.coordinator_agent_id),
             dag_run_id=str(self.dag_run_id),

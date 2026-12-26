@@ -10,6 +10,10 @@ from app.console.application.inner_dto.types.console_wire_types import (
     RunnerCliConfigWireDict,
     RunnerMcpMountPolicyWireDict,
 )
+from app.console.application.mcp_registry.console_mcp_pin_sync_app import (
+    is_mcp_server_mountable_for_role,
+    resolve_canonical_mcp_workspace_id,
+)
 from app.console.application.mcp_registry.console_mcp_runner_sync_app import (
     build_runner_mcp_servers_payload,
     is_runner_sync_eligible_server,
@@ -33,7 +37,6 @@ from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleChat
 from app.shared.ingredient_element.gateway.console_mcp_registry_enums import (
     READ_ONLY_MCP_ROLES,
     ConsoleMcpRegistryBudgetEnum,
-    McpAccessClassEnum,
     McpRoleScopeTargetEnum,
     McpScopeEnum,
 )
@@ -92,7 +95,7 @@ def require_valid_mcp_server_id(*, server_id: str) -> str:
     try:
         result = validate_mcp_server_id(server_id=server_id)
     except ValueError as exc:
-        raise console_bad_request_error(str(exc)) from exc
+        raise console_bad_request_error(message=str(exc)) from exc
     return result
 
 
@@ -111,9 +114,15 @@ def _partition_workspace_scope(
     """
     in_scope: list[ConsoleMcpServerItem] = []
     out_of_scope_ids: list[str] = []
+    normalized_target = (
+        workspace_id_str.strip().lower()
+        if workspace_id_str is not None and workspace_id_str.strip()
+        else None
+    )
     for item in servers:
+        normalized_ws_ids = {entry.strip().lower() for entry in item.workspace_ids}
         is_in_scope = item.scope == McpScopeEnum.GLOBAL.value or (
-            workspace_id_str is not None and workspace_id_str in item.workspace_ids
+            normalized_target is not None and normalized_target in normalized_ws_ids
         )
         if is_in_scope:
             in_scope.append(item)
@@ -170,15 +179,18 @@ def _validate_explicit_server_subset(
             )
         if not server.enabled:
             raise console_bad_request_error(
-                f"Requested MCP server '{normalized_id}' is disabled in Console catalog"
+                message=f"Requested MCP server '{normalized_id}' is disabled in Console catalog"
             )
-        if read_only_enforced and server.access_class == McpAccessClassEnum.WRITE_CAPABLE.value:
+        if not is_mcp_server_mountable_for_role(
+            server=server,
+            read_only_enforced=read_only_enforced,
+        ):
             raise BaseExcept(
                 status_code=status.HTTP_403_FORBIDDEN,
                 code="MCP_WRITE_CAPABLE_FORBIDDEN_FOR_ROLE",
                 message=(
                     f"Role '{role.value}' is read-only and cannot mount write_capable "
-                    f"MCP server '{normalized_id}'"
+                    f"MCP server '{normalized_id}' without bridged READ pins"
                 ),
                 retryable=False,
             )
@@ -231,8 +243,9 @@ def resolve_role_mcp_mount(
         mounted = []
         excluded = []
         for item in in_scope_servers:
-            allowed_access = (
-                not read_only_enforced or item.access_class == McpAccessClassEnum.READ_ONLY.value
+            allowed_access = is_mcp_server_mountable_for_role(
+                server=item,
+                read_only_enforced=read_only_enforced,
             )
             if item.enabled and allowed_access:
                 mounted.append(item)
@@ -272,7 +285,7 @@ async def resolve_chat_runner_mcp_mount(
     workspace_id: str | None,
     approval_mode: ConsoleChatApprovalModeEnum,
     configured_cli_paths: dict[str, str] | None = None,
-) -> tuple[str | None, RunnerMcpMountPolicyWireDict | None, RunnerCliConfigWireDict | None]:
+) -> tuple[str | None, RunnerMcpMountPolicyWireDict, RunnerCliConfigWireDict]:
     """Resolve workspace- and approval-scoped MCP mount policy and Runner sync payload for chat.
 
     Args:
@@ -281,8 +294,8 @@ async def resolve_chat_runner_mcp_mount(
         approval_mode: Chat execution approval mode governing read-only MCP confinement.
         configured_cli_paths: Optional persisted CLI binary overrides loaded during DB read phase.
     Return:
-        Tuple ``(mcp_profile_hash, mcp_mount_policy, runner_sync_body)``, or all ``None`` when
-        no enabled sync-eligible MCP servers are registered.
+        Tuple ``(mcp_profile_hash, mcp_mount_policy, runner_sync_body)`` with an explicit
+        ``RunnerMcpMountPolicyWireDict`` even when no enabled sync-eligible servers exist.
     """
     excluded_build_root = await load_stored_excluded_build_root(session=session)
     servers = await load_ordered_mcp_servers(session=session)
@@ -299,17 +312,21 @@ async def resolve_chat_runner_mcp_mount(
         configured=configured_cli_paths if configured_cli_paths is not None else {},
         excluded_build_root=excluded_build_root,
         mcp_servers=runner_mcp_payload,
-        include_empty_mcp_servers=True,
     )
+    require_read_only = approval_mode == ConsoleChatApprovalModeEnum.READ_ONLY
     if not any(item.enabled for item in sync_eligible):
+        empty_policy = RunnerMcpMountPolicyWireDict(
+            server_ids=[],
+            require_read_only_mcp=require_read_only,
+        )
         empty_result: tuple[
             str | None,
-            RunnerMcpMountPolicyWireDict | None,
-            RunnerCliConfigWireDict | None,
-        ] = (None, None, runner_sync_body)
+            RunnerMcpMountPolicyWireDict,
+            RunnerCliConfigWireDict,
+        ] = (None, empty_policy, runner_sync_body)
         return empty_result
-    ws_str = parse_optional_workspace_uuid_str(workspace_id=workspace_id)
-    require_read_only = approval_mode == ConsoleChatApprovalModeEnum.READ_ONLY
+    raw_ws_str = parse_optional_workspace_uuid_str(workspace_id=workspace_id)
+    ws_str = await resolve_canonical_mcp_workspace_id(session=session, workspace_id=raw_ws_str)
     resolved = resolve_role_mcp_mount(
         role=McpRoleScopeTargetEnum.CHAT,
         servers=sync_eligible,

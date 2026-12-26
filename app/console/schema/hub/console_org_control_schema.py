@@ -5,7 +5,12 @@ from typing import Annotated
 from pydantic import Field, field_validator
 
 from app.console.schema.common.console_input_schema import ConsoleInputModel
+from app.console.schema.common.console_mcp_receipt_schema import (
+    MountedMcpReceiptItemSchema,
+    RunMcpExecutionReceiptSchema,
+)
 from app.shared.base_schema import StrictSchemaModel
+from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleCliProviderEnum
 from app.shared.ingredient_element.gateway.console_hub_enums import (
     CeoChatMessageRoleEnum,
     CeoExecutiveReportKindEnum,
@@ -113,7 +118,31 @@ class CeoChatMessageItem(StrictSchemaModel):
         str | None,
         Field(description="Optional engine/model/effect receipt for assistant turns."),
     ]
+    mcp_receipt: Annotated[
+        RunMcpExecutionReceiptSchema | None,
+        Field(
+            description="Verified per-run MCP mount and tool-call execution receipt from Runner."
+        ),
+    ]
     created_at_ms: Annotated[int, Field(description="Unix epoch milliseconds.", ge=0)]
+
+
+class CeoRoomStreamStartedEvent(StrictSchemaModel):
+    """Initial SSE event emitted immediately when CEO 1:1 Executive Chat streaming begins."""
+
+    organization_id: Annotated[str, Field(description="Target Native Organization UUID.")]
+    run_id: Annotated[str, Field(description="Runner execution identifier for this turn.")]
+    provider: Annotated[ConsoleCliProviderEnum, Field(description="Resolved CEO CLI engine.")]
+    model_id: Annotated[str, Field(description="Resolved CEO model identifier.")]
+    effect: Annotated[str, Field(description="Resolved CEO reasoning effort key.")]
+    workspace_bound: Annotated[
+        bool,
+        Field(description="True when a local host workspace directory is bound."),
+    ]
+    mounted_mcp_servers: Annotated[
+        list[MountedMcpReceiptItemSchema],
+        Field(description="Verified MCP server mount receipts emitted by Runner at turn start."),
+    ]
 
 
 class CeoRoomResponse(StrictSchemaModel):
@@ -209,3 +238,31 @@ class ClearCeoChatMessagesResponse(StrictSchemaModel):
 
     organization_id: Annotated[str, Field(description="Target Native Organization UUID.")]
     cleared_count: Annotated[int, Field(description="Number of deleted CEO chat messages.", ge=0)]
+
+
+class DeleteOrganizationResponse(StrictSchemaModel):
+    """Receipt confirming authoritative hard-delete of one Organization (preserving profiles)."""
+
+    organization_id: Annotated[str, Field(description="Target Native Organization UUID.")]
+    deleted: Annotated[
+        bool,
+        Field(
+            description="True when the Organization existed and was hard-deleted on Orchestration."
+        ),
+    ]
+    deleted_dag_run_ids: Annotated[
+        list[str],
+        Field(description="Bound DAG-run UUIDs hard-deleted alongside the Organization."),
+    ]
+    deleted_team_ids: Annotated[
+        list[str],
+        Field(description="Team UUIDs hard-deleted alongside the Organization."),
+    ]
+    deleted_schedule_ids: Annotated[
+        list[str],
+        Field(description="Console schedule IDs hard-deleted alongside the Organization."),
+    ]
+    deleted_ceo_message_count: Annotated[
+        int,
+        Field(description="Number of deleted CEO Executive Chat messages.", ge=0),
+    ]

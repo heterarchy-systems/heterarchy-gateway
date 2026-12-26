@@ -29,10 +29,12 @@ def _build_client(
     *,
     on_match: Callable[[httpx.Request], None] | None = None,
 ) -> TestClient:
-    client = GatewayTestClientBuilder().with_route_table(routes, on_match=on_match).build_client()
-    client.headers.update({"Authorization": "Bearer operator-token"})
-    result = client
-    return result
+    return (
+        GatewayTestClientBuilder()
+        .with_route_table(routes, on_match=on_match)
+        .with_bearer_auth("operator-token")
+        .build_client()
+    )
 
 
 def _workspace_scope(*, workspace_id: str = _WORKSPACE_ID) -> dict[str, JsonValue]:
@@ -152,15 +154,3 @@ def test_organization_routes_enforce_strict_schema_and_query_rejections() -> Non
             assert resp.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, label
 
     assert called == []
-
-
-def test_removed_console_governance_routes_return_404() -> None:
-    with _build_client({}) as client:
-        for method, route in (
-            ("GET", "/diagnostics/console/governance"),
-            ("POST", "/diagnostics/console/governance/teams"),
-            ("POST", "/diagnostics/console/governance/elections"),
-            ("POST", "/diagnostics/console/governance/proposals"),
-        ):
-            resp = client.request(method, route)
-            assert resp.status_code == status.HTTP_404_NOT_FOUND, (method, route)

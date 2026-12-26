@@ -44,17 +44,35 @@ class OrchestrationResyncNoticeDict(TypedDict, total=True, closed=True):
     lastDeliveredSequence: int
 
 
-class RealtimeSseFrameDict(TypedDict, total=True, closed=True):
-    """Validated frame and delivery metadata owned by the Gateway relay."""
+class RealtimeCommentFrameDict(TypedDict, total=True, closed=True):
+    """Validated SSE comment or keepalive frame metadata."""
 
     kind: RealtimeSseFrameKindEnum
-    eventName: RealtimeSseEventNameEnum | None
-    cursor: str | None
-    sequence: int | None
-    retryMs: int | None
-    comment: str | None
-    event: OrchestrationRealtimeEventDict | None
-    resync: OrchestrationResyncNoticeDict | None
+    comment: str
+
+
+class RealtimeEventFrameDict(TypedDict, total=True, closed=True):
+    """Validated SSE state-change event frame and source cursor metadata."""
+
+    kind: RealtimeSseFrameKindEnum
+    eventName: RealtimeSseEventNameEnum
+    cursor: str
+    sequence: int
+    event: OrchestrationRealtimeEventDict
+
+
+class RealtimeResyncFrameDict(TypedDict, total=True, closed=True):
+    """Validated SSE terminal resynchronization notice frame metadata."""
+
+    kind: RealtimeSseFrameKindEnum
+    eventName: RealtimeSseEventNameEnum
+    retryMs: int
+    resync: OrchestrationResyncNoticeDict
+
+
+type RealtimeSseFrameDict = (
+    RealtimeCommentFrameDict | RealtimeEventFrameDict | RealtimeResyncFrameDict
+)
 
 
 class RealtimeQueuedFrameDict(TypedDict, total=True, closed=True):

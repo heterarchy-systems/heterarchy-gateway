@@ -63,18 +63,18 @@ class _RedisOAuthPkceRecord(StrictSchemaModel):
 
 def _require_active_coordination(
     *,
-    coordination_store: RedisCoordinationStore | None,
+    coordination_store: RedisCoordinationStore,
 ) -> RedisCoordinationStore:
     """Require an active Redis coordination store for single-use OAuth PKCE codes.
 
     Args:
-        coordination_store: Optional shared RedisCoordinationStore.
+        coordination_store: Shared RedisCoordinationStore.
     Return:
         Active RedisCoordinationStore bound to an enabled Redis pool.
     Raises:
-        RedisRespError: Redis coordination is missing or disabled.
+        RedisRespError: Redis coordination is disabled.
     """
-    if coordination_store is None or not coordination_store.pool.config.enabled:
+    if not coordination_store.pool.config.enabled:
         raise RedisRespError("OAuth PKCE Redis coordination store is unavailable")
     return coordination_store
 
@@ -264,7 +264,7 @@ async def create_authorization_code(
     scope: str,
     code_challenge: str,
     code_challenge_method: str,
-    coordination_store: RedisCoordinationStore | None = None,
+    coordination_store: RedisCoordinationStore,
 ) -> str:
     """Create a single-use PKCE authorization code stored exclusively in Redis.
 
@@ -451,7 +451,7 @@ async def exchange_authorization_code(
     client_secret: str = "",
     redirect_uri: str,
     code_verifier: str,
-    coordination_store: RedisCoordinationStore | None = None,
+    coordination_store: RedisCoordinationStore,
 ) -> IssuedTokens:
     """Redeem a single-use Redis-backed authorization code (with PKCE) for bearer tokens.
 

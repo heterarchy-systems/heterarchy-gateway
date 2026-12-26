@@ -30,10 +30,12 @@ def _build_client(
     *,
     on_match: Callable[[httpx.Request], None] | None = None,
 ) -> TestClient:
-    client = GatewayTestClientBuilder().with_route_table(routes, on_match=on_match).build_client()
-    client.headers.update({"Authorization": "Bearer caller-token"})
-    result = client
-    return result
+    return (
+        GatewayTestClientBuilder()
+        .with_route_table(routes, on_match=on_match)
+        .with_bearer_auth("caller-token")
+        .build_client()
+    )
 
 
 def test_scope_list_returns_source_root_array() -> None:
@@ -729,7 +731,7 @@ def test_snapshot_purge_rejects_empty_oversized_nil_and_unknown_payloads() -> No
 
 
 def test_snapshot_prepare_rejects_retired_models_and_allows_active_models() -> None:
-    """Reject GPT-5.x, GPT-6 Sol, and Gemini 3.8 Flash on snapshot prepare while allowing active models."""
+    """Reject GPT-5.x, GPT-6 Sol, Gemini 3.8 Flash, and Gemini 4 Argon on snapshot prepare while allowing active models."""
     source_path = f"/internal/v1/workspaces/{_WORKSPACE_ID}/execution-snapshots"
     public_path = f"/orchestrations/workspaces/{_WORKSPACE_ID}/execution-snapshots"
     snapshot_id = "00000000-0000-7000-8000-000000000012"
@@ -770,6 +772,9 @@ def test_snapshot_prepare_rejects_retired_models_and_allows_active_models() -> N
         "gpt-6-sol-high",
         "gemini-3.8-flash",
         "gemini-3-8-flash-high",
+        "gemini-4-argon",
+        "agy/gemini-4-argon",
+        "gemini-4-argon-high",
     ):
         forwarded: list[httpx.Request] = []
         client = _build_client({}, on_match=forwarded.append)
@@ -801,7 +806,13 @@ def test_snapshot_prepare_rejects_retired_models_and_allows_active_models() -> N
             "updatedAtMs": 1900,
         },
     }
-    for active_model in ("gpt-6.1-sol", "gpt-6.2-sol", "gemini-4-argon"):
+    for active_model in (
+        "gpt-6.1-sol",
+        "gpt-6.2-sol",
+        "gemini-helium",
+        "claude-opus-5-6",
+        "claude-sonnet-5-6",
+    ):
         captured: list[httpx.Request] = []
         client = _build_client(
             {("POST", source_path): (200, source_result)}, on_match=captured.append

@@ -20,6 +20,7 @@ from app.orchestration.application.inner_dto.dag_run.dag_run_run_inner_dto impor
     DagRunEscalationDto,
     DagRunInspectionInnerDto,
     DagRunListInnerDto,
+    DeleteDagRunInnerDto,
     ForgeCreateDagRunInnerDto,
     KillDagRunMemberInnerDto,
 )
@@ -34,6 +35,7 @@ from app.orchestration.application.inner_dto.types.dag_run.dag_run_run_types imp
     CreateDagRunResponseDict,
     DagRunInspectionResponseDict,
     DagRunListResponseDict,
+    DeleteDagRunResponseDict,
     ForgeCreateDagRunResponseDict,
     KillDagRunMemberResponseDict,
 )
@@ -46,6 +48,7 @@ from app.orchestration.schema.autonomy.orchestration_autonomy_scope_schema impor
 from app.orchestration.schema.dag_run.orchestration_dag_run_run_schema import (
     DagRunMemberScopeIdentity,
     DagRunScopeIdentity,
+    DeleteDagRunResponse,
 )
 from app.shared.exception import OrchestrationExcept
 from app.shared.ingredient_element.orchestration.dag_run_enums import (
@@ -375,7 +378,7 @@ def parse_added_member(
         Typed member response.
     """
     member = parse_dag_run_member(value=value)
-    _require_member_path_identity(
+    require_member_path_identity(
         expected_workspace_id=expected_workspace_id,
         expected_dag_run_id=expected_dag_run_id,
         expected_member_id=expected_member_id,
@@ -484,7 +487,7 @@ def _require_member_scope(
     Return:
         None.
     """
-    _require_member_path_identity(
+    require_member_path_identity(
         expected_workspace_id=expected_workspace_id,
         expected_dag_run_id=expected_dag_run_id,
         expected_member_id=member.member_id,
@@ -492,7 +495,7 @@ def _require_member_scope(
     )
 
 
-def _require_member_path_identity(
+def require_member_path_identity(
     expected_workspace_id: UUID,
     expected_dag_run_id: UUID,
     expected_member_id: UUID,
@@ -520,3 +523,29 @@ def _require_member_path_identity(
     )
     if expected != observed or member.member_id.int == 0:
         raise ValueError("DAG-run member response identity does not match its route and request")
+
+
+def parse_delete_dag_run(
+    value: JsonValue,
+    *,
+    expected_workspace_id: UUID,
+    expected_dag_run_id: UUID,
+) -> DeleteDagRunResponseDict:
+    """Parse and echo-check an authoritative DAG-run hard-delete response.
+
+    Args:
+        value: Decoded Orchestration response JSON.
+        expected_workspace_id: Workspace selected by the Gateway path.
+        expected_dag_run_id: DAG run selected by the Gateway path.
+    Return:
+        Validated camelCase DAG-run hard-delete receipt dictionary.
+    """
+    schema = DeleteDagRunResponse.model_validate(value)
+    if schema.workspace_id != expected_workspace_id or schema.dag_run_id != expected_dag_run_id:
+        raise ValueError("DAG-run delete response identity does not match its route")
+    result = DeleteDagRunInnerDto(
+        workspace_id=schema.workspace_id,
+        dag_run_id=schema.dag_run_id,
+        deleted=schema.deleted,
+    ).to_dict()
+    return result

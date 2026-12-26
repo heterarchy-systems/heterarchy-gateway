@@ -372,17 +372,17 @@ def _runner_mcp_server_snapshot(*, value: JsonValue) -> str | None:
     enabled = value.get("enabled")
     workspace_ids = value.get("workspace_ids", [])
     pinned_tools = value.get("pinned_tools", [])
-    if (
-        not isinstance(server_id, str)
-        or not isinstance(transport, str)
-        or not isinstance(access_class, str)
-        or not isinstance(scope, str)
-        or not isinstance(enabled, bool)
-        or not isinstance(workspace_ids, list)
-        or not all(isinstance(workspace_id, str) for workspace_id in workspace_ids)
-        or not isinstance(pinned_tools, list)
-        or value.get("env", {}) not in ({}, None)
+    if not isinstance(server_id, str) or not isinstance(transport, str):
+        return None
+    if not isinstance(access_class, str) or not isinstance(scope, str):
+        return None
+    if not isinstance(enabled, bool):
+        return None
+    if not isinstance(workspace_ids, list) or not all(
+        isinstance(workspace_id, str) for workspace_id in workspace_ids
     ):
+        return None
+    if not isinstance(pinned_tools, list) or value.get("env", {}) not in ({}, None):
         return None
     normalized_pins: list[JsonValue] = []
     for pin in pinned_tools:

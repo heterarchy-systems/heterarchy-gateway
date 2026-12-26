@@ -6,8 +6,6 @@ import asyncio
 from collections.abc import AsyncGenerator
 from uuid import UUID
 
-import anyio
-
 from app.orchestration.application.autonomy.autonomy_snapshot_output_app import (
     AutonomySnapshotOutputApplication,
 )
@@ -20,12 +18,6 @@ from app.orchestration.application.inner_dto.autonomy.autonomy_snapshot_output_i
 from app.orchestration.application.inner_dto.types.autonomy.autonomy_snapshot_output_types import (
     SnapshotOutputEventDict,
 )
-from app.orchestration.realtime.snapshot_output_relay import (
-    SnapshotOutputCatchupDto,
-    SnapshotOutputRelay,
-    SnapshotOutputRelayItemDto,
-    SnapshotOutputSubscription,
-)
 from app.orchestration.schema.autonomy.orchestration_autonomy_snapshot_schema import (
     SnapshotOutputChunkSchema,
 )
@@ -36,7 +28,6 @@ from app.shared.filter_module.autonomy_filter import (
 )
 from app.shared.ingredient_element.orchestration.autonomy_enums import (
     LaunchLedgerStatusEnum,
-    SnapshotOutputRelayItemKindEnum,
     SnapshotOutputStreamEventEnum,
     SnapshotOutputStreamLimitEnum,
 )
@@ -52,9 +43,8 @@ _TERMINAL_LEDGER_STATUSES = (
     LaunchLedgerStatusEnum.EXITED,
     LaunchLedgerStatusEnum.UNKNOWN,
 )
-_SOURCE_POLL_INTERVAL_SECONDS = 0.5
+_SOURCE_POLL_INTERVAL_SECONDS = 0.2
 _SOURCE_HEARTBEAT_POLLS = 20
-_RELAY_HEARTBEAT_SECONDS = 15.0
 
 
 def _encode_output_sse_frame(
@@ -75,200 +65,51 @@ def _encode_output_sse_frame(
     return result
 
 
-def _terminal_status_and_exit(
-    *,
-    verified: VerifiedExecutionSnapshotDto,
-    catchup: SnapshotOutputCatchupDto,
-) -> tuple[LaunchLedgerStatusEnum, int | None]:
-    """Select source-owned terminal status/exitCode, preferring ledger terminal states."""
-    if verified.status in _TERMINAL_LEDGER_STATUSES or catchup.status is None:
-        result = verified.status, verified.exit_code
-        return result
-    result = LaunchLedgerStatusEnum(catchup.status), catchup.exit_code
-    return result
+class EmptySnapshotOutputStream:
+    """Emit an empty prefix (and terminal completion when settled) if source output returns 404."""
 
-
-async def _cancel_and_join_wait_tasks(
-    *,
-    tasks: tuple[asyncio.Task[SnapshotOutputRelayItemDto] | asyncio.Task[bool], ...],
-) -> asyncio.CancelledError | None:
-    """Cancel and join internal wait tasks cleanly even inside a cancelled CancelScope.
-
-    Args:
-        tasks: Child tasks created by ``_await_next_item``.
-    Return:
-        First external ``asyncio.CancelledError`` observed while joining, or None.
-    """
-    for task in tasks:
-        if not task.done():
-            task.cancel()
-    pending_cancel: asyncio.CancelledError | None = None
-    with anyio.CancelScope(shield=True):
-        while any(not task.done() for task in tasks):
-            try:
-                await asyncio.wait(set(tasks))
-            except asyncio.CancelledError as cancel_error:
-                if pending_cancel is None:
-                    pending_cancel = cancel_error
-    for task in tasks:
-        if not task.cancelled():
-            task_error = task.exception()
-            if isinstance(task_error, BaseException) and not isinstance(task_error, Exception):
-                raise task_error
-    return pending_cancel
-
-
-async def _await_next_item(
-    *,
-    subscription: SnapshotOutputSubscription,
-    timeout_seconds: float | None = None,
-) -> SnapshotOutputRelayItemDto | None:
-    """Wait for the next buffered delta/completion item, keepalive timeout, or overflow.
-
-    Args:
-        subscription: Active bounded queue and overflow signal.
-        timeout_seconds: Optional idle wait timeout returning None for keepalive emission.
-    Return:
-        Next queued relay item before overflow, or None when idle timeout expires.
-    """
-    if subscription.dropped and subscription.queue.empty():
-        raise RuntimeError("Snapshot output subscriber exceeded bounded queue capacity")
-    queue_task: asyncio.Task[SnapshotOutputRelayItemDto] = asyncio.create_task(
-        subscription.queue.get()
-    )
-    overflow_task: asyncio.Task[bool] = asyncio.create_task(subscription.overflow_event.wait())
-    try:
-        done, pending = await asyncio.wait(
-            (queue_task, overflow_task),
-            timeout=timeout_seconds,
-            return_when=asyncio.FIRST_COMPLETED,
-        )
-        pending_cancel = await _cancel_and_join_wait_tasks(tasks=tuple(pending))
-        if pending_cancel is not None:
-            raise pending_cancel
-        if not done:
-            return None
-        if queue_task in done:
-            result = queue_task.result()
-            return result
-    except BaseException:
-        await _cancel_and_join_wait_tasks(tasks=(queue_task, overflow_task))
-        raise
-    raise RuntimeError("Snapshot output subscriber exceeded bounded queue capacity")
-
-
-class SnapshotOutputStreamRelay:
-    """Own catch-up emission, bounded tail streaming, and disconnect cleanup."""
-
-    def __init__(
-        self,
-        *,
-        relay: SnapshotOutputRelay,
-        verified: VerifiedExecutionSnapshotDto,
-        catchup: SnapshotOutputCatchupDto,
-    ) -> None:
-        """Bind verified snapshot metadata and atomic catch-up state.
+    def __init__(self, *, verified: VerifiedExecutionSnapshotDto, from_offset: int) -> None:
+        """Bind verified snapshot metadata and starting byte offset.
 
         Args:
-            relay: Shared bounded snapshot output relay.
             verified: Authoritative Orchestration snapshot record projection.
-            catchup: Initial prefix slice and optional live queue subscription.
+            from_offset: Starting byte offset requested by the stream caller.
         Return:
             None.
         """
-        self._relay = relay
         self._verified = verified
-        self._catchup = catchup
-        self._closed = False
-
-    def close_sync_subscription(self) -> None:
-        """Detach any active subscription idempotently.
-
-        Args:
-            None.
-        Return:
-            None.
-        """
-        if self._closed:
-            return
-        self._closed = True
-        if self._catchup.subscription is not None:
-            self._relay.close_subscription(subscription=self._catchup.subscription)
+        self._from_offset = from_offset
 
     async def stream(self) -> AsyncGenerator[bytes]:
-        """Yield catch-up prefix, incremental delta frames, and terminal completion.
+        """Yield an empty snapshot prefix and optional terminal completion frame.
 
         Args:
             None.
         Return:
             UTF-8 SSE frame byte chunks.
         """
-        try:
-            prefix_payload = SnapshotOutputPrefixEventDto(
+        prefix_payload = SnapshotOutputPrefixEventDto(
+            snapshot_id=self._verified.snapshot_id,
+            workspace_id=self._verified.workspace_id,
+            offset=self._from_offset,
+            text="",
+            status=self._verified.status,
+        ).to_dict()
+        yield _encode_output_sse_frame(
+            event_name=SnapshotOutputStreamEventEnum.SNAPSHOT_PREFIX,
+            payload=prefix_payload,
+        )
+        if self._verified.status in _TERMINAL_LEDGER_STATUSES:
+            completed_payload = SnapshotOutputCompletedEventDto(
                 snapshot_id=self._verified.snapshot_id,
-                workspace_id=self._verified.workspace_id,
-                offset=self._catchup.offset,
-                text=self._catchup.text,
+                total_bytes=self._from_offset,
                 status=self._verified.status,
+                exit_code=self._verified.exit_code,
             ).to_dict()
             yield _encode_output_sse_frame(
-                event_name=SnapshotOutputStreamEventEnum.SNAPSHOT_PREFIX,
-                payload=prefix_payload,
+                event_name=SnapshotOutputStreamEventEnum.COMPLETED,
+                payload=completed_payload,
             )
-            subscription = self._catchup.subscription
-            if subscription is None:
-                final_status, final_exit_code = _terminal_status_and_exit(
-                    verified=self._verified,
-                    catchup=self._catchup,
-                )
-                match final_status:
-                    case terminal if terminal in _TERMINAL_LEDGER_STATUSES:
-                        completed_payload = SnapshotOutputCompletedEventDto(
-                            snapshot_id=self._verified.snapshot_id,
-                            total_bytes=self._catchup.offset,
-                            status=terminal,
-                            exit_code=final_exit_code,
-                        ).to_dict()
-                        yield _encode_output_sse_frame(
-                            event_name=SnapshotOutputStreamEventEnum.COMPLETED,
-                            payload=completed_payload,
-                        )
-                return
-
-            last_offset = self._catchup.offset
-            while True:
-                item = await _await_next_item(
-                    subscription=subscription,
-                    timeout_seconds=_RELAY_HEARTBEAT_SECONDS,
-                )
-                match item:
-                    case None:
-                        yield SSE_KEEPALIVE_BYTES
-                    case SnapshotOutputRelayItemDto(kind=SnapshotOutputRelayItemKindEnum.DELTA):
-                        last_offset = item.offset
-                        delta_payload = SnapshotOutputDeltaEventDto(
-                            snapshot_id=self._verified.snapshot_id,
-                            offset=item.offset,
-                            chunk=item.chunk,
-                        ).to_dict()
-                        yield _encode_output_sse_frame(
-                            event_name=SnapshotOutputStreamEventEnum.DELTA,
-                            payload=delta_payload,
-                        )
-                    case SnapshotOutputRelayItemDto():
-                        completed_payload = SnapshotOutputCompletedEventDto(
-                            snapshot_id=self._verified.snapshot_id,
-                            total_bytes=max(last_offset, item.offset),
-                            status=LaunchLedgerStatusEnum(item.status),
-                            exit_code=item.exit_code,
-                        ).to_dict()
-                        yield _encode_output_sse_frame(
-                            event_name=SnapshotOutputStreamEventEnum.COMPLETED,
-                            payload=completed_payload,
-                        )
-                        break
-        finally:
-            self.close_sync_subscription()
 
 
 class SourceSnapshotOutputStream:
@@ -406,15 +247,15 @@ class SourceSnapshotOutputStream:
 
 
 class SnapshotOutputStreamingResponse(DeadlineStreamingResponse):
-    """Apply bounded send timeouts and deterministic disconnect cleanup."""
+    """Apply bounded send timeouts for snapshot output SSE responses."""
 
     def __init__(
-        self, stream_relay: SnapshotOutputStreamRelay | SourceSnapshotOutputStream
+        self, stream_relay: EmptySnapshotOutputStream | SourceSnapshotOutputStream
     ) -> None:
-        """Bind the response body to its snapshot stream relay owner.
+        """Bind the response body to its snapshot stream owner.
 
         Args:
-            stream_relay: Catch-up and live delta stream owner.
+            stream_relay: Source or empty-fallback snapshot stream owner.
         Return:
             None.
         """
@@ -422,34 +263,20 @@ class SnapshotOutputStreamingResponse(DeadlineStreamingResponse):
         super().__init__(
             body=stream_relay.stream(),
             send_timeout_seconds=SnapshotOutputStreamLimitEnum.SEND_TIMEOUT_MS / 1000,
-            on_close=self._close_stream_relay,
         )
-
-    async def _close_stream_relay(self) -> None:
-        """Close any active relay subscription when the SSE response ends.
-
-        Args:
-            None.
-        Return:
-            None.
-        """
-        if isinstance(self._stream_relay, SnapshotOutputStreamRelay):
-            self._stream_relay.close_sync_subscription()
 
 
 async def open_snapshot_output_stream(
     *,
     orchestration_calling: OrchestrationCalling,
-    output_relay: SnapshotOutputRelay,
     workspace_id: UUID,
     snapshot_id: UUID,
     filters: ExecutionSnapshotOutputStreamFilter,
 ) -> SnapshotOutputStreamingResponse:
-    """Verify snapshot ownership upstream, then open a catch-up + tail SSE stream.
+    """Verify snapshot ownership upstream, then open a source-backed SSE stream.
 
     Args:
         orchestration_calling: Request-scoped Orchestration caller.
-        output_relay: Shared bounded snapshot output relay.
         workspace_id: Workspace identity selected by the route path.
         snapshot_id: Snapshot identity selected by the route path.
         filters: Canonical attempt key plus non-negative catch-up byte offset.
@@ -475,18 +302,9 @@ async def open_snapshot_output_stream(
                 application=application, verified=verified, filters=attempt, first=first
             )
         )
-    allow_tail = verified.status not in _TERMINAL_LEDGER_STATUSES
-    catchup = output_relay.open_subscription(
-        workspace_id=workspace_id,
-        snapshot_id=snapshot_id,
-        from_offset=filters.from_offset,
-        loop=asyncio.get_running_loop(),
-        allow_tail=allow_tail,
+    return SnapshotOutputStreamingResponse(
+        stream_relay=EmptySnapshotOutputStream(
+            verified=verified,
+            from_offset=filters.from_offset,
+        )
     )
-    stream_relay = SnapshotOutputStreamRelay(
-        relay=output_relay,
-        verified=verified,
-        catchup=catchup,
-    )
-    result = SnapshotOutputStreamingResponse(stream_relay=stream_relay)
-    return result

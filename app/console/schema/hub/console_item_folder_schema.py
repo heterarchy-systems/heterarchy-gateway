@@ -7,6 +7,7 @@ from pydantic import Field, field_validator
 from app.console.schema.common.console_input_schema import ConsoleInputModel
 from app.console.schema.types.console_item_folder_types import WireFolderItemKind
 from app.orchestration.schema.types.dag_run_types import NonNilCanonicalDagRunUUID
+from app.orchestration.schema.types.organization_types import NonNilCanonicalOrganizationUUID
 from app.shared.base_schema import StrictSchemaModel
 from app.shared.filter_module.base_filter import BaseFilter
 from app.shared.ingredient_element.gateway.console_hub_enums import ConsoleFolderItemKindEnum
@@ -44,27 +45,28 @@ class ConsoleItemFolder(StrictSchemaModel):
 class ConsoleItemFolderAssignment(StrictSchemaModel):
     """One record filed into a user-defined folder."""
 
-    item_id: Annotated[str, Field(description="DAG run UUID or Discussion session ID.")]
+    item_id: Annotated[
+        str, Field(description="DAG run UUID, Discussion session ID, or Organization UUID.")
+    ]
     folder_id: Annotated[str, Field(description="Folder holding the record.")]
 
 
 class ConsoleItemFoldersResponse(StrictSchemaModel):
-    """Folders, record assignments, and deleted record IDs for one record kind."""
+    """Folders and record assignments for one record kind."""
 
     item_kind: Annotated[ConsoleFolderItemKindEnum, Field(description="Record kind listed.")]
     folders: Annotated[list[ConsoleItemFolder], Field(description="Folders by name.")]
     assignments: Annotated[
         list[ConsoleItemFolderAssignment], Field(description="Record-to-folder assignments.")
     ]
-    deleted_item_ids: Annotated[
-        list[str], Field(description="Record IDs deleted by a user or agent; hide them.")
-    ]
 
 
 class ConsoleItemFoldersFilter(BaseFilter):
     """Record kind and optional workspace scope of a folder listing."""
 
-    item_kind: Annotated[WireFolderItemKind, Field(description="Record kind: dag or discussion.")]
+    item_kind: Annotated[
+        WireFolderItemKind, Field(description="Record kind: dag, discussion, or organization.")
+    ]
     workspace_id: Annotated[
         str | None, Field(description="Optional workspace scope.", max_length=160)
     ] = None
@@ -73,7 +75,9 @@ class ConsoleItemFoldersFilter(BaseFilter):
 class CreateConsoleItemFolderRequest(ConsoleInputModel):
     """Create one record folder."""
 
-    item_kind: Annotated[WireFolderItemKind, Field(description="Record kind: dag or discussion.")]
+    item_kind: Annotated[
+        WireFolderItemKind, Field(description="Record kind: dag, discussion, or organization.")
+    ]
     name: Annotated[
         str, Field(description="Folder name.", min_length=1, max_length=_FOLDER_NAME_MAX)
     ]
@@ -135,7 +139,9 @@ class DeleteConsoleItemFolderResponse(StrictSchemaModel):
 class MoveConsoleItemsToFolderRequest(ConsoleInputModel):
     """File records into a folder, or unfile them with a null folder_id."""
 
-    item_kind: Annotated[WireFolderItemKind, Field(description="Record kind: dag or discussion.")]
+    item_kind: Annotated[
+        WireFolderItemKind, Field(description="Record kind: dag, discussion, or organization.")
+    ]
     item_ids: Annotated[
         list[str],
         Field(description="Record IDs to move.", min_length=1, max_length=_BULK_ITEM_MAX),
@@ -190,6 +196,43 @@ class DeleteDiscussionRecordsResponse(StrictSchemaModel):
     """Outcome of a Discussion record deletion."""
 
     deleted_session_ids: Annotated[list[str], Field(description="Deleted session IDs.")]
+
+
+class DeleteOrganizationRecordsRequest(ConsoleInputModel):
+    """Authoritatively hard-delete Native Organizations (preserving Agent Profiles & Presets)."""
+
+    workspace_id: Annotated[
+        NonNilCanonicalOrganizationUUID | None,
+        Field(description="Optional workspace UUID owning the Organizations."),
+    ] = None
+    organization_ids: Annotated[
+        list[NonNilCanonicalOrganizationUUID],
+        Field(
+            description="Native Organization UUIDs to hard-delete.",
+            min_length=1,
+            max_length=_BULK_ITEM_MAX,
+        ),
+    ]
+
+
+class DeleteOrganizationRecordsResponse(StrictSchemaModel):
+    """Outcome of bulk Native Organization hard-deletion."""
+
+    deleted_organization_ids: Annotated[
+        list[str], Field(description="Hard-deleted Organization UUIDs.")
+    ]
+    deleted_dag_run_ids: Annotated[
+        list[str], Field(description="Bound DAG-run UUIDs hard-deleted alongside Organizations.")
+    ]
+    deleted_team_ids: Annotated[
+        list[str], Field(description="Team UUIDs hard-deleted alongside Organizations.")
+    ]
+    deleted_schedule_ids: Annotated[
+        list[str], Field(description="Console schedule IDs hard-deleted alongside Organizations.")
+    ]
+    deleted_ceo_message_count: Annotated[
+        int, Field(description="Total CEO Executive Chat messages deleted.", ge=0)
+    ]
 
 
 class StopRecordResponse(StrictSchemaModel):

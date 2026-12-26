@@ -10,12 +10,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.console.application.hub.console_project_lock_registry import KeyedProjectLockRegistry
 from app.console.application.hub.console_schedule_runner import ConsoleScheduleRunner
 from app.console.application.inner_dto.console_oauth_mcp_dto import OAuthAuthorizeInput
-from app.console.application.oauth_mcp.console_oauth_mcp_app import (
+from app.console.application.oauth_mcp.console_mcp_rpc_app import (
+    ConsoleMcpInfoApplication,
     ConsoleMcpRpcApplication,
-    ConsoleOAuthApplication,
-    load_configured_public_domain,
+)
+from app.console.application.oauth_mcp.console_oauth_mcp_app import (
+    ConsoleOAuthFlowApplication,
+    ConsoleOAuthMetadataApplication,
+    ConsoleOAuthStatusApplication,
 )
 from app.console.application.oauth_mcp.console_oauth_mcp_store import access_token_is_active
+from app.console.application.runtime.console_runtime_settings_app import (
+    load_configured_public_domain,
+)
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.exceptions.console_exceptions import CONSOLE_ERROR_RESPONSES
 from app.console.schema.oauth_mcp.console_oauth_mcp_schema import (
@@ -39,6 +46,7 @@ from app.console.utils.oauth_http_utils import (
     extract_token_request_context,
     read_mcp_request_context,
     resolve_effective_mcp_origin,
+    resolve_public_origin,
 )
 from app.shared.api_calling_box.forge_calling import ForgeCalling
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
@@ -48,6 +56,7 @@ from app.shared.ingredient_element.gateway.oauth_mcp_enums import (
     OAuthRedisKeyEnum,
 )
 from app.shared.redis.redis_coordination import RedisCoordinationStore
+from app.shared.redis.redis_store import RedisCacheStore
 from app.shared.settings_modules.gateway_settings import GatewayRuntimeSettings
 
 router = APIRouter(tags=["oauth-mcp"], route_class=DishkaRoute)
@@ -69,7 +78,7 @@ async def protected_resource_route(
         request=request,
         configured_public_domain=configured_domain,
     )
-    result = ConsoleOAuthApplication().protected_resource_metadata(origin=origin)
+    result = ConsoleOAuthMetadataApplication().protected_resource_metadata(origin=origin)
     return result
 
 
@@ -89,7 +98,7 @@ async def protected_resource_mcp_route(
         request=request,
         configured_public_domain=configured_domain,
     )
-    result = ConsoleOAuthApplication().protected_resource_metadata(origin=origin)
+    result = ConsoleOAuthMetadataApplication().protected_resource_metadata(origin=origin)
     return result
 
 
@@ -109,7 +118,7 @@ async def authorization_server_route(
         request=request,
         configured_public_domain=configured_domain,
     )
-    result = ConsoleOAuthApplication().authorization_server_metadata(origin=origin)
+    result = ConsoleOAuthMetadataApplication().authorization_server_metadata(origin=origin)
     return result
 
 
@@ -129,7 +138,7 @@ async def openid_configuration_route(
         request=request,
         configured_public_domain=configured_domain,
     )
-    result = ConsoleOAuthApplication().authorization_server_metadata(origin=origin)
+    result = ConsoleOAuthMetadataApplication().authorization_server_metadata(origin=origin)
     return result
 
 
@@ -154,7 +163,7 @@ async def register_client_route(
         limit=int(OAuthRateLimitBudgetEnum.REGISTER_LIMIT),
         window_seconds=int(OAuthRateLimitBudgetEnum.WINDOW_SECONDS),
     )
-    result = await ConsoleOAuthApplication(
+    result = await ConsoleOAuthFlowApplication(
         session=session,
         coordination_store=coordination_store,
     ).register_client(request=payload)
@@ -180,6 +189,12 @@ async def authorize_route(
         limit=int(OAuthRateLimitBudgetEnum.AUTHORIZE_LIMIT),
         window_seconds=int(OAuthRateLimitBudgetEnum.WINDOW_SECONDS),
     )
+    configured_domain = await load_configured_public_domain(session=session)
+    effective_origin = resolve_effective_mcp_origin(
+        request=request,
+        configured_public_domain=configured_domain,
+    )
+    request_origin = resolve_public_origin(request=request)
     authorize_input = OAuthAuthorizeInput(
         client_id=filters.client_id,
         redirect_uri=filters.redirect_uri,
@@ -188,8 +203,10 @@ async def authorize_route(
         code_challenge=filters.code_challenge,
         code_challenge_method=filters.code_challenge_method,
         scope=filters.scope,
+        resource=filters.resource,
+        allowed_resources=(f"{effective_origin}/mcp", f"{request_origin}/mcp"),
     )
-    outcome = await ConsoleOAuthApplication(
+    outcome = await ConsoleOAuthFlowApplication(
         session=session,
         coordination_store=coordination_store,
     ).authorize(
@@ -222,7 +239,7 @@ async def token_route(
         window_seconds=int(OAuthRateLimitBudgetEnum.WINDOW_SECONDS),
     )
     context = await extract_token_request_context(request=request)
-    outcome = await ConsoleOAuthApplication(
+    outcome = await ConsoleOAuthFlowApplication(
         session=session,
         coordination_store=coordination_store,
     ).exchange_token(context=context)
@@ -246,7 +263,7 @@ async def mcp_info_route(
         request=request,
         configured_public_domain=configured_domain,
     )
-    outcome = ConsoleMcpRpcApplication().inspect_info(context=context)
+    outcome = ConsoleMcpInfoApplication().inspect_info(context=context)
     result = build_mcp_info_http_response(outcome=outcome)
     return result
 
@@ -268,6 +285,7 @@ async def mcp_rpc_route(
     schedule_runner: FromDishka[ConsoleScheduleRunner],
     runtime_settings: FromDishka[GatewayRuntimeSettings],
     coordination_store: FromDishka[RedisCoordinationStore],
+    cache_store: FromDishka[RedisCacheStore],
 ) -> McpJsonRpcResponse | StreamingResponse:
     """Execute one Streamable HTTP MCP JSON-RPC 2.0 request."""
     scheme, _, raw_token = request.headers.get("authorization", "").partition(" ")
@@ -291,11 +309,13 @@ async def mcp_rpc_route(
     outcome = await ConsoleMcpRpcApplication(
         session=session,
         orchestration_calling=orchestration_calling,
-        broker_probe_loopback_host=runtime_settings.broker_probe_loopback_host,
         forge_calling=forge_calling,
         schedule_runner=schedule_runner,
         database=database,
         lock_registry=lock_registry,
+        cache_store=cache_store,
+        mcp_require_oauth=runtime_settings.mcp_require_oauth,
+        broker_probe_loopback_host=runtime_settings.broker_probe_loopback_host,
     ).dispatch_rpc(context=context)
     result = build_mcp_rpc_http_response(outcome=outcome)
     return result
@@ -318,5 +338,5 @@ async def oauth_mcp_status_route(
         request=request,
         configured_public_domain=configured_domain,
     )
-    result = await ConsoleOAuthApplication(session=session).read_status(origin=origin)
+    result = await ConsoleOAuthStatusApplication(session=session).read_status(origin=origin)
     return result

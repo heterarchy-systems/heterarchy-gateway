@@ -12,11 +12,11 @@ from fastapi import status
 from app.console.application.notifications.console_notification_reconciler import (
     ConsoleNotificationReconciler,
 )
-from app.console.utils.notification_recovery_utils import local_notification_recipient_id
+from app.console.utils.notification_key_utils import local_notification_recipient_id
 from app.console.utils.time_utils import now_epoch_ms
 from app.shared.types.base_types import JsonObject
-from tests.mixed.test_console_notifications import _running_resp_server
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
+from tests.shared.resp_test_server import running_resp_server as _running_resp_server
 
 _SYSTEM_HEALTH_PATH = "/diagnostics/console/system-health"
 _DOCTOR_RUN_PATH = "/diagnostics/console/doctor/run"

@@ -1,29 +1,13 @@
 """Shared query and optional-body filter schemas for Orchestration Organization routes."""
 
 from typing import Annotated
-from uuid import UUID
 
-from pydantic import BeforeValidator, Field, JsonValue
+from pydantic import Field
 
 from app.shared.filter_module.base_filter import BaseFilter
 from app.shared.ingredient_element.orchestration.organization_enums import (
     OrganizationBudgetEnum,
 )
-from app.shared.types.wire_scalar_types import (
-    parse_wire_uuid,
-    require_non_nil_uuid,
-)
-
-
-def _parse_non_nil_canonical_uuid(value: UUID | JsonValue) -> UUID:
-    parsed = parse_wire_uuid(value=value)
-    if isinstance(value, str) and str(parsed) != value:
-        raise ValueError("Organization identity must use canonical lowercase UUID text")
-    result = require_non_nil_uuid(value=parsed)
-    return result
-
-
-type _NonNilCanonicalUUID = Annotated[UUID, BeforeValidator(_parse_non_nil_canonical_uuid)]
 
 
 class TeamListFilter(BaseFilter):

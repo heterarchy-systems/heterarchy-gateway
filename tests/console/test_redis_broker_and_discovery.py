@@ -5,9 +5,6 @@ import base64
 import json
 import os
 import socket
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
 from pathlib import Path
 
 import httpx
@@ -34,25 +31,13 @@ from app.shared.ingredient_element.gateway.mixed_enums import (
     MixedCacheKeyPrefixEnum,
     MixedSkillsCacheBudgetEnum,
 )
-from app.shared.redis.resp_wire import RedisRespError, read_resp_frame
 from app.shared.types.json_contract import decode_json
+from tests.shared.discussion_test_builder import write_skill_md as _write_skill
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
+from tests.shared.resp_test_server import running_resp_server as _running_redis
 
 _WORKSPACE_ID = "10000000-0000-7000-8000-000000000101"
 _LOCATION_ID = "20000000-0000-7000-8000-000000000111"
-
-
-def _encode_bulk_string(value: str | None) -> bytes:
-    """Encode a RESP2 bulk string or null bulk string."""
-    if value is None:
-        return b"$-1\r\n"
-    raw = value.encode("utf-8")
-    return f"${len(raw)}\r\n".encode("ascii") + raw + b"\r\n"
-
-
-def _encode_array(items: list[bytes]) -> bytes:
-    """Encode a RESP2 array of pre-encoded wire frames."""
-    return f"*{len(items)}\r\n".encode("ascii") + b"".join(items)
 
 
 def _encode_forge_root(path: Path) -> str:
@@ -60,147 +45,10 @@ def _encode_forge_root(path: Path) -> str:
     return base64.urlsafe_b64encode(str(path).encode("utf-8")).decode("ascii").rstrip("=")
 
 
-def _write_skill(*, skill_dir: Path, name: str, description: str, body: str = "SECRET=1\n") -> Path:
-    """Create a SKILL.md file with valid YAML frontmatter and bump mtime safely."""
-    skill_dir.mkdir(parents=True, exist_ok=True)
-    skill_file = skill_dir / "SKILL.md"
-    content = f"---\nname: {name}\ndescription: {description}\n---\n\n{body}"
-    skill_file.write_text(content, encoding="utf-8")
-    return skill_file
-
-
 def _bump_mtime(path: Path) -> None:
     """Advance a file's mtime by +1s so coarse filesystems observe an unambiguous change."""
     st = path.lstat()
     os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
-
-
-@dataclass(slots=True)
-class _MiniRespServer:
-    """Minimal loopback RESP2 server supporting GET/SET/DEL and WATCH/MULTI/EXEC."""
-
-    kv: dict[str, str] = field(default_factory=dict)
-    ttls_sec: dict[str, int] = field(default_factory=dict)
-    key_versions: dict[str, int] = field(default_factory=dict)
-    deleted_keys: list[str] = field(default_factory=list)
-    active_writers: set[asyncio.StreamWriter] = field(default_factory=set)
-
-    def _bump(self, key: str) -> None:
-        self.key_versions[key] = self.key_versions.get(key, 0) + 1
-
-    def close_all(self) -> None:
-        """Close all connected client sockets on server shutdown."""
-        for writer in list(self.active_writers):
-            if not writer.is_closing():
-                writer.close()
-
-    async def _exec_one(self, args: list[str]) -> bytes:
-        verb = args[0].upper()
-        if verb == "PING":
-            return b"+PONG\r\n"
-        if verb == "SELECT":
-            return b"+OK\r\n"
-        if verb == "GET" and len(args) >= 2:
-            return _encode_bulk_string(self.kv.get(args[1]))
-        if verb == "SET" and len(args) >= 3:
-            key, val = args[1], args[2]
-            opts = [opt.upper() for opt in args[3:]]
-            if "NX" in opts and key in self.kv:
-                return b"$-1\r\n"
-            self.kv[key] = val
-            self._bump(key)
-            for idx in range(3, len(args) - 1):
-                opt = args[idx].upper()
-                if opt == "EX":
-                    self.ttls_sec[key] = int(args[idx + 1])
-                elif opt == "PX":
-                    self.ttls_sec[key] = max(1, (int(args[idx + 1]) + 999) // 1000)
-            return b"+OK\r\n"
-        if verb == "DEL" and len(args) >= 2:
-            removed = 0
-            for key in args[1:]:
-                self.deleted_keys.append(key)
-                if key in self.kv:
-                    del self.kv[key]
-                    self.ttls_sec.pop(key, None)
-                    removed += 1
-                    self._bump(key)
-            return f":{removed}\r\n".encode("ascii")
-        return f"-ERR unknown command '{verb}'\r\n".encode()
-
-    async def handle_client(
-        self,
-        reader: asyncio.StreamReader,
-        writer: asyncio.StreamWriter,
-    ) -> None:
-        """Serve one persistent RESP2 TCP connection."""
-        self.active_writers.add(writer)
-        watched: dict[str, int] = {}
-        in_multi = False
-        queued: list[list[str]] = []
-        try:
-            while True:
-                try:
-                    frame = await read_resp_frame(reader=reader)
-                except asyncio.IncompleteReadError, RedisRespError, ConnectionError:
-                    break
-                if not isinstance(frame, list) or not frame:
-                    break
-                args = [str(part) for part in frame]
-                verb = args[0].upper()
-                if verb == "WATCH" and not in_multi:
-                    for key in args[1:]:
-                        watched[key] = self.key_versions.get(key, 0)
-                    writer.write(b"+OK\r\n")
-                elif verb == "UNWATCH" and not in_multi:
-                    watched.clear()
-                    writer.write(b"+OK\r\n")
-                elif verb == "MULTI":
-                    in_multi = True
-                    queued = []
-                    writer.write(b"+OK\r\n")
-                elif verb == "DISCARD":
-                    in_multi = False
-                    queued = []
-                    watched.clear()
-                    writer.write(b"+OK\r\n")
-                elif verb == "EXEC":
-                    in_multi = False
-                    pending = queued
-                    queued = []
-                    dirty = any(self.key_versions.get(k, 0) != v for k, v in watched.items())
-                    watched.clear()
-                    if dirty:
-                        writer.write(b"*-1\r\n")
-                    else:
-                        replies = [await self._exec_one(cmd) for cmd in pending]
-                        writer.write(_encode_array(replies))
-                elif in_multi:
-                    queued.append(args)
-                    writer.write(b"+QUEUED\r\n")
-                else:
-                    writer.write(await self._exec_one(args))
-                await writer.drain()
-        except ConnectionError:
-            pass
-        finally:
-            self.active_writers.discard(writer)
-            if not writer.is_closing():
-                writer.close()
-
-
-@asynccontextmanager
-async def _running_redis() -> AsyncIterator[tuple[str, _MiniRespServer]]:
-    """Run an ephemeral loopback RESP2 test server."""
-    state = _MiniRespServer()
-    server = await asyncio.start_server(state.handle_client, "127.0.0.1", 0)
-    port = server.sockets[0].getsockname()[1]
-    try:
-        yield f"redis://127.0.0.1:{port}/0", state
-    finally:
-        state.close_all()
-        server.close()
-        await server.wait_closed()
 
 
 def _open_listener() -> tuple[socket.socket, str]:

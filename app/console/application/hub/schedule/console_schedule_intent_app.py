@@ -11,9 +11,6 @@ from fastapi import status
 from pydantic import TypeAdapter
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.console.application.oauth_mcp.console_mcp_organization_tools_app import (
-    raise_on_orchestration_rejection,
-)
 from app.console.database.console_hub_orm import ScheduleORM, SkillPackageORM
 from app.console.exceptions.console_exceptions import console_invalid_error
 from app.console.schema.hub.console_schedule_schema import (
@@ -29,6 +26,7 @@ from app.console.utils.time_utils import now_epoch_ms
 from app.orchestration.application.organization.organization_native_app import (
     OrganizationNativeApplication,
 )
+from app.orchestration.utils.orchestration_route_utils import raise_on_orchestration_rejection
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.exception import BaseExcept
 
@@ -102,14 +100,14 @@ async def require_schedule_organization_in_project(
     workspace_id: str | None,
     organization_id: str | None,
 ) -> None:
-    """Refuse a schedule naming an Organization that is not its workspace's ACTIVE one.
+    """Refuse a schedule naming an Organization that is not an ACTIVE one of its workspace.
 
     Args:
         orchestration_calling: Request-scoped Orchestration caller.
         workspace_id: Workspace the written schedule row will carry.
         organization_id: Normalized Organization the written schedule row will carry.
     Return:
-        None when the schedule names no Organization or names its project's Organization.
+        None when the schedule names no Organization or names any active Organization of the workspace.
     """
     if organization_id is None:
         return
@@ -117,17 +115,20 @@ async def require_schedule_organization_in_project(
     if is_canonical_non_nil_uuid(value=cleaned):
         outcome = await OrganizationNativeApplication(
             calling=orchestration_calling
-        ).fetch_workspace_organization(workspace_id=UUID(cleaned))
+        ).fetch_workspace_organizations(workspace_id=UUID(cleaned))
         raise_on_orchestration_rejection(outcome=outcome)
         read = outcome.response
-        organization = read["organization"] if "workspaceId" in read else None
-        if organization is not None and organization["organizationId"] == organization_id:
+        if "organizations" in read and any(
+            entry["organization"]["organizationId"] == organization_id
+            for entry in read["organizations"]
+        ):
             return
     raise BaseExcept(
         status_code=status.HTTP_409_CONFLICT,
         code="SCHEDULE_ORGANIZATION_NOT_IN_PROJECT",
         message=(
-            f"Organization {organization_id} is not the Organization of workspace {workspace_id}"
+            f"Organization {organization_id} is not an active Organization of workspace "
+            f"{workspace_id}"
         ),
         retryable=False,
     )

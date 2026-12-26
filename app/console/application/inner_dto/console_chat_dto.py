@@ -7,6 +7,7 @@ from app.console.application.inner_dto.types.console_wire_types import (
     RunnerRunRequestWireDict,
 )
 from app.console.schema.chat.console_chat_schema import ConsoleChatEvent
+from app.console.schema.common.console_mcp_receipt_schema import RunMcpExecutionReceiptSchema
 from app.shared.ingredient_element.gateway.console_chat_enums import (
     ConsoleChatErrorCodeEnum,
     ConsoleChatExecutionStatusEnum,
@@ -41,6 +42,7 @@ class RunnerChatResult:
     events: tuple[ConsoleChatEvent, ...]
     diagnostic: str | None
     latency_ms: int
+    mcp_receipt: RunMcpExecutionReceiptSchema | None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

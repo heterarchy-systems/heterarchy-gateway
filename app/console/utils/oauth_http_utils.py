@@ -587,7 +587,7 @@ def resolve_rate_limit_subject(
 async def enforce_public_rate_limit(
     *,
     request: Request,
-    coordination_store: RedisCoordinationStore | None,
+    coordination_store: RedisCoordinationStore,
     key_prefix: OAuthRedisKeyEnum,
     limit: int,
     window_seconds: int,
@@ -597,7 +597,7 @@ async def enforce_public_rate_limit(
 
     Args:
         request: Incoming FastAPI request.
-        coordination_store: Optional shared Redis coordination store.
+        coordination_store: Shared Redis coordination store.
         key_prefix: Logical bucket prefix identifying the protected endpoint.
         limit: Maximum requests permitted within ``window_seconds``.
         window_seconds: Fixed-window duration in seconds.
@@ -607,8 +607,6 @@ async def enforce_public_rate_limit(
     Raises:
         HTTPException: 429 Too Many Requests carrying a ``Retry-After`` header when rejected.
     """
-    if coordination_store is None:
-        return
     subject = resolve_rate_limit_subject(
         request=request,
         prefer_bearer_subject=prefer_bearer_subject,

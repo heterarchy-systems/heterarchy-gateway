@@ -1,12 +1,8 @@
 """Contract tests for Redis CLI single-flight caching, OAuth PKCE GETDEL, and public rate limits."""
 
 import asyncio
-import base64
-import hashlib
 import json
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import override
 from urllib.parse import parse_qs, urlsplit
@@ -17,7 +13,8 @@ from dishka import Provider, Scope, make_async_container, provide
 from dishka.integrations.fastapi import FastapiProvider
 from fastapi import FastAPI, status
 
-from app.bootstrap import SharedProvider, create_app
+from app.bootstrap import create_app
+from app.bootstrap_providers import SharedProvider
 from app.console.application.oauth_mcp.console_oauth_mcp_store import create_authorization_code
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.database.console_orm_base import ConsoleOrmBase
@@ -28,188 +25,18 @@ from app.shared.ingredient_element.gateway.oauth_mcp_enums import (
     OAuthRateLimitBudgetEnum,
     OAuthRedisKeyEnum,
 )
+from app.shared.redis.redis_coordination import RedisCoordinationStore
 from app.shared.redis.redis_pool import RedisConnectionPool
-from app.shared.redis.resp_wire import RedisRespError, read_resp_frame
+from app.shared.redis.resp_wire import RedisRespError
 from app.shared.settings_modules.database_settings import DatabaseSettings
 from app.shared.settings_modules.gateway_settings import GatewayRuntimeSettings
 from app.shared.types.base_types import JsonObject, JsonValue
+from tests.shared.discussion_test_builder import pkce_pair, write_executable
 from tests.shared.gateway_test_builder import GatewaySettingsBuilder, GatewayTestClientBuilder
 from tests.shared.postgres_test_schema import drop_test_schema, ensure_test_schema
+from tests.shared.resp_test_server import running_resp_server as _running_resp_server
 
 _LOOPBACK_HEADERS = {"host": "127.0.0.1:7979"}
-
-
-def _encode_bulk_string(value: str | None) -> bytes:
-    """Encode one RESP2 bulk string or null bulk string."""
-    if value is None:
-        return b"$-1\r\n"
-    raw = value.encode("utf-8")
-    return f"${len(raw)}\r\n".encode("ascii") + raw + b"\r\n"
-
-
-def _encode_array(items: list[bytes]) -> bytes:
-    """Encode one RESP2 array from pre-encoded wire frames."""
-    return f"*{len(items)}\r\n".encode("ascii") + b"".join(items)
-
-
-@dataclass(slots=True)
-class _InMemoryRespServer:
-    """Deterministic loopback RESP2 server supporting SET/GET/DEL/GETDEL/INCR/EXPIRE/TTL/CAS."""
-
-    kv: dict[str, str] = field(default_factory=dict)
-    ttls_sec: dict[str, int] = field(default_factory=dict)
-    key_versions: dict[str, int] = field(default_factory=dict)
-    command_log: list[tuple[str, ...]] = field(default_factory=list)
-    active_writers: set[asyncio.StreamWriter] = field(default_factory=set)
-
-    def _bump(self, key: str) -> None:
-        self.key_versions[key] = self.key_versions.get(key, 0) + 1
-
-    def close_all_clients(self) -> None:
-        """Close every active client socket cleanly on server shutdown."""
-        for writer in list(self.active_writers):
-            if not writer.is_closing():
-                writer.close()
-
-    def _execute_one(self, args: list[str]) -> bytes:
-        verb = args[0].upper()
-        self.command_log.append(tuple(args))
-        if verb == "PING":
-            return b"+PONG\r\n"
-        if verb == "SELECT":
-            return b"+OK\r\n"
-        if verb == "GET" and len(args) >= 2:
-            return _encode_bulk_string(self.kv.get(args[1]))
-        if verb == "SET" and len(args) >= 3:
-            key, val = args[1], args[2]
-            upper_opts = [opt.upper() for opt in args[3:]]
-            if "NX" in upper_opts and key in self.kv:
-                return b"$-1\r\n"
-            self.kv[key] = val
-            self._bump(key)
-            for idx in range(3, len(args) - 1):
-                opt = args[idx].upper()
-                if opt == "EX":
-                    self.ttls_sec[key] = int(args[idx + 1])
-                elif opt == "PX":
-                    self.ttls_sec[key] = max(1, (int(args[idx + 1]) + 999) // 1000)
-            return b"+OK\r\n"
-        if verb == "DEL" and len(args) >= 2:
-            removed = 0
-            for key in args[1:]:
-                if key in self.kv:
-                    del self.kv[key]
-                    self.ttls_sec.pop(key, None)
-                    removed += 1
-                    self._bump(key)
-            return f":{removed}\r\n".encode("ascii")
-        if verb == "GETDEL" and len(args) >= 2:
-            key = args[1]
-            existing = self.kv.pop(key, None)
-            self.ttls_sec.pop(key, None)
-            if existing is not None:
-                self._bump(key)
-            return _encode_bulk_string(existing)
-        if verb == "INCR" and len(args) >= 2:
-            key = args[1]
-            nxt = int(self.kv.get(key, "0")) + 1
-            self.kv[key] = str(nxt)
-            self._bump(key)
-            return f":{nxt}\r\n".encode("ascii")
-        if verb == "EXPIRE" and len(args) >= 3:
-            key = args[1]
-            seconds = int(args[2])
-            flag = args[3].upper() if len(args) >= 4 else None
-            if key not in self.kv:
-                return b":0\r\n"
-            if flag == "NX" and key in self.ttls_sec:
-                return b":0\r\n"
-            self.ttls_sec[key] = seconds
-            return b":1\r\n"
-        if verb == "TTL" and len(args) >= 2:
-            key = args[1]
-            if key not in self.kv:
-                return b":-2\r\n"
-            if key not in self.ttls_sec:
-                return b":-1\r\n"
-            return f":{self.ttls_sec[key]}\r\n".encode("ascii")
-        return f"-ERR unknown command '{verb}'\r\n".encode()
-
-    async def handle_client(
-        self,
-        reader: asyncio.StreamReader,
-        writer: asyncio.StreamWriter,
-    ) -> None:
-        """Serve one persistent RESP2 TCP connection including WATCH/MULTI/EXEC."""
-        self.active_writers.add(writer)
-        watched_versions: dict[str, int] = {}
-        in_multi = False
-        queued: list[list[str]] = []
-        try:
-            while True:
-                try:
-                    frame = await read_resp_frame(reader=reader)
-                except asyncio.IncompleteReadError, RedisRespError, ConnectionError:
-                    break
-                if not isinstance(frame, list) or not frame:
-                    break
-                args = [str(part) for part in frame]
-                verb = args[0].upper()
-                if verb == "WATCH" and not in_multi:
-                    for key in args[1:]:
-                        watched_versions[key] = self.key_versions.get(key, 0)
-                    writer.write(b"+OK\r\n")
-                elif verb == "UNWATCH" and not in_multi:
-                    watched_versions.clear()
-                    writer.write(b"+OK\r\n")
-                elif verb == "MULTI":
-                    in_multi = True
-                    queued = []
-                    writer.write(b"+OK\r\n")
-                elif verb == "DISCARD":
-                    in_multi = False
-                    queued = []
-                    watched_versions.clear()
-                    writer.write(b"+OK\r\n")
-                elif verb == "EXEC":
-                    in_multi = False
-                    pending = queued
-                    queued = []
-                    dirty = any(
-                        self.key_versions.get(k, 0) != v for k, v in watched_versions.items()
-                    )
-                    watched_versions.clear()
-                    if dirty:
-                        writer.write(b"*-1\r\n")
-                    else:
-                        exec_replies = [self._execute_one(cmd) for cmd in pending]
-                        writer.write(_encode_array(exec_replies))
-                elif in_multi:
-                    queued.append(args)
-                    writer.write(b"+QUEUED\r\n")
-                else:
-                    writer.write(self._execute_one(args))
-                await writer.drain()
-        except ConnectionError:
-            pass
-        finally:
-            self.active_writers.discard(writer)
-            if not writer.is_closing():
-                writer.close()
-
-
-@asynccontextmanager
-async def _running_resp_server() -> AsyncIterator[tuple[str, _InMemoryRespServer]]:
-    """Start one isolated loopback RESP2 server on an ephemeral port and clean up on exit."""
-    state = _InMemoryRespServer()
-    server = await asyncio.start_server(state.handle_client, "127.0.0.1", 0)
-    port = server.sockets[0].getsockname()[1]
-    try:
-        yield f"redis://127.0.0.1:{port}/0", state
-    finally:
-        state.close_all_clients()
-        server.close()
-        await server.wait_closed()
 
 
 class _AsyncTransportAdapter(httpx.AsyncBaseTransport):
@@ -288,22 +115,6 @@ def _configure_isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.delenv("HETERARCHY_EXCLUDED_BUILD_ROOT", raising=False)
     monkeypatch.delenv("HETERARCHY_RUST_BUILD_ROOT", raising=False)
     return state_dir
-
-
-def _write_executable(directory: Path, name: str) -> Path:
-    """Create a minimal runnable POSIX shell script for CLI path registration tests."""
-    directory.mkdir(parents=True, exist_ok=True)
-    target = directory / name
-    target.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-    target.chmod(0o755)
-    return target
-
-
-def _pkce_pair(verifier: str) -> tuple[str, str]:
-    """Compute a valid S256 PKCE verifier/challenge pair."""
-    digest = hashlib.sha256(verifier.encode("ascii")).digest()
-    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
-    return verifier, challenge
 
 
 def _build_async_gateway_app(
@@ -480,7 +291,7 @@ async def test_cli_settings_caches_clean_sync_only_and_invalidates_on_path_and_r
     runner_settings_calls = 0
     runner_quota_calls = 0
     orchestration_put_calls = 0
-    bin_v1 = _write_executable(tmp_path / "bin-v1", "codex")
+    bin_v1 = write_executable(directory=tmp_path / "bin-v1", name="codex")
 
     def handle_sync(request: httpx.Request) -> httpx.Response:
         nonlocal \
@@ -681,7 +492,9 @@ async def test_oauth_pkce_redis_getdel_single_winner_race_zero_sql_growth_and_fa
             client_id = str(reg.json()["client_id"])
 
             # 1) Mint code -> stored in Redis with EX 600 and ZERO rows in SQL oauth_codes.
-            verifier, challenge = _pkce_pair("race-verifier-0123456789-abcdefghijklmnopqrstuvwxyz")
+            verifier, challenge = pkce_pair(
+                verifier="race-verifier-0123456789-abcdefghijklmnopqrstuvwxyz"
+            )
             auth = await client.get(
                 "/oauth/authorize",
                 params={
@@ -731,8 +544,8 @@ async def test_oauth_pkce_redis_getdel_single_winner_race_zero_sql_growth_and_fa
             assert any(cmd[0].upper() == "GETDEL" for cmd in redis_server.command_log)
 
             # 3) RFC 6749 §4.1.2: bad code_verifier burns the code so retry with valid verifier fails.
-            verifier_2, challenge_2 = _pkce_pair(
-                "burn-verifier-0123456789-abcdefghijklmnopqrstuvwxyz"
+            verifier_2, challenge_2 = pkce_pair(
+                verifier="burn-verifier-0123456789-abcdefghijklmnopqrstuvwxyz"
             )
             auth_2 = await client.get(
                 "/oauth/authorize",
@@ -799,6 +612,12 @@ async def test_oauth_pkce_requires_active_redis_and_fails_closed_without_sql_fal
     """Disabled or missing Redis coordination fails closed with 503 and never writes SQL PKCE rows."""
     _configure_isolated_env(tmp_path, monkeypatch)
     redirect_uri = "http://127.0.0.1:33419/callback"
+    disabled_pool = RedisConnectionPool(
+        redis_url="redis://127.0.0.1:1/0",
+        key_prefix="test:pkce-disabled:",
+        enabled=False,
+    )
+    disabled_coordination = RedisCoordinationStore(pool=disabled_pool)
     with pytest.raises(RedisRespError):
         await create_authorization_code(
             client_id="client-no-redis",
@@ -806,8 +625,9 @@ async def test_oauth_pkce_requires_active_redis_and_fails_closed_without_sql_fal
             scope="mcp:read",
             code_challenge="",
             code_challenge_method="S256",
-            coordination_store=None,
+            coordination_store=disabled_coordination,
         )
+    await disabled_pool.aclose()
 
     app = GatewayTestClientBuilder().build_app()
     async with (

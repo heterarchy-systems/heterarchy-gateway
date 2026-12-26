@@ -10,12 +10,6 @@ from app.console.application.inner_dto.console_oauth_mcp_dto import (
     OAuthTokenRequestContext,
     OAuthTokenResult,
 )
-from app.console.application.oauth_mcp.console_mcp_rpc_app import (
-    ConsoleMcpRpcApplication,
-    enforce_mcp_auth,
-    handle_mcp_info,
-    handle_mcp_rpc,
-)
 from app.console.application.oauth_mcp.console_mcp_tools_app import MCP_TOOL_NAMES
 from app.console.application.oauth_mcp.console_oauth_mcp_store import (
     count_oauth_state,
@@ -45,6 +39,7 @@ from app.console.schema.oauth_mcp.console_oauth_mcp_schema import (
 )
 from app.console.utils.oauth_crypto_utils import (
     is_loopback_redirect,
+    is_matching_mcp_resource,
     is_valid_oauth_redirect_uri,
     normalize_scope,
     verify_client_secret,
@@ -64,17 +59,14 @@ from app.shared.redis.redis_coordination import RedisCoordinationStore
 from app.shared.redis.resp_wire import RedisRespError
 
 __all__ = [
-    "ConsoleMcpRpcApplication",
-    "ConsoleOAuthApplication",
+    "ConsoleOAuthFlowApplication",
+    "ConsoleOAuthMetadataApplication",
+    "ConsoleOAuthStatusApplication",
     "build_authorization_server_metadata",
     "build_oauth_mcp_status",
     "build_protected_resource_metadata",
-    "enforce_mcp_auth",
-    "handle_mcp_info",
-    "handle_mcp_rpc",
     "handle_oauth_authorize",
     "handle_oauth_token",
-    "load_configured_public_domain",
 ]
 
 
@@ -167,7 +159,7 @@ async def handle_oauth_authorize(
     *,
     session: AsyncSession,
     authorize_input: OAuthAuthorizeInput,
-    coordination_store: RedisCoordinationStore | None = None,
+    coordination_store: RedisCoordinationStore,
     is_direct_local: bool = True,
 ) -> OAuthAuthorizeResult:
     """Validate an OAuth 2.0 authorization request and compute a redirect or code receipt.
@@ -175,13 +167,20 @@ async def handle_oauth_authorize(
     Args:
         session: Open async console database session.
         authorize_input: Validated query parameters from the OAuth authorization route.
-        coordination_store: Optional shared Redis coordination store for ephemeral PKCE codes.
+        coordination_store: Shared Redis coordination store for ephemeral PKCE codes.
         is_direct_local: True when invoked from direct local loopback without forwarding headers.
     Return:
         OAuthAuthorizeResult carrying redirect_location (if any), code, and state.
     """
     if authorize_input.response_type != "code":
         raise console_bad_request_error(message="unsupported_response_type")
+    if not is_matching_mcp_resource(
+        presented_resource=authorize_input.resource,
+        allowed_resources=authorize_input.allowed_resources,
+    ):
+        raise console_bad_request_error(
+            message="invalid_target: resource does not match this MCP endpoint"
+        )
     await _check_authorize_client(
         session=session,
         client_id=authorize_input.client_id,
@@ -223,7 +222,7 @@ async def _grant_tokens(
     params: dict[str, str],
     client_id: str,
     client_secret: str,
-    coordination_store: RedisCoordinationStore | None = None,
+    coordination_store: RedisCoordinationStore,
 ) -> IssuedTokens:
     """Dispatch one OAuth 2.0 token grant.
 
@@ -232,7 +231,7 @@ async def _grant_tokens(
         params: Parsed token parameters.
         client_id: Authenticated or presented client id.
         client_secret: Presented client secret.
-        coordination_store: Optional shared Redis coordination store for atomic GETDEL redemption.
+        coordination_store: Shared Redis coordination store for atomic GETDEL redemption.
     Return:
         IssuedTokens.
     Raises:
@@ -260,16 +259,19 @@ async def _grant_tokens(
             client_secret=client_secret,
         )
     if grant_type != OAuthGrantTypeEnum.CLIENT_CREDENTIALS.value:
-        raise OAuthGrantError("unsupported_grant_type", f"grant_type '{grant_type}'")
+        raise OAuthGrantError(
+            error="unsupported_grant_type",
+            description=f"grant_type '{grant_type}'",
+        )
     if client is None or client.secret_sha256 is None:
         raise OAuthGrantError(
-            "invalid_client",
-            "client_credentials requires a registered confidential client",
+            error="invalid_client",
+            description="client_credentials requires a registered confidential client",
         )
     if OAuthGrantTypeEnum.CLIENT_CREDENTIALS.value not in client.grant_types:
         raise OAuthGrantError(
-            "unauthorized_client",
-            "client is not authorized for client_credentials grant",
+            error="unauthorized_client",
+            description="client is not authorized for client_credentials grant",
         )
     result = await issue_client_credentials(
         session=session,
@@ -283,14 +285,14 @@ async def handle_oauth_token(
     *,
     session: AsyncSession,
     context: OAuthTokenRequestContext,
-    coordination_store: RedisCoordinationStore | None = None,
+    coordination_store: RedisCoordinationStore,
 ) -> OAuthTokenResult:
     """Execute one OAuth 2.0 token exchange workflow from extracted HTTP context.
 
     Args:
         session: Open async console database session.
         context: Pre-parsed token request context.
-        coordination_store: Optional shared Redis coordination store for atomic GETDEL redemption.
+        coordination_store: Shared Redis coordination store for atomic GETDEL redemption.
     Return:
         OAuthTokenResult carrying either tokens or an RFC 6749 error payload.
     """
@@ -373,25 +375,8 @@ async def build_oauth_mcp_status(
     return result
 
 
-class ConsoleOAuthApplication:
-    """Coordinate OAuth 2.0 metadata, dynamic registration, authorize, token, and status."""
-
-    def __init__(
-        self,
-        *,
-        session: AsyncSession | None = None,
-        coordination_store: RedisCoordinationStore | None = None,
-    ) -> None:
-        """Bind optional request-scoped database session and Redis coordination store.
-
-        Args:
-            session: Open async console database session when persistence is needed.
-            coordination_store: Optional shared Redis coordination store for atomic PKCE codes.
-        Return:
-            None.
-        """
-        self._session = session
-        self._coordination_store = coordination_store
+class ConsoleOAuthMetadataApplication:
+    """Build RFC 9728 and RFC 8414 OAuth 2.0 discovery metadata without stateful dependencies."""
 
     def protected_resource_metadata(self, *, origin: str) -> OAuthProtectedResourceMetadata:
         """Build RFC 9728 protected resource metadata.
@@ -415,6 +400,52 @@ class ConsoleOAuthApplication:
         result = build_authorization_server_metadata(origin=origin)
         return result
 
+
+class ConsoleOAuthStatusApplication:
+    """Build the OAuth 2.0 and Streamable HTTP MCP console status snapshot."""
+
+    def __init__(self, *, session: AsyncSession) -> None:
+        """Bind the required async database session.
+
+        Args:
+            session: Open async console database session.
+        Return:
+            None.
+        """
+        self._session = session
+
+    async def read_status(self, *, origin: str) -> OAuthMcpStatusResponse:
+        """Build the OAuth 2.0 and Streamable HTTP MCP status snapshot.
+
+        Args:
+            origin: Externally visible origin without trailing slash.
+        Return:
+            OAuthMcpStatusResponse.
+        """
+        result = await build_oauth_mcp_status(session=self._session, origin=origin)
+        return result
+
+
+class ConsoleOAuthFlowApplication:
+    """Coordinate OAuth 2.0 dynamic registration, authorization, and token exchange workflows."""
+
+    def __init__(
+        self,
+        *,
+        session: AsyncSession,
+        coordination_store: RedisCoordinationStore,
+    ) -> None:
+        """Bind required request-scoped database session and Redis coordination store.
+
+        Args:
+            session: Open async console database session.
+            coordination_store: Shared Redis coordination store for atomic PKCE codes.
+        Return:
+            None.
+        """
+        self._session = session
+        self._coordination_store = coordination_store
+
     async def register_client(
         self,
         *,
@@ -427,8 +458,6 @@ class ConsoleOAuthApplication:
         Return:
             OAuthClientRegistrationResponse.
         """
-        if self._session is None:
-            raise RuntimeError("ConsoleOAuthApplication.register_client requires a session")
         result = await register_client(session=self._session, request=request)
         return result
 
@@ -446,8 +475,6 @@ class ConsoleOAuthApplication:
         Return:
             OAuthAuthorizeResult.
         """
-        if self._session is None:
-            raise RuntimeError("ConsoleOAuthApplication.authorize requires a session")
         result = await handle_oauth_authorize(
             session=self._session,
             authorize_input=authorize_input,
@@ -464,24 +491,9 @@ class ConsoleOAuthApplication:
         Return:
             OAuthTokenResult.
         """
-        if self._session is None:
-            raise RuntimeError("ConsoleOAuthApplication.exchange_token requires a session")
         result = await handle_oauth_token(
             session=self._session,
             context=context,
             coordination_store=self._coordination_store,
         )
-        return result
-
-    async def read_status(self, *, origin: str) -> OAuthMcpStatusResponse:
-        """Build the OAuth 2.0 and Streamable HTTP MCP status snapshot.
-
-        Args:
-            origin: Externally visible origin without trailing slash.
-        Return:
-            OAuthMcpStatusResponse.
-        """
-        if self._session is None:
-            raise RuntimeError("ConsoleOAuthApplication.read_status requires a session")
-        result = await build_oauth_mcp_status(session=self._session, origin=origin)
         return result

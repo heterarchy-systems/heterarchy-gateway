@@ -1,4 +1,4 @@
-"""Stop and delete DAG run and Discussion records with tombstoned console metadata."""
+"""Stop and authoritatively hard-delete DAG run, Discussion, and Organization records."""
 
 from __future__ import annotations
 
@@ -7,71 +7,29 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.console_discussion_app import ConsoleDiscussionApplication
-from app.console.application.hub.schedule.console_schedule_approval_app import (
-    clear_parked_schedule_occurrences_in_session,
+from app.console.application.organization.console_org_delete_app import hard_delete_organization
+from app.console.database.console_item_cleanup_db import (
+    hard_delete_console_dag_run_rows,
+    hard_delete_console_discussion_rows,
 )
-from app.console.database.console_hub_orm import ConsoleItemMetaORM
 from app.console.schema.hub.console_item_folder_schema import (
     DeleteDagRunRecordsRequest,
     DeleteDagRunRecordsResponse,
     DeleteDiscussionRecordsRequest,
     DeleteDiscussionRecordsResponse,
+    DeleteOrganizationRecordsRequest,
+    DeleteOrganizationRecordsResponse,
 )
-from app.console.utils.time_utils import now_epoch_ms
-from app.orchestration.application.autonomy.autonomy_snapshot_app import AutonomySnapshotApplication
 from app.orchestration.application.dag_run.dag_run_event_app import DagRunConvergenceApplication
+from app.orchestration.application.dag_run.dag_run_run_app import DagRunApplication
 from app.orchestration.schema.dag_run.orchestration_dag_run_event_schema import AbortDagRunRequest
-from app.orchestration.schema.execution.orchestration_execution_schema import (
-    PurgeExecutionSnapshotsByDagRunRequest,
-)
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.exception import BaseExcept, OrchestrationExcept
-from app.shared.ingredient_element.gateway.console_hub_enums import ConsoleItemKindEnum
 from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
 
 
-async def tombstone_console_items(
-    *,
-    session: AsyncSession,
-    workspace_id: str | None,
-    items: list[tuple[str, str]],
-    now_ms: int,
-) -> None:
-    """Mark console records deleted and drop their folder assignment (caller commits).
-
-    Args:
-        session: Open async console database session.
-        workspace_id: Optional owning workspace identifier.
-        items: Sequence of ``(item_kind, item_id)`` pairs to tombstone.
-        now_ms: Current Unix epoch milliseconds.
-    Return:
-        None.
-    """
-    for item_kind, item_id in dict.fromkeys(items):
-        existing = await session.get(ConsoleItemMetaORM, (item_kind, item_id))
-        if existing is None:
-            session.add(
-                ConsoleItemMetaORM(
-                    item_kind=item_kind,
-                    item_id=item_id,
-                    workspace_id=workspace_id,
-                    custom_title=None,
-                    is_favorite=False,
-                    is_deleted=True,
-                    parent_item_id=None,
-                    execution_mode=None,
-                    folder_id=None,
-                    updated_at_ms=now_ms,
-                )
-            )
-        else:
-            existing.is_deleted = True
-            existing.folder_id = None
-            existing.updated_at_ms = now_ms
-
-
 class ConsoleRecordCleanupApplication:
-    """Stop and delete DAG run and Discussion records on behalf of a person or an agent."""
+    """Stop and hard-delete DAG run, Discussion, and Organization records."""
 
     def __init__(
         self, *, session: AsyncSession, orchestration_calling: OrchestrationCalling
@@ -96,24 +54,21 @@ class ConsoleRecordCleanupApplication:
         Return:
             True when Orchestration accepted the abort, False when the run was not open.
         """
-        outcome = await DagRunConvergenceApplication(orchestration_calling=self._calling).abort(
+        outcome = await DagRunConvergenceApplication(
+            orchestration_calling=self._calling
+        ).abort_in_session(
             workspace_id=workspace_id,
             dag_run_id=dag_run_id,
             request=AbortDagRunRequest(),
+            session=self._session,
         )
         result = outcome.body_kind is UpstreamReplyKind.RESULT
-        if result:
-            await clear_parked_schedule_occurrences_in_session(
-                session=self._session,
-                dag_run_id=dag_run_id,
-                aborted=True,
-            )
         return result
 
     async def delete_dag_runs(
         self, *, payload: DeleteDagRunRecordsRequest
     ) -> DeleteDagRunRecordsResponse:
-        """Stop open runs, tombstone their records, and purge retained snapshot outputs.
+        """Stop open runs, hard-delete them on Orchestration, and remove local metadata/refs.
 
         Args:
             payload: Workspace and DAG run UUIDs to delete.
@@ -122,33 +77,26 @@ class ConsoleRecordCleanupApplication:
         """
         run_ids = list(dict.fromkeys(payload.dag_run_ids))
         aborted: list[str] = []
+        dag_run_app = DagRunApplication(calling=self._calling)
         for run_id in run_ids:
             try:
                 if await self.stop_dag_run(workspace_id=payload.workspace_id, dag_run_id=run_id):
                     aborted.append(str(run_id))
             except BaseExcept, OrchestrationExcept:
-                continue
-        items: list[tuple[str, str]] = []
-        for run_id in run_ids:
-            items.append((ConsoleItemKindEnum.DAG.value, str(run_id)))
-            items.append((ConsoleItemKindEnum.DAG.value, f"dag-run-{run_id}"))
-            items.append((ConsoleItemKindEnum.THREAD.value, f"exec-{run_id}"))
-        await tombstone_console_items(
-            session=self._session,
-            workspace_id=str(payload.workspace_id),
-            items=items,
-            now_ms=now_epoch_ms(),
-        )
-        await self._session.commit()
-        snapshot_app = AutonomySnapshotApplication(orchestration_calling=self._calling)
-        for run_id in run_ids:
+                pass
             try:
-                await snapshot_app.purge_execution_snapshots(
+                await dag_run_app.delete_dag_run(
                     workspace_id=payload.workspace_id,
-                    request=PurgeExecutionSnapshotsByDagRunRequest(dagRunId=run_id),
+                    dag_run_id=run_id,
+                    session=self._session,
                 )
             except BaseExcept, OrchestrationExcept:
                 continue
+        await hard_delete_console_dag_run_rows(
+            session=self._session,
+            dag_run_ids=run_ids,
+        )
+        await self._session.commit()
         result = DeleteDagRunRecordsResponse(
             deleted_dag_run_ids=[str(run_id) for run_id in run_ids],
             aborted_dag_run_ids=aborted,
@@ -172,7 +120,7 @@ class ConsoleRecordCleanupApplication:
     async def delete_discussions(
         self, *, payload: DeleteDiscussionRecordsRequest
     ) -> DeleteDiscussionRecordsResponse:
-        """Delete Discussion sessions upstream (cancelling active ones) and tombstone them.
+        """Delete Discussion sessions upstream (cancelling active ones) and remove local metadata.
 
         Args:
             payload: Discussion session IDs to delete.
@@ -188,12 +136,46 @@ class ConsoleRecordCleanupApplication:
                 await discussion_app.delete_session(session_id=session_id)
             except BaseExcept, OrchestrationExcept:
                 continue
-        await tombstone_console_items(
+        await hard_delete_console_discussion_rows(
             session=self._session,
-            workspace_id=payload.workspace_id,
-            items=[(ConsoleItemKindEnum.DISCUSSION.value, item) for item in session_ids],
-            now_ms=now_epoch_ms(),
+            session_ids=session_ids,
         )
         await self._session.commit()
         result = DeleteDiscussionRecordsResponse(deleted_session_ids=session_ids)
+        return result
+
+    async def delete_organizations(
+        self, *, payload: DeleteOrganizationRecordsRequest
+    ) -> DeleteOrganizationRecordsResponse:
+        """Authoritatively hard-delete Native Organizations preserving Agent Profiles & Presets.
+
+        Args:
+            payload: Organization UUIDs to hard-delete.
+        Return:
+            DeleteOrganizationRecordsResponse aggregating deleted orgs, runs, teams, and schedules.
+        """
+        org_ids = list(dict.fromkeys(payload.organization_ids))
+        deleted_orgs: list[str] = []
+        deleted_runs: list[str] = []
+        deleted_teams: list[str] = []
+        deleted_schedules: list[str] = []
+        deleted_ceo_messages = 0
+        for org_id in org_ids:
+            receipt = await hard_delete_organization(
+                session=self._session,
+                orchestration_calling=self._calling,
+                organization_id=org_id,
+            )
+            deleted_orgs.append(receipt.organization_id)
+            deleted_runs.extend(receipt.deleted_dag_run_ids)
+            deleted_teams.extend(receipt.deleted_team_ids)
+            deleted_schedules.extend(receipt.deleted_schedule_ids)
+            deleted_ceo_messages += receipt.deleted_ceo_message_count
+        result = DeleteOrganizationRecordsResponse(
+            deleted_organization_ids=deleted_orgs,
+            deleted_dag_run_ids=list(dict.fromkeys(deleted_runs)),
+            deleted_team_ids=list(dict.fromkeys(deleted_teams)),
+            deleted_schedule_ids=list(dict.fromkeys(deleted_schedules)),
+            deleted_ceo_message_count=deleted_ceo_messages,
+        )
         return result

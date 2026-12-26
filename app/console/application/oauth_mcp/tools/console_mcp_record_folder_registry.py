@@ -29,7 +29,8 @@ _OPTIONAL_WORKSPACE = McpToolPropertySchema(
     type="string", description="Optional workspace UUID scoping the records/folders."
 )
 _ITEM_KIND = McpToolPropertySchema(
-    type="string", description="Record kind: 'dag' (DAG run records) or 'discussion'."
+    type="string",
+    description="Record kind: 'dag' (DAG run records), 'discussion', or 'organization'.",
 )
 _FOLDER_ID = McpToolPropertySchema(type="string", description="Record folder ID (fld-...).")
 _FOLDER_NAME = McpToolPropertySchema(type="string", description="Folder name (1..80 chars).")
@@ -117,7 +118,9 @@ RECORD_FOLDER_TOOL_SCHEMAS: dict[HeterarchyMcpToolNameEnum, McpToolInputSchema] 
     HeterarchyMcpToolNameEnum.MOVE_ITEMS_TO_FOLDER: _schema(
         {
             "item_kind": _ITEM_KIND,
-            "item_ids": _ids("DAG run UUIDs or Discussion session IDs to move."),
+            "item_ids": _ids(
+                "DAG run UUIDs, Discussion session IDs, or Organization UUIDs to move."
+            ),
             "folder_id": McpToolPropertySchema(
                 type="string",
                 description="Target folder ID; omit or pass '' to move records out of folders.",
@@ -161,12 +164,12 @@ RECORD_FOLDER_TOOLS: tuple[tuple[HeterarchyMcpToolNameEnum, str, ToolRunner | No
     ),
     (
         HeterarchyMcpToolNameEnum.LIST_ITEM_FOLDERS,
-        "List user folders and record assignments for DAG run or Discussion records.",
+        "List user folders and record assignments for DAG run, Discussion, or Organization records.",
         list_item_folders_mcp_tool,
     ),
     (
         HeterarchyMcpToolNameEnum.CREATE_ITEM_FOLDER,
-        "Create a folder for DAG run or Discussion records.",
+        "Create a folder for DAG run, Discussion, or Organization records.",
         create_item_folder_mcp_tool,
     ),
     (
@@ -181,7 +184,7 @@ RECORD_FOLDER_TOOLS: tuple[tuple[HeterarchyMcpToolNameEnum, str, ToolRunner | No
     ),
     (
         HeterarchyMcpToolNameEnum.MOVE_ITEMS_TO_FOLDER,
-        "File DAG run or Discussion records into a folder, or move them out of folders.",
+        "File DAG run, Discussion, or Organization records into a folder, or move them out.",
         move_items_to_folder_mcp_tool,
     ),
 )

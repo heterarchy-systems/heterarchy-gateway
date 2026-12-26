@@ -75,6 +75,7 @@ class OrganizationCeoMessageORM(ConsoleOrmBase):
     content: Mapped[str] = mapped_column(Text, nullable=False)
     author_label: Mapped[str] = mapped_column(String(128), nullable=False)
     model_receipt: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    mcp_receipt_json: Mapped[JsonObject | None] = mapped_column(JSON_COLUMN_TYPE, nullable=True)
     created_at_ms: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
 
 
@@ -169,7 +170,7 @@ class ScheduledOccurrenceORM(ConsoleOrmBase):
 
 
 class ConsoleItemMetaORM(ConsoleOrmBase):
-    """User rename, favorite pin, soft-delete, and parent/mode state for console items."""
+    """User rename, favorite pin, folder assignment, and parent/mode state for console items."""
 
     __tablename__ = "console_item_metadata"
 
@@ -178,7 +179,6 @@ class ConsoleItemMetaORM(ConsoleOrmBase):
     workspace_id: Mapped[str | None] = mapped_column(String(160), nullable=True)
     custom_title: Mapped[str | None] = mapped_column(String(255), nullable=True)
     is_favorite: Mapped[bool] = mapped_column(Boolean, nullable=False)
-    is_deleted: Mapped[bool] = mapped_column(Boolean, nullable=False)
     parent_item_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
     execution_mode: Mapped[str | None] = mapped_column(String(32), nullable=True)
     folder_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)

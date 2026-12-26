@@ -15,7 +15,11 @@ from fastapi import FastAPI, Request, status
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.bootstrap import SharedProvider, _forwarded_authorization, create_app
+from app.bootstrap import create_app
+from app.bootstrap_providers import (
+    SharedProvider,
+    _forwarded_authorization,
+)
 from app.console.application.console_chat_stream_app import stream_chat_turn_sse
 from app.console.application.console_discussion_relay import (
     open_discussion_plan_handoff_stream_response,
@@ -29,17 +33,9 @@ from app.console.schema.discussion.console_discussion_handoff_schema import (
     PlanDiscussionHandoffRequest,
 )
 from app.console.utils.cli_utils import is_runnable_file
-from app.console.utils.json_field_utils import (
-    as_json_array,
-    as_json_object,
-    bounded_optional_str,
-    first_non_empty_str,
-    optional_non_empty_str,
-    optional_strict_int,
-    optional_strict_int_or_str,
-)
 from app.console.utils.mcp_parser_utils import read_plugin_manifest_meta
 from app.console.utils.skill_scan_utils import parse_skill_frontmatter, scan_skills_in_dir
+from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.api_calling_box.orchestration_event_calling import OrchestrationEventCalling
 from app.shared.api_calling_box.runner_calling import RunnerCalling
 from app.shared.api_calling_box.runner_stream_calling import RunnerStreamCalling
@@ -89,15 +85,12 @@ def test_console_router_tags_and_openapi_responses(
         assert "422" in stream_op["responses"]
 
 
-def test_oauth_authorize_filter_and_removed_governance_route(
+def test_oauth_authorize_filter_validation(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify OAuth BaseFilter validation bounds and 404 removal of console governance."""
+    """Verify OAuth BaseFilter validation bounds."""
     with _console_client(tmp_path=tmp_path, monkeypatch=monkeypatch, enable_redis=True) as client:
-        removed_gov = client.get("/diagnostics/console/governance")
-        assert removed_gov.status_code == status.HTTP_404_NOT_FOUND
-
         receipt = client.get("/oauth/authorize")
         assert receipt.status_code == status.HTTP_200_OK
         assert receipt.json()["status"] == "authorized"
@@ -107,27 +100,6 @@ def test_oauth_authorize_filter_and_removed_governance_route(
 
         too_long_client = client.get("/oauth/authorize", params={"client_id": "x" * 201})
         assert too_long_client.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-
-
-def test_json_field_utils_contracts() -> None:
-    """Verify strict bool exclusion and whitespace trimming across json_field_utils helpers."""
-    assert as_json_object(value={"a": 1}) == {"a": 1}
-    assert as_json_object(value=["a"]) is None
-    assert as_json_array(value=[1, "two"]) == [1, "two"]
-    assert as_json_array(value={"a": 1}) is None
-    assert optional_non_empty_str(value="  hello  ") == "hello"
-    assert optional_non_empty_str(value="   ") is None
-    assert optional_non_empty_str(value=123) is None
-    assert first_non_empty_str(values=(None, "   ", 42, "  ok ")) == "ok"
-    assert first_non_empty_str(values=(None, "")) is None
-    assert bounded_optional_str(value="  abcdef  ", limit=4) == "abcd"
-    assert bounded_optional_str(value="   ", limit=4) is None
-    assert optional_strict_int(value=7) == 7
-    assert optional_strict_int(value=True) is None
-    assert optional_strict_int(value=False) is None
-    assert optional_strict_int_or_str(value=0) == 0
-    assert optional_strict_int_or_str(value="id-1") == "id-1"
-    assert optional_strict_int_or_str(value=True) is None
 
 
 def test_file_safety_symlink_policies_across_cli_mcp_and_skills(tmp_path: Path) -> None:
@@ -431,7 +403,7 @@ class _StreamTestOverrideProvider(Provider):
             authorization=_forwarded_authorization(
                 request=request,
                 mixed_header_name="x-orchestration-authorization",
-                local_auth_fallback_dir=runtime_settings.local_auth_fallback_dir,
+                local_auth=runtime_settings.local_auth,
             ),
             timeout_seconds=runtime_settings.http_timeout_seconds,
             transport=self._transport,
@@ -646,6 +618,11 @@ async def test_chat_stream_cleanup_survives_recancellation_joins_task_and_reprop
                     runner_calling=runner_calling,
                     runner_stream_calling=stream_calling,
                     runner_url="http://127.0.0.1:8800",
+                    orchestration_calling=OrchestrationCalling(
+                        client=client,
+                        base_url="http://127.0.0.1:8798",
+                        authorization=None,
+                    ),
                 )
                 first = await anext(gen)
                 assert b"event: started" in first
@@ -721,6 +698,11 @@ async def test_chat_stream_cleanup_survives_recancellation_joins_task_and_reprop
                         timeout_seconds=5.0,
                     ),
                     runner_url="http://127.0.0.1:8800",
+                    orchestration_calling=OrchestrationCalling(
+                        client=hang_client,
+                        base_url="http://127.0.0.1:8798",
+                        authorization=None,
+                    ),
                 )
                 first_hang = await anext(gen)
                 assert b"event: started" in first_hang
@@ -782,6 +764,11 @@ async def test_chat_stream_cleanup_completes_remaining_steps_after_first_close_f
                 runner_calling=RunnerCalling(client=client_a, base_url="http://127.0.0.1:8800"),
                 runner_stream_calling=stream_calling_a,
                 runner_url="http://127.0.0.1:8800",
+                orchestration_calling=OrchestrationCalling(
+                    client=client_a,
+                    base_url="http://127.0.0.1:8798",
+                    authorization=None,
+                ),
             )
             await anext(gen_a)
             await gen_a.aclose()
@@ -827,6 +814,11 @@ async def test_chat_stream_cleanup_completes_remaining_steps_after_first_close_f
                 runner_calling=RunnerCalling(client=client_b, base_url="http://127.0.0.1:8800"),
                 runner_stream_calling=stream_calling_b,
                 runner_url="http://127.0.0.1:8800",
+                orchestration_calling=OrchestrationCalling(
+                    client=client_b,
+                    base_url="http://127.0.0.1:8798",
+                    authorization=None,
+                ),
             )
             await anext(gen_b)
             await gen_b.aclose()
@@ -920,6 +912,11 @@ async def test_chat_stream_cancel_receipt_classification_logs_unconfirmed_outcom
                             timeout_seconds=5.0,
                         ),
                         runner_url="http://127.0.0.1:8800",
+                        orchestration_calling=OrchestrationCalling(
+                            client=client,
+                            base_url="http://127.0.0.1:8798",
+                            authorization=None,
+                        ),
                     )
                     await anext(gen)
                     await gen.aclose()
@@ -1115,6 +1112,11 @@ async def test_chat_stream_midstream_http_error_persists_failure_frame_and_cance
                     timeout_seconds=5.0,
                 ),
                 runner_url="http://127.0.0.1:8800",
+                orchestration_calling=OrchestrationCalling(
+                    client=client,
+                    base_url="http://127.0.0.1:8798",
+                    authorization=None,
+                ),
             ):
                 frames.append(chunk)
 

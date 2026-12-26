@@ -18,15 +18,17 @@ from app.console.schema.notifications.console_notification_triage_schema import 
     ConsoleNotificationTriageRequest,
     ConsoleNotificationTriageResponse,
 )
-from app.console.utils.notification_recovery_utils import (
+from app.console.utils.notification_cas_utils import (
+    publish_pubsub_event_best_effort,
+    read_notification_revision,
+)
+from app.console.utils.notification_key_utils import (
     NotificationRecipientNamespace,
     build_recipient_namespace,
     decode_notification_item,
     item_redis_key,
     notification_store_unavailable_error,
     parse_optional_non_negative_int,
-    publish_pubsub_event_best_effort,
-    read_notification_revision,
     remaining_notification_ttl_ms,
     tombstone_redis_key,
 )
@@ -293,6 +295,7 @@ async def _broadcast_triage_event(
     last_updated: ConsoleNotificationItem | None,
     now_ms: int,
     timeout_seconds: float,
+    redis_pool: RedisConnectionPool,
 ) -> None:
     """Broadcast UPDATED over Redis Pub/Sub after durable triage commit so SSE clients converge.
 
@@ -303,6 +306,7 @@ async def _broadcast_triage_event(
         last_updated: Latest updated ConsoleNotificationItem, or None on no-op.
         now_ms: Current Unix epoch milliseconds.
         timeout_seconds: Bounded Redis socket command timeout.
+        redis_pool: Shared RedisConnectionPool for bounded PUBLISH execution.
     Return:
         None.
     """
@@ -322,27 +326,28 @@ async def _broadcast_triage_event(
         channel=namespace.pubsub_channel,
         event=event,
         timeout_seconds=timeout_seconds,
+        redis_pool=redis_pool,
     )
 
 
-class ConsoleNotificationTriageApplication:
-    """Cohesive BFF service for U2 category-filtered listing and atomic batch triage."""
+class ConsoleNotificationQueryApplication:
+    """Read active notifications with Orchestration backfill and U2 category triage filters."""
 
     def __init__(
         self,
         *,
         redis_url: str,
-        orchestration_calling: OrchestrationCalling | None = None,
+        orchestration_calling: OrchestrationCalling,
+        redis_pool: RedisConnectionPool,
         recipient_id: str | None = None,
-        redis_pool: RedisConnectionPool | None = None,
     ) -> None:
-        """Bind Redis endpoint, optional Orchestration caller, and recipient namespace.
+        """Bind Redis endpoint, Orchestration backfill caller, pool, and recipient namespace.
 
         Args:
             redis_url: Validated redis:// endpoint string.
-            orchestration_calling: Optional Orchestration caller for missed-completion backfill.
+            orchestration_calling: Orchestration caller for missed-completion backfill.
+            redis_pool: Shared RedisConnectionPool for socket reuse.
             recipient_id: Optional opaque recipient identifier isolating Redis keys.
-            redis_pool: Optional shared RedisConnectionPool for socket reuse.
         Return:
             None.
         """
@@ -378,6 +383,30 @@ class ConsoleNotificationTriageApplication:
         )
         return response
 
+
+class ConsoleNotificationTriageApplication:
+    """Cohesive BFF service for atomic batch notification triage mutations."""
+
+    def __init__(
+        self,
+        *,
+        redis_url: str,
+        redis_pool: RedisConnectionPool,
+        recipient_id: str | None = None,
+    ) -> None:
+        """Bind Redis endpoint, connection pool, and recipient namespace.
+
+        Args:
+            redis_url: Validated redis:// endpoint string.
+            redis_pool: Shared RedisConnectionPool for socket reuse.
+            recipient_id: Optional opaque recipient identifier isolating Redis keys.
+        Return:
+            None.
+        """
+        self._endpoint = parse_redis_endpoint(redis_url=redis_url)
+        self._namespace = build_recipient_namespace(recipient_id=recipient_id)
+        self._redis_pool = redis_pool
+
     async def apply_triage(
         self,
         *,
@@ -399,7 +428,7 @@ class ConsoleNotificationTriageApplication:
                 now_ms=now_ms,
                 redis_pool=self._redis_pool,
             )
-        except Exception as error:
+        except (OSError, TimeoutError, RedisRespError, ValueError) as error:
             raise notification_store_unavailable_error(
                 detail="Notification Redis store is unavailable for batch triage"
             ) from error
@@ -420,6 +449,7 @@ class ConsoleNotificationTriageApplication:
             last_updated=last_updated,
             now_ms=now_ms,
             timeout_seconds=timeout,
+            redis_pool=self._redis_pool,
         )
         effective_revision = (
             committed_rev

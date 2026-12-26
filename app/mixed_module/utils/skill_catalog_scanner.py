@@ -1,7 +1,5 @@
 """Bounded, symlink-confined local SKILL.md frontmatter scanner."""
 
-import base64
-import binascii
 import hashlib
 import os
 from collections import deque
@@ -16,17 +14,22 @@ from app.shared.ingredient_element.gateway.mixed_enums import (
     SkillScopeEnum,
 )
 from app.shared.utils.file_safety import (
+    SKIPPED_SKILL_DIRECTORY_NAMES,
     expand_configured_skill_roots,
+    extract_frontmatter_lines,
+    is_confined_regular_path,
+    lstat_token,
+    parse_frontmatter_fields,
     read_bounded_utf8_prefix,
     resolve_safe_skill_root_dir,
     skill_root_wildcard_base,
+    sorted_confined_subdirs,
+    strip_control_chars,
 )
 
 MAX_SKILL_FILE_BYTES = 65_536
 MAX_SKILL_COUNT = 256
 _MAX_SCAN_DEPTH = 3
-_SKIPPED_DIRECTORY_NAMES = {".git", "node_modules", "__pycache__", ".venv"}
-_BLOCK_SCALAR_MARKERS = {">", ">-", "|", "|-"}
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -46,152 +49,6 @@ class SkillScanOutcomeDto:
     truncated: bool
 
 
-def decode_forge_root_path(*, encoded: str) -> Path:
-    """Decode Forge URL-safe unpadded base64 workspace root path strictly.
-
-    Args:
-        encoded: URL-safe unpadded base64 path produced by Forge workspace.inventory.
-    Return:
-        Validated absolute Path without NUL bytes.
-    """
-    if not encoded or "=" in encoded:
-        raise ValueError("Forge root_path_base64 must be non-empty unpadded base64url")
-    padding = "=" * (-len(encoded) % 4)
-    try:
-        raw_bytes = base64.urlsafe_b64decode(encoded + padding)
-        decoded = raw_bytes.decode("utf-8", errors="strict")
-    except (binascii.Error, UnicodeDecodeError, ValueError) as error:
-        raise ValueError("Forge root_path_base64 is not valid UTF-8 base64url") from error
-    if "\x00" in decoded or not Path(decoded).is_absolute():
-        raise ValueError("Forge root_path_base64 must decode to an absolute path")
-    result = Path(decoded)
-    return result
-
-
-def _strip_control_chars(*, value: str) -> str:
-    """Normalize whitespace and drop ASCII control characters from parsed metadata.
-
-    Args:
-        value: Raw metadata scalar extracted from frontmatter.
-    Return:
-        Single-line cleaned text free of control bytes.
-    """
-    cleaned = "".join(ch if ch >= " " and ch != "\x7f" else " " for ch in value)
-    result = " ".join(cleaned.split())
-    return result
-
-
-def _unquote_scalar(*, raw_value: str) -> str:
-    """Remove matching outer single or double YAML quotes if present.
-
-    Args:
-        raw_value: Trimmed scalar value text.
-    Return:
-        Unquoted string value.
-    """
-    if len(raw_value) >= 2 and raw_value[0] == raw_value[-1] and raw_value[0] in {'"', "'"}:
-        result = raw_value[1:-1]
-        return result
-    result = raw_value
-    return result
-
-
-def _extract_frontmatter_lines(*, text: str) -> list[str] | None:
-    """Extract only lines strictly inside leading ``---`` YAML frontmatter fences.
-
-    Args:
-        text: Prefix UTF-8 text read from SKILL.md.
-    Return:
-        Frontmatter lines excluding delimiters, or None when invalid/unclosed.
-    """
-    lines = text.splitlines()
-    if not lines or lines[0].strip() != "---":
-        return None
-    for index in range(1, len(lines)):
-        if lines[index].strip() in {"---", "..."}:
-            result = lines[1:index]
-            return result
-    return None
-
-
-def _consume_block_scalar(*, lines: list[str], start_index: int) -> tuple[str, int]:
-    """Consume indented multi-line YAML block scalar continuation lines.
-
-    Args:
-        lines: Frontmatter lines inside delimiters.
-        start_index: Line index immediately following the block indicator.
-    Return:
-        Tuple of collapsed text and next unconsumed line index.
-    """
-    collected: list[str] = []
-    index = start_index
-    while index < len(lines):
-        candidate = lines[index]
-        is_indented = candidate.startswith((" ", "\t"))
-        if not is_indented and candidate.strip():
-            break
-        stripped = candidate.strip()
-        if stripped:
-            collected.append(stripped)
-        index += 1
-    result = " ".join(collected), index
-    return result
-
-
-def _parse_scalar_value(
-    *,
-    lines: list[str],
-    index: int,
-    raw_value: str,
-) -> tuple[str, int]:
-    """Parse either a block scalar or a single-line YAML scalar.
-
-    Args:
-        lines: Frontmatter lines inside delimiters.
-        index: Current key line index.
-        raw_value: Value portion after the first colon.
-    Return:
-        Tuple of parsed scalar value and next unconsumed line index.
-    """
-    trimmed = raw_value.strip()
-    if trimmed in _BLOCK_SCALAR_MARKERS:
-        result = _consume_block_scalar(lines=lines, start_index=index + 1)
-        return result
-    result = _unquote_scalar(raw_value=trimmed), index + 1
-    return result
-
-
-def _parse_frontmatter_line(
-    *,
-    lines: list[str],
-    index: int,
-) -> tuple[str | None, str | None, int]:
-    """Parse one top-level frontmatter key/value pair if it is ``name`` or ``description``.
-
-    Args:
-        lines: Frontmatter lines inside delimiters.
-        index: Line index to inspect.
-    Return:
-        ``(key, value, next_index)`` where unsupported keys return ``None``.
-    """
-    line = lines[index]
-    if ":" not in line or line.startswith((" ", "\t", "#")):
-        result: tuple[str | None, str | None, int] = None, None, index + 1
-        return result
-    raw_key, _colon, raw_value = line.partition(":")
-    key = raw_key.strip()
-    if key not in {"name", "description"}:
-        result = None, None, index + 1
-        return result
-    parsed_value, next_index = _parse_scalar_value(
-        lines=lines,
-        index=index,
-        raw_value=raw_value,
-    )
-    result = key, parsed_value, next_index
-    return result
-
-
 def parse_skill_frontmatter(*, text: str) -> tuple[str, str] | None:
     """Parse ONLY ``name`` and ``description`` from SKILL.md YAML frontmatter.
 
@@ -202,21 +59,16 @@ def parse_skill_frontmatter(*, text: str) -> tuple[str, str] | None:
     """
     if "\x00" in text:
         return None
-    lines = _extract_frontmatter_lines(text=text)
-    if lines is None:
+    extracted = extract_frontmatter_lines(text=text)
+    if extracted is None:
         return None
-    fields: dict[str, str] = {}
-    index = 0
-    while index < len(lines):
-        key, value, index = _parse_frontmatter_line(lines=lines, index=index)
-        if key is not None and value is not None:
-            fields[key] = value
-    name = _strip_control_chars(value=fields.get("name", ""))[:256]
+    frontmatter_lines, _body_lines = extracted
+    fields = parse_frontmatter_fields(lines=frontmatter_lines)
+    name = strip_control_chars(value=fields.get("name", ""))[:256]
     if not name:
         return None
-    description = _strip_control_chars(value=fields.get("description", ""))[:1024]
-    result = name, description
-    return result
+    description = strip_control_chars(value=fields.get("description", ""))[:1024]
+    return (name, description)
 
 
 def _read_bounded_skill_text(*, skill_file: Path, resolved_root: Path) -> str | None:
@@ -228,7 +80,7 @@ def _read_bounded_skill_text(*, skill_file: Path, resolved_root: Path) -> str | 
     Return:
         UTF-8 text prefix up to 64 KiB, or None if unsafe/unreadable.
     """
-    if not _is_confined_regular_path(candidate=skill_file, resolved_root=resolved_root):
+    if not is_confined_regular_path(candidate=skill_file, resolved_root=resolved_root):
         return None
     result = read_bounded_utf8_prefix(
         path=skill_file,
@@ -236,27 +88,6 @@ def _read_bounded_skill_text(*, skill_file: Path, resolved_root: Path) -> str | 
         allow_symlinks=False,
         replace_errors=False,
     )
-    return result
-
-
-def _is_confined_regular_path(*, candidate: Path, resolved_root: Path) -> bool:
-    """Verify a candidate exists without symlinks and resolves inside ``resolved_root``.
-
-    Args:
-        candidate: Directory or file path being inspected.
-        resolved_root: Canonical scan root boundary.
-    Return:
-        True only when non-symlink and confined within ``resolved_root``.
-    """
-    if candidate.is_symlink():
-        result = False
-        return result
-    try:
-        resolved = candidate.resolve(strict=True)
-    except OSError:
-        result = False
-        return result
-    result = resolved.is_relative_to(resolved_root)
     return result
 
 
@@ -362,31 +193,6 @@ def _configured_scan_roots(
     return result
 
 
-def _sorted_subdirectories(*, directory: Path, resolved_root: Path) -> tuple[Path, ...]:
-    """List non-symlink confined subdirectories in deterministic lexical order.
-
-    Args:
-        directory: Current directory being traversed.
-        resolved_root: Canonical root confining traversal.
-    Return:
-        Sorted confined child directory paths.
-    """
-    try:
-        children = sorted(directory.iterdir(), key=lambda entry: entry.name)
-    except OSError:
-        empty: tuple[Path, ...] = ()
-        return empty
-    accepted = [
-        child
-        for child in children
-        if child.name not in _SKIPPED_DIRECTORY_NAMES
-        and _is_confined_regular_path(candidate=child, resolved_root=resolved_root)
-        and child.is_dir()
-    ]
-    result = tuple(accepted)
-    return result
-
-
 def _scan_one_root(
     *,
     scan_root: SkillScanRootDto,
@@ -413,7 +219,7 @@ def _scan_one_root(
                 truncated = True
                 return truncated
         if depth < _MAX_SCAN_DEPTH:
-            for child in _sorted_subdirectories(
+            for child in sorted_confined_subdirs(
                 directory=current_dir,
                 resolved_root=scan_root.root_path,
             ):
@@ -462,22 +268,6 @@ def _read_skill_entry(
     return result
 
 
-def _lstat_token(*, path: Path) -> str:
-    """Read a non-following stat fingerprint token for one directory or SKILL.md file.
-
-    Args:
-        path: Candidate filesystem path.
-    Return:
-        Deterministic stat token, or ``"0:0"`` when absent or inaccessible.
-    """
-    try:
-        st = path.lstat()
-    except OSError:
-        return "0:0"
-    result = f"{st.st_mtime_ns}:{st.st_ctime_ns}:{st.st_size}:{st.st_ino}:{st.st_mode}"
-    return result
-
-
 def _resolve_all_scan_roots(
     *,
     workspace_root: Path | None,
@@ -521,8 +311,8 @@ def _fingerprint_one_root(
         current_dir, depth = queue.popleft()
         if len(parts) + 2 > max_entries:
             return False
-        parts.append(f"d:{depth}:{current_dir.name}:{_lstat_token(path=current_dir)}")
-        parts.append(f"f:{depth}:{current_dir.name}:{_lstat_token(path=current_dir / 'SKILL.md')}")
+        parts.append(f"d:{depth}:{current_dir.name}:{lstat_token(path=current_dir)}")
+        parts.append(f"f:{depth}:{current_dir.name}:{lstat_token(path=current_dir / 'SKILL.md')}")
         if depth >= _MAX_SCAN_DEPTH:
             continue
         try:
@@ -531,7 +321,7 @@ def _fingerprint_one_root(
                     (
                         entry
                         for entry in it
-                        if entry.name not in _SKIPPED_DIRECTORY_NAMES
+                        if entry.name not in SKIPPED_SKILL_DIRECTORY_NAMES
                         and not entry.is_symlink()
                         and entry.is_dir(follow_symlinks=False)
                     ),
@@ -566,23 +356,23 @@ def compute_skills_catalog_fingerprint(
     max_entries = int(MixedSkillsCacheBudgetEnum.FINGERPRINT_MAX_ENTRIES)
     parts: list[str] = [f"ws_scope:{workspace_scope}"]
     if workspace_root is not None:
-        parts.append(f"ws_root:{workspace_root}:{_lstat_token(path=workspace_root)}")
+        parts.append(f"ws_root:{workspace_root}:{lstat_token(path=workspace_root)}")
         for folder_name in (".agents", ".codex"):
             parent_dir = workspace_root / folder_name
-            parts.append(f"ws_dir:{folder_name}:{_lstat_token(path=parent_dir)}")
-            parts.append(f"ws_skills:{folder_name}:{_lstat_token(path=parent_dir / 'skills')}")
+            parts.append(f"ws_dir:{folder_name}:{lstat_token(path=parent_dir)}")
+            parts.append(f"ws_skills:{folder_name}:{lstat_token(path=parent_dir / 'skills')}")
     for raw_root in global_skill_roots:
         expanded = Path(raw_root).expanduser()
-        parts.append(f"g_cfg:{raw_root}:{_lstat_token(path=expanded)}")
+        parts.append(f"g_cfg:{raw_root}:{lstat_token(path=expanded)}")
         wildcard_base = skill_root_wildcard_base(raw_root=raw_root)
         if wildcard_base is not None:
-            parts.append(f"g_base:{_lstat_token(path=wildcard_base)}")
+            parts.append(f"g_base:{lstat_token(path=wildcard_base)}")
     for raw_root in plugin_skill_roots:
         expanded = Path(raw_root).expanduser()
-        parts.append(f"p_cfg:{raw_root}:{_lstat_token(path=expanded)}")
+        parts.append(f"p_cfg:{raw_root}:{lstat_token(path=expanded)}")
         wildcard_base = skill_root_wildcard_base(raw_root=raw_root)
         if wildcard_base is not None:
-            parts.append(f"p_base:{_lstat_token(path=wildcard_base)}")
+            parts.append(f"p_base:{lstat_token(path=wildcard_base)}")
 
     roots = _resolve_all_scan_roots(
         workspace_root=workspace_root,

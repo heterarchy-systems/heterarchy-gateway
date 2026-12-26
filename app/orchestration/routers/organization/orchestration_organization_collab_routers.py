@@ -4,6 +4,7 @@ from typing import Annotated
 
 from dishka.integrations.fastapi import DishkaRoute, FromDishka
 from fastapi import APIRouter, Depends, Request, Response, status
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.orchestration.application.organization_collab.organization_collab_app import (
@@ -18,6 +19,7 @@ from app.orchestration.schema.organization_collab.orchestration_organization_col
     OrganizationCollabLaunchRequest,
 )
 from app.orchestration.schema.organization_collab.orchestration_organization_collab_schema import (
+    DeleteOrganizationCollabResponse,
     OrganizationCollabInspectionResponse,
     OrganizationCollabListResponse,
 )
@@ -163,5 +165,42 @@ async def inspect_organization_collaboration_route(
         outcome=outcome,
         response=response,
         response_model=OrganizationCollabInspectionResponse,
+    )
+    return result
+
+
+@router.delete(
+    "/{collab_session_id}",
+    response_model=DeleteOrganizationCollabResponse | OrchestrationBackendErrorResponse,
+    responses=ORCHESTRATION_ERROR_RESPONSES,
+    status_code=status.HTTP_200_OK,
+)
+async def delete_organization_collaboration_route(
+    organization_id: NonNilCanonicalOrganizationUUID,
+    collab_session_id: NonNilCanonicalOrganizationUUID,
+    response: Response,
+    calling: FromDishka[OrchestrationCalling],
+    session: FromDishka[AsyncSession],
+) -> DeleteOrganizationCollabResponse | OrchestrationBackendErrorResponse:
+    """Authoritatively hard-delete one 2-tier collaboration session and clean Console metadata.
+
+    Args:
+        organization_id: Canonical Organization UUID from the path.
+        collab_session_id: Canonical collaboration session UUID from the path.
+        response: HTTP response carrying the upstream status code.
+        calling: Request-scoped authenticated Orchestration caller.
+        session: Request-scoped Console database session for child DAG-run metadata cleanup.
+    Return:
+        Typed collaboration hard-delete receipt or backend rejection.
+    """
+    outcome = await OrganizationCollabApplication(calling=calling).delete_collaboration(
+        organization_id=organization_id,
+        collab_session_id=collab_session_id,
+        session=session,
+    )
+    result = orchestration_http_response(
+        outcome=outcome,
+        response=response,
+        response_model=DeleteOrganizationCollabResponse,
     )
     return result

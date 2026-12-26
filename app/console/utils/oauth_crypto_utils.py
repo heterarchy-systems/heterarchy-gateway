@@ -93,6 +93,27 @@ def is_valid_oauth_redirect_uri(*, uri: str) -> bool:
     return result
 
 
+def is_matching_mcp_resource(
+    *,
+    presented_resource: str,
+    allowed_resources: tuple[str, ...],
+) -> bool:
+    """Validate an optional RFC 8707 resource indicator against allowed MCP endpoint URIs.
+
+    Args:
+        presented_resource: Client-supplied ``resource`` parameter (empty when omitted).
+        allowed_resources: Canonical ``<origin>/mcp`` URIs accepted by this gateway.
+    Return:
+        True when omitted or matching one of the allowed MCP endpoint URIs.
+    """
+    normalized = presented_resource.strip().rstrip("/")
+    if not normalized:
+        return True
+    accepted = {candidate.strip().rstrip("/") for candidate in allowed_resources if candidate}
+    result = normalized in accepted
+    return result
+
+
 def verify_client_secret(*, client: OAuthClientRecord, presented: str) -> None:
     """Verify a confidential client's secret.
 
@@ -107,7 +128,10 @@ def verify_client_secret(*, client: OAuthClientRecord, presented: str) -> None:
     if client.secret_sha256 is None:
         return
     if not hmac.compare_digest(client.secret_sha256, sha256_hex(value=presented)):
-        raise OAuthGrantError("invalid_client", "client authentication failed")
+        raise OAuthGrantError(
+            error="invalid_client",
+            description="client authentication failed",
+        )
 
 
 def verify_pkce(*, code_challenge: str, method: str, verifier: str) -> bool:

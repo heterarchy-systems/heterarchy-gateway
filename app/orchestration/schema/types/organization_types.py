@@ -7,16 +7,12 @@ from uuid import UUID
 from pydantic import AfterValidator, BeforeValidator, Field, JsonValue
 
 from app.shared.ingredient_element.orchestration.organization_enums import (
-    ElectionStateEnum,
-    LeadershipReviewPhaseEnum,
-    LeadershipStateEnum,
     OrganizationLimitEnum,
     OrganizationStateEnum,
     OrganizationTeamLeadershipBasisEnum,
     OrganizationTeamLeadershipStateEnum,
     TeamMembershipStateEnum,
     TeamStateEnum,
-    WorkCreditSubjectKindEnum,
 )
 from app.shared.types.wire_scalar_types import (
     Int64,
@@ -55,8 +51,6 @@ type NonNilCanonicalOrganizationUUID = Annotated[
 
 type PositiveTeamRevision = Annotated[Int64, Field(ge=1)]
 type UnsignedTeamRevision = UInt64
-type NonNegativeLeadershipRevision = Annotated[Int64, Field(ge=0)]
-type PositiveLeadershipRevision = Annotated[Int64, Field(ge=1)]
 type NonNegativeInt64 = Annotated[Int64, Field(ge=0)]
 
 type TeamState = Annotated[
@@ -66,22 +60,6 @@ type TeamState = Annotated[
 type TeamMembershipState = Annotated[
     TeamMembershipStateEnum,
     BeforeValidator(partial(parse_wire_enum, TeamMembershipStateEnum)),
-]
-type LeadershipState = Annotated[
-    LeadershipStateEnum,
-    BeforeValidator(partial(parse_wire_enum, LeadershipStateEnum)),
-]
-type ElectionState = Annotated[
-    ElectionStateEnum,
-    BeforeValidator(partial(parse_wire_enum, ElectionStateEnum)),
-]
-type LeadershipReviewPhase = Annotated[
-    LeadershipReviewPhaseEnum,
-    BeforeValidator(partial(parse_wire_enum, LeadershipReviewPhaseEnum)),
-]
-type WorkCreditSubjectKind = Annotated[
-    WorkCreditSubjectKindEnum,
-    BeforeValidator(partial(parse_wire_enum, WorkCreditSubjectKindEnum)),
 ]
 type OrganizationState = Annotated[
     OrganizationStateEnum,

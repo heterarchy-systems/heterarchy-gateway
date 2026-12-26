@@ -42,10 +42,15 @@ class ScheduledTestBuilder:
         handler: RequestHandler,
         runner_config_handler: RequestHandler | None = None,
     ) -> TestClient:
+        auth_dir = self._root / "gateway-auth"
+        auth_dir.mkdir(parents=True, exist_ok=True)
+        (auth_dir / "operator.token").write_text("test-operator-token\n", encoding="utf-8")
+        (auth_dir / "forge-api.token").write_text("test-forge-token\n", encoding="utf-8")
         builder = (
             GatewayTestClientBuilder()
             .with_database_url(value=self.database_url)
             .with_schedule_daemon_execution(enabled=True)
+            .with_local_auth_fallback_dir(path=auth_dir)
             .with_handler(handler=handler)
         )
         if runner_config_handler is not None:

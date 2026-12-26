@@ -169,21 +169,21 @@ class ConsoleScheduleRunner:
         self,
         *,
         database: ConsoleDatabase,
-        runtime_settings: GatewayRuntimeSettings | None = None,
-        runner_calling: RunnerCalling | None = None,
-        lock_registry: KeyedProjectLockRegistry | None = None,
-        forge_caller_factory: Callable[[], ForgeCalling] | None = None,
-        orchestration_caller_factory: Callable[[], OrchestrationCalling] | None = None,
+        runtime_settings: GatewayRuntimeSettings,
+        runner_calling: RunnerCalling,
+        lock_registry: KeyedProjectLockRegistry,
+        forge_caller_factory: Callable[[], ForgeCalling],
+        orchestration_caller_factory: Callable[[], OrchestrationCalling],
     ) -> None:
-        """Bind application persistence and backend execution callers.
+        """Bind application persistence and required backend execution callers.
 
         Args:
             database: Application-scoped owner for short schedule transactions.
-            runtime_settings: Optional runtime policy enabling daemon execution.
-            runner_calling: Optional pooled heterarchy-runner caller for Chat schedules.
-            lock_registry: Optional canonical lock registry for write-enabled DAG runs.
-            forge_caller_factory: Optional factory producing local-auth Forge callers.
-            orchestration_caller_factory: Optional factory producing local-auth Orchestration callers.
+            runtime_settings: Runtime policy controlling daemon execution and timeouts.
+            runner_calling: Pooled heterarchy-runner caller for Chat and DAG MCP sync.
+            lock_registry: Canonical lock registry for write-enabled DAG runs.
+            forge_caller_factory: Factory producing local-auth Forge callers.
+            orchestration_caller_factory: Factory producing local-auth Orchestration callers.
         Return:
             None.
         """
@@ -270,7 +270,7 @@ class ConsoleScheduleRunner:
         await self._database.ensure_schema()
         _prune_finished_tasks(in_flight=self._in_flight_tasks)
         settings = self._runtime_settings
-        timeout_floor = settings.http_timeout_seconds if settings is not None else 10.0
+        timeout_floor = settings.http_timeout_seconds
         if not self._reconciled:
             reattached = await reconcile_interrupted_schedule_occurrences(
                 database=self._database,
@@ -302,7 +302,7 @@ class ConsoleScheduleRunner:
             last_scan_mono=self._last_deadman_scan_mono,
         )
         _prune_finished_tasks(in_flight=self._in_flight_tasks)
-        if settings is not None and settings.schedule_daemon_execution_enabled:
+        if settings.schedule_daemon_execution_enabled:
             available = int(ScheduleBudgetEnum.MAX_CONCURRENT_EXECUTIONS) - len(
                 self._in_flight_tasks
             )

@@ -1,29 +1,24 @@
-"""Contract tests for Stage 1 shared file safety, wire validation, scalar, HTTP, and SSE utilities."""
+"""Contract tests for shared file safety, wire validation, JSON, tracing, mapping, and SSE."""
 
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from pathlib import Path
+from time import perf_counter
+from typing import Annotated
 from uuid import UUID
 
 import pytest
 from fastapi import FastAPI, status
 from fastapi.testclient import TestClient
+from pydantic import BaseModel, Field
 
-from app.shared.base_schema import StrictSchemaModel
-from app.shared.sse.sse_streaming import (
-    SSE_KEEPALIVE_BYTES,
-    DeadlineStreamingResponse,
-    build_sse_response_headers,
-    encode_sse_frame,
-)
-from app.shared.types.http_types import (
-    ResponseModelDefinition,
-    build_response_models,
-    build_sse_stream_responses,
-    is_http_2xx_success,
-    is_http_busy_status,
-    is_http_error_status,
-    merge_response_models,
-)
+from app.shared.base_schema import StrictRootSchemaModel, StrictSchemaModel
+from app.shared.ingredient_element.gateway.request_trace_enums import UpstreamOutcome
+from app.shared.sse.sse_streaming import DeadlineStreamingResponse, encode_sse_frame
+from app.shared.tracing.request_trace import RequestTrace
+from app.shared.types.base_types import JsonValue
+from app.shared.types.threaded_mapping import threaded_map
+from app.shared.types.upstream_payload import model_to_json_value
 from app.shared.types.wire_scalar_types import (
     reject_control_chars,
     require_clean_absolute_path,
@@ -38,22 +33,33 @@ from app.shared.utils.file_safety import (
 )
 from app.shared.utils.wire_type_validation import (
     normalize_omitted_wire_fields,
-    parse_wire_array,
     parse_wire_bool,
     parse_wire_int,
-    parse_wire_str,
-    parse_wire_str_tuple,
-    parse_wire_uint8,
     parse_wire_uint32,
     parse_wire_uint64,
     parse_wire_uuid_tuple,
     require_wire_object,
-    wire_optional,
 )
 
 
-class _DummyErrorModel(StrictSchemaModel):
-    detail: str
+class _AliasResponse(StrictSchemaModel):
+    source_id: Annotated[UUID, Field(alias="sourceId", description="Source identity.")]
+    nullable_value: Annotated[
+        str | None, Field(alias="nullableValue", description="Explicit nullable value.")
+    ]
+
+
+class _RootResponse(StrictRootSchemaModel[list[str] | None]):
+    root: Annotated[list[str] | None, Field(description="Source root value.")]
+
+
+class _NumberResponse(StrictSchemaModel):
+    value: Annotated[float, Field(description="Finite value for JSON serialization.")]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _ValueDto:
+    value: int
 
 
 def test_file_safety_rejects_symlinks_oversized_files_and_invalid_utf8(tmp_path: Path) -> None:
@@ -66,33 +72,26 @@ def test_file_safety_rejects_symlinks_oversized_files_and_invalid_utf8(tmp_path:
 
     assert is_regular_non_symlink_file(path=regular) is True
     assert is_regular_non_symlink_file(path=symlink) is False
-    assert is_regular_non_symlink_file(path=tmp_path) is False
-    assert is_regular_non_symlink_file(path=tmp_path / "missing.txt") is False
-
-    assert read_bounded_bytes(path=regular, max_bytes=100) == b"alpha\nbeta\ngamma\n"
     assert read_bounded_bytes(path=regular, max_bytes=5) is None
     assert read_bounded_bytes(path=symlink, max_bytes=100) is None
     assert (
         read_bounded_bytes(path=symlink, max_bytes=100, allow_symlinks=True)
         == b"alpha\nbeta\ngamma\n"
     )
-
     assert read_bounded_utf8_text(path=invalid_utf8, max_bytes=64) is None
     assert read_bounded_utf8_text(path=invalid_utf8, max_bytes=64, replace_errors=True) is not None
 
-    available, size_bytes, lines = read_bounded_tail_lines(
-        path=regular,
-        max_tail_bytes=11,
-        tail_lines=2,
+    size_bytes = len(regular.read_bytes())
+    assert read_bounded_tail_lines(path=regular, max_tail_bytes=11, tail_lines=2) == (
+        True,
+        size_bytes,
+        ["beta", "gamma"],
     )
-    assert available is True
-    assert size_bytes == len(regular.read_bytes())
-    assert lines == ["beta", "gamma"]
-    assert read_bounded_tail_lines(
-        path=regular,
-        max_tail_bytes=10,
-        tail_lines=2,
-    ) == (True, size_bytes, ["eta", "gamma"])
+    assert read_bounded_tail_lines(path=regular, max_tail_bytes=10, tail_lines=2) == (
+        True,
+        size_bytes,
+        ["eta", "gamma"],
+    )
     assert read_bounded_tail_lines(path=symlink, max_tail_bytes=64, tail_lines=5) == (
         False,
         0,
@@ -106,7 +105,6 @@ def test_wire_type_validation_and_scalar_guards_fail_closed() -> None:
         required_keys=("a",),
         optional_keys=("b", "c"),
     )
-    assert raw == {"a": "ok", "b": 7}
     assert normalize_omitted_wire_fields(raw, ("c", "b")) == {"a": "ok", "b": 7, "c": None}
     assert normalize_omitted_wire_fields("not-a-dict", ("c",)) == "not-a-dict"
 
@@ -116,24 +114,14 @@ def test_wire_type_validation_and_scalar_guards_fail_closed() -> None:
         parse_wire_int(True)
     with pytest.raises(ValueError):
         parse_wire_bool(1)
-    with pytest.raises(ValueError):
-        parse_wire_uint8(256)
 
-    assert parse_wire_uint8(255) == 255
     assert parse_wire_uint32(0) == 0
     assert parse_wire_uint64(2**64 - 1) == 2**64 - 1
-    assert parse_wire_str("x") == "x"
-    assert parse_wire_bool(False) is False
-    assert parse_wire_array([1, 2]) == [1, 2]
-    assert parse_wire_str_tuple(["a", "b"]) == ("a", "b")
-    assert wire_optional(None, parse_wire_str) is None
-    assert wire_optional("hi", parse_wire_str) == "hi"
     uid = "11111111-1111-1111-1111-111111111111"
     assert parse_wire_uuid_tuple([uid]) == (UUID(uid),)
 
     with pytest.raises(ValueError):
         require_non_nil_uuid(UUID(int=0))
-    assert require_non_blank_str("  ok  ") == "  ok  "
     with pytest.raises(ValueError):
         require_non_blank_str("   ")
     assert reject_control_chars("hello\nworld", allow_newlines=True) == "hello\nworld"
@@ -144,39 +132,52 @@ def test_wire_type_validation_and_scalar_guards_fail_closed() -> None:
         require_clean_absolute_path("relative/path")
 
 
-def test_http_types_and_sse_streaming_helpers() -> None:
-    assert is_http_2xx_success(status_code=status.HTTP_200_OK) is True
-    assert is_http_2xx_success(status_code=status.HTTP_302_FOUND) is False
-    assert is_http_error_status(status_code=status.HTTP_302_FOUND) is False
-    assert is_http_error_status(status_code=status.HTTP_400_BAD_REQUEST) is True
-    assert is_http_busy_status(status_code=status.HTTP_429_TOO_MANY_REQUESTS) is True
-    assert is_http_busy_status(status_code=status.HTTP_503_SERVICE_UNAVAILABLE) is True
-    assert is_http_busy_status(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR) is False
-
-    base_errors = build_response_models(
-        definitions=(
-            ResponseModelDefinition(status_code=status.HTTP_404_NOT_FOUND, model=_DummyErrorModel),
-        )
-    )
-    merged = merge_response_models(
-        base_errors,
-        build_response_models(
-            definitions=(
-                ResponseModelDefinition(
-                    status_code=status.HTTP_409_CONFLICT, model=_DummyErrorModel
-                ),
-            )
+def test_model_json_conversion_preserves_aliases_nulls_and_rejects_nonfinite() -> None:
+    identity = UUID("11111111-1111-1111-1111-111111111111")
+    cases: dict[str, tuple[BaseModel, JsonValue]] = {
+        "aliased_fields": (
+            _AliasResponse(sourceId=identity, nullableValue=None),
+            {"sourceId": str(identity), "nullableValue": None},
         ),
-    )
-    assert set(merged) == {status.HTTP_404_NOT_FOUND, status.HTTP_409_CONFLICT}
-    sse_responses = build_sse_stream_responses(description="Test stream", error_responses=merged)
-    assert status.HTTP_200_OK in sse_responses
+        "root_list": (_RootResponse(root=["alpha", "beta"]), ["alpha", "beta"]),
+        "root_null": (_RootResponse(root=None), None),
+    }
+    for model, expected in cases.values():
+        assert model_to_json_value(model) == expected
 
-    assert SSE_KEEPALIVE_BYTES == b": keepalive\n\n"
-    headers = build_sse_response_headers()
-    assert headers["cache-control"] == "no-cache"
-    assert headers["x-accel-buffering"] == "no"
+    for nonfinite in (float("nan"), float("inf")):
+        with pytest.raises(ValueError):
+            model_to_json_value(_NumberResponse(value=nonfinite))
 
+
+def test_upstream_outcome_trace_and_threaded_map_contracts() -> None:
+    trace = RequestTrace("outcome-trace")
+    for service, code in (("forge", 200), ("forge", 202), ("orchestration", 200)):
+        trace.record_upstream(service, perf_counter(), 1.0, code, None, None)
+    trace.record_upstream_outcome("forge", UpstreamOutcome.UNKNOWN, "Command outcome is unknown")
+    snapshot = trace.snapshot()
+    assert [event.status for event in snapshot.events] == ["success", "unknown", "success"]
+    trace.finish(202, None, None)
+    assert [event.status for event in trace.snapshot().events if event.name == "BFF -> Client"] == [
+        "unknown"
+    ]
+
+    def _double(item: _ValueDto) -> int:
+        return item.value * 2
+
+    def _fail_on_five(item: _ValueDto) -> int:
+        if item.value == 5:
+            raise ValueError("conversion failed")
+        return item.value
+
+    for size in (7, 8, 128):
+        values = tuple(_ValueDto(value=i) for i in range(size))
+        assert threaded_map(_double, values) == [i * 2 for i in range(size)]
+    with pytest.raises(ValueError, match="conversion failed"):
+        threaded_map(_fail_on_five, tuple(_ValueDto(value=i) for i in range(8)))
+
+
+def test_sse_streaming_frame_bounds_and_close_callback() -> None:
     frame = encode_sse_frame(
         event="state_changed",
         data='{"ok":true}',

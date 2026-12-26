@@ -40,6 +40,8 @@ class OAuthAuthorizeInput:
     code_challenge: str
     code_challenge_method: str
     scope: str
+    resource: str
+    allowed_resources: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

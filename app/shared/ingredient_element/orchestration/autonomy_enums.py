@@ -15,14 +15,6 @@ class ExecutionSnapshotQueryFieldEnum(StrEnum):
     RECORD = "record"
 
 
-class ReviewVerdictOutcomeEnum(StrEnum):
-    """Accepted outcomes for an independent reviewer verdict."""
-
-    ACCEPTED = "accepted"
-    REJECTED = "rejected"
-    NEEDS_CHANGES = "needs_changes"
-
-
 class LaunchLedgerStatusEnum(StrEnum):
     """Recorded states of an execution snapshot launch-ledger row."""
 
@@ -56,18 +48,7 @@ class SnapshotOutputStreamEventEnum(StrEnum):
     COMPLETED = "completed"
 
 
-class SnapshotOutputRelayItemKindEnum(StrEnum):
-    """Internal queue frame variants for the bounded snapshot output relay."""
-
-    DELTA = "delta"
-    COMPLETED = "completed"
-
-
 class SnapshotOutputStreamLimitEnum(IntEnum):
-    """Bounded resource budgets for the snapshot catch-up and tail relay."""
+    """Bounded resource budgets for snapshot output SSE responses."""
 
-    MAX_STREAMS = 128
-    MAX_BUFFER_BYTES = 1_048_576
-    MAX_FRAME_BYTES = 16_384
-    QUEUE_MAX_EVENTS = 64
     SEND_TIMEOUT_MS = 30_000

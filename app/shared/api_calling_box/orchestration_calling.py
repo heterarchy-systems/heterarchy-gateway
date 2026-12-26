@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 from typing import override
+from uuid import UUID
 
 import httpx
 
@@ -11,7 +12,11 @@ from app.shared.ingredient_element.gateway.request_trace_enums import FailureSce
 from app.shared.ingredient_element.orchestration.realtime_enums import RealtimeHeaderNameEnum
 from app.shared.tracing.request_trace import RequestTrace
 from app.shared.types.base_types import JsonValue
-from app.shared.types.upstream_exchange import UpstreamExchangePolicy, UpstreamJsonExchange
+from app.shared.types.upstream_exchange import (
+    DEFAULT_UPSTREAM_EXCHANGE_POLICY,
+    UpstreamExchangePolicy,
+    UpstreamJsonExchange,
+)
 
 
 class OrchestrationCalling(BaseCalling):
@@ -24,7 +29,7 @@ class OrchestrationCalling(BaseCalling):
         trace: RequestTrace | None = None,
         failure_scenario: FailureScenario | None = None,
         *,
-        authorization: str | None = None,
+        authorization: str | None,
         session_id: str | None = None,
     ) -> None:
         """Initialize the orchestration API caller.
@@ -95,6 +100,28 @@ class OrchestrationCalling(BaseCalling):
                 timeout_seconds=timeout_seconds,
                 unbounded_read_timeout=False,
             ),
+        )
+        return result
+
+    async def fetch_workspace_organizations(
+        self,
+        *,
+        workspace_id: UUID,
+        policy: UpstreamExchangePolicy | None = None,
+    ) -> UpstreamJsonExchange:
+        """Fetch all active Organizations linked to one workspace from Orchestration.
+
+        Args:
+            workspace_id: Canonical Orchestration workspace UUID.
+            policy: Optional upstream exchange policy overriding default bounds.
+        Return:
+            Upstream HTTP status code and decoded JSON workspace organizations payload.
+        """
+        effective_policy = policy if policy is not None else DEFAULT_UPSTREAM_EXCHANGE_POLICY
+        result = await self.execute_json_exchange(
+            method="GET",
+            path=f"/internal/v1/workspaces/{workspace_id}/organizations",
+            policy=effective_policy,
         )
         return result
 

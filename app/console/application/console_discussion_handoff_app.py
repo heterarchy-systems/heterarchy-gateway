@@ -32,27 +32,32 @@ from app.console.schema.discussion.console_discussion_handoff_schema import (
     ScheduleDiscussionHandoffRequest,
 )
 from app.console.schema.discussion.console_discussion_schema import DiscussionSessionResponse
-from app.console.utils.discussion_payload_utils import (
-    DISCUSSION_DEFAULT_EXCHANGE_POLICY,
-    DISCUSSION_SYNTHESIS_EXCHANGE_POLICY,
+from app.console.utils.discussion_request_validation_utils import (
     collect_discussion_providers,
-    forward_orchestration_json,
     normalize_adr_vault_path,
-    normalize_discussion_session_payload,
-    upstream_error_from_exchange,
     validate_and_serialize_discussion_models,
     validate_and_serialize_discussion_participants,
     validate_discussion_path_segment,
-    validate_discussion_response_model,
 )
-from app.console.utils.discussion_skill_utils import (
+from app.console.utils.discussion_response_normalize_utils import (
+    normalize_discussion_session_payload,
+)
+from app.console.utils.discussion_skill_fork_utils import (
     collect_fork_workspace_ids,
     fork_requires_skill_or_scope_check,
-    preload_console_project_paths,
     resolve_fork_discussion_skills_sync,
+)
+from app.console.utils.discussion_skill_scanner_utils import preload_console_project_paths
+from app.console.utils.discussion_upstream_utils import (
+    DISCUSSION_DEFAULT_EXCHANGE_POLICY,
+    DISCUSSION_SYNTHESIS_EXCHANGE_POLICY,
+    forward_orchestration_json,
+    upstream_error_from_exchange,
+    validate_discussion_response_model,
 )
 from app.shared.api_calling_box.alexandria_calling import AlexandriaCalling
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
+from app.shared.filter_module.console_filter import ForkDiscussionSkillsOptionalFilter
 from app.shared.ingredient_element.gateway.console_discussion_enums import DiscussionBudgetEnum
 from app.shared.types.base_types import JsonValue
 from app.shared.utils.model_policy import is_retired_model
@@ -164,7 +169,7 @@ async def _build_fork_discussion_body(
     request: ForkDiscussionRequest,
     global_skill_roots: tuple[str, ...],
     plugin_skill_roots: tuple[str, ...],
-    session: AsyncSession | None,
+    session: AsyncSession,
 ) -> dict[str, JsonValue]:
     """Validate Fork inputs and resolve changed per-seat/room skills before upstream Fork mutation.
 
@@ -174,7 +179,7 @@ async def _build_fork_discussion_body(
         request: Validated ForkDiscussionRequest payload.
         global_skill_roots: Configured global skill directories from GatewayRuntimeSettings.
         plugin_skill_roots: Configured plugin skill directories from GatewayRuntimeSettings.
-        session: Optional request-scoped Console DB session for workspaceId lookup.
+        session: Request-scoped Console DB session for disabled-CLI policy and workspaceId lookup.
     Return:
         Canonical JSON body ready for Orchestration POST /v1/discussions/{id}/fork.
     """
@@ -184,14 +189,13 @@ async def _build_fork_discussion_body(
         raise console_invalid_error(
             message="Fork upToTurnSeq must be at least 1 unless upToPhaseId is specified."
         )
-    if session is not None:
-        await assert_cli_providers_enabled(
-            session=session,
-            providers=collect_discussion_providers(
-                models=request.models,
-                participants=request.participants,
-            ),
-        )
+    await assert_cli_providers_enabled(
+        session=session,
+        providers=collect_discussion_providers(
+            models=request.models,
+            participants=request.participants,
+        ),
+    )
     validated_models = (
         validate_and_serialize_discussion_models(models=request.models)
         if request.models is not None
@@ -224,10 +228,14 @@ async def _build_fork_discussion_body(
             plugin_skill_roots=plugin_skill_roots,
             console_project_paths=console_project_paths,
         )
-        if fork_skills.room_attached_skills is not None:
-            body["attachedSkills"] = fork_skills.room_attached_skills
-        if fork_skills.skill_instructions is not None:
-            body["skillInstructions"] = fork_skills.skill_instructions
+        body.update(
+            ForkDiscussionSkillsOptionalFilter.model_validate(
+                {
+                    "attachedSkills": fork_skills.room_attached_skills,
+                    "skillInstructions": fork_skills.skill_instructions,
+                }
+            ).to_body()
+        )
     return body
 
 
@@ -249,26 +257,25 @@ class ConsoleDiscussionHandoffApplication:
         *,
         session_id: str,
         request: ResumeDiscussionRequest,
-        session: AsyncSession | None = None,
+        session: AsyncSession,
     ) -> DiscussionSessionResponse:
         """Resume a halted or partial Discussion session with optional seat model swap.
 
         Args:
             session_id: Target Discussion session identifier.
             request: Optional replacement three-seat models payload.
-            session: Optional request-scoped Console DB session for CLI enabled checks.
+            session: Request-scoped Console DB session for CLI enabled checks.
         Return:
             Resumed DiscussionSessionResponse snapshot from Orchestration.
         """
         segment = validate_discussion_path_segment(raw_id=session_id, label="session")
-        if session is not None:
-            await assert_cli_providers_enabled(
-                session=session,
-                providers=collect_discussion_providers(
-                    models=request.models,
-                    participant_model_swaps=request.participant_model_swaps,
-                ),
-            )
+        await assert_cli_providers_enabled(
+            session=session,
+            providers=collect_discussion_providers(
+                models=request.models,
+                participant_model_swaps=request.participant_model_swaps,
+            ),
+        )
         body = _build_resume_discussion_body(request=request)
         result = await forward_orchestration_json(
             calling=self._calling,
@@ -286,18 +293,18 @@ class ConsoleDiscussionHandoffApplication:
         *,
         session_id: str,
         request: ForkDiscussionRequest,
+        session: AsyncSession,
         global_skill_roots: tuple[str, ...] = (),
         plugin_skill_roots: tuple[str, ...] = (),
-        session: AsyncSession | None = None,
     ) -> DiscussionSessionResponse:
         """Fork an existing Discussion session up to an inclusive turn into a branch.
 
         Args:
             session_id: Parent Discussion session identifier.
             request: Validated fork branch label, cutoff turn, and optional overrides.
+            session: Request-scoped Console DB session for disabled-CLI checks and workspaceId lookup.
             global_skill_roots: Configured global skill directories from GatewayRuntimeSettings.
             plugin_skill_roots: Configured plugin skill directories from GatewayRuntimeSettings.
-            session: Optional request-scoped Console DB session for workspaceId lookup.
         Return:
             Created child DiscussionSessionResponse snapshot from Orchestration.
         """

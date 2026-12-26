@@ -8,11 +8,11 @@ from dataclasses import dataclass
 
 import httpx
 
+from app.console.utils.notification_key_utils import build_recipient_namespace
 from app.console.utils.notification_reconcile_utils import (
     reconcile_missed_discussion_completions,
     reconcile_session_completion,
 )
-from app.console.utils.notification_recovery_utils import build_recipient_namespace
 from app.console.utils.redis_resp_client import parse_redis_endpoint
 from app.console.utils.time_utils import now_epoch_ms
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
@@ -20,6 +20,7 @@ from app.shared.exception import BaseExcept
 from app.shared.ingredient_element.gateway.console_notification_enums import (
     ConsoleNotificationBudgetEnum,
 )
+from app.shared.redis.redis_pool import RedisConnectionPool
 
 _LOGGER = logging.getLogger(__name__)
 _DEFAULT_SCOPE_KEY = "__default__"
@@ -138,6 +139,7 @@ async def _drain_pending_session_retries(
     redis_url: str,
     orchestration_base_url: str,
     client: httpx.AsyncClient,
+    redis_pool: RedisConnectionPool,
     retries: dict[tuple[str, str], _PendingSessionRetry],
     now_ms: int,
 ) -> int:
@@ -147,6 +149,7 @@ async def _drain_pending_session_retries(
         redis_url: Configured Redis endpoint URL.
         orchestration_base_url: Validated Orchestration base URL.
         client: Shared bounded async HTTP client.
+        redis_pool: Shared RedisConnectionPool for bounded Pub/Sub publish.
         retries: Mutable pending retry queue updated in place as entries succeed.
         now_ms: Current Unix epoch milliseconds.
     Return:
@@ -172,6 +175,7 @@ async def _drain_pending_session_retries(
                 session_id=pending.session_id,
                 now_ms=now_ms,
                 timeout_seconds=timeout_seconds,
+                redis_pool=redis_pool,
                 namespace=namespace,
                 is_missed_recovery=pending.is_missed_recovery,
                 publish_pubsub=True,
@@ -192,6 +196,7 @@ async def _poll_tracked_recipients(
     redis_url: str,
     orchestration_base_url: str,
     client: httpx.AsyncClient,
+    redis_pool: RedisConnectionPool,
     targets: list[_TrackedRecipientTarget],
     now_ms: int,
 ) -> int:
@@ -201,6 +206,7 @@ async def _poll_tracked_recipients(
         redis_url: Configured Redis endpoint URL.
         orchestration_base_url: Validated Orchestration base URL.
         client: Shared bounded async HTTP client.
+        redis_pool: Shared RedisConnectionPool for bounded Pub/Sub publish.
         targets: Ordered snapshot of tracked recipient targets.
         now_ms: Current Unix epoch milliseconds.
     Return:
@@ -222,6 +228,7 @@ async def _poll_tracked_recipients(
                 orchestration_calling=calling,
                 now_ms=now_ms,
                 timeout_seconds=timeout_seconds,
+                redis_pool=redis_pool,
                 namespace=namespace,
                 publish_pubsub=True,
                 fetch_multi_epoch_details=True,
@@ -238,18 +245,18 @@ async def _poll_tracked_recipients(
 def _resolve_reconcile_targets(
     *,
     registered_targets: dict[str, _TrackedRecipientTarget],
-    fallback_loader: Callable[[], str | None] | None,
+    fallback_loader: Callable[[], str | None],
 ) -> list[_TrackedRecipientTarget]:
     """Snapshot tracked recipients or materialize the default local fallback scope.
 
     Args:
         registered_targets: Registered recipient targets keyed by scope key.
-        fallback_loader: Optional callback reading the local desktop operator token.
+        fallback_loader: Callback reading the local desktop operator token (or None).
     Return:
         Ordered list of recipient targets for one screenless reconciliation pass.
     """
     targets = list(registered_targets.values())
-    if not targets and fallback_loader is not None:
+    if not targets:
         fallback_auth = fallback_loader()
         if fallback_auth is not None:
             targets.append(
@@ -270,7 +277,9 @@ class ConsoleNotificationReconciler:
         *,
         redis_url: str,
         orchestration_base_url: str,
-        fallback_authorization_loader: Callable[[], str | None] | None = None,
+        client: httpx.AsyncClient,
+        redis_pool: RedisConnectionPool,
+        fallback_authorization_loader: Callable[[], str | None],
         poll_interval_seconds: float = float(
             ConsoleNotificationBudgetEnum.RECONCILE_POLL_INTERVAL_SECONDS
         ),
@@ -280,19 +289,22 @@ class ConsoleNotificationReconciler:
         Args:
             redis_url: Validated Redis TCP URL.
             orchestration_base_url: Validated Orchestration HTTP base URL.
-            fallback_authorization_loader: Optional callback reading local desktop operator token.
+            client: Lifespan-managed async HTTP client used for Orchestration reads.
+            redis_pool: Shared RedisConnectionPool for bounded Pub/Sub publish.
+            fallback_authorization_loader: Callback reading local desktop operator token.
             poll_interval_seconds: Interval between periodic screenless reconciliation passes.
         Return:
             None.
         """
         self._redis_url = redis_url
         self._orchestration_base_url = orchestration_base_url
+        self._client = client
+        self._redis_pool = redis_pool
         self._fallback_authorization_loader = fallback_authorization_loader
         self._poll_interval_seconds = max(0.05, poll_interval_seconds)
         self._targets: dict[str, _TrackedRecipientTarget] = {}
         self._pending_retries: dict[tuple[str, str], _PendingSessionRetry] = {}
         self._stop_event = asyncio.Event()
-        self._client: httpx.AsyncClient | None = None
         self._task: asyncio.Task[None] | None = None
 
     def register_recipient(
@@ -312,11 +324,7 @@ class ConsoleNotificationReconciler:
         resolved_auth = (
             authorization
             if authorization is not None
-            else (
-                self._fallback_authorization_loader()
-                if recipient_id is None and self._fallback_authorization_loader is not None
-                else None
-            )
+            else (self._fallback_authorization_loader() if recipient_id is None else None)
         )
         _upsert_bounded_recipient(
             targets=self._targets,
@@ -396,6 +404,7 @@ class ConsoleNotificationReconciler:
                 session_id=session_id,
                 now_ms=now_epoch_ms(),
                 timeout_seconds=_command_timeout_seconds(),
+                redis_pool=self._redis_pool,
                 namespace=namespace,
                 is_missed_recovery=is_missed_recovery,
                 publish_pubsub=True,
@@ -420,21 +429,15 @@ class ConsoleNotificationReconciler:
     async def run_once(
         self,
         *,
-        client: httpx.AsyncClient | None = None,
         now_ms: int | None = None,
     ) -> int:
         """Execute one deterministic screenless pass draining retries and polling tracked scopes.
 
         Args:
-            client: Shared bounded async HTTP client targeting Orchestration, or None to reuse lifespan client.
             now_ms: Optional explicit epoch millisecond clock for deterministic tests.
         Return:
             Total count of resolved retries plus scopes with newly persisted completions.
         """
-        active_client = client if client is not None else self._client
-        if active_client is None:
-            empty_total = 0
-            return empty_total
         effective_now = now_ms if now_ms is not None else now_epoch_ms()
         targets = _resolve_reconcile_targets(
             registered_targets=self._targets,
@@ -443,39 +446,40 @@ class ConsoleNotificationReconciler:
         resolved_retries = await _drain_pending_session_retries(
             redis_url=self._redis_url,
             orchestration_base_url=self._orchestration_base_url,
-            client=active_client,
+            client=self._client,
+            redis_pool=self._redis_pool,
             retries=self._pending_retries,
             now_ms=effective_now,
         )
         synced_scopes = await _poll_tracked_recipients(
             redis_url=self._redis_url,
             orchestration_base_url=self._orchestration_base_url,
-            client=active_client,
+            client=self._client,
+            redis_pool=self._redis_pool,
             targets=targets,
             now_ms=effective_now,
         )
         total = resolved_retries + synced_scopes
         return total
 
-    def start(self, *, client: httpx.AsyncClient) -> None:
+    def start(self) -> None:
         """Start the periodic screenless reconciliation background task once.
 
         Args:
-            client: Lifespan-managed async HTTP client used for Orchestration reads.
+            None.
         Return:
             None.
         """
-        self._client = client
         if self._task is not None:
             return
         self._stop_event.clear()
-        self._task = asyncio.create_task(self._poll_loop(client=client))
+        self._task = asyncio.create_task(self._poll_loop())
 
-    async def _poll_loop(self, *, client: httpx.AsyncClient) -> None:
+    async def _poll_loop(self) -> None:
         """Periodically drain failed writes and reconcile missed completions until stopped.
 
         Args:
-            client: Shared async HTTP client.
+            None.
         Return:
             None.
         """
@@ -489,7 +493,7 @@ class ConsoleNotificationReconciler:
             except TimeoutError:
                 pass
             try:
-                await self.run_once(client=client)
+                await self.run_once()
             except asyncio.CancelledError:
                 raise
             except Exception:

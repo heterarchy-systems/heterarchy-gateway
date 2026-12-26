@@ -3,40 +3,22 @@
 from collections.abc import Mapping
 from typing import Annotated, Literal
 
-from pydantic import BeforeValidator, Field
+from pydantic import Field
 
 from app.forge.application.inner_dto.forge_envelope_dto import ForgeCommandEnvelopeDto
 from app.forge.schema.types.forge_types import (
+    ForgeApiVersion,
     ForgeCommandOp,
-    ForgePrincipalKind,
+    ForgeSuccessFlag,
     ForgeUUID,
     Int64,
 )
 from app.shared.base_schema import StrictSchemaModel
-from app.shared.ingredient_element.forge.forge_enums import ForgeCommandOpEnum
-from app.shared.types.base_types import JsonValue
+from app.shared.ingredient_element.forge.forge_enums import (
+    ForgeCommandOpEnum,
+    ForgePrincipalKindEnum,
+)
 from app.shared.types.json_contract import validate_json_object
-
-
-def _require_true(value: JsonValue) -> Literal[True]:
-    """Reject non-boolean values before the success literal discriminator."""
-    if type(value) is not bool or value is not True:
-        raise ValueError("Forge success discriminator must be boolean true")
-    result: Literal[True] = True
-    return result
-
-
-def _require_false(value: JsonValue) -> Literal[False]:
-    """Reject non-boolean values before the failure literal discriminator."""
-    if type(value) is not bool or value is not False:
-        raise ValueError("Forge failure discriminator must be boolean false")
-    result: Literal[False] = False
-    return result
-
-
-type ForgeApiVersion = Annotated[int, Field(strict=True, ge=1, le=1)]
-type ForgeSuccessFlag = Annotated[Literal[True], BeforeValidator(_require_true)]
-type ForgeFailureFlag = Annotated[Literal[False], BeforeValidator(_require_false)]
 
 
 class ForgeLocator(StrictSchemaModel):
@@ -64,21 +46,45 @@ class ForgeWorkspaceScope(StrictSchemaModel):
     locator: Annotated[ForgeLocator, Field(description="Source Location locator.")]
 
 
-class ForgePrincipal(StrictSchemaModel):
-    """Authenticated principal identity without bearer credential material."""
+class ForgeTrustedStdioPrincipal(StrictSchemaModel):
+    """Trusted local stdio principal identity without token or grant identifiers."""
 
     kind: Annotated[
-        ForgePrincipalKind,
-        Field(description="Principal identity kind asserted by the caller."),
+        Literal[ForgePrincipalKindEnum.TRUSTED_STDIO],
+        Field(description="Trusted stdio principal kind discriminator."),
+    ]
+
+
+class ForgeDirectTokenPrincipal(StrictSchemaModel):
+    """Direct token principal identity carrying only token_id."""
+
+    kind: Annotated[
+        Literal[ForgePrincipalKindEnum.DIRECT_TOKEN],
+        Field(description="Direct token principal kind discriminator."),
     ]
     token_id: Annotated[
-        ForgeUUID | None,
-        Field(description="Direct token identity when kind is direct_token."),
+        ForgeUUID,
+        Field(description="Direct token identity."),
+    ]
+
+
+class ForgeOAuthGrantPrincipal(StrictSchemaModel):
+    """OAuth grant principal identity carrying only grant_id."""
+
+    kind: Annotated[
+        Literal[ForgePrincipalKindEnum.OAUTH_GRANT],
+        Field(description="OAuth grant principal kind discriminator."),
     ]
     grant_id: Annotated[
-        ForgeUUID | None,
-        Field(description="OAuth grant identity when kind is oauth_grant."),
+        ForgeUUID,
+        Field(description="OAuth grant identity."),
     ]
+
+
+type ForgePrincipal = Annotated[
+    ForgeTrustedStdioPrincipal | ForgeDirectTokenPrincipal | ForgeOAuthGrantPrincipal,
+    Field(discriminator="kind"),
+]
 
 
 class ForgeSessionActor(StrictSchemaModel):

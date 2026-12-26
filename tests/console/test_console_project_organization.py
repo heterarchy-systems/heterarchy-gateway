@@ -10,7 +10,8 @@ from fastapi import Request, status
 from fastapi.testclient import TestClient
 from pydantic import JsonValue
 
-from app.bootstrap import _forwarded_authorization
+from app.bootstrap_providers import _forwarded_authorization
+from app.shared.settings_modules.gateway_settings import LocalAuthDirectory
 from app.shared.types.json_contract import decode_json
 from tests.console.test_console_project_scope import _b64_nopad, _setup_operator_auth
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
@@ -22,6 +23,7 @@ _ORGANIZATION_ID = "7d3e5b2a-4c6f-4a8b-8c1d-2e3f4a5b6c7d"
 _OTHER_ORGANIZATION_ID = "8e4f6c3b-5d7a-4b9c-9d2e-3f4a5b6c7d8f"
 _OTHER_ADOPTED_WORKSPACE_ID = "9f5a7d4c-6e8b-4c0d-8e3f-4a5b6c7d8e9f"
 _B2_PATH = f"/internal/v1/workspaces/{_PROJECT_ID}/organization"
+_B2_LIST_PATH = f"/internal/v1/workspaces/{_PROJECT_ID}/organizations"
 _ARCHIVE_PATH = f"/internal/v1/organizations/{_ORGANIZATION_ID}/archive"
 _PROJECTS = "/diagnostics/console/projects"
 _IDLE: dict[str, JsonValue] = {
@@ -83,7 +85,7 @@ def _project_delete_state(
         ),
         "workspace_metadata": pg_schema.fetch_rows_sync(
             sql=(
-                "SELECT item_id, is_deleted FROM console_item_metadata "
+                "SELECT item_id FROM console_item_metadata "
                 "WHERE item_kind = 'workspace' ORDER BY item_id"
             )
         ),
@@ -128,6 +130,38 @@ def _workspace_read(workspace_id: str, organization_id: str) -> dict[str, JsonVa
     return result
 
 
+def _workspace_org_entry(
+    workspace_id: str,
+    organization_id: str,
+    *,
+    activity: dict[str, JsonValue] | None = None,
+    latest_work_title: str = "Project Org",
+    has_active_work: bool = False,
+) -> dict[str, JsonValue]:
+    result: dict[str, JsonValue] = {
+        "organization": _organization(
+            state="ACTIVE", workspace_id=workspace_id, organization_id=organization_id
+        ),
+        "activity": activity if activity is not None else _IDLE,
+        "latestWorkTitle": latest_work_title,
+        "hasActiveWork": has_active_work,
+        "activeTeamCount": 1,
+        "totalMemberCount": 2,
+    }
+    return result
+
+
+def _workspace_orgs_read(
+    workspace_id: str,
+    *entries: dict[str, JsonValue],
+) -> dict[str, JsonValue]:
+    result: dict[str, JsonValue] = {
+        "workspaceId": workspace_id,
+        "organizations": list(entries),
+    }
+    return result
+
+
 def test_project_delete_refuses_a_busy_organization_and_archives_an_idle_one_first(
     tmp_path: Path,
 ) -> None:
@@ -141,13 +175,14 @@ def test_project_delete_refuses_a_busy_organization_and_archives_an_idle_one_fir
 
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
-        if path == _B2_PATH:
+        if path == _B2_LIST_PATH:
             calls.append((request.method, path))
-            reply: dict[str, JsonValue] = {
-                "workspaceId": _PROJECT_ID,
-                "organization": _organization(state="ACTIVE"),
-                "activity": activity,
-            }
+            reply = _workspace_orgs_read(
+                _PROJECT_ID,
+                _workspace_org_entry(
+                    _PROJECT_ID, _ORGANIZATION_ID, activity=activity, has_active_work=True
+                ),
+            )
             return httpx.Response(status.HTTP_200_OK, json=reply)
         if path == _ARCHIVE_PATH:
             calls.append((request.method, path))
@@ -163,6 +198,17 @@ def test_project_delete_refuses_a_busy_organization_and_archives_an_idle_one_fir
     with GatewayTestClientBuilder().with_handler(handler).build_client() as client:
         _register_project(client, tmp_path)
 
+        # Multi-org read route returns active organizations with activity & live metadata
+        listed_orgs = client.get(f"/orchestrations/projects/{_PROJECT_ID}/organizations")
+        assert listed_orgs.status_code == status.HTTP_200_OK, listed_orgs.text
+        orgs_body = listed_orgs.json()
+        assert orgs_body["projectId"] == _PROJECT_ID
+        assert orgs_body["workspaceId"] == _PROJECT_ID
+        assert len(orgs_body["organizations"]) == 1
+        assert orgs_body["organizations"][0]["latestWorkTitle"] == "Project Org"
+        assert orgs_body["organizations"][0]["hasActiveWork"] is True
+        calls.clear()
+
         refused = client.delete(f"{_PROJECTS}/{_PROJECT_ID}")
         assert refused.status_code == status.HTTP_409_CONFLICT, refused.text
         refusal = refused.json()
@@ -171,13 +217,13 @@ def test_project_delete_refuses_a_busy_organization_and_archives_an_idle_one_fir
         assert "openGovernance=2" in refusal["message"]
         listed = client.get(_PROJECTS).json()["projects"]
         assert [item["project_id"] for item in listed] == [_PROJECT_ID]
-        assert calls == [("GET", _B2_PATH)]
+        assert calls == [("GET", _B2_LIST_PATH)]
 
         activity.update(runningRuns=0, openGovernance=0)
         deleted = client.delete(f"{_PROJECTS}/{_PROJECT_ID}")
         assert deleted.status_code == status.HTTP_200_OK, deleted.text
         assert deleted.json()["projects"] == []
-        assert calls[1:] == [("GET", _B2_PATH), ("POST", _ARCHIVE_PATH)]
+        assert calls[1:] == [("GET", _B2_LIST_PATH), ("POST", _ARCHIVE_PATH)]
 
 
 def test_project_organization_read_fails_closed_on_a_malformed_backend_body(
@@ -228,11 +274,11 @@ def test_project_delete_fails_closed_when_the_organization_read_fails(tmp_path: 
             status.HTTP_503_SERVICE_UNAVAILABLE,
             {"code": "ORCHESTRATION_UNAVAILABLE", "message": "down", "retryable": True},
         ),
-        (status.HTTP_200_OK, {"workspaceId": _PROJECT_ID, "organization": None}),
+        (status.HTTP_200_OK, {"workspaceId": _PROJECT_ID}),
     ]
 
     def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == _B2_PATH:
+        if request.url.path == _B2_LIST_PATH:
             reply_status, reply = replies[0]
             return httpx.Response(reply_status, json=reply)
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
@@ -250,14 +296,15 @@ def test_batch_delete_with_one_busy_project_archives_and_deletes_nothing(
     tmp_path: Path,
 ) -> None:
     calls: list[tuple[str, str]] = []
-    busy = {
-        **_workspace_read(_PROJECT_ID, _ORGANIZATION_ID),
-        "activity": {**_IDLE, "openMissions": 1},
-    }
+    busy = _workspace_orgs_read(
+        _PROJECT_ID,
+        _workspace_org_entry(_PROJECT_ID, _ORGANIZATION_ID, activity={**_IDLE, "openMissions": 1}),
+    )
     reads = {
-        f"/internal/v1/workspaces/{_PROJECT_ID}/organization": busy,
-        f"/internal/v1/workspaces/{_OTHER_WORKSPACE_ID}/organization": _workspace_read(
-            _OTHER_WORKSPACE_ID, _OTHER_ORGANIZATION_ID
+        f"/internal/v1/workspaces/{_PROJECT_ID}/organizations": busy,
+        f"/internal/v1/workspaces/{_OTHER_WORKSPACE_ID}/organizations": _workspace_orgs_read(
+            _OTHER_WORKSPACE_ID,
+            _workspace_org_entry(_OTHER_WORKSPACE_ID, _OTHER_ORGANIZATION_ID),
         ),
     }
 
@@ -487,10 +534,13 @@ def test_guarded_delete_does_not_archive_an_org_on_a_former_project_root(tmp_pat
     calls: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        if request.method == "GET" and request.url.path.endswith("/organization"):
+        if request.method == "GET" and request.url.path.endswith("/organizations"):
             workspace_id = request.url.path.split("/")[4]
             return httpx.Response(
-                status.HTTP_200_OK, json=_workspace_read(workspace_id, _ORGANIZATION_ID)
+                status.HTTP_200_OK,
+                json=_workspace_orgs_read(
+                    workspace_id, _workspace_org_entry(workspace_id, _ORGANIZATION_ID)
+                ),
             )
         calls.append(request.method)
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "unexpected"})
@@ -525,21 +575,24 @@ def test_guarded_delete_archives_adopted_workspace_org_when_former_root_has_none
     tmp_path: Path,
 ) -> None:
     calls: list[tuple[str, str]] = []
-    adopted_read_path = f"/internal/v1/workspaces/{_OTHER_ADOPTED_WORKSPACE_ID}/organization"
+    adopted_read_path = f"/internal/v1/workspaces/{_OTHER_ADOPTED_WORKSPACE_ID}/organizations"
     adopted_archive_path = f"/internal/v1/organizations/{_OTHER_ORGANIZATION_ID}/archive"
 
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
         calls.append((request.method, path))
-        if request.method == "GET" and path == _B2_PATH:
+        if request.method == "GET" and path == _B2_LIST_PATH:
             return httpx.Response(
                 status.HTTP_200_OK,
-                json={"workspaceId": _PROJECT_ID, "organization": None, "activity": None},
+                json=_workspace_orgs_read(_PROJECT_ID),
             )
         if request.method == "GET" and path == adopted_read_path:
             return httpx.Response(
                 status.HTTP_200_OK,
-                json=_workspace_read(_OTHER_ADOPTED_WORKSPACE_ID, _OTHER_ORGANIZATION_ID),
+                json=_workspace_orgs_read(
+                    _OTHER_ADOPTED_WORKSPACE_ID,
+                    _workspace_org_entry(_OTHER_ADOPTED_WORKSPACE_ID, _OTHER_ORGANIZATION_ID),
+                ),
             )
         if request.method == "POST" and path == adopted_archive_path:
             return httpx.Response(
@@ -577,11 +630,9 @@ def test_guarded_delete_archives_adopted_workspace_org_when_former_root_has_none
             assert deleted.status_code == status.HTTP_200_OK, deleted.text
             body = deleted.json()
             assert body["projects"] == []
-            assert sorted(body["hidden_workspace_ids"]) == sorted(
-                [_PROJECT_ID, _OTHER_ADOPTED_WORKSPACE_ID]
-            )
-            assert calls == [
-                ("GET", _B2_PATH),
+            assert "hidden_workspace_ids" not in body
+            assert calls[:3] == [
+                ("GET", _B2_LIST_PATH),
                 ("GET", adopted_read_path),
                 ("POST", adopted_archive_path),
             ]
@@ -596,10 +647,13 @@ def test_guarded_batch_delete_archives_and_removes_only_the_exact_project(
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
         calls.append((request.method, path))
-        if path == _B2_PATH:
+        if path == _B2_LIST_PATH:
             return httpx.Response(
                 status.HTTP_200_OK,
-                json=_workspace_read(_PROJECT_ID, _ORGANIZATION_ID),
+                json=_workspace_orgs_read(
+                    _PROJECT_ID,
+                    _workspace_org_entry(_PROJECT_ID, _ORGANIZATION_ID),
+                ),
             )
         if path == _ARCHIVE_PATH:
             return httpx.Response(
@@ -628,8 +682,8 @@ def test_guarded_batch_delete_archives_and_removes_only_the_exact_project(
             assert deleted.status_code == status.HTTP_200_OK, deleted.text
             body = deleted.json()
             assert [item["project_id"] for item in body["projects"]] == [_OTHER_WORKSPACE_ID]
-            assert body["hidden_workspace_ids"] == [_PROJECT_ID]
-            assert calls == [("GET", _B2_PATH), ("POST", _ARCHIVE_PATH)]
+            assert "hidden_workspace_ids" not in body
+            assert calls == [("GET", _B2_LIST_PATH), ("POST", _ARCHIVE_PATH)]
             assert _listed_ids(client) == [_OTHER_WORKSPACE_ID]
             assert repo.is_dir() and other_repo.is_dir()
 
@@ -645,7 +699,10 @@ def test_project_delete_follows_the_archive_rejection(
     tmp_path: Path, archive_code: str, expected_status: int
 ) -> None:
     routes = {
-        ("GET", _B2_PATH): (status.HTTP_200_OK, _workspace_read(_PROJECT_ID, _ORGANIZATION_ID)),
+        ("GET", _B2_LIST_PATH): (
+            status.HTTP_200_OK,
+            _workspace_orgs_read(_PROJECT_ID, _workspace_org_entry(_PROJECT_ID, _ORGANIZATION_ID)),
+        ),
         ("POST", _ARCHIVE_PATH): (
             status.HTTP_409_CONFLICT,
             {"code": archive_code, "message": "archive refused", "retryable": False},
@@ -666,16 +723,15 @@ def test_deleting_a_copied_project_keeps_the_original_projects_organization(
     tmp_path: Path,
 ) -> None:
     """A copy adopted the original's workspace; deleting the copy must not touch W."""
-    workspace_paths = (_B2_PATH, _ARCHIVE_PATH)
+    workspace_paths = (_B2_LIST_PATH, _ARCHIVE_PATH)
     calls: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
         calls.append(path)
-        if path.startswith("/internal/v1/workspaces/") and path.endswith("/organization"):
+        if path.startswith("/internal/v1/workspaces/") and path.endswith("/organizations"):
             workspace_id = path.split("/")[4]
-            empty = {"workspaceId": workspace_id, "organization": None, "activity": None}
-            return httpx.Response(status.HTTP_200_OK, json=empty)
+            return httpx.Response(status.HTTP_200_OK, json=_workspace_orgs_read(workspace_id))
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
 
     with IsolatedPostgresSchema() as pg_schema:
@@ -818,8 +874,120 @@ def test_forge_credential_on_orchestrations_paths_is_never_the_orchestration_bea
         return _forwarded_authorization(
             request=request,
             mixed_header_name="x-forge-authorization",
-            local_auth_fallback_dir=tmp_path,
+            local_auth=LocalAuthDirectory(mode="directory", directory=tmp_path),
         )
 
     assert forge_credential([]) == "Bearer forge-token"
     assert forge_credential([(b"x-forge-authorization", b"Bearer caller")]) == "Bearer caller"
+
+
+def test_project_delete_removes_orphan_forge_location_but_keeps_shared_location(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Deleting a project removes its Forge Location via list_only iff no sibling project shares it."""
+    _setup_operator_auth(tmp_path, monkeypatch)
+    sibling_parent = tmp_path / "shared-root"
+    repo_a = sibling_parent / "repo-a"
+    repo_b = sibling_parent / "repo-b"
+    repo_a.mkdir(parents=True)
+    repo_b.mkdir(parents=True)
+    resolved_a = repo_a.resolve(strict=True)
+    resolved_b = repo_b.resolve(strict=True)
+    location_id = str(uuid5(NAMESPACE_URL, f"heterarchy-console-location:{resolved_a.parent}"))
+    removed_locations: list[dict[str, JsonValue]] = []
+
+    def forge_reply(body: JsonValue, result: dict[str, JsonValue]) -> httpx.Response:
+        assert isinstance(body, dict)
+        return httpx.Response(
+            status.HTTP_200_OK,
+            json={"forge_api": 1, "request_id": body["request_id"], "ok": True, "result": result},
+        )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = decode_json(request.content) if request.content else None
+        path = request.url.path
+        if path == "/api/v1/commands/location.list":
+            entry = {"location_id": location_id, "display_name": "SharedRoot", "revision": 1}
+            return forge_reply(body, {"entries": [{**entry, "state": "enabled"}]})
+        if path == "/api/v1/commands/workspace.registration_probe":
+            assert isinstance(body, dict)
+            payload = body.get("payload")
+            assert isinstance(payload, dict)
+            locator_raw = str(payload.get("locator", ""))
+            is_a = locator_raw.endswith(_b64_nopad(resolved_a.name))
+            ws_id = _PROJECT_ID if is_a else _OTHER_WORKSPACE_ID
+            root_path = resolved_a if is_a else resolved_b
+            return forge_reply(
+                body,
+                {
+                    "locator": locator_raw,
+                    "root_fingerprint": ("a" if is_a else "b") * 32,
+                    "workspace": {
+                        "workspace_id": ws_id,
+                        "workspace_revision": 1,
+                        "location_id": location_id,
+                        "root_path_base64": _b64_nopad(str(root_path)),
+                        "root_fingerprint": ("a" if is_a else "b") * 32,
+                        "created_at_ms": 1_700_000_000_000,
+                        "updated_at_ms": 1_700_000_000_000,
+                    },
+                    "observation": "current_state_not_historical_receipt",
+                },
+            )
+        if path == "/api/v1/commands/location.remove":
+            assert isinstance(body, dict)
+            payload = body.get("payload")
+            assert isinstance(payload, dict)
+            removed_locations.append(payload)
+            return forge_reply(
+                body,
+                {
+                    "location_id": location_id,
+                    "location_revision": 2,
+                    "state": "disabled",
+                    "cleanup": {"workspaces_removed": 0, "files_deleted": 0},
+                },
+            )
+        if path == "/internal/v1/workspaces/scopes":
+            if request.method == "GET":
+                return httpx.Response(status.HTTP_200_OK, json=[])
+            assert isinstance(body, dict)
+            scope = body["scope"]
+            assert isinstance(scope, dict)
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={
+                    **scope,
+                    "active": True,
+                    "revision": 1,
+                    "generation": 1,
+                    "updatedAtMs": 1_700_000_000_200,
+                    "replayed": False,
+                },
+            )
+        if path.startswith("/internal/v1/workspaces/") and path.endswith("/organizations"):
+            ws_id = path.split("/")[4]
+            return httpx.Response(status.HTTP_200_OK, json=_workspace_orgs_read(ws_id))
+        return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
+
+    with (
+        GatewayTestClientBuilder()
+        .with_local_auth_fallback_dir(path=tmp_path / "gateway-auth")
+        .with_handler(handler)
+        .build_client() as client
+    ):
+        _register_project(client, repo_a, _PROJECT_ID)
+        _register_project(client, repo_b, _OTHER_WORKSPACE_ID)
+
+        # Deleting repo-a while sibling repo-b shares the same Forge Location must NOT remove it.
+        del_a = client.delete(f"{_PROJECTS}/{_PROJECT_ID}")
+        assert del_a.status_code == status.HTTP_200_OK, del_a.text
+        assert removed_locations == []
+
+        # Deleting the last surviving project repo-b removes the now-orphan Forge Location.
+        del_b = client.delete(f"{_PROJECTS}/{_OTHER_WORKSPACE_ID}")
+        assert del_b.status_code == status.HTTP_200_OK, del_b.text
+        assert len(removed_locations) == 1
+        assert removed_locations[0]["location_id"] == location_id
+        assert removed_locations[0]["mode"] == {"kind": "list_only"}

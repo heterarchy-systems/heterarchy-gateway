@@ -10,6 +10,11 @@ from app.orchestration.application.inner_dto.autonomy.autonomy_scope_inner_dto i
 )
 from app.orchestration.application.inner_dto.dag_run.dag_run_driver_inner_dto import (
     DagRunAcceptanceCriterionInputDto,
+    DagRunCeoDelegationSpecDto,
+    DagRunExecutionContractDto,
+    DagRunForgeContextDto,
+    DagRunTeamStaffingBindingDto,
+    DagRunWaveResumeSpecDto,
     LaunchAutonomousDagRunCommandDto,
     LaunchDagRunAgentSlotDto,
     LaunchDagRunScopedRepositoryDto,
@@ -774,13 +779,41 @@ class LaunchAutonomousDagRunRequest(StrictSchemaModel):
             if self.approval_mode is not None
             else None
         )
+        reused_roster = validate_optional_nonblank_list(
+            values=self.reused_roster_names,
+            label="Reused roster name",
+        )
+        has_wave_resume = (
+            self.start_from_wave_index is not None
+            or self.prior_wave_context is not None
+            or reused_roster is not None
+        )
+        wave_resume_dto = (
+            DagRunWaveResumeSpecDto(
+                start_from_wave_index=self.start_from_wave_index,
+                prior_wave_context=self.prior_wave_context,
+                reused_roster_names=reused_roster,
+            )
+            if has_wave_resume
+            else None
+        )
+        team_binding_dto = (
+            DagRunTeamStaffingBindingDto(
+                team_id=self.team_id,
+                organization_id=self.organization_id,
+            )
+            if self.team_id is not None
+            else None
+        )
         result = LaunchAutonomousDagRunCommandDto(
             request_id=self.request_id,
             title=self.title,
             prompt=self.prompt,
-            execution_style=style,
-            execution_plan=execution_plan,
-            staffing_policy=staffing_policy,
+            execution_contract=DagRunExecutionContractDto(
+                execution_style=style,
+                execution_plan=execution_plan,
+                staffing_policy=staffing_policy,
+            ),
             count=self.count,
             coordinator_provider=CliEngineEnum(self.coordinator_provider),
             coordinator_model_id=self.coordinator_model_id,
@@ -790,18 +823,14 @@ class LaunchAutonomousDagRunRequest(StrictSchemaModel):
             approval_mode=approval,
             permissions=permissions_dto,
             default_worktree_path=self.default_worktree_path,
-            scope=scope_dto,
-            scoped_source=scoped_source_dto,
-            forge_session_id=self.forge_session_id,
-            participant_id=self.participant_id,
-            start_from_wave_index=self.start_from_wave_index,
-            prior_wave_context=self.prior_wave_context,
-            reused_roster_names=validate_optional_nonblank_list(
-                values=self.reused_roster_names,
-                label="Reused roster name",
+            forge_context=DagRunForgeContextDto(
+                scope=scope_dto,
+                scoped_source=scoped_source_dto,
+                forge_session_id=self.forge_session_id,
+                participant_id=self.participant_id,
             ),
-            team_id=self.team_id,
-            organization_id=self.organization_id,
+            wave_resume=wave_resume_dto,
+            team_binding=team_binding_dto,
             acceptance_criteria=(
                 tuple(criterion.to_inner_dto() for criterion in self.acceptance_criteria)
                 if self.acceptance_criteria is not None
@@ -814,13 +843,15 @@ class LaunchAutonomousDagRunRequest(StrictSchemaModel):
                 if self.mcp_servers is not None
                 else None
             ),
-            settlement_mode=(
-                DagSettlementModeEnum(self.settlement_mode)
-                if self.settlement_mode is not None
-                else None
+            ceo_delegation=DagRunCeoDelegationSpecDto(
+                settlement_mode=(
+                    DagSettlementModeEnum(self.settlement_mode)
+                    if self.settlement_mode is not None
+                    else None
+                ),
+                ceo_full_delegation=self.ceo_full_delegation,
+                allow_degraded_ceo_settlement=self.allow_degraded_ceo_settlement,
             ),
-            ceo_full_delegation=self.ceo_full_delegation,
-            allow_degraded_ceo_settlement=self.allow_degraded_ceo_settlement,
         )
         return result
 

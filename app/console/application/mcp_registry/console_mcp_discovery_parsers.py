@@ -208,9 +208,9 @@ def build_candidate_from_entry(
     registered_ids: set[str],
     excluded_build_root: str | None,
     affinity_targets: tuple[WorkspaceAffinityTarget, ...],
-    explicit_workspace_id: str | None = None,
-    plugin_dir: Path | None = None,
-    manifest_name: str | None = None,
+    explicit_workspace_id: str | None,
+    plugin_dir: Path | None,
+    manifest_name: str | None,
 ) -> DiscoveredMcpCandidateItem | None:
     """Parse, normalize, redact, and validate one raw MCP entry into a discovery candidate."""
     slug = normalize_candidate_slug(raw_key=raw_key)
@@ -355,6 +355,49 @@ def read_json_mcp_table(*, cfg_path: Path) -> JsonObject | None:
     return as_json_object(value=root.get("mcpServers")) or as_json_object(
         value=root.get("mcp_servers")
     )
+
+
+def read_claude_project_mcp_tables(*, cfg_path: Path) -> dict[str, JsonObject]:
+    """Safely read per-project ``mcpServers`` maps from Claude Code ``~/.claude.json``.
+
+    Args:
+        cfg_path: Path to Claude Code's ``~/.claude.json`` configuration file.
+    Return:
+        Mapping of both raw and resolved project directory keys to their ``mcpServers`` table.
+    """
+    raw_text = read_bounded_utf8_text(
+        path=cfg_path,
+        max_bytes=_MCP_CONFIG_MAX_BYTES,
+        allow_symlinks=False,
+    )
+    if raw_text is None:
+        return {}
+    try:
+        decoded = decode_json(payload=raw_text.encode("utf-8"))
+    except ValueError:
+        return {}
+    root = as_json_object(value=decoded)
+    projects = as_json_object(value=root.get("projects")) if root is not None else None
+    if projects is None:
+        return {}
+    tables: dict[str, JsonObject] = {}
+    for proj_key, raw_proj in projects.items():
+        proj_obj = as_json_object(value=raw_proj)
+        if proj_obj is None:
+            continue
+        mcp_table = as_json_object(value=proj_obj.get("mcpServers")) or as_json_object(
+            value=proj_obj.get("mcp_servers")
+        )
+        if mcp_table is None or not mcp_table:
+            continue
+        tables[proj_key] = mcp_table
+        try:
+            resolved_key = str(Path(proj_key).resolve(strict=False))
+        except OSError, RuntimeError:
+            resolved_key = proj_key
+        if resolved_key not in tables:
+            tables[resolved_key] = mcp_table
+    return tables
 
 
 def load_project_scan_roots(*, rows: list[ConsoleProjectORM]) -> list[ProjectScanRoot]:

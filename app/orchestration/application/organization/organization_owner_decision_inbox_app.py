@@ -16,12 +16,16 @@ from app.orchestration.application.inner_dto.orchestration_outcome_dto import (
     OrchestrationOutcomeDto,
 )
 from app.orchestration.application.inner_dto.organization.organization_owner_decision_inbox_inner_dto import (
+    ConsoleProjectBindingDto,
     GatewayOpenScheduleCircuitItemDto,
     OpenDagRunEscalationItemDto,
     OpenDagRunEscalationsResponseDto,
     OpenOwnerDecisionItemDto,
     OpenOwnerDecisionsResponseDto,
+    OrchestratorOpenOwnerDecisionItemDto,
     ProjectOpenDecisionCountDto,
+    RecallReviewOpenOwnerDecisionItemDto,
+    TeamOpenOwnerDecisionItemDto,
 )
 from app.orchestration.application.inner_dto.types.organization.organization_owner_decision_inbox_types import (
     GatewayOpenDagRunEscalationItemDict,
@@ -66,35 +70,44 @@ def _to_open_owner_decision_item_dto(
     *,
     item: OpenOwnerDecisionItemSchema,
 ) -> OpenOwnerDecisionItemDto:
-    """Convert one validated B6 decision item into its immutable DTO.
+    """Convert one validated B6 decision item into its closed variant DTO.
 
     Args:
         item: Strictly validated B6 open owner decision item.
     Return:
-        Immutable open owner decision item DTO.
+        Closed OpenOwnerDecisionItemDto union member.
     """
-    team_decision = item.team_decision
-    review = item.review
-    leader = item.leader
-    orchestrator_decision = item.orchestrator_decision
-    result = OpenOwnerDecisionItemDto(
-        organization=to_organization_dto(organization=item.organization),
+    organization_dto = to_organization_dto(organization=item.organization)
+    if item.orchestrator_decision is not None:
+        orchestrator_result = OrchestratorOpenOwnerDecisionItemDto(
+            organization=organization_dto,
+            orchestrator_decision=to_orchestrator_decision_dto(
+                decision=item.orchestrator_decision,
+                organization_id=item.organization.organization_id,
+                decision_id=None,
+            ),
+        )
+        return orchestrator_result
+    if item.team_decision is None or item.team_id is None or item.team_name is None:
+        raise ValueError("Validated Team decision item is missing required team fields")
+    team_decision_dto = to_owner_decision_dto(decision=item.team_decision)
+    if item.review is not None and item.leader is not None:
+        recall_result = RecallReviewOpenOwnerDecisionItemDto(
+            organization=organization_dto,
+            team_id=item.team_id,
+            team_name=item.team_name,
+            team_decision=team_decision_dto,
+            review=to_review_dto(review=item.review),
+            leader=to_named_actor_dto(actor=item.leader),
+        )
+        return recall_result
+    team_result = TeamOpenOwnerDecisionItemDto(
+        organization=organization_dto,
         team_id=item.team_id,
         team_name=item.team_name,
-        team_decision=to_owner_decision_dto(decision=team_decision)
-        if team_decision is not None
-        else None,
-        review=to_review_dto(review=review) if review is not None else None,
-        leader=to_named_actor_dto(actor=leader) if leader is not None else None,
-        orchestrator_decision=to_orchestrator_decision_dto(
-            decision=orchestrator_decision,
-            organization_id=item.organization.organization_id,
-            decision_id=None,
-        )
-        if orchestrator_decision is not None
-        else None,
+        team_decision=team_decision_dto,
     )
-    return result
+    return team_result
 
 
 def _parse_open_owner_decisions(payload: JsonValue) -> OpenOwnerDecisionsResponseDict:
@@ -213,9 +226,17 @@ def _to_gateway_decision_item(
     Return:
         Complete Gateway open owner decision item dictionary.
     """
+    binding = (
+        ConsoleProjectBindingDto(
+            project_id=primary_project.project_id,
+            project_name=primary_project.display_name,
+        )
+        if primary_project is not None
+        else None
+    )
     result = GatewayOpenOwnerDecisionItemDict(
-        projectId=primary_project.project_id if primary_project is not None else None,
-        projectName=primary_project.display_name if primary_project is not None else None,
+        projectId=binding.project_id if binding is not None else None,
+        projectName=binding.project_name if binding is not None else None,
         organization=item["organization"],
         teamId=item["teamId"],
         teamName=item["teamName"],

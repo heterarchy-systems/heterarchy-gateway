@@ -1,27 +1,29 @@
-"""Console Hub persistence, canonical lock resolution, and atomic deletion for local projects."""
+"""Console project CRUD, guarded delete, organization archival, and application facade."""
 
 import asyncio
+import logging
 from collections.abc import Sequence
 from pathlib import Path
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
+import httpx
 from fastapi import status
-from pydantic import ValidationError
-from sqlalchemy import delete, select
+from sqlalchemy import and_, delete, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.console.application.hub.console_project_alias_lock_app import (
+    _expand_alias_closure,
+    _parse_intent_record_lenient,
+    load_workspace_alias_maps,
+    resolve_project_lock_keys,
+    resolve_upsert_lock_keys,
+)
 from app.console.application.hub.console_project_lock_registry import (
     KeyedProjectLockRegistry,
-    canonical_id_lock_key,
-    canonical_ordered_lock_keys,
-    canonical_path_lock_keys,
 )
 from app.console.application.hub.schedule.console_schedule_intent_app import (
     is_canonical_non_nil_uuid,
-)
-from app.console.application.oauth_mcp.console_mcp_organization_tools_app import (
-    raise_on_orchestration_rejection,
 )
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.database.console_hub_orm import (
@@ -37,10 +39,16 @@ from app.console.schema.hub.console_hub_schema import (
     ExpectedConsoleProjectDeleteTarget,
     UpsertConsoleProjectRequest,
 )
-from app.console.schema.hub.console_project_scope_intent_schema import (
-    ScopeProvisionIntentRecord,
-)
 from app.console.utils.time_utils import next_monotonic_epoch_ms, now_epoch_ms
+from app.forge.application.forge_workspace_app import ForgeWorkspaceApplication
+from app.forge.application.inner_dto.forge_envelope_dto import ForgeCommandSuccessEnvelopeDto
+from app.forge.schema.location.forge_location_schema import (
+    ForgeLocationListPayload,
+    ForgeLocationListRequest,
+    ForgeLocationRemoveModeListOnly,
+    ForgeLocationRemovePayload,
+    ForgeLocationRemoveRequest,
+)
 from app.orchestration.application.inner_dto.types.organization.organization_native_types import (
     OrganizationActivityDict,
 )
@@ -50,22 +58,28 @@ from app.orchestration.application.organization.organization_native_app import (
 from app.orchestration.exceptions.orchestration_exceptions import (
     OrchestrationBackendErrorResponse,
 )
+from app.orchestration.utils.orchestration_route_utils import raise_on_orchestration_rejection
+from app.shared.api_calling_box.forge_calling import ForgeCalling
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
-from app.shared.exception import BaseExcept
+from app.shared.exception import BaseExcept, ForgeExcept
+from app.shared.ingredient_element.forge.forge_enums import (
+    ForgeCommandOpEnum,
+    ForgeLocationRemovalModeKindEnum,
+    LocationStateEnum,
+)
 from app.shared.ingredient_element.gateway.console_hub_enums import ConsoleItemKindEnum
 from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
-from app.shared.types.json_contract import decode_json
+
+_LOGGER = logging.getLogger(__name__)
 
 __all__ = [
     "ConsoleProjectApplication",
     "batch_delete_console_projects_db",
     "batch_delete_console_projects_locked",
-    "clear_workspace_tombstones",
     "delete_console_project_db",
     "delete_console_project_locked",
     "find_console_project_host_path",
     "load_console_projects",
-    "load_hidden_workspace_ids",
     "load_workspace_alias_maps",
     "resolve_project_lock_keys",
     "resolve_upsert_lock_keys",
@@ -143,396 +157,6 @@ async def find_console_project_host_path(
     return result
 
 
-def _parse_intent_record_lenient(*, raw_value: str) -> ScopeProvisionIntentRecord | None:
-    """Parse one ConsoleScopeIntentORM JSON payload, returning None on corruption.
-
-    Args:
-        raw_value: Raw UTF-8 JSON payload stored in ConsoleScopeIntentORM.
-    Return:
-        Validated ScopeProvisionIntentRecord or None when malformed.
-    """
-    try:
-        decoded = decode_json(payload=raw_value.encode("utf-8"))
-        parsed = ScopeProvisionIntentRecord.model_validate(decoded)
-    except ValidationError, ValueError:
-        return None
-    return parsed
-
-
-def _record_alias_edge(
-    *,
-    project_to_workspaces: dict[str, set[str]],
-    workspace_to_projects: dict[str, set[str]],
-    project_id: str,
-    workspace_id: str,
-) -> None:
-    """Insert one bidirectional project_id <-> workspace_id edge when distinct.
-
-    Args:
-        project_to_workspaces: Forward map from project_id to adopted workspace_ids.
-        workspace_to_projects: Reverse map from adopted workspace_id to project_ids.
-        project_id: Canonical Console project identifier.
-        workspace_id: Adopted Forge Workspace identifier.
-    Return:
-        None.
-    """
-    if not project_id or not workspace_id or project_id == workspace_id:
-        return
-    project_to_workspaces.setdefault(project_id, set()).add(workspace_id)
-    workspace_to_projects.setdefault(workspace_id, set()).add(project_id)
-
-
-async def load_workspace_alias_maps(
-    *,
-    session: AsyncSession,
-) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
-    """Load bidirectional project_id <-> adopted workspace_id maps from console_projects and intents.
-
-    Args:
-        session: Open async console database session.
-    Return:
-        Tuple of ``(project_to_workspaces, workspace_to_projects)``.
-    """
-    project_to_workspaces: dict[str, set[str]] = {}
-    workspace_to_projects: dict[str, set[str]] = {}
-    project_alias_rows = (
-        await session.execute(
-            select(ConsoleProjectORM.project_id, ConsoleProjectORM.adopted_workspace_id).where(
-                ConsoleProjectORM.adopted_workspace_id.is_not(None)
-            )
-        )
-    ).all()
-    for project_id, adopted_workspace_id in project_alias_rows:
-        if adopted_workspace_id is not None:
-            _record_alias_edge(
-                project_to_workspaces=project_to_workspaces,
-                workspace_to_projects=workspace_to_projects,
-                project_id=project_id,
-                workspace_id=adopted_workspace_id,
-            )
-    intent_rows = (await session.execute(select(ConsoleScopeIntentORM.payload_json))).scalars()
-    for raw_value in intent_rows:
-        intent = _parse_intent_record_lenient(raw_value=raw_value)
-        if intent is not None and intent.workspace_id is not None:
-            _record_alias_edge(
-                project_to_workspaces=project_to_workspaces,
-                workspace_to_projects=workspace_to_projects,
-                project_id=intent.project_id,
-                workspace_id=intent.workspace_id,
-            )
-    return (project_to_workspaces, workspace_to_projects)
-
-
-def _expand_alias_closure(
-    *,
-    seed_ids: set[str],
-    project_to_workspaces: dict[str, set[str]],
-    workspace_to_projects: dict[str, set[str]],
-) -> tuple[set[str], set[str]]:
-    """Expand seed IDs across project_id <-> adopted workspace_id edges.
-
-    Args:
-        seed_ids: Initial project or workspace IDs.
-        project_to_workspaces: Map from canonical project_id to adopted workspace_ids.
-        workspace_to_projects: Reverse map from adopted workspace_id to canonical project_ids.
-    Return:
-        Tuple of ``(canonical_project_ids, all_related_ids)``.
-    """
-    canonical_projects: set[str] = set(seed_ids)
-    all_ids: set[str] = set(seed_ids)
-    frontier: list[str] = list(seed_ids)
-    while frontier:
-        current = frontier.pop()
-        for linked_project in workspace_to_projects.get(current, ()):
-            canonical_projects.add(linked_project)
-            if linked_project not in all_ids:
-                all_ids.add(linked_project)
-                frontier.append(linked_project)
-        for linked_ws in project_to_workspaces.get(current, ()):
-            if linked_ws not in all_ids:
-                all_ids.add(linked_ws)
-                frontier.append(linked_ws)
-    return (canonical_projects, all_ids)
-
-
-async def resolve_project_lock_keys(
-    *,
-    database: ConsoleDatabase,
-    target_ids: Sequence[str],
-    host_paths: Sequence[str] = (),
-) -> tuple[str, ...]:
-    """Resolve the complete canonical sorted lock key set for project/workspace IDs and paths.
-
-    Opens a short independent DB session, performs column-projection lookups across
-    ``console_projects`` and ``console_scope_intents``, and closes the session before returning.
-
-    Args:
-        database: Application-scoped ConsoleDatabase owner.
-        target_ids: Requested project or workspace identifiers.
-        host_paths: Optional local filesystem paths participating in the operation.
-    Return:
-        Globally sorted deduplicated tuple of canonical ``id:`` and ``path:`` lock keys.
-    """
-    await database.ensure_schema()
-    cleaned_ids = {item.strip() for item in target_ids if item.strip()}
-    cleaned_paths = {item.strip() for item in host_paths if item.strip()}
-    session = database.create_session()
-    try:
-        project_to_ws, ws_to_project = await load_workspace_alias_maps(session=session)
-        matched_rows: list[tuple[str, str]] = []
-        if cleaned_paths:
-            by_path_rows = (
-                await session.execute(
-                    select(ConsoleProjectORM.project_id, ConsoleProjectORM.host_path).where(
-                        ConsoleProjectORM.host_path.in_(sorted(cleaned_paths))
-                    )
-                )
-            ).all()
-            matched_rows.extend((pid, hpath) for pid, hpath in by_path_rows)
-            for pid, _hpath in matched_rows:
-                cleaned_ids.add(pid)
-        canonical_projects, all_ids = _expand_alias_closure(
-            seed_ids=cleaned_ids,
-            project_to_workspaces=project_to_ws,
-            workspace_to_projects=ws_to_project,
-        )
-        if canonical_projects:
-            by_id_rows = (
-                await session.execute(
-                    select(ConsoleProjectORM.project_id, ConsoleProjectORM.host_path).where(
-                        ConsoleProjectORM.project_id.in_(sorted(canonical_projects))
-                    )
-                )
-            ).all()
-            matched_rows.extend((pid, hpath) for pid, hpath in by_id_rows)
-    finally:
-        await session.close()
-
-    keys: set[str] = set()
-    for ident in all_ids:
-        key = canonical_id_lock_key(identifier=ident)
-        if key:
-            keys.add(key)
-    for pid, hpath in matched_rows:
-        keys.add(canonical_id_lock_key(identifier=pid))
-        keys.update(canonical_path_lock_keys(host_path=hpath))
-    for hpath in cleaned_paths:
-        keys.update(canonical_path_lock_keys(host_path=hpath))
-    result = canonical_ordered_lock_keys(keys=list(keys))
-    return result
-
-
-async def resolve_upsert_lock_keys(
-    *,
-    database: ConsoleDatabase,
-    payload: UpsertConsoleProjectRequest,
-    provisional_project_id: str,
-) -> tuple[str, ...]:
-    """Resolve canonical lock keys for a project upsert including new-path reservations.
-
-    When neither ``payload.host_path`` nor ``payload.project_id`` matches an existing row,
-    the lock set includes both the normalized path reservation key(s) and the provisional
-    project_id key so concurrent upserts for the same new path and follow-up operations
-    serialize on the exact same boundary.
-
-    Args:
-        database: Application-scoped ConsoleDatabase owner.
-        payload: Validated project upsert request.
-        provisional_project_id: Pre-allocated UUID used if a new row is created.
-    Return:
-        Globally sorted tuple of canonical lock keys.
-    """
-    await database.ensure_schema()
-    seed_ids: list[str] = []
-    if payload.project_id is not None:
-        seed_ids.append(payload.project_id)
-    session = database.create_session()
-    try:
-        existing_by_path = await session.scalar(
-            select(ConsoleProjectORM.project_id).where(
-                ConsoleProjectORM.host_path == payload.host_path
-            )
-        )
-        existing_by_id = (
-            await session.scalar(
-                select(ConsoleProjectORM.project_id).where(
-                    ConsoleProjectORM.project_id == payload.project_id
-                )
-            )
-            if payload.project_id is not None
-            else None
-        )
-    finally:
-        await session.close()
-
-    if existing_by_path is not None:
-        seed_ids.append(existing_by_path)
-    if existing_by_id is not None:
-        seed_ids.append(existing_by_id)
-    if existing_by_path is None and existing_by_id is None:
-        seed_ids.append(provisional_project_id)
-
-    result = await resolve_project_lock_keys(
-        database=database,
-        target_ids=seed_ids,
-        host_paths=(payload.host_path,),
-    )
-    return result
-
-
-async def clear_workspace_tombstones(
-    *,
-    session: AsyncSession,
-    workspace_ids: Sequence[str],
-) -> None:
-    """Clear deleted flags when a user explicitly re-registers a local project.
-
-    Args:
-        session: Open async console database session.
-        workspace_ids: Project and adopted workspace identifiers to unhide.
-    Return:
-        None.
-    """
-    cleaned_ids = sorted({item.strip() for item in workspace_ids if item.strip()})
-    if not cleaned_ids:
-        return
-    stmt = select(ConsoleItemMetaORM).where(
-        ConsoleItemMetaORM.item_kind == ConsoleItemKindEnum.WORKSPACE.value,
-        ConsoleItemMetaORM.item_id.in_(cleaned_ids),
-    )
-    rows = await session.scalars(stmt)
-    now_ms = now_epoch_ms()
-    for existing in rows:
-        if existing.is_deleted:
-            existing.is_deleted = False
-            existing.updated_at_ms = now_ms
-
-
-async def _tombstone_workspace_ids(
-    *,
-    session: AsyncSession,
-    workspace_ids: list[str],
-    now_ms: int,
-) -> None:
-    """Mark a batch of workspace identifiers as deleted in console item metadata.
-
-    Args:
-        session: Open async console database session.
-        workspace_ids: Validated list of workspace or project identifiers.
-        now_ms: Current monotonic epoch timestamp in milliseconds.
-    Return:
-        None.
-    """
-    existing_stmt = select(ConsoleItemMetaORM).where(
-        ConsoleItemMetaORM.item_kind == ConsoleItemKindEnum.WORKSPACE.value,
-        ConsoleItemMetaORM.item_id.in_(workspace_ids),
-    )
-    existing_rows = await session.scalars(existing_stmt)
-    existing_by_id = {row.item_id: row for row in existing_rows}
-    for ws_id in workspace_ids:
-        existing = existing_by_id.get(ws_id)
-        if existing is None:
-            session.add(
-                ConsoleItemMetaORM(
-                    item_kind=ConsoleItemKindEnum.WORKSPACE.value,
-                    item_id=ws_id,
-                    workspace_id=ws_id,
-                    custom_title=None,
-                    is_favorite=False,
-                    is_deleted=True,
-                    parent_item_id=None,
-                    execution_mode=None,
-                    updated_at_ms=now_ms,
-                )
-            )
-        else:
-            existing.workspace_id = ws_id
-            existing.is_deleted = True
-            existing.updated_at_ms = now_ms
-
-
-async def _mark_intents_delete_requested(
-    *,
-    session: AsyncSession,
-    canonical_project_ids: set[str],
-    tombstone_ids: set[str],
-    now_ms: int,
-) -> None:
-    """Mark valid durable console_scope_intents rows matching deleted projects as delete_requested.
-
-    Args:
-        session: Open async console database session.
-        canonical_project_ids: Canonical Console project IDs resolved through alias closure.
-        tombstone_ids: Complete set of project and adopted workspace IDs being tombstoned.
-        now_ms: Current monotonic epoch timestamp in milliseconds.
-    Return:
-        None.
-    """
-    if not canonical_project_ids:
-        return
-    rows = await session.scalars(
-        select(ConsoleScopeIntentORM).where(
-            ConsoleScopeIntentORM.project_id.in_(sorted(canonical_project_ids))
-        )
-    )
-    for row in rows:
-        parsed = _parse_intent_record_lenient(raw_value=row.payload_json)
-        if parsed is None:
-            continue
-        matches_project = parsed.project_id in canonical_project_ids
-        matches_workspace = parsed.workspace_id is not None and parsed.workspace_id in tombstone_ids
-        if not matches_project and not matches_workspace:
-            continue
-        if parsed.delete_requested:
-            continue
-        next_updated_ms = max(now_ms, parsed.updated_at_ms)
-        updated = ScopeProvisionIntentRecord(
-            schema_version=parsed.schema_version,
-            project_id=parsed.project_id,
-            attempt_id=parsed.attempt_id,
-            status=parsed.status,
-            stage=parsed.stage,
-            host_path=parsed.host_path,
-            input_digest=parsed.input_digest,
-            location_id=parsed.location_id,
-            location_revision=parsed.location_revision,
-            workspace_id=parsed.workspace_id,
-            workspace_revision=parsed.workspace_revision,
-            locator=parsed.locator,
-            orchestration_request_id=parsed.orchestration_request_id,
-            expected_scope_revision=parsed.expected_scope_revision,
-            scope_revision=parsed.scope_revision,
-            generation=parsed.generation,
-            delete_requested=True,
-            uncertain_reason=parsed.uncertain_reason,
-            created_at_ms=parsed.created_at_ms,
-            updated_at_ms=next_updated_ms,
-        )
-        row.payload_json = updated.model_dump_json()
-        row.updated_at_ms = next_updated_ms
-
-
-async def load_hidden_workspace_ids(*, session: AsyncSession) -> list[str]:
-    """Load all workspace identifiers marked deleted in Console metadata.
-
-    Args:
-        session: Open async console database session.
-    Return:
-        Sorted list of hidden workspace identifiers.
-    """
-    stmt = (
-        select(ConsoleItemMetaORM.item_id)
-        .where(
-            ConsoleItemMetaORM.item_kind == ConsoleItemKindEnum.WORKSPACE.value,
-            ConsoleItemMetaORM.is_deleted.is_(True),
-        )
-        .order_by(ConsoleItemMetaORM.item_id.asc())
-    )
-    rows = await session.scalars(stmt)
-    result = list(rows)
-    return result
-
-
 async def upsert_console_project_db_with_target(
     *,
     session: AsyncSession,
@@ -597,9 +221,6 @@ async def upsert_console_project_db_with_target(
         existing.display_name = payload.display_name
         existing.updated_at_ms = timestamp
 
-    project_to_ws, _ws_to_project = await load_workspace_alias_maps(session=session)
-    clear_ids = [resolved_id, *sorted(project_to_ws.get(resolved_id, ()))]
-    await clear_workspace_tombstones(session=session, workspace_ids=clear_ids)
     try:
         await session.commit()
     except IntegrityError as error:
@@ -611,16 +232,160 @@ async def upsert_console_project_db_with_target(
     return (projects, resolved_id)
 
 
-async def _atomic_delete_and_tombstone(
+def _derived_parent_location_ids(*, host_path: str) -> set[UUID]:
+    """Derive candidate deterministic Forge Location UUIDs for a project's parent directory.
+
+    Args:
+        host_path: Persisted project host path string.
+    Return:
+        Set of non-nil candidate parent Location UUIDs.
+    """
+    candidates: set[Path] = set()
+    raw = Path(host_path)
+    if raw.parent != raw:
+        candidates.add(raw.parent)
+    try:
+        resolved = raw.resolve(strict=False)
+        if resolved.parent != resolved:
+            candidates.add(resolved.parent)
+    except OSError:
+        pass
+    location_ids: set[UUID] = set()
+    for parent in candidates:
+        derived = uuid5(NAMESPACE_URL, f"heterarchy-console-location:{parent}")
+        if derived.int != 0:
+            location_ids.add(derived)
+    return location_ids
+
+
+async def _collect_orphan_forge_location_ids(
+    *,
+    database: ConsoleDatabase,
+    raw_ids: Sequence[str],
+) -> set[UUID]:
+    """Identify Forge Location UUIDs referenced only by projects being deleted.
+
+    Args:
+        database: Application-scoped ConsoleDatabase owner.
+        raw_ids: Requested project or workspace identifiers being deleted.
+    Return:
+        Set of Forge Location UUIDs no longer used by any surviving Console project.
+    """
+    seed_ids = {item.strip() for item in raw_ids if item.strip()}
+    if not seed_ids:
+        return set()
+    session = database.create_session()
+    try:
+        project_to_ws, ws_to_project = await load_workspace_alias_maps(session=session)
+        project_rows = (
+            await session.execute(select(ConsoleProjectORM.project_id, ConsoleProjectORM.host_path))
+        ).all()
+        intent_rows = (
+            await session.execute(
+                select(ConsoleScopeIntentORM.project_id, ConsoleScopeIntentORM.payload_json)
+            )
+        ).all()
+    finally:
+        await session.close()
+    deleted_projects, _related_ids = _expand_alias_closure(
+        seed_ids=seed_ids,
+        project_to_workspaces=project_to_ws,
+        workspace_to_projects=ws_to_project,
+    )
+    deleted_locations: set[UUID] = set()
+    surviving_locations: set[UUID] = set()
+    for project_id, host_path in project_rows:
+        loc_ids = _derived_parent_location_ids(host_path=host_path)
+        if project_id in deleted_projects:
+            deleted_locations.update(loc_ids)
+        else:
+            surviving_locations.update(loc_ids)
+    for project_id, payload_json in intent_rows:
+        parsed = _parse_intent_record_lenient(raw_value=payload_json)
+        if parsed is None or parsed.location_id is None:
+            continue
+        if not is_canonical_non_nil_uuid(value=parsed.location_id):
+            continue
+        loc_uuid = UUID(parsed.location_id)
+        if project_id in deleted_projects:
+            deleted_locations.add(loc_uuid)
+        else:
+            surviving_locations.add(loc_uuid)
+    result = deleted_locations - surviving_locations
+    return result
+
+
+async def _remove_orphan_forge_locations(
+    *,
+    forge_calling: ForgeCalling,
+    orphan_location_ids: set[UUID],
+) -> None:
+    """Best-effort disable orphan Forge Locations through ForgeWorkspaceApplication.remove_location.
+
+    Args:
+        forge_calling: Request-scoped Forge caller.
+        orphan_location_ids: Forge Location UUIDs not referenced by any surviving project.
+    Return:
+        None.
+    """
+    if not orphan_location_ids:
+        return
+    workspace_app = ForgeWorkspaceApplication(forge_calling=forge_calling)
+    try:
+        list_outcome = await workspace_app.list_locations(
+            request=ForgeLocationListRequest(
+                forge_api=1,
+                request_id=uuid4(),
+                op=ForgeCommandOpEnum.LOCATION_LIST,
+                payload=ForgeLocationListPayload(),
+            )
+        )
+    except (BaseExcept, ForgeExcept, httpx.HTTPError) as error:
+        _LOGGER.warning(
+            "Skipping Forge location.remove after list failure: %s", type(error).__name__
+        )
+        return
+    if not isinstance(list_outcome.response, ForgeCommandSuccessEnvelopeDto):
+        return
+    for entry in list_outcome.response.result["entries"]:
+        if (
+            entry["location_id"] not in orphan_location_ids
+            or entry["state"] != LocationStateEnum.ENABLED
+        ):
+            continue
+        try:
+            await workspace_app.remove_location(
+                request=ForgeLocationRemoveRequest(
+                    forge_api=1,
+                    request_id=uuid4(),
+                    op=ForgeCommandOpEnum.LOCATION_REMOVE,
+                    payload=ForgeLocationRemovePayload(
+                        location_id=entry["location_id"],
+                        expected_revision=entry["revision"],
+                        mode=ForgeLocationRemoveModeListOnly(
+                            kind=ForgeLocationRemovalModeKindEnum.LIST_ONLY
+                        ),
+                    ),
+                )
+            )
+        except (BaseExcept, ForgeExcept, httpx.HTTPError) as error:
+            _LOGGER.warning(
+                "Forge location.remove failed for %s: %s",
+                entry["location_id"],
+                type(error).__name__,
+            )
+
+
+async def _atomic_hard_delete_project_rows(
     *,
     session: AsyncSession,
     raw_ids: Sequence[str],
 ) -> None:
-    """Atomically delete local projects, tombstone all aliased workspace IDs, and mark intents.
+    """Atomically hard-delete local projects, scope intents, and workspace metadata rows.
 
     Args:
         session: Open async console database session.
-        raw_ids: Requested project or workspace identifiers to delete and tombstone.
+        raw_ids: Requested project or workspace identifiers to hard-delete.
     Return:
         None.
     """
@@ -633,22 +398,24 @@ async def _atomic_delete_and_tombstone(
         project_to_workspaces=project_to_ws,
         workspace_to_projects=ws_to_project,
     )
-    now_ms = now_epoch_ms()
+    ordered_projects = sorted(canonical_project_ids)
+    ordered_related = sorted(all_related_ids)
     await session.execute(
-        delete(ConsoleProjectORM).where(
-            ConsoleProjectORM.project_id.in_(sorted(canonical_project_ids))
+        delete(ConsoleProjectORM).where(ConsoleProjectORM.project_id.in_(ordered_projects))
+    )
+    await session.execute(
+        delete(ConsoleScopeIntentORM).where(ConsoleScopeIntentORM.project_id.in_(ordered_projects))
+    )
+    await session.execute(
+        delete(ConsoleItemMetaORM).where(
+            or_(
+                and_(
+                    ConsoleItemMetaORM.item_kind == ConsoleItemKindEnum.WORKSPACE.value,
+                    ConsoleItemMetaORM.item_id.in_(ordered_related),
+                ),
+                ConsoleItemMetaORM.workspace_id.in_(ordered_related),
+            )
         )
-    )
-    await _tombstone_workspace_ids(
-        session=session,
-        workspace_ids=sorted(all_related_ids),
-        now_ms=now_ms,
-    )
-    await _mark_intents_delete_requested(
-        session=session,
-        canonical_project_ids=canonical_project_ids,
-        tombstone_ids=all_related_ids,
-        now_ms=now_ms,
     )
     await session.commit()
 
@@ -718,25 +485,24 @@ async def _archive_project_organizations(
     for workspace_id in sorted(related_ids - surviving_workspaces):
         if not is_canonical_non_nil_uuid(value=workspace_id):
             continue
-        outcome = await organizations.fetch_workspace_organization(workspace_id=UUID(workspace_id))
+        outcome = await organizations.fetch_workspace_organizations(workspace_id=UUID(workspace_id))
         raise_on_orchestration_rejection(outcome=outcome)
         read = outcome.response
-        if "workspaceId" not in read:
+        if "organizations" not in read:
             continue
-        organization, activity = read["organization"], read["activity"]
-        if organization is None:
-            continue
-        if expected_project is not None and workspace_id != expected_project.workspace_id:
-            raise BaseExcept(
-                status_code=status.HTTP_409_CONFLICT,
-                code="PROJECT_DELETE_TARGET_CHANGED",
-                message=(
-                    "The guarded project has an active organization on a historical workspace "
-                    "outside the confirmed target."
-                ),
-                retryable=False,
-            )
-        if activity is not None:
+        for entry in read["organizations"]:
+            organization = entry["organization"]
+            activity = entry["activity"]
+            if expected_project is not None and workspace_id != expected_project.workspace_id:
+                raise BaseExcept(
+                    status_code=status.HTTP_409_CONFLICT,
+                    code="PROJECT_DELETE_TARGET_CHANGED",
+                    message=(
+                        "The guarded project has an active organization on a historical workspace "
+                        "outside the confirmed target."
+                    ),
+                    retryable=False,
+                )
             active[organization["organizationId"]] = activity
     for organization_id, activity in active.items():
         detail = _busy_detail(activity=activity)
@@ -760,7 +526,7 @@ async def delete_console_project_db(
     session: AsyncSession,
     project_id: str,
 ) -> list[ConsoleProjectItem]:
-    """Delete a Console project, tombstone all aliased IDs, and flag intents in one transaction.
+    """Hard-delete a Console project, its scope intents, and workspace metadata in one transaction.
 
     Args:
         session: Open async console database session.
@@ -770,7 +536,7 @@ async def delete_console_project_db(
     """
     cleaned = project_id.strip()
     if cleaned:
-        await _atomic_delete_and_tombstone(session=session, raw_ids=(cleaned,))
+        await _atomic_hard_delete_project_rows(session=session, raw_ids=(cleaned,))
     result = await load_console_projects(session=session)
     return result
 
@@ -780,21 +546,17 @@ async def batch_delete_console_projects_db(
     session: AsyncSession,
     project_ids: list[str],
 ) -> BatchDeleteConsoleProjectsResponse:
-    """Atomically remove matching local projects, tombstone aliased IDs, and flag intents.
+    """Atomically hard-delete matching local projects, scope intents, and workspace metadata.
 
     Args:
         session: Open async console database session.
-        project_ids: Validated list of project or workspace IDs to remove or hide.
+        project_ids: Validated list of project or workspace IDs to hard-delete.
     Return:
-        BatchDeleteConsoleProjectsResponse containing remaining projects and hidden IDs.
+        BatchDeleteConsoleProjectsResponse containing remaining projects.
     """
-    await _atomic_delete_and_tombstone(session=session, raw_ids=sorted(set(project_ids)))
+    await _atomic_hard_delete_project_rows(session=session, raw_ids=sorted(set(project_ids)))
     projects = await load_console_projects(session=session)
-    hidden_workspace_ids = await load_hidden_workspace_ids(session=session)
-    result = BatchDeleteConsoleProjectsResponse(
-        projects=projects,
-        hidden_workspace_ids=hidden_workspace_ids,
-    )
+    result = BatchDeleteConsoleProjectsResponse(projects=projects)
     return result
 
 
@@ -878,14 +640,16 @@ async def delete_console_project_locked(
     database: ConsoleDatabase,
     lock_registry: KeyedProjectLockRegistry,
     orchestration_calling: OrchestrationCalling,
+    forge_calling: ForgeCalling,
     project_id: str,
 ) -> ConsoleProjectsResponse:
-    """Under the canonical identity locks, archive the project's Organization, then delete it.
+    """Under canonical locks, archive idle Organizations, remove orphan Forge Locations, and delete.
 
     Args:
         database: Application-scoped ConsoleDatabase owner.
         lock_registry: Application-scoped canonical identity lock registry.
         orchestration_calling: Request-scoped Orchestration caller.
+        forge_calling: Request-scoped Forge caller for orphaned Forge location cleanup.
         project_id: Target project or adopted workspace identifier.
     Return:
         Updated ConsoleProjectsResponse.
@@ -910,6 +674,14 @@ async def delete_console_project_locked(
             orchestration_calling=orchestration_calling,
             raw_ids=(cleaned,),
         )
+        orphan_locations = await _collect_orphan_forge_location_ids(
+            database=database,
+            raw_ids=(cleaned,),
+        )
+        await _remove_orphan_forge_locations(
+            forge_calling=forge_calling,
+            orphan_location_ids=orphan_locations,
+        )
         session = database.create_session()
         try:
             projects = await delete_console_project_db(session=session, project_id=cleaned)
@@ -924,19 +696,21 @@ async def batch_delete_console_projects_locked(
     database: ConsoleDatabase,
     lock_registry: KeyedProjectLockRegistry,
     orchestration_calling: OrchestrationCalling,
+    forge_calling: ForgeCalling,
     project_ids: list[str],
     expected_project: ExpectedConsoleProjectDeleteTarget | None = None,
 ) -> BatchDeleteConsoleProjectsResponse:
-    """Under canonical locks, archive every project's Organization, then batch-delete projects.
+    """Under canonical locks, archive idle Organizations, remove orphan Forge Locations, and delete.
 
     Args:
         database: Application-scoped ConsoleDatabase owner.
         lock_registry: Application-scoped canonical identity lock registry.
         orchestration_calling: Request-scoped Orchestration caller.
+        forge_calling: Request-scoped Forge caller for orphaned Forge location cleanup.
         project_ids: Validated list of project or workspace IDs.
         expected_project: Optional exact project snapshot for guarded deletion.
     Return:
-        BatchDeleteConsoleProjectsResponse containing remaining projects and hidden IDs.
+        BatchDeleteConsoleProjectsResponse containing remaining projects.
     """
     await database.ensure_schema()
     ordered_ids = sorted(set(project_ids))
@@ -956,6 +730,14 @@ async def batch_delete_console_projects_locked(
             orchestration_calling=orchestration_calling,
             raw_ids=ordered_ids,
             expected_project=expected_project,
+        )
+        orphan_locations = await _collect_orphan_forge_location_ids(
+            database=database,
+            raw_ids=ordered_ids,
+        )
+        await _remove_orphan_forge_locations(
+            forge_calling=forge_calling,
+            orphan_location_ids=orphan_locations,
         )
         session = database.create_session()
         try:

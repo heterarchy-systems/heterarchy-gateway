@@ -22,7 +22,10 @@ from app.forge.schema.dag_run.workspace.forge_dag_run_workspace_schema import (
     ForgeDagRunWorkspaceGetResponse,
     ForgeDagRunWorkspaceProvisionResponse,
 )
-from app.forge.schema.location.forge_location_schema import ForgeLocationListResponse
+from app.forge.schema.location.forge_location_schema import (
+    ForgeLocationListResponse,
+    ForgeLocationRemoveResponse,
+)
 from app.forge.schema.workspace.forge_workspace_inventory_schema import (
     ForgeWorkspaceInventoryResponse,
 )
@@ -57,6 +60,7 @@ from app.orchestration.schema.dag_run.orchestration_dag_run_run_schema import (
     CreateDagRunResponse,
     DagRunInspectionResponse,
     DagRunListResponse,
+    DeleteDagRunResponse,
     ForgeCreateDagRunResponse,
     KillDagRunMemberResponse,
 )
@@ -88,11 +92,14 @@ from app.orchestration.schema.forge_dashboard.orchestration_forge_dashboard_sche
 from app.orchestration.schema.organization.orchestration_native_organization_schema import (
     OrganizationArchiveResponse,
     OrganizationCreateResponse,
+    OrganizationDeleteResponse,
     OrganizationLedgerResponse,
     OrganizationListResponse,
     OrganizationTeamMutationResponse,
     ProjectOrganizationResponse,
+    ProjectOrganizationsResponse,
     WorkspaceOrganizationResponse,
+    WorkspaceOrganizationsResponse,
 )
 from app.orchestration.schema.organization.orchestration_organization_governance_schema import (
     OrganizationGovernanceAdvanceResponse,
@@ -134,6 +141,7 @@ from app.orchestration.schema.organization.orchestration_team_schema import (
     TeamPageResponse,
 )
 from app.orchestration.schema.organization_collab.orchestration_organization_collab_schema import (
+    DeleteOrganizationCollabResponse,
     OrganizationCollabInspectionResponse,
     OrganizationCollabListResponse,
 )
@@ -159,6 +167,7 @@ def create_contract_catalog() -> dict[ContractName, type[BaseModel]]:
     """
     result: dict[ContractName, type[BaseModel]] = {
         ContractName.FORGE_LOCATION_LIST: ForgeLocationListResponse,
+        ContractName.FORGE_LOCATION_REMOVE: ForgeLocationRemoveResponse,
         ContractName.FORGE_WORKSPACE_LIST: ForgeWorkspaceListResponse,
         ContractName.FORGE_WORKSPACE_SCOPE_SNAPSHOT: ForgeWorkspaceListResponse,
         ContractName.FORGE_WORKSPACE_INVENTORY: ForgeWorkspaceInventoryResponse,
@@ -195,8 +204,11 @@ def create_contract_catalog() -> dict[ContractName, type[BaseModel]]:
         ContractName.ORCHESTRATION_ORGANIZATION_LIST: OrganizationListResponse,
         ContractName.ORCHESTRATION_ORGANIZATION_CREATE: OrganizationCreateResponse,
         ContractName.ORCHESTRATION_ORGANIZATION_ARCHIVE: OrganizationArchiveResponse,
+        ContractName.ORCHESTRATION_ORGANIZATION_DELETE: OrganizationDeleteResponse,
         ContractName.ORCHESTRATION_WORKSPACE_ORGANIZATION_READ: WorkspaceOrganizationResponse,
+        ContractName.ORCHESTRATION_WORKSPACE_ORGANIZATIONS_READ: WorkspaceOrganizationsResponse,
         ContractName.ORCHESTRATION_PROJECT_ORGANIZATION_READ: ProjectOrganizationResponse,
+        ContractName.ORCHESTRATION_PROJECT_ORGANIZATIONS_READ: ProjectOrganizationsResponse,
         ContractName.ORCHESTRATION_ORGANIZATION_LEDGER: OrganizationLedgerResponse,
         ContractName.ORCHESTRATION_ORGANIZATION_TEAM_CREATE: OrganizationTeamMutationResponse,
         ContractName.ORCHESTRATION_ORGANIZATION_TEAM_MEMBER_ADD: OrganizationTeamMutationResponse,
@@ -236,6 +248,7 @@ def create_contract_catalog() -> dict[ContractName, type[BaseModel]]:
         ContractName.ORCHESTRATION_ORGANIZATION_COLLAB_LAUNCH: OrganizationCollabInspectionResponse,
         ContractName.ORCHESTRATION_ORGANIZATION_COLLAB_LIST: OrganizationCollabListResponse,
         ContractName.ORCHESTRATION_ORGANIZATION_COLLAB_READ: OrganizationCollabInspectionResponse,
+        ContractName.ORCHESTRATION_ORGANIZATION_COLLAB_DELETE: DeleteOrganizationCollabResponse,
         ContractName.ORCHESTRATION_DAG_RUN_CREATE: CreateDagRunResponse,
         ContractName.ORCHESTRATION_DAG_RUN_FORGE_CREATE: ForgeCreateDagRunResponse,
         ContractName.ORCHESTRATION_DAG_RUN_LAUNCH: LaunchAutonomousDagRunResponse,
@@ -243,6 +256,7 @@ def create_contract_catalog() -> dict[ContractName, type[BaseModel]]:
         ContractName.ORCHESTRATION_DAG_RUN_RESUME: DagRunDriverControlResponse,
         ContractName.ORCHESTRATION_DAG_RUN_LIST: DagRunListResponse,
         ContractName.ORCHESTRATION_DAG_RUN_GET: DagRunInspectionResponse,
+        ContractName.ORCHESTRATION_DAG_RUN_DELETE: DeleteDagRunResponse,
         ContractName.ORCHESTRATION_DAG_RUN_USAGE_READ: DagRunUsageResponse,
         ContractName.ORCHESTRATION_DAG_RUN_MEMBER_ADD: DagRunMemberSchema,
         ContractName.ORCHESTRATION_DAG_RUN_MEMBER_KILL: KillDagRunMemberResponse,

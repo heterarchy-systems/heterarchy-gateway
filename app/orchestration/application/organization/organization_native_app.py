@@ -14,6 +14,7 @@ from app.orchestration.application.inner_dto.organization.organization_native_in
     OrganizationCapacityDto,
     OrganizationCreateCommandDto,
     OrganizationCreateResponseDto,
+    OrganizationDeleteResponseDto,
     OrganizationDto,
     OrganizationLedgerResponseDto,
     OrganizationListResponseDto,
@@ -22,15 +23,19 @@ from app.orchestration.application.inner_dto.organization.organization_native_in
     OrganizationTeamLeadershipDto,
     OrganizationTeamMutationResponseDto,
     WorkspaceOrganizationDto,
+    WorkspaceOrganizationEntryDto,
+    WorkspaceOrganizationsDto,
 )
 from app.orchestration.application.inner_dto.types.organization.organization_native_types import (
     OrganizationArchiveRequestDict,
     OrganizationCreateResponseDict,
+    OrganizationDeleteResponseDict,
     OrganizationDict,
     OrganizationLedgerResponseDict,
     OrganizationListResponseDict,
     OrganizationTeamMutationResponseDict,
     WorkspaceOrganizationResponseDict,
+    WorkspaceOrganizationsResponseDict,
 )
 from app.orchestration.application.orchestration_command_utils import (
     execute_orchestration_operation,
@@ -51,12 +56,14 @@ from app.orchestration.schema.organization.orchestration_native_organization_sch
     OrganizationArchiveResponse,
     OrganizationCapacitySchema,
     OrganizationCreateResponse,
+    OrganizationDeleteResponse,
     OrganizationLedgerResponse,
     OrganizationListResponse,
     OrganizationSchema,
     OrganizationTeamMutationResponse,
     OrganizationTeamSchema,
     WorkspaceOrganizationResponse,
+    WorkspaceOrganizationsResponse,
 )
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.ingredient_element.orchestration.organization_enums import (
@@ -83,6 +90,9 @@ def to_organization_dto(organization: OrganizationSchema) -> OrganizationDto:
         profile_id=organization.orchestrator.profile_id,
         participation_id=organization.orchestrator.participation_id,
         display_name=organization.orchestrator.display_name,
+        cli_engine=organization.orchestrator.cli_engine,
+        model_id=organization.orchestrator.model_id,
+        reasoning_effort=organization.orchestrator.reasoning_effort,
     )
     result = OrganizationDto(
         organization_id=organization.organization_id,
@@ -249,6 +259,70 @@ def _parse_workspace_read(
     return result
 
 
+def _parse_workspace_organizations(
+    payload: JsonValue,
+    *,
+    workspace_id: UUID,
+) -> WorkspaceOrganizationsResponseDict:
+    """Parse and fence a multi-Organization workspace lookup response.
+
+    Args:
+        payload: Raw JSON payload from Orchestration.
+        workspace_id: Expected workspace UUID.
+    Return:
+        Validated WorkspaceOrganizationsResponseDict.
+    """
+    schema = WorkspaceOrganizationsResponse.model_validate(payload)
+    if schema.workspace_id != workspace_id:
+        raise ValueError("Workspace Organizations read answered a different workspace")
+    entries = tuple(
+        WorkspaceOrganizationEntryDto(
+            organization=to_organization_dto(organization=entry.organization),
+            activity=OrganizationActivityDto(
+                running_runs=entry.activity.running_runs,
+                open_missions=entry.activity.open_missions,
+                open_governance=entry.activity.open_governance,
+                dispatched_turns=entry.activity.dispatched_turns,
+            ),
+            latest_work_title=entry.latest_work_title,
+            has_active_work=entry.has_active_work,
+            active_team_count=entry.active_team_count,
+            total_member_count=entry.total_member_count,
+        )
+        for entry in schema.organizations
+    )
+    result = WorkspaceOrganizationsDto(
+        workspace_id=schema.workspace_id,
+        organizations=entries,
+    ).to_dict()
+    return result
+
+
+def _parse_organization_delete(
+    payload: JsonValue,
+    *,
+    organization_id: UUID,
+) -> OrganizationDeleteResponseDict:
+    """Parse and fence an authoritative native Organization hard-delete response.
+
+    Args:
+        payload: Raw JSON payload from Orchestration.
+        organization_id: Expected Organization UUID.
+    Return:
+        Validated OrganizationDeleteResponseDict.
+    """
+    schema = OrganizationDeleteResponse.model_validate(payload)
+    if schema.organization_id != organization_id:
+        raise ValueError("Organization delete answered a different Organization")
+    result = OrganizationDeleteResponseDto(
+        organization_id=schema.organization_id,
+        deleted=schema.deleted,
+        deleted_dag_run_ids=tuple(schema.deleted_dag_run_ids),
+        deleted_team_ids=tuple(schema.deleted_team_ids),
+    ).to_dict()
+    return result
+
+
 def _parse_organization_archive(payload: JsonValue, *, organization_id: UUID) -> OrganizationDict:
     """Parse and verify a native Organization archive response.
 
@@ -395,6 +469,48 @@ class OrganizationNativeApplication:
             method="GET",
             path=f"{_WORKSPACES_PATH}/{workspace_id}/organization",
             parse_result=partial(_parse_workspace_read, workspace_id=workspace_id),
+            result_statuses=(status.HTTP_200_OK,),
+        )
+        return result
+
+    async def fetch_workspace_organizations(
+        self,
+        *,
+        workspace_id: UUID,
+    ) -> OrchestrationOutcomeDto[WorkspaceOrganizationsResponseDict]:
+        """Read all ACTIVE Organizations of one workspace ordered newest first.
+
+        Args:
+            workspace_id: Orchestration workspace UUID.
+        Return:
+            Original source HTTP status and typed workspace Organizations list or backend error.
+        """
+        result = await execute_orchestration_operation(
+            calling=self._calling,
+            method="GET",
+            path=f"{_WORKSPACES_PATH}/{workspace_id}/organizations",
+            parse_result=partial(_parse_workspace_organizations, workspace_id=workspace_id),
+            result_statuses=(status.HTTP_200_OK,),
+        )
+        return result
+
+    async def delete_organization(
+        self,
+        *,
+        organization_id: UUID,
+    ) -> OrchestrationOutcomeDto[OrganizationDeleteResponseDict]:
+        """Authoritatively hard-delete one native Organization on Orchestration.
+
+        Args:
+            organization_id: Canonical Organization UUID.
+        Return:
+            Original source HTTP status and hard-delete receipt or backend error.
+        """
+        result = await execute_orchestration_operation(
+            calling=self._calling,
+            method="DELETE",
+            path=f"{_ORGANIZATIONS_PATH}/{organization_id}",
+            parse_result=partial(_parse_organization_delete, organization_id=organization_id),
             result_statuses=(status.HTTP_200_OK,),
         )
         return result

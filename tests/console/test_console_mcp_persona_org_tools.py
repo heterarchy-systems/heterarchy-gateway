@@ -679,3 +679,46 @@ def test_mcp_create_organization_surfaces_unknown_project_as_is_error(
         )
     assert is_err is True
     assert "PROJECT_NOT_FOUND" in text
+
+
+def test_mcp_delete_organization_calls_authoritative_hard_delete(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """heterarchy_delete_organization calls DELETE /internal/v1/organizations/{id} and cleans Console."""
+    monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.delenv("GATEWAY_MCP_REQUIRE_OAUTH", raising=False)
+    monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
+    deleted_paths: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if (
+            request.method == "DELETE"
+            and request.url.path == f"/internal/v1/organizations/{_ORG_ID}"
+        ):
+            deleted_paths.append(request.url.path)
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={
+                    "organizationId": _ORG_ID,
+                    "deleted": True,
+                    "deletedDagRunIds": [],
+                    "deletedTeamIds": [_TEAM_ID],
+                },
+            )
+        return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
+
+    with (
+        GatewayTestClientBuilder().with_test_redis().with_handler(handler).build_client() as client
+    ):
+        is_err, text = _call_mcp_tool(
+            client,
+            name="heterarchy_delete_organization",
+            arguments={"organization_id": _ORG_ID},
+        )
+    assert is_err is False, text
+    parsed = json.loads(text)
+    assert parsed["organization_id"] == _ORG_ID
+    assert parsed["deleted"] is True
+    assert parsed["deleted_team_ids"] == [_TEAM_ID]
+    assert deleted_paths == [f"/internal/v1/organizations/{_ORG_ID}"]

@@ -12,14 +12,16 @@ from app.console.schema.discussion.console_discussion_persona_schema import (
     UpsertDiscussionPersonaRequest,
     UpsertModeratorSystemPromptRequest,
 )
-from app.console.utils.discussion_payload_utils import (
-    forward_orchestration_json,
-    normalize_discussion_persona_item_payload,
-    normalize_discussion_persona_list_payload,
+from app.console.utils.discussion_request_validation_utils import (
     validate_and_serialize_moderator_prompt_upsert,
     validate_discussion_path_segment,
     validate_moderator_prompt_not_builtin,
 )
+from app.console.utils.discussion_response_normalize_utils import (
+    normalize_discussion_persona_item_payload,
+    normalize_discussion_persona_list_payload,
+)
+from app.console.utils.discussion_upstream_utils import forward_orchestration_json
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.types.base_types import JsonValue
 

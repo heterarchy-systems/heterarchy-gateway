@@ -20,7 +20,7 @@ from app.console.application.mcp_registry.console_mcp_dag_launch_app import (
     resolve_workspace_dag_run_mcp_context,
 )
 from app.console.application.mcp_registry.console_mcp_registry_app import (
-    ConsoleMcpRegistryApplication,
+    ConsoleMcpCatalogReadApplication,
 )
 from app.console.application.mcp_registry.console_mcp_role_mount_app import (
     resolve_chat_runner_mcp_mount,
@@ -30,10 +30,11 @@ from app.console.application.mcp_registry.console_mcp_runner_sync_app import (
     build_runner_mcp_servers_payload,
     is_forbidden_gateway_admin_mcp_url,
 )
-from app.console.application.organization.console_org_ceo_room_app import (
-    _resolve_ceo_readonly_mcp_mount,
+from app.console.application.organization.console_org_ceo_room_context_app import (
+    _resolve_ceo_mcp_mount,
 )
 from app.console.database.console_db_engine import ConsoleDatabase
+from app.console.database.console_hub_orm import ConsoleProjectORM
 from app.console.database.console_mcp_registry_orm import ConsoleMcpServerORM
 from app.console.schema.mcp_registry.console_mcp_registry_schema import (
     ConsoleMcpServerItem,
@@ -49,6 +50,7 @@ from app.shared.ingredient_element.gateway.console_mcp_registry_enums import (
     McpScopeEnum,
 )
 from app.shared.types.base_types import JsonObject, JsonValue
+from tests.shared.discussion_test_builder import write_executable as _write_executable
 from tests.shared.gateway_test_builder import GatewaySettingsBuilder, GatewayTestClientBuilder
 from tests.shared.postgres_test_schema import IsolatedPostgresSchema
 
@@ -143,7 +145,7 @@ def test_mcp_registry_probe_is_workspace_scoped_and_returns_only_closed_status(
         server_payload = {
             "serverId": "diagnostic-server",
             "transport": "streamable_http",
-            "url": "https://mcp.example.invalid/mcp",
+            "url": "http://127.0.0.1:8787/mcp",
             "accessClass": "read_only",
             "scope": "workspace",
             "workspaceIds": [workspace_id],
@@ -273,15 +275,14 @@ def test_r2_mcp_registry_validation_secret_redaction_and_role_scope_isolation(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Enforce transport/secret validation and block write_capable MCPs on read-only DAG roles."""
+    """Enforce input/transport/secret/URL/envKey validation and role-scope isolation fail-closed."""
     monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
 
-    with GatewayTestClientBuilder().build_client() as client:
-        # 1. Secret smuggling via '=' in envKeys fails closed with 422.
-        secret_leak = client.put(
-            "/diagnostics/console/mcp-registry/alexandria",
-            json={
+    invalid_put_cases: dict[str, tuple[str, JsonObject, int]] = {
+        "secret_in_env_keys": (
+            "alexandria",
+            {
                 "serverId": "alexandria",
                 "transport": "streamable_http",
                 "url": "https://127.0.0.1:8787/mcp",
@@ -289,25 +290,22 @@ def test_r2_mcp_registry_validation_secret_redaction_and_role_scope_isolation(
                 "accessClass": "read_only",
                 "enabled": True,
             },
-        )
-        assert secret_leak.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-
-        # 2. Invalid transport mixes (stdio with url, streamable_http with command) fail 422.
-        bad_stdio = client.put(
-            "/diagnostics/console/mcp-registry/bad-stdio",
-            json={
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+        ),
+        "stdio_with_url": (
+            "bad-stdio",
+            {
                 "serverId": "bad-stdio",
                 "transport": "stdio",
                 "url": "https://127.0.0.1:8000/mcp",
                 "accessClass": "read_only",
                 "enabled": True,
             },
-        )
-        assert bad_stdio.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-
-        bad_http = client.put(
-            "/diagnostics/console/mcp-registry/bad-http",
-            json={
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+        ),
+        "http_with_command": (
+            "bad-http",
+            {
                 "serverId": "bad-http",
                 "transport": "streamable_http",
                 "command": "npx",
@@ -315,13 +313,101 @@ def test_r2_mcp_registry_validation_secret_redaction_and_role_scope_isolation(
                 "accessClass": "read_only",
                 "enabled": True,
             },
-        )
-        assert bad_http.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+        ),
+        "malformed_put_id": (
+            "BAD_UPPER",
+            {
+                "serverId": "alexandria",
+                "transport": "streamable_http",
+                "url": "https://mcp.example.com/mcp",
+                "accessClass": "read_only",
+                "enabled": True,
+            },
+            status.HTTP_400_BAD_REQUEST,
+        ),
+        "path_payload_mismatch": (
+            "other-id",
+            {
+                "serverId": "alexandria",
+                "transport": "streamable_http",
+                "url": "http://127.0.0.1:8787/mcp",
+                "accessClass": "read_only",
+                "enabled": True,
+            },
+            status.HTTP_400_BAD_REQUEST,
+        ),
+        "oversized_arg": (
+            "oversized-arg",
+            {
+                "serverId": "oversized-arg",
+                "transport": "stdio",
+                "command": "uvx",
+                "args": ["x" * 513],
+                "accessClass": "read_only",
+                "enabled": True,
+            },
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+        ),
+        **{
+            f"rejected_url_{idx}": (
+                "bad-url",
+                {
+                    "serverId": "bad-url",
+                    "transport": "streamable_http",
+                    "url": bad_url,
+                    "accessClass": "read_only",
+                    "enabled": True,
+                },
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+            )
+            for idx, bad_url in enumerate(
+                (
+                    "https://user:supersecret@mcp.example.com/mcp",
+                    "http://mcp.example.com/mcp",
+                    "https://mcp.example.com/mcp?q='quote'",
+                    "HTTP://127.0.0.1:8787/mcp",
+                )
+            )
+        },
+        **{
+            f"rejected_env_{key}": (
+                "bad-env",
+                {
+                    "serverId": "bad-env",
+                    "transport": "stdio",
+                    "command": "uvx",
+                    "args": ["mcp-tool"],
+                    "envKeys": [key],
+                    "accessClass": "read_only",
+                    "enabled": True,
+                },
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+            )
+            for key in ("LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "PATH", "TMPDIR", "alexandria_token")
+        },
+    }
 
-        # 3. Register read_only + write_capable + disabled servers cleanly.
-        reg_ro = client.put(
-            "/diagnostics/console/mcp-registry/alexandria",
-            json={
+    with GatewayTestClientBuilder().build_client() as client:
+        for case_name, (slug, payload, expected_status) in invalid_put_cases.items():
+            resp = client.put(f"/diagnostics/console/mcp-registry/{slug}", json=payload)
+            assert resp.status_code == expected_status, (case_name, resp.text)
+
+        assert (
+            client.delete("/diagnostics/console/mcp-registry/INVALID%20ID!").status_code
+            == status.HTTP_400_BAD_REQUEST
+        )
+        assert (
+            client.post(
+                "/diagnostics/console/mcp-registry/resolve-role-mount",
+                json={"role": "WORKER", "requestedServerIds": ["BAD UPPER!"]},
+            ).status_code
+            == status.HTTP_422_UNPROCESSABLE_CONTENT
+        )
+
+        # Register read_only, write_capable, disabled, loopback/https variants cleanly.
+        registrations: dict[str, JsonObject] = {
+            "alexandria": {
                 "serverId": "alexandria",
                 "displayName": "Alexandria Knowledge Base",
                 "transport": "streamable_http",
@@ -331,12 +417,7 @@ def test_r2_mcp_registry_validation_secret_redaction_and_role_scope_isolation(
                 "enabled": True,
                 "description": "Read-only project memory search.",
             },
-        )
-        assert reg_ro.status_code == status.HTTP_200_OK, reg_ro.text
-
-        reg_rw = client.put(
-            "/diagnostics/console/mcp-registry/github-write",
-            json={
+            "github-write": {
                 "serverId": "github-write",
                 "displayName": "GitHub Repo Writer",
                 "transport": "stdio",
@@ -347,12 +428,7 @@ def test_r2_mcp_registry_validation_secret_redaction_and_role_scope_isolation(
                 "enabled": True,
                 "description": "Write-capable external PR/issue tool.",
             },
-        )
-        assert reg_rw.status_code == status.HTTP_200_OK, reg_rw.text
-
-        reg_disabled = client.put(
-            "/diagnostics/console/mcp-registry/disabled-ro",
-            json={
+            "disabled-ro": {
                 "serverId": "disabled-ro",
                 "transport": "stdio",
                 "command": "uvx",
@@ -360,21 +436,10 @@ def test_r2_mcp_registry_validation_secret_redaction_and_role_scope_isolation(
                 "accessClass": "read_only",
                 "enabled": False,
             },
-        )
-        assert reg_disabled.status_code == status.HTTP_200_OK
-
-        # 4. Path vs payload serverId mismatch returns 400.
-        mismatch = client.put(
-            "/diagnostics/console/mcp-registry/other-id",
-            json={
-                "serverId": "alexandria",
-                "transport": "streamable_http",
-                "url": "http://127.0.0.1:8787/mcp",
-                "accessClass": "read_only",
-                "enabled": True,
-            },
-        )
-        assert mismatch.status_code == status.HTTP_400_BAD_REQUEST
+        }
+        for slug, payload in registrations.items():
+            ok = client.put(f"/diagnostics/console/mcp-registry/{slug}", json=payload)
+            assert ok.status_code == status.HTTP_200_OK, (slug, ok.text)
 
         listing = client.get("/diagnostics/console/mcp-registry")
         assert listing.status_code == status.HTTP_200_OK
@@ -384,7 +449,6 @@ def test_r2_mcp_registry_validation_secret_redaction_and_role_scope_isolation(
             "github-write",
         ]
 
-        # 5. Mechanical filtering: read-only roles NEVER receive write_capable or disabled MCPs.
         for ro_role in ("RESEARCHER", "COORDINATOR", "REVIEWER", "VERIFIER", "SYNTHESIZER"):
             resolved = client.post(
                 "/diagnostics/console/mcp-registry/resolve-role-mount",
@@ -397,7 +461,6 @@ def test_r2_mcp_registry_validation_secret_redaction_and_role_scope_isolation(
             assert body["excludedServerIds"] == ["disabled-ro", "github-write"]
             assert body["mcpProfileHash"].startswith("sha256:")
 
-            # Explicit request of write_capable on read-only role MUST fail closed with 403.
             explicit_forbidden = client.post(
                 "/diagnostics/console/mcp-registry/resolve-role-mount",
                 json={"role": ro_role, "requestedServerIds": ["alexandria", "github-write"]},
@@ -405,7 +468,6 @@ def test_r2_mcp_registry_validation_secret_redaction_and_role_scope_isolation(
             assert explicit_forbidden.status_code == status.HTTP_403_FORBIDDEN, ro_role
             assert explicit_forbidden.json()["code"] == "MCP_WRITE_CAPABLE_FORBIDDEN_FOR_ROLE"
 
-        # 6. Worker & chat can mount enabled write_capable + read_only MCPs cleanly.
         for rw_role in ("WORKER", "HELPER", "chat"):
             allowed = client.post(
                 "/diagnostics/console/mcp-registry/resolve-role-mount",
@@ -418,7 +480,6 @@ def test_r2_mcp_registry_validation_secret_redaction_and_role_scope_isolation(
                 "github-write",
             ]
 
-        # 7. Delete removes entry cleanly and updates listing.
         deleted = client.delete("/diagnostics/console/mcp-registry/disabled-ro")
         assert deleted.status_code == status.HTTP_200_OK
         assert [s["serverId"] for s in deleted.json()["servers"]] == [
@@ -426,61 +487,6 @@ def test_r2_mcp_registry_validation_secret_redaction_and_role_scope_isolation(
             "github-write",
         ]
 
-
-def test_r2_mcp_registry_rejects_malformed_ids_url_secrets_non_loopback_http_and_protected_env_keys(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Reject malformed slugs cleanly (400/422) and mirror Runner URL, arg, and envKey fail-closed checks."""
-    monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
-    monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
-
-    with GatewayTestClientBuilder().build_client() as client:
-        # 1. Malformed server_id on PUT / DELETE / resolve-role-mount never escapes as HTTP 500.
-        bad_put_id = client.put(
-            "/diagnostics/console/mcp-registry/BAD_UPPER",
-            json={
-                "serverId": "alexandria",
-                "transport": "streamable_http",
-                "url": "https://mcp.example.com/mcp",
-                "accessClass": "read_only",
-                "enabled": True,
-            },
-        )
-        assert bad_put_id.status_code == status.HTTP_400_BAD_REQUEST
-
-        bad_del_id = client.delete("/diagnostics/console/mcp-registry/INVALID%20ID!")
-        assert bad_del_id.status_code == status.HTTP_400_BAD_REQUEST
-
-        bad_mount_ids = client.post(
-            "/diagnostics/console/mcp-registry/resolve-role-mount",
-            json={"role": "WORKER", "requestedServerIds": ["BAD UPPER!"]},
-        )
-        assert bad_mount_ids.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-
-        # 2. Embedded credentials, quotes, and non-loopback plaintext http:// fail closed 422.
-        for rejected_url in (
-            "https://user:supersecret@mcp.example.com/mcp",
-            "http://mcp.example.com/mcp",
-            "https://mcp.example.com/mcp?q='quote'",
-            "HTTP://127.0.0.1:8787/mcp",
-        ):
-            bad_url_resp = client.put(
-                "/diagnostics/console/mcp-registry/bad-url",
-                json={
-                    "serverId": "bad-url",
-                    "transport": "streamable_http",
-                    "url": rejected_url,
-                    "accessClass": "read_only",
-                    "enabled": True,
-                },
-            )
-            assert bad_url_resp.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, (
-                rejected_url,
-                bad_url_resp.text,
-            )
-
-        # Loopback http:// (localhost / ::1) and remote https:// remain permitted.
         for slug, ok_url in (
             ("loopback-localhost", "http://localhost:8787/mcp"),
             ("loopback-v6", "http://[::1]:8787/mcp"),
@@ -497,54 +503,6 @@ def test_r2_mcp_registry_rejects_malformed_ids_url_secrets_non_loopback_http_and
                 },
             )
             assert ok_resp.status_code == status.HTTP_200_OK, (slug, ok_resp.text)
-
-        # 3. Oversized stdio args (> MAX_ARG_CHARS=512) fail closed 422.
-        oversized_arg = client.put(
-            "/diagnostics/console/mcp-registry/oversized-arg",
-            json={
-                "serverId": "oversized-arg",
-                "transport": "stdio",
-                "command": "uvx",
-                "args": ["x" * 513],
-                "accessClass": "read_only",
-                "enabled": True,
-            },
-        )
-        assert oversized_arg.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-
-        # 4. Protected envKeys and lowercase envKeys fail closed 422 matching Runner.
-        for rejected_env_key in (
-            "LD_PRELOAD",
-            "DYLD_INSERT_LIBRARIES",
-            "PATH",
-            "TMPDIR",
-            "alexandria_token",
-        ):
-            bad_env = client.put(
-                "/diagnostics/console/mcp-registry/bad-env",
-                json={
-                    "serverId": "bad-env",
-                    "transport": "stdio",
-                    "command": "uvx",
-                    "args": ["mcp-tool"],
-                    "envKeys": [rejected_env_key],
-                    "accessClass": "read_only",
-                    "enabled": True,
-                },
-            )
-            assert bad_env.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, (
-                rejected_env_key,
-                bad_env.text,
-            )
-
-
-def _write_executable(*, directory: Path, name: str) -> Path:
-    """Create a minimal runnable POSIX shell script for stdio/CLI executable tests."""
-    directory.mkdir(parents=True, exist_ok=True)
-    target = directory / name
-    target.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-    target.chmod(0o755)
-    return target
 
 
 def _register_project(
@@ -1156,7 +1114,10 @@ def test_r2_mcp_runner_live_sync_preserves_servers_and_chat_forwards_scoped_moun
             },
         )
         assert legacy_chat.status_code == status.HTTP_200_OK
-        assert "mcp_mount_policy" not in recorder.run_posts[-1]
+        assert recorder.run_posts[-1]["mcp_mount_policy"] == {
+            "server_ids": [],
+            "require_read_only_mcp": True,
+        }
 
         # Register sync-eligible global HTTP (ro + rw) and workspace runnable stdio MCP servers.
         assert (
@@ -1458,45 +1419,44 @@ def test_mcp_pin_validation_rejects_access_duplicates_and_unsupported_https(
         assert https.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
 
-@pytest.mark.parametrize(
-    ("runner_status", "runner_payload"),
-    (
-        (status.HTTP_200_OK, {"mcp_servers": []}),
-        (status.HTTP_200_OK, {"ok": True}),
-        (status.HTTP_404_NOT_FOUND, {"code": "NOT_FOUND"}),
-    ),
-)
 def test_mcp_registry_does_not_treat_wrong_runner_echo_as_applied(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    runner_status: int,
-    runner_payload: JsonObject,
 ) -> None:
     monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
+    reply_cases: dict[str, tuple[int, JsonObject]] = {
+        "empty_servers": (status.HTTP_200_OK, {"mcp_servers": []}),
+        "missing_servers_key": (status.HTTP_200_OK, {"ok": True}),
+        "not_found": (status.HTTP_404_NOT_FOUND, {"code": "NOT_FOUND"}),
+    }
+    current_reply: list[tuple[int, JsonObject]] = [(status.HTTP_200_OK, {"mcp_servers": []})]
 
     def runner_config_handler(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(runner_status, json=runner_payload)
+        code, body = current_reply[0]
+        return httpx.Response(code, json=body)
 
     with (
         GatewayTestClientBuilder()
         .with_runner_config_handler(runner_config_handler)
         .build_client() as client
     ):
-        response = client.put(
-            "/diagnostics/console/mcp-registry/mcp-readback-check",
-            json={
-                "serverId": "mcp-readback-check",
-                "transport": "stdio",
-                "command": "/bin/echo",
-                "accessClass": "read_only",
-                "enabled": True,
-            },
-        )
-        assert response.status_code == status.HTTP_200_OK
-        assert response.json()["servers"][0]["serverId"] == "mcp-readback-check"
-        assert response.json()["runnerSyncStatus"] == "pending"
-        assert response.json()["runnerSyncSnapshotHash"].startswith("sha256:")
+        for case_name, reply in reply_cases.items():
+            current_reply[0] = reply
+            response = client.put(
+                "/diagnostics/console/mcp-registry/mcp-readback-check",
+                json={
+                    "serverId": "mcp-readback-check",
+                    "transport": "stdio",
+                    "command": "/bin/echo",
+                    "accessClass": "read_only",
+                    "enabled": True,
+                },
+            )
+            assert response.status_code == status.HTTP_200_OK, case_name
+            assert response.json()["servers"][0]["serverId"] == "mcp-readback-check", case_name
+            assert response.json()["runnerSyncStatus"] == "pending", case_name
+            assert response.json()["runnerSyncSnapshotHash"].startswith("sha256:"), case_name
 
 
 def test_mcp_sync_failure_blocks_chat_and_stream_launches_with_stale_runner_state(
@@ -1579,15 +1539,17 @@ async def test_ceo_empty_mcp_allowlist_sends_explicit_empty_mount_and_runner_sna
                     profile_hash,
                     mount_policy,
                     runner_sync_body,
-                ) = await _resolve_ceo_readonly_mcp_mount(
+                    mounted_server_ids,
+                ) = await _resolve_ceo_mcp_mount(
                     session=session,
                     workspace_id="2d89ddca-c911-4263-bd0a-b3322ee6d9ef",
                     configured_cli_paths={},
                 )
             assert profile_hash is None
+            assert mounted_server_ids == ()
             assert mount_policy == {
                 "server_ids": [],
-                "require_read_only_mcp": True,
+                "require_read_only_mcp": False,
             }
             assert runner_sync_body is not None
             assert runner_sync_body["mcp_servers"] == []
@@ -2075,7 +2037,7 @@ async def test_r2_runner_sync_and_dag_launch_exclude_gateway_admin_7979_mcp_urls
                     )
                 await session.commit()
             async with db.create_session() as read_session:
-                registry = ConsoleMcpRegistryApplication(session=read_session)
+                registry = ConsoleMcpCatalogReadApplication(session=read_session)
                 resolution = await registry.resolve_for_role(
                     request=ResolveMcpRoleMountRequest(
                         role=McpRoleScopeTargetEnum.WORKER,
@@ -2155,10 +2117,310 @@ async def test_r2_runner_sync_and_dag_launch_exclude_gateway_admin_7979_mcp_urls
                     workspace_id=workspace_id,
                 )
             assert empty_hash is None
-            assert empty_policy is None
+            assert empty_policy == {
+                "server_ids": [],
+                "require_read_only_mcp": True,
+            }
             assert empty_chat_sync is not None
             assert empty_chat_sync["mcp_servers"] == []
             assert empty_dag_context.runner_sync_body is not None
             assert empty_dag_context.runner_sync_body["mcp_servers"] == []
         finally:
             await db.dispose()
+
+
+def _make_mcp_server_orm(
+    *,
+    server_id: str,
+    display_name: str,
+    transport: McpRegistryTransportEnum,
+    access_class: McpAccessClassEnum,
+    scope: McpScopeEnum,
+    pinned_tools: list[dict[str, str]],
+    command: str | None = "/usr/bin/true",
+    url: str | None = None,
+    workspace_ids: list[str] | None = None,
+) -> ConsoleMcpServerORM:
+    return ConsoleMcpServerORM(
+        server_id=server_id,
+        display_name=display_name,
+        transport=transport.value,
+        command=command,
+        args_json=[],
+        url=url,
+        env_keys_json=[],
+        pinned_tools_json=pinned_tools,
+        access_class=access_class.value,
+        scope=scope.value,
+        workspace_ids_json=workspace_ids or [],
+        enabled=True,
+        description="",
+        updated_at_ms=1_000,
+    )
+
+
+@pytest.mark.asyncio
+async def test_mcp_read_pin_mounting_canonical_workspace_ids_and_explicit_empty_launch(
+    tmp_path: Path,
+) -> None:
+    """Verify bridged READ pins, project/workspace canonicalization, CEO room, and explicit []."""
+    project_id = "365a0baf-af8a-41cb-b6db-b47e84bb1129"
+    adopted_ws_id = "2d89ddca-c911-4263-bd0a-b3322ee6d9ef"
+    schema_hash = "a" * 64
+    async with IsolatedPostgresSchema() as pg_schema:
+        db = ConsoleDatabase.from_settings(
+            settings=(
+                GatewaySettingsBuilder().with_database_url(pg_schema.database_url).build_database()
+            )
+        )
+        try:
+            await db.ensure_schema()
+            async with db.create_session() as session:
+                session.add(
+                    ConsoleProjectORM(
+                        project_id=project_id,
+                        adopted_workspace_id=adopted_ws_id,
+                        display_name="sky-backcraft",
+                        host_path=str(tmp_path / "sky-backcraft"),
+                        created_at_ms=1_000,
+                        updated_at_ms=1_000,
+                    )
+                )
+                session.add_all(
+                    [
+                        _make_mcp_server_orm(
+                            server_id="local-ro",
+                            display_name="Local RO",
+                            transport=McpRegistryTransportEnum.STDIO,
+                            access_class=McpAccessClassEnum.READ_ONLY,
+                            scope=McpScopeEnum.GLOBAL,
+                            pinned_tools=[
+                                {
+                                    "tool_name": "read_note",
+                                    "input_schema_hash": schema_hash,
+                                    "access": "READ",
+                                }
+                            ],
+                        ),
+                        _make_mcp_server_orm(
+                            server_id="local-mixed",
+                            display_name="Local Mixed",
+                            transport=McpRegistryTransportEnum.STDIO,
+                            access_class=McpAccessClassEnum.WRITE_CAPABLE,
+                            scope=McpScopeEnum.WORKSPACE,
+                            workspace_ids=[adopted_ws_id],
+                            pinned_tools=[
+                                {
+                                    "tool_name": "lab_status",
+                                    "input_schema_hash": schema_hash,
+                                    "access": "READ",
+                                },
+                                {
+                                    "tool_name": "collect_data",
+                                    "input_schema_hash": "b" * 64,
+                                    "access": "WRITE",
+                                },
+                            ],
+                        ),
+                        _make_mcp_server_orm(
+                            server_id="local-unpinned-rw",
+                            display_name="Unpinned RW",
+                            transport=McpRegistryTransportEnum.STDIO,
+                            access_class=McpAccessClassEnum.WRITE_CAPABLE,
+                            scope=McpScopeEnum.GLOBAL,
+                            pinned_tools=[],
+                        ),
+                        _make_mcp_server_orm(
+                            server_id="remote-https-rw",
+                            display_name="Remote HTTPS RW",
+                            transport=McpRegistryTransportEnum.STREAMABLE_HTTP,
+                            access_class=McpAccessClassEnum.WRITE_CAPABLE,
+                            scope=McpScopeEnum.WORKSPACE,
+                            command=None,
+                            url="https://remote.example.com/mcp",
+                            workspace_ids=[adopted_ws_id],
+                            pinned_tools=[],
+                        ),
+                    ]
+                )
+                await session.commit()
+
+            async with db.create_session() as read_session:
+                app = ConsoleMcpCatalogReadApplication(session=read_session)
+                via_project = await app.resolve_for_role(
+                    request=ResolveMcpRoleMountRequest(
+                        role="RESEARCHER",
+                        workspaceId=UUID(project_id),
+                    )
+                )
+                via_adopted = await app.resolve_for_role(
+                    request=ResolveMcpRoleMountRequest(
+                        role="RESEARCHER",
+                        workspaceId=UUID(adopted_ws_id),
+                    )
+                )
+                assert [s.server_id for s in via_project.mounted_servers] == [
+                    "local-mixed",
+                    "local-ro",
+                ]
+                assert [s.server_id for s in via_adopted.mounted_servers] == [
+                    "local-mixed",
+                    "local-ro",
+                ]
+                _, ceo_policy, _, ceo_server_ids = await _resolve_ceo_mcp_mount(
+                    session=read_session,
+                    workspace_id=project_id,
+                    configured_cli_paths={},
+                )
+                assert ceo_policy is not None
+                assert ceo_policy["server_ids"] == [
+                    "local-mixed",
+                    "local-ro",
+                    "local-unpinned-rw",
+                    "remote-https-rw",
+                ]
+                assert ceo_server_ids == (
+                    "local-mixed",
+                    "local-ro",
+                    "local-unpinned-rw",
+                    "remote-https-rw",
+                )
+                assert ceo_policy["require_read_only_mcp"] is False
+
+                chat_hash, chat_policy, _ = await resolve_chat_runner_mcp_mount(
+                    session=read_session,
+                    workspace_id=project_id,
+                    approval_mode=ConsoleChatApprovalModeEnum.READ_ONLY,
+                    configured_cli_paths={},
+                )
+                assert chat_hash is not None
+                assert chat_policy is not None
+                assert chat_policy["server_ids"] == ["local-mixed", "local-ro"]
+
+                dag_ctx = await resolve_workspace_dag_run_mcp_context(
+                    session=read_session,
+                    workspace_id=UUID(project_id),
+                )
+                by_id = {srv.server_id: srv for srv in dag_ctx.mcp_servers}
+                assert by_id["local-mixed"].has_read_pin is True
+                assert by_id["local-ro"].has_read_pin is True
+                assert by_id["local-unpinned-rw"].has_read_pin is False
+                assert by_id["remote-https-rw"].has_read_pin is False
+        finally:
+            await db.dispose()
+
+
+def test_mcp_sync_pins_auto_populates_and_preserves_existing_read_overrides() -> None:
+    """sync-pins persists READ-only for read_only servers and preserves READ overrides on WC."""
+    initial_hash = "1" * 64
+    updated_hash = "2" * 64
+    write_hash = "3" * 64
+
+    def _runner_handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "PUT" and request.url.path == "/v1/cli/config":
+            raw = json.loads(request.content.decode("utf-8"))
+            return httpx.Response(status_code=200, json=raw)
+        if request.method == "POST" and request.url.path == "/v1/mcp/servers/mixed-cli/probe":
+            return httpx.Response(
+                status_code=200,
+                json={
+                    "server_id": "mixed-cli",
+                    "transport": "stdio",
+                    "access_class": "write_capable",
+                    "healthy": True,
+                    "initialized": True,
+                    "tools_count": 2,
+                    "tool_names": ["lab_status", "collect_data"],
+                    "tool_schemas": [
+                        {
+                            "tool_name": "lab_status",
+                            "input_schema_hash": updated_hash,
+                            "suggested_access": "READ",
+                        },
+                        {
+                            "tool_name": "collect_data",
+                            "input_schema_hash": write_hash,
+                            "suggested_access": "WRITE",
+                        },
+                    ],
+                },
+            )
+        if request.method == "POST" and request.url.path == "/v1/mcp/servers/ro-cli/probe":
+            return httpx.Response(
+                status_code=200,
+                json={
+                    "server_id": "ro-cli",
+                    "transport": "stdio",
+                    "access_class": "read_only",
+                    "healthy": True,
+                    "initialized": True,
+                    "tools_count": 2,
+                    "tool_names": ["read_note", "write_note"],
+                    "tool_schemas": [
+                        {
+                            "tool_name": "read_note",
+                            "input_schema_hash": initial_hash,
+                            "suggested_access": "READ",
+                        },
+                        {
+                            "tool_name": "write_note",
+                            "input_schema_hash": write_hash,
+                            "suggested_access": "WRITE",
+                        },
+                    ],
+                },
+            )
+        return httpx.Response(status_code=404, json={"detail": "not found"})
+
+    with GatewayTestClientBuilder().with_handler(_runner_handler).build_client() as client:
+        # read_only server auto-pins only READ tools on upsert.
+        ro_resp = client.put(
+            "/diagnostics/console/mcp-registry/ro-cli",
+            json={
+                "serverId": "ro-cli",
+                "displayName": "RO CLI",
+                "transport": "stdio",
+                "command": "/usr/bin/true",
+                "args": [],
+                "accessClass": "read_only",
+                "scope": "global",
+                "workspaceIds": [],
+                "enabled": True,
+            },
+        )
+        assert ro_resp.status_code == status.HTTP_200_OK
+        ro_item = next(s for s in ro_resp.json()["servers"] if s["serverId"] == "ro-cli")
+        assert ro_item["pinnedTools"] == [
+            {"toolName": "read_note", "inputSchemaHash": initial_hash, "access": "READ"}
+        ]
+
+        # write_capable server defaults new tools to WRITE, then sync-pins preserves prior READ.
+        wc_resp = client.put(
+            "/diagnostics/console/mcp-registry/mixed-cli",
+            json={
+                "serverId": "mixed-cli",
+                "displayName": "Mixed CLI",
+                "transport": "stdio",
+                "command": "/usr/bin/true",
+                "args": [],
+                "accessClass": "write_capable",
+                "scope": "global",
+                "workspaceIds": [],
+                "enabled": True,
+                "pinnedTools": [
+                    {
+                        "toolName": "lab_status",
+                        "inputSchemaHash": initial_hash,
+                        "access": "READ",
+                    }
+                ],
+            },
+        )
+        assert wc_resp.status_code == status.HTTP_200_OK
+        sync_resp = client.post("/diagnostics/console/mcp-registry/mixed-cli/sync-pins")
+        assert sync_resp.status_code == status.HTTP_200_OK
+        mixed_item = next(s for s in sync_resp.json()["servers"] if s["serverId"] == "mixed-cli")
+        assert mixed_item["pinnedTools"] == [
+            {"toolName": "lab_status", "inputSchemaHash": updated_hash, "access": "READ"},
+            {"toolName": "collect_data", "inputSchemaHash": write_hash, "access": "WRITE"},
+        ]

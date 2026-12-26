@@ -66,6 +66,45 @@ class RunnerMcpMountPolicyWireDict(TypedDict, total=True, closed=True):
     require_read_only_mcp: bool
 
 
+class MountedMcpReceiptItemWireDict(TypedDict, total=True, closed=True):
+    """Per-server mount receipt wire dictionary emitted on Runner SSE `started` events."""
+
+    server_id: str
+    transport: str
+    access_class: str
+    read_only_tools: bool
+    bridged: bool
+    warm_running: bool
+    initialized: bool
+    tools_count: int | None
+    available_tools: list[str]
+    last_error: str | None
+
+
+class MountedMcpExecutionSummaryWireDict(TypedDict, total=True, closed=True):
+    """Per-server verified mount and tool-call summary returned on Runner CliRunResponse."""
+
+    server_id: str
+    transport: str
+    access_class: str
+    read_only_tools: bool
+    bridged: bool
+    warm_running: bool
+    initialized: bool
+    tools_count: int | None
+    available_tools: list[str]
+    last_error: str | None
+    tool_calls_ok: int
+    tool_calls_failed: int
+    tools_called: list[str]
+
+
+class RunMcpExecutionReceiptWireDict(TypedDict, total=True, closed=True):
+    """Per-run verified MCP execution receipt returned on Runner CliRunResponse."""
+
+    servers: list[MountedMcpExecutionSummaryWireDict]
+
+
 class RunnerMcpPinnedToolWireDict(TypedDict, total=True, closed=True):
     """Explicit reviewed tool name/schema/access pin sent to Runner."""
 

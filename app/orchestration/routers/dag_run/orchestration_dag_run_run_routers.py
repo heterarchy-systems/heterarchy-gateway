@@ -4,6 +4,7 @@ from typing import Annotated
 
 from dishka.integrations.fastapi import DishkaRoute, FromDishka
 from fastapi import APIRouter, Depends, Request, Response, status
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.orchestration.application.dag_run.dag_run_run_app import DagRunApplication
 from app.orchestration.application.dag_run.usage.dag_run_usage_app import (
@@ -20,6 +21,7 @@ from app.orchestration.schema.dag_run.orchestration_dag_run_run_schema import (
     CreateDagRunResponse,
     DagRunInspectionResponse,
     DagRunListResponse,
+    DeleteDagRunResponse,
     ForgeCreateDagRunRequest,
     ForgeCreateDagRunResponse,
     KillDagRunMemberRequest,
@@ -188,6 +190,44 @@ async def inspect_dag_run_route(
         outcome=outcome,
         response=response,
         response_model=DagRunInspectionResponse,
+        workspace_id=workspace_id,
+    )
+    return result
+
+
+@router.delete(
+    "/{dag_run_id}",
+    response_model=DeleteDagRunResponse | OrchestrationBackendErrorResponse,
+    responses=ORCHESTRATION_ERROR_RESPONSES,
+    status_code=status.HTTP_200_OK,
+)
+async def delete_dag_run_route(
+    workspace_id: NonNilCanonicalDagRunUUID,
+    dag_run_id: NonNilCanonicalDagRunUUID,
+    response: Response,
+    calling: FromDishka[OrchestrationCalling],
+    session: FromDishka[AsyncSession],
+) -> DeleteDagRunResponse | OrchestrationBackendErrorResponse:
+    """Authoritatively hard-delete one DAG run and clean local Console metadata.
+
+    Args:
+        workspace_id: Workspace selected by the Gateway path.
+        dag_run_id: DAG run selected by the Gateway path.
+        response: HTTP response carrying the original source status.
+        calling: Request-scoped authenticated Orchestration caller.
+        session: Request-scoped Console database session for metadata cleanup.
+    Return:
+        Typed hard-delete receipt or backend rejection.
+    """
+    outcome = await DagRunApplication(calling=calling).delete_dag_run(
+        workspace_id=workspace_id,
+        dag_run_id=dag_run_id,
+        session=session,
+    )
+    result = orchestration_http_response(
+        outcome=outcome,
+        response=response,
+        response_model=DeleteDagRunResponse,
         workspace_id=workspace_id,
     )
     return result
