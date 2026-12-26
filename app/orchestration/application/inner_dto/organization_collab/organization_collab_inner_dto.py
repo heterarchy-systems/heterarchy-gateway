@@ -170,7 +170,6 @@ class OrganizationCollabTeamRunDto:
     attempt_round: NonNegativeCollabCount
     run_state: OrganizationCollabTeamRunStateEnum
     worktree_ref: str | None
-    promoted_commit_oid: str | None
     started_at_ms: TimestampMs
     settled_at_ms: TimestampMs | None
 
@@ -190,7 +189,6 @@ class OrganizationCollabTeamRunDto:
             attemptRound=self.attempt_round,
             runState=self.run_state.value,
             worktreeRef=self.worktree_ref,
-            promotedCommitOid=self.promoted_commit_oid,
             startedAtMs=self.started_at_ms,
             settledAtMs=self.settled_at_ms,
         )

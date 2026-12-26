@@ -42,6 +42,7 @@ from app.orchestration.schema.types.dag_run_types import (
     NonNilCanonicalDagRunUUID,
     NonZeroDigestHex,
     SettlementQuality,
+    SettlementQualityReason,
     parse_canonical_dag_run_uuid,
 )
 from app.orchestration.schema.types.orchestration_types import UInt32, UInt64
@@ -488,6 +489,13 @@ class DagRunInspectionResponse(StrictSchemaModel):
             description="Observed settlement completeness quality, or null when unsettled.",
         ),
     ]
+    settlement_quality_reason: Annotated[
+        SettlementQualityReason | None,
+        Field(
+            alias="settlementQualityReason",
+            description="Reported cause of a degraded settlement quality, or null when none.",
+        ),
+    ]
     active_escalation: Annotated[
         DagRunEscalationSchema | None,
         Field(
@@ -515,6 +523,7 @@ class DagRunInspectionResponse(StrictSchemaModel):
                 ("terminalSummary", None),
                 ("settlementMode", None),
                 ("settlementQuality", None),
+                ("settlementQualityReason", None),
                 ("activeEscalation", None),
             ),
         )

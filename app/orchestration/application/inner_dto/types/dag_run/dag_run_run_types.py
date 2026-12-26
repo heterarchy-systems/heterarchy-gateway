@@ -24,6 +24,7 @@ from app.shared.ingredient_element.orchestration.dag_run_enums import (
     DagSettlementModeEnum,
     EscalationLifecycleStatusEnum,
     SettlementQualityEnum,
+    SettlementQualityReasonEnum,
 )
 
 
@@ -97,6 +98,7 @@ class DagRunInspectionResponseDict(TypedDict, total=True, closed=True):
     acceptanceCriteria: list[DagRunAcceptanceCriterionDict]
     settlementMode: DagSettlementModeEnum | None
     settlementQuality: SettlementQualityEnum | None
+    settlementQualityReason: SettlementQualityReasonEnum | None
     activeEscalation: DagRunEscalationDict | None
 
 

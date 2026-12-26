@@ -108,7 +108,6 @@ def _to_team_run_dto(*, team_run: OrganizationCollabTeamRunSchema) -> Organizati
         attempt_round=team_run.attempt_round,
         run_state=OrganizationCollabTeamRunStateEnum(team_run.run_state),
         worktree_ref=team_run.worktree_ref,
-        promoted_commit_oid=team_run.promoted_commit_oid,
         started_at_ms=team_run.started_at_ms,
         settled_at_ms=team_run.settled_at_ms,
     )

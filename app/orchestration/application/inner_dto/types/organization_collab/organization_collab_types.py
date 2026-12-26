@@ -63,7 +63,6 @@ class OrganizationCollabTeamRunDict(TypedDict, total=True, closed=True):
     attemptRound: NonNegativeCollabCount
     runState: str
     worktreeRef: str | None
-    promotedCommitOid: str | None
     startedAtMs: TimestampMs
     settledAtMs: TimestampMs | None
 

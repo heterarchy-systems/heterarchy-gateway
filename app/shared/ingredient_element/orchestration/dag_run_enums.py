@@ -249,6 +249,13 @@ class SettlementQualityEnum(StrEnum):
     INDETERMINATE = "INDETERMINATE"
 
 
+class SettlementQualityReasonEnum(StrEnum):
+    """Cause reported when a DAG run settled with degraded quality."""
+
+    REVIEW_INCOMPLETE = "REVIEW_INCOMPLETE"
+    REVIEW_REJECTION_ACCEPTED_BY_CEO = "REVIEW_REJECTION_ACCEPTED_BY_CEO"
+
+
 class DagRunEscalationReasonCodeEnum(StrEnum):
     """First-class reason classifications for persistent HUMAN_REVIEW escalations."""
 

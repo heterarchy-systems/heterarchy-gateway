@@ -142,13 +142,6 @@ class OrganizationCollabTeamRunSchema(StrictSchemaModel):
         str | None,
         Field(alias="worktreeRef", description="Isolated Team worktree ref or path, or null."),
     ]
-    promoted_commit_oid: Annotated[
-        str | None,
-        Field(
-            alias="promotedCommitOid",
-            description="Promoted Git commit OID after convergence, or null.",
-        ),
-    ]
     started_at_ms: Annotated[
         TimestampMs,
         Field(alias="startedAtMs", description="Start timestamp in Unix milliseconds."),

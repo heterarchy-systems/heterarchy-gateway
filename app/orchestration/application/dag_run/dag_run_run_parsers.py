@@ -53,6 +53,7 @@ from app.shared.ingredient_element.orchestration.dag_run_enums import (
     DagSettlementModeEnum,
     EscalationLifecycleStatusEnum,
     SettlementQualityEnum,
+    SettlementQualityReasonEnum,
 )
 from app.shared.types.threaded_mapping import threaded_map
 from app.shared.types.wire_scalar_types import parse_wire_enum, parse_wire_uuid
@@ -228,6 +229,7 @@ def parse_dag_run_inspection(
             "terminalSummary",
             "settlementMode",
             "settlementQuality",
+            "settlementQualityReason",
             "activeEscalation",
         ),
     )
@@ -287,6 +289,10 @@ def parse_dag_run_inspection(
         value=payload.get("settlementQuality"),
         parser=partial(parse_wire_enum, SettlementQualityEnum),
     )
+    settlement_quality_reason = wire_optional(
+        value=payload.get("settlementQualityReason"),
+        parser=partial(parse_wire_enum, SettlementQualityReasonEnum),
+    )
     active_escalation = wire_optional(
         value=payload.get("activeEscalation"),
         parser=parse_dag_run_escalation,
@@ -302,6 +308,7 @@ def parse_dag_run_inspection(
         acceptance_criteria=acceptance_criteria,
         settlement_mode=settlement_mode,
         settlement_quality=settlement_quality,
+        settlement_quality_reason=settlement_quality_reason,
         active_escalation=active_escalation,
     ).to_dict()
     return result

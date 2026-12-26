@@ -42,6 +42,7 @@ from app.shared.ingredient_element.orchestration.dag_run_enums import (
     DagSettlementModeEnum,
     EscalationLifecycleStatusEnum,
     SettlementQualityEnum,
+    SettlementQualityReasonEnum,
 )
 from app.shared.ingredient_element.orchestration.execution_contract_enums import (
     StaffingPolicyKindEnum,
@@ -240,6 +241,7 @@ class DagRunInspectionInnerDto:
     acceptance_criteria: tuple[DagRunAcceptanceCriterionDto, ...]
     settlement_mode: DagSettlementModeEnum | None
     settlement_quality: SettlementQualityEnum | None
+    settlement_quality_reason: SettlementQualityReasonEnum | None
     active_escalation: DagRunEscalationDto | None
 
     def to_dict(self) -> DagRunInspectionResponseDict:
@@ -265,6 +267,7 @@ class DagRunInspectionInnerDto:
             acceptanceCriteria=[criterion.to_dict() for criterion in self.acceptance_criteria],
             settlementMode=self.settlement_mode,
             settlementQuality=self.settlement_quality,
+            settlementQualityReason=self.settlement_quality_reason,
             activeEscalation=escalation,
         )
         return result

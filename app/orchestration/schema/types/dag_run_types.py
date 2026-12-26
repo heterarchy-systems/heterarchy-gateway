@@ -38,6 +38,7 @@ from app.shared.ingredient_element.orchestration.dag_run_enums import (
     EscalationLifecycleStatusEnum,
     SeatCriticalityEnum,
     SettlementQualityEnum,
+    SettlementQualityReasonEnum,
 )
 from app.shared.ingredient_element.orchestration.execution_contract_enums import (
     ExecutionPlanKindEnum,
@@ -152,6 +153,10 @@ type SeatCriticality = Annotated[
 type SettlementQuality = Annotated[
     SettlementQualityEnum,
     BeforeValidator(partial(parse_wire_enum, SettlementQualityEnum)),
+]
+type SettlementQualityReason = Annotated[
+    SettlementQualityReasonEnum,
+    BeforeValidator(partial(parse_wire_enum, SettlementQualityReasonEnum)),
 ]
 type DagRunEscalationReasonCode = Annotated[
     DagRunEscalationReasonCodeEnum,

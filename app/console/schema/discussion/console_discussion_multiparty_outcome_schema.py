@@ -43,16 +43,6 @@ class DiscussionBudgetStateSchema(StrictSchemaModel):
     closing_calls_used: Annotated[
         int, Field(alias="closingCallsUsed", description="Closing reserve calls consumed.", ge=0)
     ]
-    assistant_calls_used: Annotated[
-        int,
-        Field(alias="assistantCallsUsed", description="Backstage assistant calls consumed.", ge=0),
-    ]
-    retry_calls_used: Annotated[
-        int, Field(alias="retryCallsUsed", description="Retry calls consumed.", ge=0)
-    ]
-    format_repair_calls_used: Annotated[
-        int, Field(alias="formatRepairCallsUsed", description="Format repair calls consumed.", ge=0)
-    ]
     extra_review_cycles_used: Annotated[
         int,
         Field(alias="extraReviewCyclesUsed", description="Extra cross-review cycles used.", ge=0),

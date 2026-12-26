@@ -479,8 +479,20 @@ def test_inspection_normalizes_optional_fields_and_checks_path_identity() -> Non
                 "driverStatus": "IDLE",
                 "terminalDisposition": "DELIVERED",
                 "terminalSummary": "Reassembled coordinator terminal synthesis.",
+                "settlementQuality": "DEGRADED_PARTIAL_ROSTER",
+                "settlementQualityReason": "REVIEW_INCOMPLETE",
             },
             200,
+        ),
+        "unknown_settlement_quality_reason": (
+            {
+                "run": run_payload(state="SETTLED"),
+                "members": [],
+                "verdicts": [],
+                "acceptanceCriteria": [],
+                "settlementQualityReason": "NOT_A_REASON",
+            },
+            502,
         ),
         "overlong_terminal_summary": (
             {
@@ -576,6 +588,7 @@ def test_inspection_normalizes_optional_fields_and_checks_path_identity() -> Non
             assert (
                 response.json()["terminalSummary"] == "Reassembled coordinator terminal synthesis."
             ), case_id
+            assert response.json()["settlementQualityReason"] == "REVIEW_INCOMPLETE", case_id
         if case_id == "evaluated_acceptance_criteria":
             assert response.json()["acceptanceCriteria"] == evaluated_criteria, case_id
 
