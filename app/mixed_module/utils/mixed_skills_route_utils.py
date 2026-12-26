@@ -30,7 +30,6 @@ from app.shared.filter_module.mixed_module_filter import MixedWorkspaceSkillsFil
 from app.shared.redis.redis_store import RedisCacheStore
 from app.shared.settings_modules.gateway_settings import GatewayRuntimeSettings
 from app.shared.tracing.request_trace import RequestTrace, TraceStore
-from app.shared.types.upstream_payload import model_to_json_value
 
 
 class MixedSkillsRouteExecutor:
@@ -220,7 +219,7 @@ class MixedSkillsRouteExecutor:
 
         catalog = MixedWorkspaceSkillsResponse.model_validate(outcome.to_dict())
         trace.record_stage(name="BFF compose", started=stage_started, status="success")
-        public_json = model_to_json_value(model=catalog)
-        trace.finish(status=status.HTTP_200_OK, inner_dto=public_json, public_response=public_json)
+        # The catalog (43 KB for 74 skills) would be held per trace and sent with every log read.
+        trace.finish(status=status.HTTP_200_OK, inner_dto=None, public_response=None)
         record_mixed_trace(trace_store=self._trace_store, trace=trace)
         return catalog

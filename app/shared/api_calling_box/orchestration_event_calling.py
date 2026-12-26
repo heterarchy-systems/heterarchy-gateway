@@ -1,7 +1,9 @@
 """Request-owned transport for the Orchestration workspace event stream."""
 
+import ssl
 from collections.abc import Mapping
 from contextlib import AsyncExitStack
+from functools import cache
 from uuid import UUID
 
 import httpx
@@ -16,6 +18,12 @@ from app.shared.ingredient_element.orchestration.realtime_enums import (
 )
 from app.shared.types.base_types import JsonValue
 from app.shared.types.json_contract import encode_json
+
+
+@cache
+def _shared_ssl_context() -> ssl.SSLContext:
+    """Load the CA bundle once: it blocks the event loop for about 4 ms per client."""
+    return httpx.create_ssl_context(trust_env=False)
 
 
 def _build_discussion_stream_headers(
@@ -124,41 +132,69 @@ class OrchestrationEventCalling:
         Return:
             Open upstream response whose body is consumed by the Gateway stream.
         """
+        result = await self._open_stream(
+            method="GET",
+            path=f"/v1/workspaces/{workspace_id}/events",
+            headers=self._build_request_headers(
+                authorization=self._authorization,
+                last_event_id=last_event_id,
+                session_id=session_id,
+            ),
+            content=None,
+            read_timeout_seconds=RealtimeSourceReadTimeoutSecondsEnum.IDLE_TIMEOUT_SECONDS,
+        )
+        return result
+
+    async def _open_stream(
+        self,
+        *,
+        method: str,
+        path: str,
+        headers: httpx.Headers,
+        content: bytes | None,
+        read_timeout_seconds: float | None,
+    ) -> httpx.Response:
+        """Open the one stream this caller may own on its dedicated HTTP client.
+
+        Args:
+            method: HTTP method.
+            path: Relative Orchestration SSE path.
+            headers: Request headers isolated to this stream.
+            content: Encoded JSON request body, or None.
+            read_timeout_seconds: Idle read bound, or None for an unbounded read.
+        Return:
+            Open streaming httpx.Response managed by ``self._resources``.
+        """
         if self._opened:
             raise RuntimeError("Orchestration event caller can open only one stream")
         self._opened = True
-        timeout = httpx.Timeout(
-            connect=self._timeout_seconds,
-            read=RealtimeSourceReadTimeoutSecondsEnum.IDLE_TIMEOUT_SECONDS,
-            write=self._timeout_seconds,
-            pool=self._timeout_seconds,
-        )
-        limits = httpx.Limits(max_connections=1, max_keepalive_connections=0)
         client = httpx.AsyncClient(
-            limits=limits,
-            timeout=timeout,
+            limits=httpx.Limits(max_connections=1, max_keepalive_connections=0),
+            timeout=httpx.Timeout(
+                connect=self._timeout_seconds,
+                read=read_timeout_seconds,
+                write=self._timeout_seconds,
+                pool=self._timeout_seconds,
+            ),
             transport=self._transport,
+            verify=_shared_ssl_context(),
             trust_env=False,
             follow_redirects=False,
         )
         try:
             await self._resources.enter_async_context(client)
             request = client.build_request(
-                "GET",
-                f"{self._base_url}/v1/workspaces/{workspace_id}/events",
-                headers=self._build_request_headers(
-                    authorization=self._authorization,
-                    last_event_id=last_event_id,
-                    session_id=session_id,
-                ),
+                method=method,
+                url=f"{self._base_url}{path}",
+                content=content,
+                headers=headers,
             )
             response = await client.send(request, stream=True, auth=None)
             self._resources.push_async_callback(response.aclose)
         except BaseException:
             await self.aclose()
             raise
-        result = response
-        return result
+        return response
 
     async def _open_discussion_sse_response(
         self,
@@ -176,42 +212,16 @@ class OrchestrationEventCalling:
         Return:
             Open streaming httpx.Response managed by ``self._resources``.
         """
-        if self._opened:
-            raise RuntimeError("OrchestrationEventCalling instance may only open one stream")
-        self._opened = True
-        headers = _build_discussion_stream_headers(
-            authorization=self._authorization,
-            has_json_body=body is not None,
+        result = await self._open_stream(
+            method=method,
+            path=path,
+            headers=_build_discussion_stream_headers(
+                authorization=self._authorization,
+                has_json_body=body is not None,
+            ),
+            content=encode_json(value=body) if body is not None else None,
+            read_timeout_seconds=None,
         )
-        content = encode_json(value=body) if body is not None else None
-        timeout = httpx.Timeout(
-            connect=self._timeout_seconds,
-            read=None,
-            write=self._timeout_seconds,
-            pool=self._timeout_seconds,
-        )
-        limits = httpx.Limits(max_connections=1, max_keepalive_connections=0)
-        client = httpx.AsyncClient(
-            timeout=timeout,
-            limits=limits,
-            transport=self._transport,
-            trust_env=False,
-            follow_redirects=False,
-        )
-        try:
-            await self._resources.enter_async_context(client)
-            request = client.build_request(
-                method=method,
-                url=f"{self._base_url}{path}",
-                content=content,
-                headers=headers,
-            )
-            response = await client.send(request, stream=True, auth=None)
-            self._resources.push_async_callback(response.aclose)
-        except BaseException:
-            await self.aclose()
-            raise
-        result = response
         return result
 
     async def open_discussion_stream(self, *, session_id: str) -> httpx.Response:

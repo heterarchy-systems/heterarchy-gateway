@@ -17,7 +17,7 @@ from app.shared.ingredient_element.gateway.request_trace_enums import UpstreamOu
 from app.shared.sse.sse_streaming import DeadlineStreamingResponse, encode_sse_frame
 from app.shared.tracing.request_trace import RequestTrace
 from app.shared.types.base_types import JsonValue
-from app.shared.types.threaded_mapping import threaded_map
+from app.shared.types.threaded_mapping import _PARALLEL_THRESHOLD, threaded_map
 from app.shared.types.upstream_payload import model_to_json_value
 from app.shared.types.wire_scalar_types import (
     reject_control_chars,
@@ -177,11 +177,11 @@ def test_upstream_outcome_trace_and_threaded_map_contracts() -> None:
             raise ValueError("conversion failed")
         return item.value
 
-    for size in (7, 8, 128):
+    for size in (8, _PARALLEL_THRESHOLD):
         values = tuple(_ValueDto(value=i) for i in range(size))
         assert threaded_map(_double, values) == [i * 2 for i in range(size)]
     with pytest.raises(ValueError, match="conversion failed"):
-        threaded_map(_fail_on_five, tuple(_ValueDto(value=i) for i in range(8)))
+        threaded_map(_fail_on_five, tuple(_ValueDto(value=i) for i in range(_PARALLEL_THRESHOLD)))
 
 
 def test_sse_streaming_frame_bounds_and_close_callback() -> None:

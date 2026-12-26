@@ -3,8 +3,9 @@
 from dataclasses import dataclass
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from app.console.application.hub.console_project_organization_app import (
     resolve_project_workspace_uuid,
@@ -174,41 +175,55 @@ async def _load_occurrences_by_schedule(
         .where(ScheduleORM.schedule_id.in_(schedule_ids))
         .subquery()
     )
-    occurrence_rows = list(
-        await session.scalars(
-            select(ScheduledOccurrenceORM)
-            .join(
-                latest_occurrence_ids,
-                latest_occurrence_ids.c.schedule_id == ScheduledOccurrenceORM.schedule_id,
-            )
-            .where(
-                (ScheduledOccurrenceORM.occurrence_id == latest_occurrence_ids.c.occurrence_id)
-                | ScheduledOccurrenceORM.status.in_(_ACTIVE_OR_UNKNOWN_OCCURRENCE_STATUSES)
-            )
-            .order_by(
-                ScheduledOccurrenceORM.schedule_id.asc(),
-                ScheduledOccurrenceORM.created_at_ms.desc(),
-                ScheduledOccurrenceORM.updated_at_ms.desc(),
-                ScheduledOccurrenceORM.occurrence_id.asc(),
-            )
+    # The stored summary holds up to 32 KiB of a run's final text; the board shows a preview.
+    occurrence_rows = await session.execute(
+        select(
+            ScheduledOccurrenceORM.schedule_id,
+            ScheduledOccurrenceORM.occurrence_id,
+            ScheduledOccurrenceORM.status,
+            ScheduledOccurrenceORM.created_at_ms,
+            ScheduledOccurrenceORM.updated_at_ms,
+            ScheduledOccurrenceORM.execution_id,
+            ScheduledOccurrenceORM.error,
+            func.left(
+                ScheduledOccurrenceORM.result_summary,
+                int(ScheduleBudgetEnum.RESULT_SUMMARY_PREVIEW_MAX_CHARS),
+            ),
+        )
+        .join(
+            latest_occurrence_ids,
+            latest_occurrence_ids.c.schedule_id == ScheduledOccurrenceORM.schedule_id,
+        )
+        .where(
+            (ScheduledOccurrenceORM.occurrence_id == latest_occurrence_ids.c.occurrence_id)
+            | ScheduledOccurrenceORM.status.in_(_ACTIVE_OR_UNKNOWN_OCCURRENCE_STATUSES)
+        )
+        .order_by(
+            ScheduledOccurrenceORM.schedule_id.asc(),
+            ScheduledOccurrenceORM.created_at_ms.desc(),
+            ScheduledOccurrenceORM.updated_at_ms.desc(),
+            ScheduledOccurrenceORM.occurrence_id.asc(),
         )
     )
-    for occ_row in occurrence_rows:
-        occurrences_by_schedule.setdefault(occ_row.schedule_id, []).append(
+    for (
+        schedule_id,
+        occurrence_id,
+        status,
+        created_at_ms,
+        updated_at_ms,
+        execution_id,
+        error,
+        summary_preview,
+    ) in occurrence_rows:
+        occurrences_by_schedule.setdefault(schedule_id, []).append(
             _OccurrenceSnapshot(
-                occurrence_id=occ_row.occurrence_id,
-                status=occ_row.status,
-                created_at_ms=occ_row.created_at_ms,
-                updated_at_ms=occ_row.updated_at_ms,
-                execution_id=occ_row.execution_id,
-                error=occ_row.error,
-                result_summary=(
-                    occ_row.result_summary[
-                        : int(ScheduleBudgetEnum.RESULT_SUMMARY_PREVIEW_MAX_CHARS)
-                    ]
-                    if occ_row.result_summary is not None
-                    else None
-                ),
+                occurrence_id=occurrence_id,
+                status=status,
+                created_at_ms=created_at_ms,
+                updated_at_ms=updated_at_ms,
+                execution_id=execution_id,
+                error=error,
+                result_summary=summary_preview,
             )
         )
     return occurrences_by_schedule
@@ -237,6 +252,21 @@ async def load_project_board_snapshot(
         schedule_rows = list(
             await session.scalars(
                 select(ScheduleORM)
+                .options(
+                    load_only(
+                        ScheduleORM.title,
+                        ScheduleORM.enabled,
+                        ScheduleORM.created_at_ms,
+                        ScheduleORM.updated_at_ms,
+                        ScheduleORM.team_id,
+                        ScheduleORM.team_name,
+                        ScheduleORM.organization_id,
+                        ScheduleORM.approval_state,
+                        ScheduleORM.escalation_reason,
+                        ScheduleORM.next_run_at_ms,
+                        raiseload=True,
+                    )
+                )
                 .where(ScheduleORM.workspace_id.in_(schedule_keys))
                 .order_by(ScheduleORM.created_at_ms.asc(), ScheduleORM.schedule_id.asc())
             )

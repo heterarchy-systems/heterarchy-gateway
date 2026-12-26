@@ -4,7 +4,7 @@ from functools import partial
 from uuid import UUID
 
 from fastapi import status
-from pydantic import JsonValue, ValidationError
+from pydantic import JsonValue
 
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.orchestration.application.inner_dto.orchestration_outcome_dto import (
@@ -40,12 +40,10 @@ from app.orchestration.application.organization.organization_situation_board_pro
 from app.orchestration.schema.organization.orchestration_situation_board_schema import (
     BackendSituationBoardItemSchema,
     BackendSituationBoardUpcomingItemSchema,
-    ProjectSituationBoardResponse,
     SituationBoardDrillDownSchema,
     WorkspaceSituationBoardResponse,
 )
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
-from app.shared.exception import OrchestrationExcept
 from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
 from app.shared.ingredient_element.orchestration.situation_board_enums import (
     BackendSituationBoardItemKindEnum,
@@ -267,17 +265,6 @@ async def read_project_situation_board(
         )
 
     merged = merge_project_situation_board(snapshot=snapshot, workspace_board=read)
-    try:
-        ProjectSituationBoardResponse.model_validate(merged)
-    except (ValidationError, ValueError) as error:
-        raise OrchestrationExcept(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            code="orchestration_invalid_payload",
-            message="Merged project situation board failed contract validation",
-            retryable=False,
-            workspace_id=snapshot.workspace_uuid,
-        ) from error
-
     return OrchestrationOutcomeDto[ProjectSituationBoardResponseDict](
         status_code=outcome.status_code,
         body_kind=outcome.body_kind,

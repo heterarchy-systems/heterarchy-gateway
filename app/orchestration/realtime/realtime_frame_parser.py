@@ -52,7 +52,7 @@ def encode_event_frame(frame: RealtimeEventFrameDto) -> bytes:
     Return:
         Complete SSE event bytes.
     """
-    data = encode_json(value=validate_json_object(value=frame.event.to_dict())).decode("utf-8")
+    data = encode_json(value=frame.event.to_dict()).decode("utf-8")
     result = encode_shared_sse_frame(
         event=RealtimeSseEventNameEnum.STATE_CHANGED.value,
         data=data,

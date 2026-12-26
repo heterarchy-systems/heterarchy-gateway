@@ -1,6 +1,6 @@
 """Strict UTF-8 JSON encoding and decoding for typed JSON values."""
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from math import isfinite
 
 from pydantic import ConfigDict, JsonValue, TypeAdapter
@@ -24,7 +24,6 @@ def validate_json_value(value: JsonValue | Mapping[str, JsonValue]) -> JsonValue
         A finite JSON value with its original null and integer values preserved.
     """
     result = _JSON_VALUE_ADAPTER.validate_python(value, strict=True)
-    _validate_numbers(value=result, enforce_integer_bounds=False)
     return result
 
 
@@ -67,20 +66,27 @@ def decode_json(payload: bytes) -> JsonValue:
 
 
 def _validate_numbers(value: JsonValue, *, enforce_integer_bounds: bool) -> None:
-    """Reject non-finite floats and optionally out-of-range serialized integers."""
-    match value:
-        case int():
-            if (
+    """Reject non-finite floats and optionally out-of-range serialized integers.
+
+    Args:
+        value: Freshly validated JSON value, which holds only exact built-in types.
+        enforce_integer_bounds: Whether integers must fit the 64-bit serialization range.
+    Return:
+        None when every nested number is accepted.
+    """
+    pending: list[Iterable[JsonValue]] = [(value,)]
+    for container in pending:
+        for item in container:
+            if type(item) is dict:
+                pending.append(item.values())
+            elif type(item) is list:
+                pending.append(item)
+            elif type(item) is float:
+                if not isfinite(item):
+                    raise ValueError("JSON numbers must be finite")
+            elif (
                 enforce_integer_bounds
-                and not _MIN_SERIALIZABLE_INTEGER <= value <= _MAX_SERIALIZABLE_INTEGER
+                and type(item) is int
+                and not _MIN_SERIALIZABLE_INTEGER <= item <= _MAX_SERIALIZABLE_INTEGER
             ):
                 raise ValueError("JSON integer is outside the supported serialization range")
-        case float():
-            if not isfinite(value):
-                raise ValueError("JSON numbers must be finite")
-        case list():
-            for item in value:
-                _validate_numbers(value=item, enforce_integer_bounds=enforce_integer_bounds)
-        case dict():
-            for item in value.values():
-                _validate_numbers(value=item, enforce_integer_bounds=enforce_integer_bounds)
