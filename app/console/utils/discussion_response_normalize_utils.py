@@ -39,6 +39,7 @@ _SESSION_LIST_KEYS: tuple[str, ...] = (
     "imagePaths",
 )
 _SESSION_NULLABLE_KEYS: tuple[str, ...] = (
+    "origin",
     "round1Mode",
     "parentSessionId",
     "forkedFromTurnSeq",
@@ -56,6 +57,7 @@ _SESSION_NULLABLE_KEYS: tuple[str, ...] = (
     "pauseReason",
 )
 _LIST_SUMMARY_NULLABLE_KEYS: tuple[str, ...] = (
+    "origin",
     "parentSessionId",
     "forkedFromTurnSeq",
     "branchLabel",
@@ -274,6 +276,19 @@ def _normalize_outcome_axes(*, raw_outcome: JsonValue) -> JsonValue:
     return outcome_copy
 
 
+def _normalize_origin(*, raw_origin: JsonValue) -> JsonValue:
+    origin_copy = _apply_object_defaults(raw=raw_origin)
+    if origin_copy is None:
+        return raw_origin
+    opener = as_json_object(value=origin_copy.get("openedBy"))
+    if opener is not None and opener.get("kind") == "member":
+        origin_copy["openedBy"] = _normalize_item(
+            raw=opener,
+            nullable_keys=("teamId", "organizationId"),
+        )
+    return origin_copy
+
+
 def normalize_discussion_session_payload(*, payload: JsonValue) -> JsonValue:
     """Normalize optional v2 session fields so legacy DB rows validate strictly.
 
@@ -294,6 +309,7 @@ def normalize_discussion_session_payload(*, payload: JsonValue) -> JsonValue:
     )
     if copied is None:
         return payload
+    copied["origin"] = _normalize_origin(raw_origin=copied["origin"])
     if "models" in copied:
         copied["models"] = _normalize_session_models(raw_models=copied.get("models"))
     raw_steps = as_json_array(value=copied.get("steps"))
@@ -377,6 +393,7 @@ def normalize_discussion_list_payload(*, payload: JsonValue) -> JsonValue:
             if summary_copy is None:
                 normalized_sessions.append(item)
                 continue
+            summary_copy["origin"] = _normalize_origin(raw_origin=summary_copy["origin"])
             if "models" in summary_copy:
                 summary_copy["models"] = _normalize_session_models(
                     raw_models=summary_copy.get("models")

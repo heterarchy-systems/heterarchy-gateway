@@ -1,6 +1,6 @@
 """Response, seat snapshot, turn, step, and session schemas for Console Discussion Arena."""
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import Field
 
@@ -39,6 +39,7 @@ from app.console.schema.types.console_discussion_types import (
     WireDiscussionStepStatus,
     WireDiscussionTurnRole,
 )
+from app.orchestration.schema.types.dag_run_types import DagRunRoleKind
 from app.shared.base_schema import StrictSchemaModel
 
 
@@ -346,6 +347,49 @@ class DiscussionCompactionItemSchema(StrictSchemaModel):
     ]
 
 
+class DiscussionMemberOpenerSchema(StrictSchemaModel):
+    """A DAG run member that opened the discussion."""
+
+    kind: Annotated[Literal["member"], Field(description="Member opener discriminator.")]
+    dag_run_id: Annotated[
+        str, Field(alias="dagRunId", description="DAG run of the member.", min_length=1)
+    ]
+    member_id: Annotated[str, Field(alias="memberId", description="Run member id.", min_length=1)]
+    roster_name: Annotated[
+        str, Field(alias="rosterName", description="Member name in the run roster.", min_length=1)
+    ]
+    role_kind: Annotated[
+        DagRunRoleKind, Field(alias="roleKind", description="Role kind of the member in the run.")
+    ]
+    team_id: Annotated[
+        str | None,
+        Field(alias="teamId", description="Team of the run, or null when it has none."),
+    ]
+    organization_id: Annotated[
+        str | None,
+        Field(
+            alias="organizationId",
+            description="Organization of the Team, or null when it has none.",
+        ),
+    ]
+
+
+class DiscussionOperatorOpenerSchema(StrictSchemaModel):
+    """The operator opened the discussion."""
+
+    kind: Annotated[Literal["operator"], Field(description="Operator opener discriminator.")]
+
+
+class DiscussionOriginSchema(StrictSchemaModel):
+    """Who opened the discussion, and for what."""
+
+    purpose: Annotated[str, Field(description="Stated purpose of the discussion.", min_length=1)]
+    opened_by: Annotated[
+        DiscussionMemberOpenerSchema | DiscussionOperatorOpenerSchema,
+        Field(alias="openedBy", discriminator="kind", description="Who opened the discussion."),
+    ]
+
+
 class DiscussionSessionResponse(StrictSchemaModel):
     """Complete Orchestration-owned Discussion session state projection."""
 
@@ -357,6 +401,10 @@ class DiscussionSessionResponse(StrictSchemaModel):
     ]
     title: Annotated[str, Field(description="Derived or renamed session title.", min_length=1)]
     goal: Annotated[str, Field(description="Original discussion goal.", min_length=1)]
+    origin: Annotated[
+        DiscussionOriginSchema | None,
+        Field(description="Who opened the discussion and why, or null when not recorded."),
+    ]
     preset_id: Annotated[
         str, Field(alias="presetId", description="Applied harness preset slug.", min_length=1)
     ]
@@ -613,6 +661,10 @@ class DiscussionSessionSummarySchema(StrictSchemaModel):
     session_id: Annotated[str, Field(alias="sessionId", description="Session id.", min_length=1)]
     title: Annotated[str, Field(description="Display title.", min_length=1)]
     goal: Annotated[str, Field(description="Discussion prompt.", min_length=1)]
+    origin: Annotated[
+        DiscussionOriginSchema | None,
+        Field(description="Who opened the discussion and why, or null when not recorded."),
+    ]
     preset_id: Annotated[str, Field(alias="presetId", description="Preset slug.", min_length=1)]
     context_preset: Annotated[
         WireDiscussionContextPreset,

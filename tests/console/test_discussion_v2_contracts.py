@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from app.shared.ingredient_element.gateway.console_discussion_enums import DiscussionBudgetEnum
 from app.shared.types.base_types import JsonObject, JsonValue
-from tests.shared.gateway_test_builder import GatewayTestClientBuilder
+from tests.shared.gateway_test_builder import GatewayTestClientBuilder, RouteResponseTable
 
 
 def _sample_models() -> JsonObject:
@@ -104,6 +104,32 @@ def _legacy_session_payload(*, session_id: str = "disc-legacy-1") -> JsonObject:
         "revision": 2,
         "startedAtMs": 1_700_000_000_000,
         "stepStartedAtMs": 1_700_000_000_200,
+        "createdAtMs": 1_700_000_000_000,
+        "updatedAtMs": 1_700_000_000_200,
+    }
+
+
+def _legacy_summary_payload(*, session_id: str = "disc-legacy-1") -> JsonObject:
+    return {
+        "sessionId": session_id,
+        "title": "Legacy",
+        "goal": "Goal",
+        "presetId": "standard-debate",
+        "status": "completed",
+        "workspaceId": None,
+        "workspaceName": None,
+        "workspacePath": None,
+        "models": _sample_models(),
+        "attachedSkills": [],
+        "roundCounter": 1,
+        "maxRounds": 4,
+        "turnCount": 2,
+        "unavailableMessage": None,
+        "stoppedByUser": False,
+        "favorite": False,
+        "revision": 2,
+        "startedAtMs": 1_700_000_000_000,
+        "stepStartedAtMs": None,
         "createdAtMs": 1_700_000_000_000,
         "updatedAtMs": 1_700_000_000_200,
     }
@@ -586,30 +612,9 @@ def test_discussion_v2_legacy_normalization_and_extended_fields(
                 status.HTTP_201_CREATED, json=_v2_session_payload(session_id="disc-v2-1")
             )
         if request.method == "GET" and request.url.path == "/v1/discussions":
-            legacy_summary: JsonObject = {
-                "sessionId": "disc-legacy-1",
-                "title": "Legacy",
-                "goal": "Goal",
-                "presetId": "standard-debate",
-                "status": "completed",
-                "workspaceId": None,
-                "workspaceName": None,
-                "workspacePath": None,
-                "models": _sample_models(),
-                "attachedSkills": [],
-                "roundCounter": 1,
-                "maxRounds": 4,
-                "turnCount": 2,
-                "unavailableMessage": None,
-                "stoppedByUser": False,
-                "favorite": False,
-                "revision": 2,
-                "startedAtMs": 1_700_000_000_000,
-                "stepStartedAtMs": None,
-                "createdAtMs": 1_700_000_000_000,
-                "updatedAtMs": 1_700_000_000_200,
-            }
-            return httpx.Response(status.HTTP_200_OK, json={"sessions": [legacy_summary]})
+            return httpx.Response(
+                status.HTTP_200_OK, json={"sessions": [_legacy_summary_payload()]}
+            )
         if request.method == "PATCH" and request.url.path == "/v1/discussions/disc-v2-1":
             body: JsonValue = json.loads(request.content.decode("utf-8"))
             assert body == {"favorite": True}
@@ -683,6 +688,88 @@ def test_discussion_v2_legacy_normalization_and_extended_fields(
             json={"favorite": True, "title": None},
         )
         assert patch_res.status_code == status.HTTP_200_OK
+
+
+_MEMBER_OPENER: JsonObject = {
+    "kind": "member",
+    "dagRunId": "0199a000-0000-7000-8000-000000000001",
+    "memberId": "0199a000-0000-7000-8000-000000000002",
+    "rosterName": "worker-1",
+    "roleKind": "WORKER",
+    "teamId": "0199a000-0000-7000-8000-000000000003",
+    "organizationId": "0199a000-0000-7000-8000-000000000004",
+}
+
+
+def _build_origin_client(*, openers: dict[str, JsonObject | None]) -> TestClient:
+    """Serve one room per opener, on its own path and in the list; None is a room without origin."""
+
+    def with_origin(*, room: JsonObject, opener: JsonObject | None) -> JsonObject:
+        if opener is None:
+            return room
+        return {**room, "origin": {"purpose": "Choose the limit", "openedBy": opener}}
+
+    summaries: list[JsonValue] = [
+        with_origin(room=_legacy_summary_payload(session_id=room_id), opener=opener)
+        for room_id, opener in openers.items()
+    ]
+    routes: RouteResponseTable = {
+        ("GET", "/v1/discussions"): (status.HTTP_200_OK, {"sessions": summaries})
+    }
+    for room_id, opener in openers.items():
+        session = with_origin(room=_legacy_session_payload(session_id=room_id), opener=opener)
+        routes["GET", f"/v1/discussions/{room_id}"] = (status.HTTP_200_OK, session)
+    return GatewayTestClientBuilder().with_route_table(routes, on_match=None).build_client()
+
+
+def test_discussion_origin_reaches_the_session_and_the_list() -> None:
+    """Rooms with and without an origin come through together, absent keys as null."""
+    member_without_team: JsonObject = {
+        key: value
+        for key, value in _MEMBER_OPENER.items()
+        if key not in {"teamId", "organizationId"}
+    }
+    expected: dict[str, JsonValue] = {
+        "member": {"purpose": "Choose the limit", "openedBy": _MEMBER_OPENER},
+        "member-without-team": {
+            "purpose": "Choose the limit",
+            "openedBy": {**member_without_team, "teamId": None, "organizationId": None},
+        },
+        "operator": {"purpose": "Choose the limit", "openedBy": {"kind": "operator"}},
+        "without-origin": None,
+    }
+    with _build_origin_client(
+        openers={
+            "member": _MEMBER_OPENER,
+            "member-without-team": member_without_team,
+            "operator": {"kind": "operator"},
+            "without-origin": None,
+        }
+    ) as client:
+        listed = client.get("/diagnostics/console/discussions")
+        assert listed.status_code == status.HTTP_200_OK, listed.text
+        assert {room["sessionId"]: room["origin"] for room in listed.json()["sessions"]} == expected
+        for room_id, origin in expected.items():
+            session = client.get(f"/diagnostics/console/discussions/{room_id}")
+            assert session.status_code == status.HTTP_200_OK, session.text
+            assert session.json()["origin"] == origin
+
+
+@pytest.mark.parametrize(
+    "opener",
+    [
+        {**_MEMBER_OPENER, "kind": "schedule"},
+        {"kind": "schedule"},
+    ],
+    ids=["unknown_kind", "bare_unknown_kind"],
+)
+def test_discussion_origin_of_another_shape_is_an_upstream_error(opener: JsonObject) -> None:
+    """A broken opener is refused on both reads, never passed on."""
+    with _build_origin_client(openers={"broken": opener}) as client:
+        for path in ("discussions", "discussions/broken"):
+            refused = client.get(f"/diagnostics/console/{path}")
+            assert refused.status_code == status.HTTP_502_BAD_GATEWAY, path
+            assert refused.json()["code"] == "ORCHESTRATION_INVALID_PAYLOAD"
 
 
 def test_discussion_v2_resume_fork_plan_handoff_and_adr_draft(
