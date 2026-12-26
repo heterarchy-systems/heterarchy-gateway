@@ -1,6 +1,5 @@
 """SSE streaming BFF proxy for Codex, agy, and Claude CLI chat turns on heterarchy-runner."""
 
-import logging
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -13,7 +12,6 @@ from app.console.application.console_chat_app import (
     build_runner_turn_dispatch_context,
     persist_chat_failure,
     persist_runner_outcome,
-    reconcile_runner_mcp_config_if_needed,
 )
 from app.console.application.console_chat_stream_cancel_app import (
     _cleanup_stream_resources,
@@ -29,6 +27,9 @@ from app.console.application.mcp_registry.console_mcp_receipt_enrichment import 
     enrich_mounted_mcp_receipt_items,
     enrich_runner_chat_result_mcp_receipt,
     extract_remote_https_mcp_urls,
+)
+from app.console.application.mcp_registry.console_mcp_runner_sync_app import (
+    reconcile_runner_mcp_config_if_needed,
 )
 from app.console.application.runtime.console_runtime_settings_app import (
     assert_cli_providers_enabled,
@@ -71,8 +72,6 @@ from app.shared.types.http_types import is_http_2xx_success
 from app.shared.types.json_contract import decode_json, validate_json_object
 from app.shared.utils.model_policy import NATIVE_RUNNER_EFFORTS
 
-_LOGGER = logging.getLogger(__name__)
-_CHAT_CLEANUP_GRACE_SECONDS = float(ConsoleChatBudgetEnum.CHAT_CLEANUP_GRACE_MS) / 1000.0
 _VALID_CLI_PROVIDERS: tuple[str, ...] = tuple(member.value for member in ConsoleCliProviderEnum)
 
 
@@ -246,7 +245,6 @@ async def _decode_and_persist_final_frame(
     raw_data: str,
     database: ConsoleDatabase,
     request: ConsoleChatRequest,
-    run_id: str,
     started: float,
     runner_sync_body: RunnerCliConfigWireDict | None,
 ) -> bytes:
@@ -256,7 +254,6 @@ async def _decode_and_persist_final_frame(
         raw_data: JSON payload emitted by Runner `event: final`.
         database: Application-scoped ConsoleDatabase owner.
         request: Validated console chat request.
-        run_id: Fallback run identifier.
         started: perf_counter start timestamp.
         runner_sync_body: Prepared Runner sync snapshot supplying registered HTTPS URLs.
     Return:
@@ -294,7 +291,6 @@ async def _translate_upstream_frame(
     frame: UpstreamSseFrame,
     database: ConsoleDatabase,
     request: ConsoleChatRequest,
-    run_id: str,
     workspace_bound: bool,
     started: float,
     runner_sync_body: RunnerCliConfigWireDict | None,
@@ -305,7 +301,6 @@ async def _translate_upstream_frame(
         frame: Completed upstream SSE frame (`started`, `cli_event`, `final`).
         database: Application-scoped ConsoleDatabase owner.
         request: Original ConsoleChatRequest.
-        run_id: Gateway-generated run identifier.
         workspace_bound: True when local project directory was bound.
         started: perf_counter start timestamp.
         runner_sync_body: Prepared Runner sync snapshot supplying registered HTTPS URLs.
@@ -329,7 +324,6 @@ async def _translate_upstream_frame(
             raw_data=frame.data,
             database=database,
             request=request,
-            run_id=run_id,
             started=started,
             runner_sync_body=runner_sync_body,
         )
@@ -407,7 +401,6 @@ async def _consume_upstream_sse_lines(
     response: httpx.Response,
     database: ConsoleDatabase,
     request: ConsoleChatRequest,
-    run_id: str,
     workspace_bound: bool,
     started: float,
     runner_sync_body: RunnerCliConfigWireDict | None,
@@ -418,7 +411,6 @@ async def _consume_upstream_sse_lines(
         response: Open streaming httpx.Response from POST /v1/runs/stream.
         database: Application-scoped ConsoleDatabase owner.
         request: Original ConsoleChatRequest.
-        run_id: Gateway-generated run identifier.
         workspace_bound: True when workspace_path was bound.
         started: perf_counter start timestamp.
         runner_sync_body: Prepared Runner sync snapshot supplying registered HTTPS URLs.
@@ -435,7 +427,6 @@ async def _consume_upstream_sse_lines(
                 frame=frame,
                 database=database,
                 request=request,
-                run_id=run_id,
                 workspace_bound=workspace_bound,
                 started=started,
                 runner_sync_body=runner_sync_body,
@@ -448,7 +439,6 @@ async def _consume_upstream_sse_lines(
             frame=trailing,
             database=database,
             request=request,
-            run_id=run_id,
             workspace_bound=workspace_bound,
             started=started,
             runner_sync_body=runner_sync_body,
@@ -529,7 +519,6 @@ async def stream_chat_turn_sse(
                 response=response,
                 database=database,
                 request=request,
-                run_id=run_id,
                 workspace_bound=workspace_cwd is not None,
                 started=started,
                 runner_sync_body=dispatch_context.runner_sync_body,

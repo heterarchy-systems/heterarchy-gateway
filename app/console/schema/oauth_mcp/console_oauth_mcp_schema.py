@@ -7,45 +7,10 @@ from pydantic import Field
 from app.console.schema.common.console_input_schema import ConsoleInputModel
 from app.shared.base_schema import StrictSchemaModel
 from app.shared.ingredient_element.gateway.oauth_mcp_enums import (
-    MCP_PROTOCOL_VERSION,
     MCP_SCOPES,
-    MCP_SUPPORTED_PROTOCOL_VERSIONS,
     OAuthClientAuthMethodEnum,
     OAuthGrantTypeEnum,
 )
-
-__all__ = [
-    "MCP_PROTOCOL_VERSION",
-    "MCP_SCOPES",
-    "MCP_SERVER_NAME",
-    "MCP_SERVER_VERSION",
-    "MCP_SUPPORTED_PROTOCOL_VERSIONS",
-    "McpEndpointInfoResponse",
-    "McpInitializeResult",
-    "McpInstalledSkillItem",
-    "McpInstalledSkillsResult",
-    "McpJsonRpcError",
-    "McpJsonRpcResponse",
-    "McpPingResult",
-    "McpServerCapabilities",
-    "McpServerInfo",
-    "McpTextContent",
-    "McpToolArrayPropertySchema",
-    "McpToolCallResult",
-    "McpToolDefinition",
-    "McpToolInputSchema",
-    "McpToolObjectArrayItemSchema",
-    "McpToolPropertySchema",
-    "McpToolScalarArrayItemSchema",
-    "McpToolsCapability",
-    "McpToolsListResult",
-    "OAuthAuthorizationServerMetadata",
-    "OAuthClientRegistrationRequest",
-    "OAuthClientRegistrationResponse",
-    "OAuthMcpStatusResponse",
-    "OAuthProtectedResourceMetadata",
-    "OAuthTokenResponse",
-]
 
 MCP_SERVER_NAME = "heterarchy-gateway-mcp"
 MCP_SERVER_VERSION = "0.3.0"

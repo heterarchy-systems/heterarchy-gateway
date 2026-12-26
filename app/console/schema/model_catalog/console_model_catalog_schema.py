@@ -8,7 +8,6 @@ from app.console.schema.model_catalog.console_model_catalog_invariants import (
     MAX_ALLOWED_AUTO_SWITCHES_PER_TURN,
     MAX_ALLOWED_SWITCH_COOLDOWN_SECONDS,
     validate_assistant_pool,
-    validate_catalog_failover_policy,
     validate_catalog_lanes,
     validate_catalog_model_references,
     validate_effect_runner_efforts,
@@ -29,37 +28,11 @@ from app.shared.ingredient_element.orchestration.profile_enums import CliEngineE
 from app.shared.types.wire_scalar_types import fill_optional_wire_keys, require_non_blank_str
 from app.shared.utils.model_policy import require_active_model
 
-_OPTIONAL_WAVE1_ROLE_KEYS: tuple[tuple[str, JsonValue], ...] = (
-    ("RESEARCHER", None),
-    ("REVIEWER", None),
-    ("SYNTHESIZER", None),
-)
 _OPTIONAL_MODEL_SPEC_KEYS: tuple[tuple[str, JsonValue], ...] = (
     ("fallbackChain", None),
     ("minSwitchCooldownSeconds", None),
 )
-_OPTIONAL_CATALOG_KEYS: tuple[tuple[str, JsonValue], ...] = (
-    ("defaultSwitchCooldownSeconds", None),
-    ("maxSwitchCooldownSeconds", None),
-    ("maxAutoSwitchesPerTurn", None),
-    ("lanes", None),
-)
-
-
-def _validate_optional_role_effects(*, effects: ModelRecommendedEffectsSchema) -> None:
-    """Validate optional Wave 1 role recommended effect entries when supplied.
-
-    Args:
-        effects: ModelRecommendedEffectsSchema containing optional Wave 1 role entries.
-    """
-    optional_pairs: tuple[tuple[str, str | None], ...] = (
-        ("RESEARCHER", effects.researcher),
-        ("REVIEWER", effects.reviewer),
-        ("SYNTHESIZER", effects.synthesizer),
-    )
-    for role_name, value in optional_pairs:
-        if value is not None:
-            require_non_blank_str(value=value, label=f"recommendedEffects.{role_name}")
+_OPTIONAL_CATALOG_KEYS: tuple[tuple[str, JsonValue], ...] = (("lanes", None),)
 
 
 class ModelRoleAffinitySchema(StrictSchemaModel):
@@ -78,33 +51,17 @@ class ModelRoleAffinitySchema(StrictSchemaModel):
         int, Field(alias="VERIFIER", ge=0, le=100, description="Verifier role affinity (0..=100).")
     ]
     researcher: Annotated[
-        int | None,
+        int,
         Field(alias="RESEARCHER", ge=0, le=100, description="Researcher affinity (0..=100)."),
     ]
     reviewer: Annotated[
-        int | None,
+        int,
         Field(alias="REVIEWER", ge=0, le=100, description="Reviewer affinity (0..=100)."),
     ]
     synthesizer: Annotated[
-        int | None,
+        int,
         Field(alias="SYNTHESIZER", ge=0, le=100, description="Synthesizer affinity (0..=100)."),
     ]
-
-    @model_validator(mode="before")
-    @classmethod
-    def normalize_optional_roles(cls, value: JsonValue) -> JsonValue:
-        """Populate omitted Wave 1 role affinity keys with None for 4-role compatibility.
-
-        Args:
-            value: Unvalidated role-affinity JSON object.
-        Return:
-            Normalized role-affinity payload ready for strict validation.
-        """
-        result = fill_optional_wire_keys(
-            value=value,
-            defaults=_OPTIONAL_WAVE1_ROLE_KEYS,
-        )
-        return result
 
 
 class ModelRecommendedEffectsSchema(StrictSchemaModel):
@@ -124,33 +81,17 @@ class ModelRecommendedEffectsSchema(StrictSchemaModel):
         str, Field(alias="VERIFIER", min_length=1, max_length=64, description="Verifier effect.")
     ]
     researcher: Annotated[
-        str | None,
+        str,
         Field(alias="RESEARCHER", min_length=1, max_length=64, description="Researcher effect."),
     ]
     reviewer: Annotated[
-        str | None,
+        str,
         Field(alias="REVIEWER", min_length=1, max_length=64, description="Reviewer effect."),
     ]
     synthesizer: Annotated[
-        str | None,
+        str,
         Field(alias="SYNTHESIZER", min_length=1, max_length=64, description="Synthesizer effect."),
     ]
-
-    @model_validator(mode="before")
-    @classmethod
-    def normalize_optional_roles(cls, value: JsonValue) -> JsonValue:
-        """Populate omitted Wave 1 recommended effect keys with None for 4-role compatibility.
-
-        Args:
-            value: Unvalidated recommended-effects JSON object.
-        Return:
-            Normalized recommended-effects payload ready for strict validation.
-        """
-        result = fill_optional_wire_keys(
-            value=value,
-            defaults=_OPTIONAL_WAVE1_ROLE_KEYS,
-        )
-        return result
 
     @model_validator(mode="after")
     def validate_non_blank_effects(self) -> Self:
@@ -167,19 +108,21 @@ class ModelRecommendedEffectsSchema(StrictSchemaModel):
         )
         require_non_blank_str(value=self.worker, label="recommendedEffects.WORKER")
         require_non_blank_str(value=self.verifier, label="recommendedEffects.VERIFIER")
-        _validate_optional_role_effects(effects=self)
+        require_non_blank_str(value=self.researcher, label="recommendedEffects.RESEARCHER")
+        require_non_blank_str(value=self.reviewer, label="recommendedEffects.REVIEWER")
+        require_non_blank_str(value=self.synthesizer, label="recommendedEffects.SYNTHESIZER")
         result = self
         return result
 
-    def role_pairs(self) -> tuple[tuple[str, str | None], ...]:
-        """Return ordered ``(SCREAMING_SNAKE_ROLE, optional_effect)`` pairs.
+    def role_pairs(self) -> tuple[tuple[str, str], ...]:
+        """Return ordered ``(SCREAMING_SNAKE_ROLE, effect)`` pairs.
 
         Args:
             None.
         Return:
             Ordered 7-role tuple of recommended effect pairs.
         """
-        result: tuple[tuple[str, str | None], ...] = (
+        result: tuple[tuple[str, str], ...] = (
             ("COORDINATOR", self.coordinator),
             ("LEADER_CANDIDATE", self.leader_candidate),
             ("WORKER", self.worker),
@@ -278,7 +221,7 @@ class BenchmarkModelSpecSchema(StrictSchemaModel):
     @model_validator(mode="before")
     @classmethod
     def normalize_optional_model_fields(cls, value: JsonValue) -> JsonValue:
-        """Populate omitted optional model failover keys with None for backward compatibility.
+        """Populate the model failover keys Orchestration omits when empty.
 
         Args:
             value: Unvalidated benchmark model specification JSON object.
@@ -379,30 +322,30 @@ class ModelCatalogResponse(StrictSchemaModel):
         ),
     ]
     default_switch_cooldown_seconds: Annotated[
-        int | None,
+        int,
         Field(
             alias="defaultSwitchCooldownSeconds",
             ge=1,
             le=MAX_ALLOWED_SWITCH_COOLDOWN_SECONDS,
-            description="Optional baseline failover switch cooldown in seconds.",
+            description="Baseline failover switch cooldown in seconds.",
         ),
     ]
     max_switch_cooldown_seconds: Annotated[
-        int | None,
+        int,
         Field(
             alias="maxSwitchCooldownSeconds",
             ge=1,
             le=MAX_ALLOWED_SWITCH_COOLDOWN_SECONDS,
-            description="Optional upper bound on failover backoff cooldown in seconds.",
+            description="Upper bound on failover backoff cooldown in seconds.",
         ),
     ]
     max_auto_switches_per_turn: Annotated[
-        int | None,
+        int,
         Field(
             alias="maxAutoSwitchesPerTurn",
             ge=1,
             le=MAX_ALLOWED_AUTO_SWITCHES_PER_TURN,
-            description="Optional per-turn automatic switch anti-flapping limit.",
+            description="Per-turn automatic switch anti-flapping limit.",
         ),
     ]
     lanes: Annotated[
@@ -417,7 +360,7 @@ class ModelCatalogResponse(StrictSchemaModel):
     @model_validator(mode="before")
     @classmethod
     def normalize_optional_catalog_fields(cls, value: JsonValue) -> JsonValue:
-        """Populate omitted Wave 1 catalog failover and lane fields with None.
+        """Populate the omitted lanes key with None.
 
         Args:
             value: Unvalidated model catalog JSON payload from Orchestration.
@@ -469,11 +412,8 @@ class ModelCatalogResponse(StrictSchemaModel):
             model_fallbacks=tuple((model.id, model.fallback_chain) for model in self.models),
             model_ids=model_ids,
         )
-        validate_catalog_failover_policy(
-            default_cooldown=self.default_switch_cooldown_seconds,
-            max_cooldown=self.max_switch_cooldown_seconds,
-            max_switches=self.max_auto_switches_per_turn,
-        )
+        if self.max_switch_cooldown_seconds < self.default_switch_cooldown_seconds:
+            raise ValueError("maxSwitchCooldownSeconds must be >= defaultSwitchCooldownSeconds")
         validate_catalog_lanes(
             lanes={key: spec.to_validation_input() for key, spec in self.lanes.items()}
             if self.lanes is not None

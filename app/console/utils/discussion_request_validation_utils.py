@@ -79,10 +79,6 @@ def validate_discussion_path_segment(*, raw_id: str, label: str) -> str:
     return result
 
 
-_OPTIONAL_ROUNDTABLE_SEAT_KEYS: tuple[str, ...] = ("c", "d", "e")
-_ALL_DISCUSSION_MODEL_SEAT_KEYS: tuple[str, ...] = ("a", "moderator", "b", "c", "d", "e")
-
-
 def _validate_seat_base(*, role: str, seat: DiscussionSeatSpecInputSchema) -> None:
     """Validate non-empty seat tokens and reject retired primary seat models.
 

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -74,17 +73,6 @@ from app.shared.ingredient_element.orchestration.dag_run_enums import (
     SeatCriticalityEnum,
 )
 
-_LOGGER = logging.getLogger(__name__)
-INDETERMINATE_PARKED_ERROR = (
-    "INDETERMINATE: unresolved external MCP write intents require operator reconciliation"
-)
-_TRANSIENT_POLL_STATUS_CODES: tuple[int, ...] = (
-    status.HTTP_502_BAD_GATEWAY,
-    status.HTTP_503_SERVICE_UNAVAILABLE,
-    status.HTTP_504_GATEWAY_TIMEOUT,
-)
-_MAX_TRANSIENT_POLL_RETRIES = 5
-
 _APPROVAL_MODE_MAP: dict[ScheduleComposerApprovalModeEnum, ConsoleChatApprovalModeEnum] = {
     ScheduleComposerApprovalModeEnum.ASK_FOR_APPROVAL: ConsoleChatApprovalModeEnum.READ_ONLY,
     ScheduleComposerApprovalModeEnum.APPROVE_FOR_ME: ConsoleChatApprovalModeEnum.WORKSPACE_WRITE,
@@ -104,15 +92,6 @@ _READ_ONLY_SCHEDULED_ROLES: tuple[DagRunLaunchSlotRoleEnum, ...] = (
     DagRunLaunchSlotRoleEnum.REVIEWER,
     DagRunLaunchSlotRoleEnum.SYNTHESIZER,
 )
-_ACTIVE_DAG_STATES = {
-    DagRunStateEnum.ACTIVE.value,
-    DagRunStateEnum.CONVERGING.value,
-    DagRunStateEnum.REPLAN_REQUESTED.value,
-}
-_HALTED_DRIVER_STATES = {
-    DagRunDriverStatusEnum.IDLE.value,
-    DagRunDriverStatusEnum.PAUSED.value,
-}
 
 
 async def _resolve_dag_worktree_path(*, request: ScheduledDagRequest) -> str:

@@ -50,7 +50,7 @@ _DAG_RUN_INSPECTION_ADAPTER: TypeAdapter[DagRunInspectionResponseDict] = TypeAda
     DagRunInspectionResponseDict
 )
 _UNKNOWN_OUTCOME = ScheduleReportStatusEnum.DISPATCH_UNKNOWN.value
-_UNCERTAIN_CHAT_ERRORS = {
+UNCERTAIN_CHAT_ERRORS = {
     ConsoleChatErrorCodeEnum.CLI_TIMEOUT.value,
     ConsoleChatErrorCodeEnum.CLI_ROUTE_UNAVAILABLE.value,
 }
@@ -127,7 +127,7 @@ async def _resolve_chat_failure_report(
         or receipt.execution_status != "failed"
     ):
         return (_UNKNOWN_OUTCOME, "Chat failure receipt could not be matched to this occurrence")
-    if receipt.error_code in _UNCERTAIN_CHAT_ERRORS:
+    if receipt.error_code in UNCERTAIN_CHAT_ERRORS:
         return (
             _UNKNOWN_OUTCOME,
             "The Runner outcome is uncertain; this occurrence will not be resent",

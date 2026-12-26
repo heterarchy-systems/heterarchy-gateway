@@ -1296,7 +1296,7 @@ def test_indeterminate_settlement_parks_occurrence_and_deadman_shows_in_circuits
         load_open_schedule_circuits,
     )
     from app.console.application.hub.console_scheduled_run_app import create_manual_occurrence
-    from app.console.application.hub.schedule.console_schedule_dag_launch_app import (
+    from app.console.application.hub.schedule.console_schedule_dag_monitor_app import (
         INDETERMINATE_PARKED_ERROR,
     )
 

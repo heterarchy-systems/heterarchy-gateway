@@ -19,7 +19,6 @@ from app.console.application.oauth_mcp.console_oauth_mcp_store import access_tok
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.exceptions.console_exceptions import console_unauthorized_error
 from app.console.schema.oauth_mcp.console_oauth_mcp_schema import (
-    MCP_PROTOCOL_VERSION,
     MCP_SERVER_NAME,
     MCP_SERVER_VERSION,
     McpEndpointInfoResponse,
@@ -42,6 +41,7 @@ from app.console.utils.oauth_http_utils import (
 from app.shared.api_calling_box.forge_calling import ForgeCalling
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.ingredient_element.gateway.oauth_mcp_enums import (
+    MCP_PROTOCOL_VERSION,
     McpJsonRpcErrorCodeEnum,
     McpRpcMethodEnum,
 )

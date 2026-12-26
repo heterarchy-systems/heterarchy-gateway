@@ -17,7 +17,6 @@ from app.shared.api_calling_box.runner_stream_calling import RunnerStreamCalling
 from app.shared.exception import BaseExcept
 from app.shared.ingredient_element.gateway.console_chat_enums import (
     ConsoleChatBudgetEnum,
-    ConsoleCliProviderEnum,
 )
 from app.shared.ingredient_element.gateway.runner_enums import RunnerCancelOutcomeEnum
 from app.shared.sse.owned_task import join_owned_task
@@ -28,7 +27,6 @@ from app.shared.types.upstream_exchange import UpstreamJsonExchange
 _LOGGER = logging.getLogger(__name__)
 _CHAT_CLEANUP_GRACE_SECONDS = float(ConsoleChatBudgetEnum.CHAT_CLEANUP_GRACE_MS) / 1000.0
 _RUNNER_ERROR_BODY_MAX_BYTES = 8192
-_VALID_CLI_PROVIDERS: tuple[str, ...] = tuple(member.value for member in ConsoleCliProviderEnum)
 
 
 async def _run_owned_close_step(

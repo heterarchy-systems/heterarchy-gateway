@@ -24,12 +24,6 @@ from app.console.schema.hub.console_project_scope_intent_schema import (
 )
 from app.shared.types.json_contract import decode_json
 
-__all__ = [
-    "load_workspace_alias_maps",
-    "resolve_project_lock_keys",
-    "resolve_upsert_lock_keys",
-]
-
 
 def _parse_intent_record_lenient(*, raw_value: str) -> ScopeProvisionIntentRecord | None:
     """Parse one ConsoleScopeIntentORM JSON payload, returning None on corruption.

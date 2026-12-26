@@ -43,6 +43,7 @@ from app.console.schema.cli.console_cli_schema import (
 from app.console.utils import cli_utils
 from app.console.utils.json_field_utils import as_json_object, optional_non_empty_str
 from app.console.utils.runner_proxy_utils import parse_runner_error_envelope
+from app.console.utils.runtime_settings_utils import is_under_forbidden_build_root
 from app.console.utils.time_utils import now_epoch_ms
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.api_calling_box.runner_calling import RunnerCalling
@@ -108,9 +109,9 @@ def validate_cli_path_update(
     if not candidate.is_absolute():
         raise ValueError("CLI path must be absolute")
     resolved = candidate.resolve()
-    if cli_utils.is_under_forbidden_build_root(
+    if is_under_forbidden_build_root(
         path=candidate, extra_root=extra_forbidden_root
-    ) or cli_utils.is_under_forbidden_build_root(path=resolved, extra_root=extra_forbidden_root):
+    ) or is_under_forbidden_build_root(path=resolved, extra_root=extra_forbidden_root):
         raise ValueError("CLI path must not be under an excluded build root")
     if not resolved.is_file():
         raise ValueError(f"not a file: {resolved}")

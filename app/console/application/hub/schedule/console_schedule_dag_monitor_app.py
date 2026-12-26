@@ -29,17 +29,14 @@ from app.orchestration.schema.dag_run.orchestration_dag_run_event_schema import 
 )
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.exception import BaseExcept
-from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleChatApprovalModeEnum
 from app.shared.ingredient_element.gateway.console_hub_enums import (
     ScheduleBudgetEnum,
-    ScheduleComposerApprovalModeEnum,
     ScheduleReportStatusEnum,
 )
 from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
 from app.shared.ingredient_element.orchestration.dag_run_enums import (
     DagRunDriverStatusEnum,
     DagRunEscalationReasonCodeEnum,
-    DagRunLaunchSlotRoleEnum,
     DagRunStateEnum,
     DagRunTerminalDispositionEnum,
     SettlementQualityEnum,
@@ -56,31 +53,12 @@ _TRANSIENT_POLL_STATUS_CODES: tuple[int, ...] = (
 )
 _MAX_TRANSIENT_POLL_RETRIES = 5
 
-_APPROVAL_MODE_MAP: dict[ScheduleComposerApprovalModeEnum, ConsoleChatApprovalModeEnum] = {
-    ScheduleComposerApprovalModeEnum.ASK_FOR_APPROVAL: ConsoleChatApprovalModeEnum.READ_ONLY,
-    ScheduleComposerApprovalModeEnum.APPROVE_FOR_ME: ConsoleChatApprovalModeEnum.WORKSPACE_WRITE,
-    ScheduleComposerApprovalModeEnum.FULL_ACCESS: ConsoleChatApprovalModeEnum.FULL_ACCESS,
-}
-_SLOT_ROLE_MAP: dict[str, DagRunLaunchSlotRoleEnum] = {
-    "COORDINATOR": DagRunLaunchSlotRoleEnum.COORDINATOR,
-    "RESEARCHER": DagRunLaunchSlotRoleEnum.RESEARCHER,
-    "REVIEWER": DagRunLaunchSlotRoleEnum.REVIEWER,
-    "SYNTHESIZER": DagRunLaunchSlotRoleEnum.SYNTHESIZER,
-    "VERIFIER": DagRunLaunchSlotRoleEnum.VERIFIER,
-    "WORKER": DagRunLaunchSlotRoleEnum.WORKER,
-    "LEADER_CANDIDATE": DagRunLaunchSlotRoleEnum.WORKER,
-}
-_READ_ONLY_SCHEDULED_ROLES: tuple[DagRunLaunchSlotRoleEnum, ...] = (
-    DagRunLaunchSlotRoleEnum.RESEARCHER,
-    DagRunLaunchSlotRoleEnum.REVIEWER,
-    DagRunLaunchSlotRoleEnum.SYNTHESIZER,
-)
-_ACTIVE_DAG_STATES = {
+ACTIVE_DAG_STATES = {
     DagRunStateEnum.ACTIVE.value,
     DagRunStateEnum.CONVERGING.value,
     DagRunStateEnum.REPLAN_REQUESTED.value,
 }
-_HALTED_DRIVER_STATES = {
+HALTED_DRIVER_STATES = {
     DagRunDriverStatusEnum.IDLE.value,
     DagRunDriverStatusEnum.PAUSED.value,
 }
@@ -418,7 +396,7 @@ async def monitor_scheduled_dag_until_terminal(
     )
     first_poll = True
 
-    while run_state in _ACTIVE_DAG_STATES and driver_status not in _HALTED_DRIVER_STATES:
+    while run_state in ACTIVE_DAG_STATES and driver_status not in HALTED_DRIVER_STATES:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             timeout_status, timeout_error = await _abort_timed_out_dag_run(

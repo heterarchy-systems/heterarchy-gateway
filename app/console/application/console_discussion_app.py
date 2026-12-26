@@ -32,7 +32,6 @@ from app.console.utils.discussion_request_validation_utils import (
     validate_discussion_path_segment,
 )
 from app.console.utils.discussion_response_normalize_utils import (
-    normalize_discussion_harness_payload,
     normalize_discussion_list_payload,
     normalize_discussion_session_payload,
 )
@@ -156,7 +155,7 @@ class ConsoleDiscussionApplication:
             model=DiscussionHarnessResponse,
             expected_statuses=(status.HTTP_200_OK,),
             params=params,
-            normalizer=lambda payload: normalize_discussion_harness_payload(payload=payload),
+            normalizer=None,
             body=None,
         )
         return result

@@ -10,10 +10,6 @@ from fastapi import Request
 
 from app.console.exceptions.console_exceptions import console_forbidden_error
 from app.console.schema.cli.console_cli_schema import CliSettingsResponse, CliToolStatus
-from app.console.utils.runtime_settings_utils import (
-    effective_forbidden_build_roots,
-    is_under_forbidden_build_root,
-)
 from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleCliProviderEnum
 from app.shared.utils.file_safety import is_regular_non_symlink_file
 
@@ -306,25 +302,3 @@ def explicit_orchestration_authorization(*, request: Request) -> str | None:
     raw = orch_auth if orch_auth is not None and orch_auth.strip() else bearer_auth
     cleaned = raw.strip() if raw is not None and raw.strip() else None
     return cleaned
-
-
-__all__ = [
-    "CLI_BINARY_NAMES",
-    "CLI_DISPLAY_NAMES",
-    "CLI_ENABLED_META_KEY_PREFIX",
-    "CLI_JSON_MODES",
-    "META_KEY_PREFIX",
-    "append_cli_sync_note",
-    "apply_cli_enabled_flags",
-    "effective_forbidden_build_roots",
-    "ensure_local_cli_chat_request",
-    "explicit_orchestration_authorization",
-    "is_direct_local_request",
-    "is_in_process_test_peer",
-    "is_loopback_peer_request",
-    "is_runnable_file",
-    "is_trusted_local_origin",
-    "is_under_forbidden_build_root",
-    "looks_like_native_or_script",
-    "request_has_forwarded_headers",
-]

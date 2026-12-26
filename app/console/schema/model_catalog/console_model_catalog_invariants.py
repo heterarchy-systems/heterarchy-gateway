@@ -7,7 +7,6 @@ from app.shared.ingredient_element.orchestration.profile_enums import CliEngineE
 from app.shared.types.wire_scalar_types import require_non_blank_str
 from app.shared.utils.model_policy import NATIVE_RUNNER_EFFORTS, is_valid_effect_key
 
-DEFAULT_SWITCH_COOLDOWN_SECONDS: Final[int] = 120
 MAX_ALLOWED_SWITCH_COOLDOWN_SECONDS: Final[int] = 86_400
 MAX_ALLOWED_AUTO_SWITCHES_PER_TURN: Final[int] = 10
 
@@ -65,7 +64,7 @@ def validate_model_effect_references(
     model_id: str,
     effects: set[str],
     default_effect: str,
-    role_pairs: tuple[tuple[str, str | None], ...],
+    role_pairs: tuple[tuple[str, str], ...],
 ) -> None:
     """Validate that default and per-role recommended effects belong to supported effects.
 
@@ -73,15 +72,11 @@ def validate_model_effect_references(
         model_id: Catalog model identifier used in error messages.
         effects: Supported reasoning effect slugs declared by the model.
         default_effect: Default reasoning effect slug for the model.
-        role_pairs: Ordered ``(ROLE, optional_effect)`` recommended pairs.
+        role_pairs: Ordered ``(ROLE, effect)`` recommended pairs.
     """
     if default_effect not in effects:
         raise ValueError(f"model '{model_id}' defaultEffect '{default_effect}' is not in effects")
-    missing_roles = [
-        f"{role}='{effect}'"
-        for role, effect in role_pairs
-        if effect is not None and effect not in effects
-    ]
+    missing_roles = [f"{role}='{effect}'" for role, effect in role_pairs if effect not in effects]
     if missing_roles:
         joined = ", ".join(missing_roles)
         raise ValueError(
@@ -322,40 +317,6 @@ def validate_model_fallback_graphs(
                 visit_state=visit_state,
                 path=path,
             )
-
-
-def validate_catalog_failover_policy(
-    *,
-    default_cooldown: int | None,
-    max_cooldown: int | None,
-    max_switches: int | None,
-) -> None:
-    """Validate optional catalog cooldown bounds and per-turn auto-switch limits.
-
-    Args:
-        default_cooldown: Optional baseline failover cooldown in seconds.
-        max_cooldown: Optional maximum failover backoff cooldown in seconds.
-        max_switches: Optional per-turn automatic switch cap.
-    """
-    if default_cooldown is not None and not (
-        1 <= default_cooldown <= MAX_ALLOWED_SWITCH_COOLDOWN_SECONDS
-    ):
-        raise ValueError(
-            f"defaultSwitchCooldownSeconds must be within 1..={MAX_ALLOWED_SWITCH_COOLDOWN_SECONDS}"
-        )
-    if max_cooldown is not None and not (1 <= max_cooldown <= MAX_ALLOWED_SWITCH_COOLDOWN_SECONDS):
-        raise ValueError(
-            f"maxSwitchCooldownSeconds must be within 1..={MAX_ALLOWED_SWITCH_COOLDOWN_SECONDS}"
-        )
-    effective_default = (
-        default_cooldown if default_cooldown is not None else DEFAULT_SWITCH_COOLDOWN_SECONDS
-    )
-    if max_cooldown is not None and max_cooldown < effective_default:
-        raise ValueError("maxSwitchCooldownSeconds must be >= defaultSwitchCooldownSeconds")
-    if max_switches is not None and not (1 <= max_switches <= MAX_ALLOWED_AUTO_SWITCHES_PER_TURN):
-        raise ValueError(
-            f"maxAutoSwitchesPerTurn must be within 1..={MAX_ALLOWED_AUTO_SWITCHES_PER_TURN}"
-        )
 
 
 def _validate_lane_role_overrides(

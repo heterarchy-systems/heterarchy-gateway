@@ -17,6 +17,8 @@ from app.console.application.hub.schedule.console_schedule_continuity_app import
     report_occurrence_transition,
 )
 from app.console.application.hub.schedule.console_schedule_dag_monitor_app import (
+    ACTIVE_DAG_STATES,
+    HALTED_DRIVER_STATES,
     _resolve_terminal_report,
     build_dag_result_summary,
     extract_inspection_escalation_details,
@@ -47,10 +49,6 @@ from app.shared.ingredient_element.gateway.console_hub_enums import (
     ScheduleReportStatusEnum,
 )
 from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
-from app.shared.ingredient_element.orchestration.dag_run_enums import (
-    DagRunDriverStatusEnum,
-    DagRunStateEnum,
-)
 
 _LOGGER = logging.getLogger(__name__)
 _STOP_RETRY_SECONDS = int(ScheduleBudgetEnum.DISCUSSION_STOP_RETRY_INTERVAL_MS) / 1000
@@ -60,15 +58,6 @@ INTERRUPTED_OCCURRENCE_STATUSES: tuple[str, ...] = (
     ScheduleOccurrenceStatusEnum.RUN_CREATED.value,
     ScheduleOccurrenceStatusEnum.RUNNING.value,
 )
-_ACTIVE_DAG_STATES = {
-    DagRunStateEnum.ACTIVE.value,
-    DagRunStateEnum.CONVERGING.value,
-    DagRunStateEnum.REPLAN_REQUESTED.value,
-}
-_HALTED_DRIVER_STATES = {
-    DagRunDriverStatusEnum.IDLE.value,
-    DagRunDriverStatusEnum.PAUSED.value,
-}
 
 
 async def mark_interrupted_unknown(
@@ -421,7 +410,7 @@ async def _settle_or_reattach_dag(
     raw_disp = resp["terminalDisposition"]
     terminal_disposition = str(raw_disp) if raw_disp is not None else None
     terminal_summary = resp["terminalSummary"]
-    if run_state in _ACTIVE_DAG_STATES and driver_status not in _HALTED_DRIVER_STATES:
+    if run_state in ACTIVE_DAG_STATES and driver_status not in HALTED_DRIVER_STATES:
         max_tick_duration_seconds = await _load_max_tick_duration(database=database, row=row)
         track_task(
             row.occurrence_id,

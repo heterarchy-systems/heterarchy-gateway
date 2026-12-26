@@ -41,6 +41,7 @@ from app.console.application.hub.schedule.console_schedule_reconciler_app import
     monitor_discussion_until_terminal,
     report_discussion_if_terminal,
 )
+from app.console.application.hub.schedule.console_schedule_source_app import UNCERTAIN_CHAT_ERRORS
 from app.console.application.hub.schedule.console_schedule_team_app import (
     apply_live_team_roster_to_discussion_request,
 )
@@ -75,7 +76,6 @@ from app.shared.api_calling_box.orchestration_calling import OrchestrationCallin
 from app.shared.api_calling_box.runner_calling import RunnerCalling
 from app.shared.exception import OrchestrationExcept
 from app.shared.ingredient_element.gateway.console_chat_enums import (
-    ConsoleChatErrorCodeEnum,
     ConsoleChatExecutionStatusEnum,
     ConsoleCliProviderEnum,
 )
@@ -87,10 +87,6 @@ from app.shared.ingredient_element.gateway.console_hub_enums import (
 from app.shared.settings_modules.gateway_settings import GatewayRuntimeSettings
 
 _LOGGER = logging.getLogger(__name__)
-_UNCERTAIN_CHAT_CODES = {
-    ConsoleChatErrorCodeEnum.CLI_TIMEOUT.value,
-    ConsoleChatErrorCodeEnum.CLI_ROUTE_UNAVAILABLE.value,
-}
 
 
 def _build_tick_prompt(*, base_text: str, run_ctx: ScheduledRunContext) -> str:
@@ -196,7 +192,7 @@ async def _execute_claimed_chat(
     max_chars = int(ScheduleBudgetEnum.RESULT_SUMMARY_MAX_CHARS)
     if (
         status_val == ConsoleChatExecutionStatusEnum.UNAVAILABLE.value
-        or code_val in _UNCERTAIN_CHAT_CODES
+        or code_val in UNCERTAIN_CHAT_ERRORS
     ):
         chat_status = ScheduleReportStatusEnum.DISPATCH_UNKNOWN
         chat_error: str | None = code_val or f"Chat outcome is {status_val}"

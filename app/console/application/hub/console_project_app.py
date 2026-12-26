@@ -17,7 +17,6 @@ from app.console.application.hub.console_project_alias_lock_app import (
     _parse_intent_record_lenient,
     load_workspace_alias_maps,
     resolve_project_lock_keys,
-    resolve_upsert_lock_keys,
 )
 from app.console.application.hub.console_project_lock_registry import (
     KeyedProjectLockRegistry,
@@ -71,20 +70,6 @@ from app.shared.ingredient_element.gateway.console_hub_enums import ConsoleItemK
 from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
 
 _LOGGER = logging.getLogger(__name__)
-
-__all__ = [
-    "ConsoleProjectApplication",
-    "batch_delete_console_projects_db",
-    "batch_delete_console_projects_locked",
-    "delete_console_project_db",
-    "delete_console_project_locked",
-    "find_console_project_host_path",
-    "load_console_projects",
-    "load_workspace_alias_maps",
-    "resolve_project_lock_keys",
-    "resolve_upsert_lock_keys",
-    "upsert_console_project_db_with_target",
-]
 
 
 def _orm_to_project_item(*, row: ConsoleProjectORM) -> ConsoleProjectItem:

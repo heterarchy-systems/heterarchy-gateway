@@ -29,7 +29,6 @@ from app.console.exceptions.console_exceptions import (
     console_service_unavailable_error,
 )
 from app.console.schema.oauth_mcp.console_oauth_mcp_schema import (
-    MCP_SCOPES,
     OAuthAuthorizationServerMetadata,
     OAuthClientRegistrationRequest,
     OAuthClientRegistrationResponse,
@@ -50,6 +49,7 @@ from app.console.utils.oauth_http_utils import (
 )
 from app.console.utils.runtime_settings_utils import is_oauth_enabled_for_origin
 from app.shared.ingredient_element.gateway.oauth_mcp_enums import (
+    MCP_SCOPES,
     SUPPORTED_AUTH_METHODS,
     OAuthGrantTypeEnum,
     OAuthMcpBudgetEnum,
@@ -57,17 +57,6 @@ from app.shared.ingredient_element.gateway.oauth_mcp_enums import (
 )
 from app.shared.redis.redis_coordination import RedisCoordinationStore
 from app.shared.redis.resp_wire import RedisRespError
-
-__all__ = [
-    "ConsoleOAuthFlowApplication",
-    "ConsoleOAuthMetadataApplication",
-    "ConsoleOAuthStatusApplication",
-    "build_authorization_server_metadata",
-    "build_oauth_mcp_status",
-    "build_protected_resource_metadata",
-    "handle_oauth_authorize",
-    "handle_oauth_token",
-]
 
 
 def build_protected_resource_metadata(*, origin: str) -> OAuthProtectedResourceMetadata:

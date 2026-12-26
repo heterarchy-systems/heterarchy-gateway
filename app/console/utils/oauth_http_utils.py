@@ -23,10 +23,8 @@ from app.console.exceptions.console_exceptions import (
     console_too_many_requests_error,
 )
 from app.console.schema.oauth_mcp.console_oauth_mcp_schema import (
-    MCP_PROTOCOL_VERSION,
     MCP_SERVER_NAME,
     MCP_SERVER_VERSION,
-    MCP_SUPPORTED_PROTOCOL_VERSIONS,
     McpEndpointInfoResponse,
     McpInitializeResult,
     McpJsonRpcError,
@@ -53,6 +51,8 @@ from app.console.utils.runtime_settings_utils import (
     load_env_public_origin,
 )
 from app.shared.ingredient_element.gateway.oauth_mcp_enums import (
+    MCP_PROTOCOL_VERSION,
+    MCP_SUPPORTED_PROTOCOL_VERSIONS,
     McpJsonRpcErrorCodeEnum,
     OAuthRateLimitBudgetEnum,
     OAuthRedisKeyEnum,
