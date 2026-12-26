@@ -49,7 +49,6 @@ class InMemoryRespServer:
     accepted_connections: int = 0
     active_connections: int = 0
     max_concurrent_connections: int = 0
-    support_getdel: bool = True
     drop_next_reused_before_reply: bool = False
     drop_next_partial_reply: bool = False
     command_delay_seconds: float = 0.0
@@ -182,8 +181,6 @@ class InMemoryRespServer:
                 self._bump(key)
             return f":{removed}\r\n".encode("ascii")
         if verb == "GETDEL" and len(args) >= 2:
-            if not self.support_getdel:
-                return b"-ERR unknown command 'GETDEL'\r\n"
             key = args[1]
             existing = self.kv.pop(key, None)
             self.ttls_sec.pop(key, None)
@@ -361,12 +358,9 @@ class InMemoryRespServer:
 
 
 @asynccontextmanager
-async def running_resp_server(
-    *,
-    support_getdel: bool = True,
-) -> AsyncIterator[tuple[str, InMemoryRespServer]]:
+async def running_resp_server() -> AsyncIterator[tuple[str, InMemoryRespServer]]:
     """Start an isolated loopback RESP2 test server on an ephemeral port and close on exit."""
-    state = InMemoryRespServer(support_getdel=support_getdel)
+    state = InMemoryRespServer()
     server = await asyncio.start_server(state.handle_client, "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
     try:

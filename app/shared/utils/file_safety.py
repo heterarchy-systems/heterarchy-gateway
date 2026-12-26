@@ -193,7 +193,6 @@ def read_bounded_utf8_prefix(
 
 
 _MAX_WILDCARD_SKILL_ROOTS = 64
-_WILDCARD_SKIPPED_NAMES: tuple[str, ...] = (".git", "node_modules", "__pycache__", ".venv")
 
 
 def resolve_safe_skill_root_dir(
@@ -278,7 +277,7 @@ def expand_configured_skill_roots(*, raw_roots: tuple[str, ...]) -> tuple[Path, 
                 continue
             for child in children[:_MAX_WILDCARD_SKILL_ROOTS]:
                 if (
-                    child.name in _WILDCARD_SKIPPED_NAMES
+                    child.name in SKIPPED_SKILL_DIRECTORY_NAMES
                     or child.is_symlink()
                     or not child.is_dir()
                 ):

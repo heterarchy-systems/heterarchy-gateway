@@ -19,11 +19,8 @@ from app.shared.exception import BaseExcept, ForgeExcept, OrchestrationExcept
 from app.shared.health.access_log import HealthAccessLogFilter
 from app.shared.health.runner_json_formatter import RunnerJsonLogFormatter
 
-_LOCAL_FALLBACK_BEARER_MAX_BYTES = 16_384
 _RUNTIME_LOG_MAX_BYTES = 10 * 1024 * 1024
 _RUNTIME_LOG_BACKUP_COUNT = 3
-_DEFAULT_FORGE_CREDENTIAL_FILE = "forge-api.token"
-_DEFAULT_OPERATOR_CREDENTIAL_FILE = "operator.token"
 _PUBLIC_INGRESS_EXACT_PATHS: tuple[str, ...] = (
     "/health/live",
     "/health/ready",

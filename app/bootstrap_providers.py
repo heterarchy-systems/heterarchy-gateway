@@ -54,23 +54,8 @@ from app.shared.tracing.request_trace import TraceStore
 from app.shared.utils.file_safety import is_non_symlink_directory, read_bounded_utf8_text
 
 _LOCAL_FALLBACK_BEARER_MAX_BYTES = 16_384
-_RUNTIME_LOG_MAX_BYTES = 10 * 1024 * 1024
-_RUNTIME_LOG_BACKUP_COUNT = 3
 _DEFAULT_FORGE_CREDENTIAL_FILE = "forge-api.token"
 _DEFAULT_OPERATOR_CREDENTIAL_FILE = "operator.token"
-_PUBLIC_INGRESS_EXACT_PATHS: tuple[str, ...] = (
-    "/health/live",
-    "/health/ready",
-    "/health/heartbeat",
-    "/.well-known/oauth-protected-resource",
-    "/.well-known/oauth-protected-resource/mcp",
-    "/.well-known/oauth-authorization-server",
-    "/.well-known/openid-configuration",
-    "/oauth/register",
-    "/oauth/authorize",
-    "/oauth/token",
-    "/mcp",
-)
 
 
 class SharedProvider(Provider):

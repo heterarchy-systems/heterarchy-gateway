@@ -36,9 +36,6 @@ async def test_pool_reuses_sockets_bounds_concurrency_and_recovers_from_stale_eo
             assert await pool.execute_command(parts=("PING",), timeout_seconds=None) == "PONG"
             assert await pool.execute_command(parts=("PING",), timeout_seconds=None) == "PONG"
             assert server.accepted_connections == 1
-            assert pool._state.created_connections == 1
-            assert pool._state.reused_connections == 2
-            assert len(pool._state.idle) == 1
 
             # Bounded concurrency: 6 concurrent slow commands on max_size=2 never exceed 2 sockets.
             server.command_delay_seconds = 0.03
@@ -56,17 +53,16 @@ async def test_pool_reuses_sockets_bounds_concurrency_and_recovers_from_stale_eo
             assert await pool.execute_command(parts=("PING",), timeout_seconds=None) == "PONG"
 
             # Case B: Idle socket dies right as next command is written (pre-reply EOF -> 1 retry).
-            pre_retry_created = pool._state.created_connections
+            accepted_before_retry = server.accepted_connections
             server.drop_next_reused_before_reply = True
             assert await pool.execute_command(parts=("PING",), timeout_seconds=None) == "PONG"
-            assert pool._state.stale_retries == 1
-            assert pool._state.created_connections == pre_retry_created + 1
+            assert server.accepted_connections == accepted_before_retry + 1
 
             # Case C: Mid-frame partial EOF must NOT blindly retry; must fail & discard broken socket.
             server.drop_next_partial_reply = True
             with pytest.raises(RedisRespError):
                 await pool.execute_command(parts=("PING",), timeout_seconds=None)
-            assert pool._state.stale_retries == 1
+            assert server.accepted_connections == accepted_before_retry + 1
             assert await pool.execute_command(parts=("PING",), timeout_seconds=None) == "PONG"
 
             # Case D: Cancelled command mid-flight discards socket cleanly without leaking tasks.
@@ -95,8 +91,6 @@ async def test_pool_reuses_sockets_bounds_concurrency_and_recovers_from_stale_eo
 
         # Idempotent aclose rejects subsequent work cleanly.
         await pool.aclose()
-        assert pool._state.closed is True
-        assert len(pool._state.idle) == 0
         with pytest.raises(RedisRespError, match="closed"):
             await pool.execute_command(parts=("PING",), timeout_seconds=None)
 
@@ -118,7 +112,7 @@ async def test_reply_timeout_on_reused_socket_sends_the_command_once() -> None:
             with pytest.raises(RedisRespError):
                 await pool.execute_command(parts=("INCR", "hits"), timeout_seconds=0.05)
             server.command_delay_seconds = 0.0
-            assert pool._state.reused_connections == 1
+            assert server.accepted_connections == 1
             assert server.command_log.count(("INCR", "hits")) == 1
         finally:
             await pool.aclose()
@@ -165,8 +159,8 @@ async def test_notification_keepalive_revision_polls_reuse_pooled_connection(
                 finally:
                     await stream.aclose()
 
-                assert pool._state.created_connections == 1
-                assert pool._state.reused_connections >= 2
+                # One pooled command socket plus the stream's own Pub/Sub socket.
+                assert server.accepted_connections == 2
                 rev_gets = [
                     cmd for cmd in server.command_log if cmd[0] == "GET" and "rev" in cmd[1]
                 ]
@@ -356,10 +350,9 @@ async def test_cache_store_ttl_validation_and_singleflight_coalescing_contracts(
 
 
 @pytest.mark.asyncio
-async def test_ephemeral_secret_getdel_race_fallback_and_rate_limit_window() -> None:
-    """Verify atomic single-use GETDEL race, MULTI/GET/DEL fallback, and NX rate-limit windows."""
-    # Part A: Native GETDEL concurrent race + fixed-window rate limiter.
-    async with _running_server(support_getdel=True) as (redis_url, server):
+async def test_ephemeral_secret_getdel_race_and_rate_limit_window() -> None:
+    """Verify the atomic single-use GETDEL race and NX rate-limit windows."""
+    async with _running_server() as (redis_url, server):
         pool = RedisConnectionPool(
             redis_url=redis_url,
             key_prefix="coord:",
@@ -424,33 +417,6 @@ async def test_ephemeral_secret_getdel_race_fallback_and_rate_limit_window() -> 
         finally:
             await pool.aclose()
 
-    # Part B: Fallback MULTI/GET/DEL/EXEC when server does not implement GETDEL.
-    async with _running_server(support_getdel=False) as (redis_url, _server):
-        pool = RedisConnectionPool(
-            redis_url=redis_url,
-            key_prefix="fallback:",
-            max_size=4,
-            connect_timeout_seconds=1.0,
-            command_timeout_seconds=1.0,
-        )
-        coord = RedisCoordinationStore(pool=pool)
-        try:
-            assert (
-                await coord.store_ephemeral_secret(
-                    key="oauth:legacy",
-                    value="once-only",
-                    ttl_seconds=60,
-                )
-                is True
-            )
-            race = await asyncio.gather(
-                *(coord.consume_once_getdel(key="oauth:legacy") for _ in range(4))
-            )
-            assert [val for val in race if val is not None] == ["once-only"]
-            assert race.count(None) == 3
-        finally:
-            await pool.aclose()
-
 
 @pytest.mark.asyncio
 async def test_default_test_app_never_reaches_the_live_redis() -> None:
@@ -468,4 +434,3 @@ async def test_default_test_app_never_reaches_the_live_redis() -> None:
         assert await cache.write_str(key="leak-check", value="nope", ttl_seconds=30) is False
         assert await cache.read_str(key="leak-check") is None
         assert await coord.check_rate_limit(key="rl", limit=1, window_seconds=10) == (True, 0, 0)
-        assert pool._state.created_connections == 0

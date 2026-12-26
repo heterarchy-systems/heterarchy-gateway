@@ -258,7 +258,6 @@ class SnapshotOutputStreamingResponse(DeadlineStreamingResponse):
         Return:
             None.
         """
-        self._stream_relay = stream_relay
         super().__init__(
             body=stream_relay.stream(),
             send_timeout_seconds=SnapshotOutputStreamLimitEnum.SEND_TIMEOUT_MS / 1000,

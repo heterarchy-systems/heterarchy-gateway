@@ -77,60 +77,6 @@ async def _store_secret_in_pool(
     return result
 
 
-async def _consume_via_multi_get_del(
-    *,
-    pool: RedisConnectionPool,
-    secret_key: str,
-) -> str | None:
-    """Atomically read and delete a key via MULTI/GET/DEL/EXEC when GETDEL is unavailable.
-
-    Args:
-        pool: Bounded RedisConnectionPool.
-        secret_key: Namespaced ephemeral token Redis key.
-    Return:
-        Consumed UTF-8 payload string if present, otherwise None.
-    """
-    replies = await pool.execute_pipeline(
-        commands=(
-            (RedisRespCommandEnum.MULTI,),
-            (RedisRespCommandEnum.GET, secret_key),
-            (RedisRespCommandEnum.DEL, secret_key),
-            (RedisRespCommandEnum.EXEC,),
-        ),
-        timeout_seconds=None,
-    )
-    exec_reply = replies[3] if len(replies) >= 4 else None
-    if isinstance(exec_reply, list) and exec_reply and isinstance(exec_reply[0], str):
-        return exec_reply[0]
-    return None
-
-
-async def _consume_once_from_pool(
-    *,
-    pool: RedisConnectionPool,
-    secret_key: str,
-) -> str | None:
-    """Atomically read and delete one ephemeral secret via GETDEL with MULTI/GET/DEL fallback.
-
-    Args:
-        pool: Bounded RedisConnectionPool.
-        secret_key: Namespaced ephemeral token Redis key.
-    Return:
-        Consumed UTF-8 secret value if it existed, otherwise None.
-    """
-    try:
-        reply = await pool.execute_command(
-            parts=(RedisRespCommandEnum.GETDEL, secret_key),
-            timeout_seconds=None,
-        )
-        result = reply if isinstance(reply, str) else None
-        return result
-    except RedisRespError as error:
-        if "unknown command" in str(error).lower():
-            return await _consume_via_multi_get_del(pool=pool, secret_key=secret_key)
-        raise
-
-
 async def _evaluate_rate_limit_window(
     *,
     pool: RedisConnectionPool,
@@ -240,10 +186,11 @@ class RedisCoordinationStore:
             segment=RedisKeyPrefixEnum.EPHEMERAL_SEGMENT,
             key=key,
         )
-        result = await _consume_once_from_pool(
-            pool=self.pool,
-            secret_key=secret_key,
+        reply = await self.pool.execute_command(
+            parts=(RedisRespCommandEnum.GETDEL, secret_key),
+            timeout_seconds=None,
         )
+        result = reply if isinstance(reply, str) else None
         return result
 
     async def check_rate_limit(

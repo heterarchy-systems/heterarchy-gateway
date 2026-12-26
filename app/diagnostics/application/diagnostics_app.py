@@ -134,7 +134,6 @@ class DiagnosticsApplication:
         self._schemas = dict(catalog.schemas)
         self._log_config = log_config
         self._log_dir = log_config.log_dir
-        self._log_paths = self._build_log_paths(log_config=log_config)
         self._trace_store = trace_store
 
     @staticmethod

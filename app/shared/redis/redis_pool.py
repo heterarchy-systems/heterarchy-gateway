@@ -34,41 +34,20 @@ class _PooledSocket:
 
 
 class _PoolState:
-    """Mutable runtime counters and idle queue owned exclusively by one RedisConnectionPool."""
+    """Mutable idle queue and closed flag owned exclusively by one RedisConnectionPool."""
 
-    __slots__ = (
-        "closed",
-        "created_connections",
-        "idle",
-        "reused_connections",
-        "stale_retries",
-    )
+    __slots__ = ("closed", "idle")
 
-    def __init__(
-        self,
-        *,
-        idle: deque[_PooledSocket],
-        closed: bool,
-        created_connections: int,
-        reused_connections: int,
-        stale_retries: int,
-    ) -> None:
-        """Initialize mutable connection pool counters and idle deque.
+    def __init__(self) -> None:
+        """Start open with no idle sockets.
 
         Args:
-            idle: Deque storing idle reusable sockets.
-            closed: Whether the pool has been closed.
-            created_connections: Total newly opened TCP sockets.
-            reused_connections: Total checkouts served from idle sockets.
-            stale_retries: Total pre-reply stale EOF retries performed.
+            None.
         Return:
             None.
         """
-        self.idle = idle
-        self.closed = closed
-        self.created_connections = created_connections
-        self.reused_connections = reused_connections
-        self.stale_retries = stale_retries
+        self.idle: deque[_PooledSocket] = deque()
+        self.closed = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -244,7 +223,7 @@ async def _acquire_socket(
 
     Args:
         config: Immutable pool settings.
-        state: Mutable pool state holding idle sockets and counters.
+        state: Mutable pool state holding idle sockets.
     Return:
         Tuple ``(socket, was_reused)`` where ``was_reused`` is True for idle-queue hits.
     """
@@ -254,7 +233,6 @@ async def _acquire_socket(
     while state.idle:
         candidate = state.idle.pop()
         if is_connection_reusable(reader=candidate.reader, writer=candidate.writer):
-            state.reused_connections += 1
             return candidate, True
         await close_stream_writer(
             writer=candidate.writer,
@@ -262,7 +240,6 @@ async def _acquire_socket(
         )
 
     fresh = await _open_pooled_socket(config=config)
-    state.created_connections += 1
     return fresh, False
 
 
@@ -271,7 +248,6 @@ async def _release_socket(
     config: RedisPoolConfig,
     state: _PoolState,
     socket: _PooledSocket,
-    healthy: bool,
 ) -> None:
     """Return a clean open socket to the idle queue or close and discard it safely.
 
@@ -279,11 +255,9 @@ async def _release_socket(
         config: Immutable pool settings.
         state: Mutable pool state.
         socket: Checked-out pooled socket pair.
-        healthy: False when the socket encountered an error, cancellation, or dirty state.
     """
     can_reuse = (
-        healthy
-        and not state.closed
+        not state.closed
         and len(state.idle) < config.max_size
         and is_connection_reusable(reader=socket.reader, writer=socket.writer)
     )
@@ -358,9 +332,7 @@ async def _execute_pooled_pipeline(
                 writer=socket.writer,
                 timeout_seconds=bounded_close_timeout(timeout_seconds=effective_timeout),
             )
-            state.stale_retries += 1
             retry_socket = await _open_pooled_socket(config=config)
-            state.created_connections += 1
             try:
                 replies = await _write_and_read_pipeline(
                     reader=retry_socket.reader,
@@ -380,7 +352,6 @@ async def _execute_pooled_pipeline(
                 config=config,
                 state=state,
                 socket=retry_socket,
-                healthy=True,
             )
             return replies
         except BaseException as error:
@@ -395,7 +366,6 @@ async def _execute_pooled_pipeline(
             config=config,
             state=state,
             socket=socket,
-            healthy=True,
         )
         return replies
 
@@ -507,13 +477,7 @@ class RedisConnectionPool:
             key_prefix=key_prefix,
         )
         self._semaphore = asyncio.Semaphore(self.config.max_size)
-        self._state = _PoolState(
-            idle=deque(),
-            closed=False,
-            created_connections=0,
-            reused_connections=0,
-            stale_retries=0,
-        )
+        self._state = _PoolState()
 
     def format_key(self, *, key: str) -> str:
         """Apply this pool's configured namespace prefix to a logical Redis key.
@@ -607,7 +571,6 @@ class RedisConnectionPool:
                 config=self.config,
                 state=self._state,
                 socket=socket,
-                healthy=True,
             )
 
     async def aclose(self) -> None:
