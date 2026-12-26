@@ -11,11 +11,6 @@ from app.forge.schema.workspace.forge_workspace_inventory_schema import (
 )
 from app.forge.schema.workspace.forge_workspace_schema import ForgeWorkspaceListResponse
 from app.mixed_module.schema.mixed_workspace_skills_schema import MixedWorkspaceSkillsResponse
-from app.orchestration.schema.autonomy.orchestration_autonomy_scope_schema import (
-    RegisteredWorkspaceScopeResponse,
-    WorkspaceScopeListResponse,
-    WorkspaceScopeQueryResponse,
-)
 from app.orchestration.schema.autonomy.orchestration_autonomy_snapshot_output_schema import (
     ExecutionSnapshotOutputStreamEvent,
 )
@@ -142,9 +137,6 @@ def create_contract_catalog() -> dict[ContractName, type[BaseModel]]:
         ContractName.ORCHESTRATION_PROFILE_UPDATE: ProfileMutationResponse,
         ContractName.ORCHESTRATION_PROFILE_DISABLE: ProfileMutationResponse,
         ContractName.ORCHESTRATION_PROFILE_RETIRE: ProfileMutationResponse,
-        ContractName.ORCHESTRATION_WORKSPACE_SCOPE_LIST: WorkspaceScopeListResponse,
-        ContractName.ORCHESTRATION_WORKSPACE_SCOPE_REGISTER: RegisteredWorkspaceScopeResponse,
-        ContractName.ORCHESTRATION_WORKSPACE_SCOPE_GET: WorkspaceScopeQueryResponse,
         ContractName.ORCHESTRATION_EXECUTION_SNAPSHOT_PREPARE: ExecutionSnapshotOutcomeResponse,
         ContractName.ORCHESTRATION_EXECUTION_SNAPSHOT_GET: ExecutionSnapshotQueryResponse,
         ContractName.ORCHESTRATION_EXECUTION_SNAPSHOT_OUTPUT_STREAM: (

@@ -18,6 +18,7 @@ from app.console.utils.time_utils import now_epoch_ms
 from app.shared.types.base_types import JsonObject
 from tests.shared.console_test_helpers import forge_failure_reply
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
+from tests.shared.postgres_test_schema import IsolatedPostgresSchema
 from tests.shared.resp_test_server import running_resp_server as _running_resp_server
 
 _SYSTEM_HEALTH_PATH = "/diagnostics/console/system-health"
@@ -267,7 +268,10 @@ def test_s5_doctor_alexandria_codegraph_scope_playbooks_and_invalid_action_rejec
     builder = GatewayTestClientBuilder().with_handler(
         _make_health_handler(state=state).handle_request
     )
-    with builder.build_client() as client:
+    with (
+        IsolatedPostgresSchema() as pg_schema,
+        builder.with_database_url(pg_schema.database_url).build_client() as client,
+    ):
         upsert_cg = client.post(
             "/diagnostics/console/projects",
             json={
@@ -332,6 +336,23 @@ def test_s5_doctor_alexandria_codegraph_scope_playbooks_and_invalid_action_rejec
             "scope_intent_audit",
         ]
         assert scope_body["steps"][1]["reasonCode"] == "SCOPE_UNCERTAIN"
+
+        # Only a confirmed attempt newer than the unfinished one settles the project.
+        for age_ms, expected_reason in ((-1, "SCOPE_UNCERTAIN"), (1, "OK")):
+            pg_schema.execute_sync(
+                sql=(
+                    "INSERT INTO console_scope_intents "
+                    "(project_id, attempt_id, status, updated_at_ms, payload_json) "
+                    "SELECT project_id, $1::text, 'CONFIRMED', updated_at_ms, "
+                    "(payload_json::jsonb || jsonb_build_object("
+                    "'attempt_id', $1::text, 'status', 'CONFIRMED', 'uncertain_reason', null, "
+                    "'created_at_ms', (payload_json::jsonb->>'created_at_ms')::bigint + $2::bigint"
+                    "))::text FROM console_scope_intents WHERE status = 'UNCERTAIN'"
+                ),
+                args=(f"confirmed-{age_ms}", age_ms),
+            )
+            audited = client.post(_DOCTOR_RUN_PATH, json={"action": "verify_workspace_scope"})
+            assert audited.json()["steps"][1]["reasonCode"] == expected_reason, audited.text
 
         state.forge_unavailable = True
         unavailable = client.post(

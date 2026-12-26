@@ -1,19 +1,12 @@
-"""Immutable DTOs and typed wire dictionaries for Workspace scopes."""
+"""Immutable DTO for the Workspace scope a DAG launch names."""
 
 from dataclasses import dataclass
 from uuid import UUID
 
 from app.orchestration.application.inner_dto.types.autonomy.autonomy_scope_types import (
-    RegisteredWorkspaceScopeDict,
     WorkspaceQueryScopeDict,
-    WorkspaceScopeQueryResponseDict,
-    WorkspaceScopeRegisterRequestDict,
 )
-from app.orchestration.schema.types.autonomy_types import (
-    PositiveInt64,
-    UnixTimestampMs,
-    UnsignedRevision,
-)
+from app.orchestration.schema.types.autonomy_types import PositiveInt64
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -40,90 +33,5 @@ class WorkspaceQueryScopeDto:
             locationRevision=self.location_revision,
             workspaceRevision=self.workspace_revision,
             locator=self.locator,
-        )
-        return result
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class WorkspaceScopeRegisterCommandDto:
-    """Immutable scope registration command."""
-
-    request_id: UUID
-    expected_revision: UnsignedRevision
-    scope: WorkspaceQueryScopeDto
-
-    def to_dict(self) -> WorkspaceScopeRegisterRequestDict:
-        """Serialize the registration command for Orchestration.
-
-        Args:
-            None.
-        Return:
-            Complete Workspace scope registration dictionary.
-        """
-        result = WorkspaceScopeRegisterRequestDict(
-            requestId=str(self.request_id),
-            expectedRevision=self.expected_revision,
-            scope=self.scope.to_dict(),
-        )
-        return result
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class RegisteredWorkspaceScopeDto:
-    """Immutable registered Workspace scope projection."""
-
-    workspace_id: UUID
-    location_id: UUID
-    location_revision: PositiveInt64
-    workspace_revision: PositiveInt64
-    locator: str
-    active: bool
-    revision: UnsignedRevision
-    generation: UnsignedRevision
-    updated_at_ms: UnixTimestampMs
-    replayed: bool
-
-    def to_dict(self) -> RegisteredWorkspaceScopeDict:
-        """Serialize the registered scope response projection.
-
-        Args:
-            None.
-        Return:
-            Complete registered scope response dictionary.
-        """
-        result = RegisteredWorkspaceScopeDict(
-            workspaceId=str(self.workspace_id),
-            locationId=str(self.location_id),
-            locationRevision=self.location_revision,
-            workspaceRevision=self.workspace_revision,
-            locator=self.locator,
-            active=self.active,
-            revision=self.revision,
-            generation=self.generation,
-            updatedAtMs=self.updated_at_ms,
-            replayed=self.replayed,
-        )
-        return result
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class WorkspaceScopeQueryDto:
-    """Immutable response for reading one active Workspace scope."""
-
-    workspace_id: UUID
-    scope: RegisteredWorkspaceScopeDto | None
-
-    def to_dict(self) -> WorkspaceScopeQueryResponseDict:
-        """Serialize a scope query and normalize missing scope to null.
-
-        Args:
-            None.
-        Return:
-            Complete Workspace scope query response dictionary.
-        """
-        scope = self.scope.to_dict() if self.scope is not None else None
-        result = WorkspaceScopeQueryResponseDict(
-            workspaceId=str(self.workspace_id),
-            scope=scope,
         )
         return result

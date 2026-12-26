@@ -140,14 +140,18 @@ async def run_verify_workspace_scope(
         database=database,
         filters=ScopeProvisionIntentsFilter(limit=100, offset=0),
     )
+    newest_confirmed_ms: dict[str, int] = {}
+    for rec in intents.items:
+        if rec.status == ScopeProvisionIntentStatusEnum.CONFIRMED:
+            newest_confirmed_ms[rec.project_id] = max(
+                rec.created_at_ms, newest_confirmed_ms.get(rec.project_id, 0)
+            )
+    # A later confirmed attempt settles the project, so older unfinished attempts no longer count.
     uncertain_count = sum(
         1
         for rec in intents.items
-        if rec.status
-        in {
-            ScopeProvisionIntentStatusEnum.UNCERTAIN,
-            ScopeProvisionIntentStatusEnum.IN_FLIGHT,
-        }
+        if rec.status != ScopeProvisionIntentStatusEnum.CONFIRMED
+        and rec.created_at_ms >= newest_confirmed_ms.get(rec.project_id, 0)
     )
     steps: list[ConsoleDoctorStepResult] = [
         ConsoleDoctorStepResult(
@@ -179,7 +183,7 @@ async def run_verify_workspace_scope(
             detail=bound_doctor_text(
                 text=(
                     f"Inspected {intents.total_count} scope intent(s): "
-                    f"{uncertain_count} uncertain/in-flight, {intents.corrupted_count} corrupted."
+                    f"{uncertain_count} unresolved, {intents.corrupted_count} corrupted."
                 )
             ),
         ),

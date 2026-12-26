@@ -36,9 +36,6 @@ class ContractName(StrEnum):
     ORCHESTRATION_PROFILE_UPDATE = "orchestration.profile_update"
     ORCHESTRATION_PROFILE_DISABLE = "orchestration.profile_disable"
     ORCHESTRATION_PROFILE_RETIRE = "orchestration.profile_retire"
-    ORCHESTRATION_WORKSPACE_SCOPE_LIST = "orchestration.workspace_scope_list"
-    ORCHESTRATION_WORKSPACE_SCOPE_REGISTER = "orchestration.workspace_scope_register"
-    ORCHESTRATION_WORKSPACE_SCOPE_GET = "orchestration.workspace_scope_get"
     ORCHESTRATION_EXECUTION_SNAPSHOT_PREPARE = "orchestration.execution_snapshot_prepare"
     ORCHESTRATION_EXECUTION_SNAPSHOT_GET = "orchestration.execution_snapshot_get"
     ORCHESTRATION_EXECUTION_SNAPSHOT_OUTPUT_STREAM = (

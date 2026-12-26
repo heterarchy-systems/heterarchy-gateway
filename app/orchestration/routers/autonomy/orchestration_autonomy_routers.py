@@ -1,4 +1,4 @@
-"""Typed Workspace scope and execution snapshot HTTP contracts."""
+"""Typed execution snapshot HTTP contracts."""
 
 from typing import Annotated
 from uuid import UUID
@@ -7,7 +7,6 @@ from dishka.integrations.fastapi import DishkaRoute, FromDishka
 from fastapi import APIRouter, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
 
-from app.orchestration.application.autonomy.autonomy_scope_app import AutonomyScopeApplication
 from app.orchestration.application.autonomy.autonomy_snapshot_app import AutonomySnapshotApplication
 from app.orchestration.exceptions.orchestration_exceptions import (
     ORCHESTRATION_ERROR_RESPONSES,
@@ -17,12 +16,6 @@ from app.orchestration.exceptions.realtime_exceptions import SNAPSHOT_OUTPUT_STR
 from app.orchestration.realtime.snapshot_output_sse import (
     SnapshotOutputStreamingResponse,
     open_snapshot_output_stream,
-)
-from app.orchestration.schema.autonomy.orchestration_autonomy_scope_schema import (
-    RegisteredWorkspaceScopeResponse,
-    WorkspaceScopeListResponse,
-    WorkspaceScopeQueryResponse,
-    WorkspaceScopeRegisterRequest,
 )
 from app.orchestration.schema.autonomy.orchestration_autonomy_snapshot_schema import (
     ExecutionSnapshotOutcomeResponse,
@@ -63,69 +56,6 @@ _EXECUTION_SNAPSHOT_RESPONSES: ResponseModels = (
         )
     )
 )
-
-
-@router.get(
-    "/scopes",
-    response_model=WorkspaceScopeListResponse | OrchestrationBackendErrorResponse,
-    responses=ORCHESTRATION_ERROR_RESPONSES,
-)
-async def list_workspace_scopes_route(
-    response: Response,
-    calling: FromDishka[OrchestrationCalling],
-) -> WorkspaceScopeListResponse | OrchestrationBackendErrorResponse:
-    outcome = await AutonomyScopeApplication(orchestration_calling=calling).list_scopes()
-    result = orchestration_http_response(
-        outcome=outcome,
-        response=response,
-        response_model=WorkspaceScopeListResponse,
-        workspace_id=None,
-    )
-    return result
-
-
-@router.post(
-    "/scopes",
-    response_model=RegisteredWorkspaceScopeResponse | OrchestrationBackendErrorResponse,
-    responses=ORCHESTRATION_ERROR_RESPONSES,
-)
-async def register_workspace_scope_route(
-    payload: WorkspaceScopeRegisterRequest,
-    response: Response,
-    calling: FromDishka[OrchestrationCalling],
-) -> RegisteredWorkspaceScopeResponse | OrchestrationBackendErrorResponse:
-    outcome = await AutonomyScopeApplication(orchestration_calling=calling).register_scope(
-        request=payload
-    )
-    result = orchestration_http_response(
-        outcome=outcome,
-        response=response,
-        response_model=RegisteredWorkspaceScopeResponse,
-        workspace_id=payload.scope.workspace_id,
-    )
-    return result
-
-
-@router.get(
-    "/{workspace_id}/scopes",
-    response_model=WorkspaceScopeQueryResponse | OrchestrationBackendErrorResponse,
-    responses=ORCHESTRATION_ERROR_RESPONSES,
-)
-async def fetch_workspace_scope_route(
-    workspace_id: UUID,
-    response: Response,
-    calling: FromDishka[OrchestrationCalling],
-) -> WorkspaceScopeQueryResponse | OrchestrationBackendErrorResponse:
-    outcome = await AutonomyScopeApplication(orchestration_calling=calling).fetch_workspace_scope(
-        workspace_id=workspace_id
-    )
-    result = orchestration_http_response(
-        outcome=outcome,
-        response=response,
-        response_model=WorkspaceScopeQueryResponse,
-        workspace_id=workspace_id,
-    )
-    return result
 
 
 @router.post(
