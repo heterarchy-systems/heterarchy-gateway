@@ -240,7 +240,7 @@ class UpdateCliPathRequest(ConsoleInputModel):
     path: Annotated[
         str | None,
         Field(description="Absolute executable path, or null to clear.", max_length=4096),
-    ] = None
+    ]
 
 
 class UpdateCliEnabledRequest(ConsoleInputModel):

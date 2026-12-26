@@ -84,7 +84,7 @@ async def resume_discussion_route(
     payload: Annotated[ResumeDiscussionRequest | None, Body()] = None,
 ) -> DiscussionSessionResponse:
     """Resume a halted or partial Discussion session with optional seat model swap."""
-    resolved = payload if payload is not None else ResumeDiscussionRequest()
+    resolved = payload if payload is not None else ResumeDiscussionRequest(models=None)
     result = await ConsoleDiscussionHandoffApplication(
         orchestration_calling=orchestration_calling
     ).resume_session(session_id=session_id, request=resolved, session=session)
@@ -129,7 +129,11 @@ async def plan_discussion_handoff_route(
     payload: Annotated[PlanDiscussionHandoffRequest | None, Body()] = None,
 ) -> DiscussionPlanHandoffResponse:
     """Synthesize an implementation execution plan prompt via Moderator."""
-    resolved = payload if payload is not None else PlanDiscussionHandoffRequest()
+    resolved = (
+        payload
+        if payload is not None
+        else PlanDiscussionHandoffRequest(additionalInstructions=None)
+    )
     result = await ConsoleDiscussionHandoffApplication(
         orchestration_calling=orchestration_calling
     ).plan_handoff(session_id=session_id, request=resolved)
@@ -151,7 +155,11 @@ async def stream_discussion_plan_handoff_route(
     payload: Annotated[PlanDiscussionHandoffRequest | None, Body()] = None,
 ) -> StreamingResponse:
     """Pass through the live Orchestration Moderator planning SSE stream."""
-    resolved = payload if payload is not None else PlanDiscussionHandoffRequest()
+    resolved = (
+        payload
+        if payload is not None
+        else PlanDiscussionHandoffRequest(additionalInstructions=None)
+    )
     result = await open_discussion_plan_handoff_stream_response(
         calling=event_calling,
         session_id=session_id,
@@ -172,7 +180,11 @@ async def schedule_discussion_handoff_route(
     payload: Annotated[ScheduleDiscussionHandoffRequest | None, Body()] = None,
 ) -> DiscussionScheduleHandoffResponse:
     """Synthesize an autonomous recurring or follow-up schedule draft via Moderator."""
-    resolved = payload if payload is not None else ScheduleDiscussionHandoffRequest()
+    resolved = (
+        payload
+        if payload is not None
+        else ScheduleDiscussionHandoffRequest(additionalInstructions=None)
+    )
     result = await submit_discussion_schedule_handoff(
         calling=orchestration_calling,
         session_id=session_id,
@@ -193,7 +205,7 @@ async def create_discussion_adr_draft_route(
     payload: Annotated[CreateDiscussionAdrDraftRequest | None, Body()] = None,
 ) -> DiscussionAdrDraftResponse:
     """Author a reviewable ADR Markdown draft via Discussion Moderator."""
-    resolved = payload if payload is not None else CreateDiscussionAdrDraftRequest()
+    resolved = payload if payload is not None else CreateDiscussionAdrDraftRequest(projectSlug=None)
     result = await ConsoleDiscussionHandoffApplication(
         orchestration_calling=orchestration_calling
     ).create_adr_draft(session_id=session_id, request=resolved)
@@ -235,7 +247,7 @@ async def create_discussion_compaction_route(
     payload: Annotated[CreateDiscussionCompactionRequest | None, Body()] = None,
 ) -> DiscussionSessionResponse:
     """Trigger a Moderator compaction synthesis pass on a Discussion session."""
-    resolved = payload if payload is not None else CreateDiscussionCompactionRequest()
+    resolved = payload if payload is not None else CreateDiscussionCompactionRequest(focusNote=None)
     result = await ConsoleDiscussionHandoffApplication(
         orchestration_calling=orchestration_calling
     ).create_compaction(session_id=session_id, request=resolved)

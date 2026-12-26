@@ -78,32 +78,18 @@ async def probe_core_forge(*, forge_calling: ForgeCalling) -> SubsystemHealthEnt
         )
     latency = elapsed_probe_ms(started=started)
     payload = as_json_object(value=exchange.payload)
-    checks_obj = as_json_object(value=payload.get("checks")) if payload is not None else None
-    rust_ci_obj = (
-        as_json_object(value=checks_obj.get("rust_ci")) if checks_obj is not None else None
-    )
-    rust_ci_enabled = (
-        rust_ci_obj.get("enabled")
-        if rust_ci_obj is not None and isinstance(rust_ci_obj.get("enabled"), bool)
-        else None
-    )
     is_ready = (
         exchange.status_code == status.HTTP_200_OK
         and payload is not None
         and payload.get("ready") is True
     )
     if is_ready:
-        rust_ci_note = (
-            f" (rust_ci={'enabled' if rust_ci_enabled else 'disabled'})"
-            if rust_ci_enabled is not None
-            else ""
-        )
         return build_subsystem_health_entry(
             subsystem=SubsystemIdEnum.CORE_FORGE,
             tier=SubsystemTierEnum.CORE,
             state=SubsystemHealthStateEnum.HEALTHY,
             reason_code=SubsystemDiagnosticReasonEnum.OK,
-            summary=f"Forge control worker is ready{rust_ci_note}.",
+            summary="Forge control worker is ready.",
             impact=None,
             latency_ms=latency,
             recommended_action=None,

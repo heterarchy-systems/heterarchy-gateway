@@ -17,7 +17,7 @@ from app.console.application.hub.schedule.console_schedule_continuity_app import
 )
 from app.console.application.hub.schedule.console_schedule_dag_monitor_app import (
     monitor_scheduled_dag_until_terminal,
-    report_dag_running_once,
+    report_running_once,
 )
 from app.console.application.hub.schedule.console_schedule_dag_scope_app import (
     ResolvedScheduledDagContext,
@@ -453,7 +453,7 @@ async def execute_scheduled_dag_on_backend(
                 and driver_status == DagRunDriverStatusEnum.RUNNING.value
             )
             if is_running:
-                await report_dag_running_once(
+                await report_running_once(
                     database=database,
                     orchestration_calling=orchestration_calling,
                     occurrence_id=occurrence_id,

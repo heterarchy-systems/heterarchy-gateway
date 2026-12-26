@@ -82,8 +82,12 @@ class CreateConsoleItemFolderRequest(ConsoleInputModel):
         str, Field(description="Folder name.", min_length=1, max_length=_FOLDER_NAME_MAX)
     ]
     workspace_id: Annotated[
-        str | None, Field(description="Optional owning workspace.", max_length=160)
-    ] = None
+        str | None,
+        Field(
+            description="Owning workspace; required, null when the folder belongs to none.",
+            max_length=160,
+        ),
+    ]
 
     @field_validator("name")
     @classmethod
@@ -148,10 +152,16 @@ class MoveConsoleItemsToFolderRequest(ConsoleInputModel):
     ]
     folder_id: Annotated[
         str | None, Field(description="Target folder; null moves records out of folders.")
-    ] = None
+    ]
     workspace_id: Annotated[
-        str | None, Field(description="Optional workspace of the records.", max_length=160)
-    ] = None
+        str | None,
+        Field(
+            description=(
+                "Workspace of the records; required, null uses the target folder's workspace."
+            ),
+            max_length=160,
+        ),
+    ]
 
 
 class DeleteDagRunRecordsRequest(ConsoleInputModel):
@@ -181,8 +191,12 @@ class DeleteDiscussionRecordsRequest(ConsoleInputModel):
         Field(description="Discussion session IDs.", min_length=1, max_length=_BULK_ITEM_MAX),
     ]
     workspace_id: Annotated[
-        str | None, Field(description="Optional workspace of the records.", max_length=160)
-    ] = None
+        str | None,
+        Field(
+            description="Workspace of the records; required, null when they belong to none.",
+            max_length=160,
+        ),
+    ]
 
 
 class StopDagRunRecordRequest(ConsoleInputModel):
@@ -203,8 +217,12 @@ class DeleteOrganizationRecordsRequest(ConsoleInputModel):
 
     workspace_id: Annotated[
         NonNilCanonicalOrganizationUUID | None,
-        Field(description="Optional workspace UUID owning the Organizations."),
-    ] = None
+        Field(
+            description=(
+                "Workspace UUID owning the Organizations; required, null when it is not known."
+            )
+        ),
+    ]
     organization_ids: Annotated[
         list[NonNilCanonicalOrganizationUUID],
         Field(

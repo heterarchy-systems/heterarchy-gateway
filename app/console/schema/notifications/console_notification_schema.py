@@ -223,10 +223,12 @@ class PublishConsoleNotificationRequest(ConsoleInputModel):
         str | None,
         Field(
             alias="targetSessionId",
-            description="Optional Discussion Arena session ID for click deep-linking.",
+            description=(
+                "Discussion Arena session ID for click deep-linking; required, null for no link."
+            ),
             max_length=128,
         ),
-    ] = None
+    ]
     target_turn_seq: Annotated[
         int | None,
         Field(

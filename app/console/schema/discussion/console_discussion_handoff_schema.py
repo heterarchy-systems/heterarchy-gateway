@@ -35,8 +35,13 @@ class ResumeDiscussionRequest(ConsoleInputModel):
 
     models: Annotated[
         DiscussionModelsInputSchema | None,
-        Field(description="Optional updated 3-to-6-seat model configuration for resume."),
-    ] = None
+        Field(
+            description=(
+                "Updated 3-to-6-seat model configuration for resume; required, null "
+                "keeps the current one."
+            )
+        ),
+    ]
     participant_model_swaps: Annotated[
         tuple[ParticipantModelSwapInputSchema, ...],
         Field(
@@ -94,14 +99,21 @@ class ForkDiscussionRequest(ConsoleInputModel):
         str | None,
         Field(
             alias="steeringPrompt",
-            description="Optional initial human steering prompt starting a new branch round.",
+            description=(
+                "Human steering prompt starting a new branch round; required, null for none."
+            ),
             max_length=32_000,
         ),
-    ] = None
+    ]
     models: Annotated[
         DiscussionModelsInputSchema | None,
-        Field(description="Optional 3-to-6-seat model override for the forked branch."),
-    ] = None
+        Field(
+            description=(
+                "3-to-6-seat model override for the forked branch; required, null keeps"
+                " the parent models."
+            )
+        ),
+    ]
     participants: Annotated[
         list[DiscussionParticipantSpecInputSchema] | None,
         Field(description="Optional multi-party roster override for the forked branch."),
@@ -179,10 +191,12 @@ class PlanDiscussionHandoffRequest(ConsoleInputModel):
         str | None,
         Field(
             alias="additionalInstructions",
-            description="Optional extra constraints for Moderator plan synthesis.",
+            description=(
+                "Extra constraints for Moderator plan synthesis; required, null for none."
+            ),
             max_length=32_000,
         ),
-    ] = None
+    ]
 
 
 class ScheduleDiscussionHandoffRequest(ConsoleInputModel):
@@ -192,10 +206,12 @@ class ScheduleDiscussionHandoffRequest(ConsoleInputModel):
         str | None,
         Field(
             alias="additionalInstructions",
-            description="Optional extra constraints for Moderator schedule synthesis.",
+            description=(
+                "Extra constraints for Moderator schedule synthesis; required, null for none."
+            ),
             max_length=32_000,
         ),
-    ] = None
+    ]
 
 
 _SCHEDULE_HANDOFF_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
@@ -340,10 +356,12 @@ class CreateDiscussionCompactionRequest(ConsoleInputModel):
         str | None,
         Field(
             alias="focusNote",
-            description="Optional moderator focus note guiding the compaction summary.",
+            description=(
+                "Moderator focus note guiding the compaction summary; required, null for none."
+            ),
             max_length=32_000,
         ),
-    ] = None
+    ]
 
 
 class DiscussionPlanHandoffResponse(StrictSchemaModel):
@@ -421,10 +439,12 @@ class CreateDiscussionAdrDraftRequest(ConsoleInputModel):
         str | None,
         Field(
             alias="projectSlug",
-            description="Optional workspace/project slug hint for ADR path suggestion.",
+            description=(
+                "Workspace/project slug hint for ADR path suggestion; required, null for none."
+            ),
             max_length=200,
         ),
-    ] = None
+    ]
 
 
 class DiscussionAdrDraftResponse(StrictSchemaModel):
@@ -476,8 +496,14 @@ class CommitDiscussionAdrRequest(ConsoleInputModel):
         str, Field(description="Target Vault-relative Markdown path.", min_length=1, max_length=512)
     ]
     project: Annotated[
-        str | None, Field(description="Optional Alexandria project slug.", max_length=200)
-    ] = None
+        str | None,
+        Field(
+            description=(
+                "Alexandria project slug; required, null when the ADR belongs to no project."
+            ),
+            max_length=200,
+        ),
+    ]
     tags: Annotated[list[str], Field(description="Final ADR tags.")]
     markdown_body: Annotated[
         str,
@@ -596,11 +622,21 @@ class ReadDiscussionSourceSnippetRequest(ConsoleInputModel):
         ),
     ]
     start_line: Annotated[
-        int | None, Field(alias="startLine", description="Optional 1-based focus start line.", ge=1)
-    ] = None
+        int | None,
+        Field(
+            alias="startLine",
+            description="1-based focus start line; required, null for no focus.",
+            ge=1,
+        ),
+    ]
     end_line: Annotated[
-        int | None, Field(alias="endLine", description="Optional 1-based focus end line.", ge=1)
-    ] = None
+        int | None,
+        Field(
+            alias="endLine",
+            description="1-based focus end line; required, null for no end line.",
+            ge=1,
+        ),
+    ]
 
 
 class DiscussionSnippetLine(StrictSchemaModel):

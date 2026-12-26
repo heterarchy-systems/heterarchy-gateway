@@ -327,7 +327,7 @@ def test_team_presets_rest_and_mcp_crud_bounds_and_apply_reuses_only_unoccupied_
         #    a new profile for seat 1, while reusing _IDLE_PROFILE_ID for seat 2!
         applied = client.post(
             "/diagnostics/console/team-presets/geo-macro-core/apply",
-            json={"organization_id": _ORG_ID},
+            json={"organization_id": _ORG_ID, "purpose": None, "team_name": None},
         )
         assert applied.status_code == status.HTTP_200_OK, applied.text
         applied_body = applied.json()

@@ -316,7 +316,8 @@ async def reconcile_session_completion(
         namespace: Recipient namespace isolating keys and Pub/Sub channel.
         is_missed_recovery: True when recovering offline history; False for live ``done`` trigger.
     Return:
-        True when one or more verified completion notifications were persisted into Redis.
+        True when one or more verified completion notifications were persisted into Redis; False
+        when there is nothing to persist or the completion can never be read.
     Raises:
         BaseExcept: Redis failed, or Orchestration was unreachable or refused the credential.
     """
@@ -330,6 +331,13 @@ async def reconcile_session_completion(
             body=None,
         )
     except Exception as error:
+        if isinstance(error, BaseExcept) and not error.retryable:
+            _LOGGER.warning(
+                "Completion read of session %s cannot succeed and is dropped",
+                session_id,
+                exc_info=True,
+            )
+            return False
         raise _completion_read_unanswered_error(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE
         ) from error

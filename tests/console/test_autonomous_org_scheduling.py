@@ -18,11 +18,16 @@ from sqlalchemy import select, update
 from app.console.application.hub.schedule.console_schedule_dag_scope_app import (
     expected_forge_locator,
 )
+from app.console.application.hub.schedule.console_schedule_team_app import (
+    configured_discussion_seats,
+    discussion_request_with_seats,
+)
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.database.console_hub_orm import HubMetaORM, ScheduledOccurrenceORM
 from app.console.schema.discussion.console_discussion_handoff_schema import (
     DiscussionScheduleHandoffResponse,
 )
+from app.console.schema.discussion.console_discussion_request_schema import CreateDiscussionRequest
 from app.console.schema.hub.console_schedule_schema import (
     ClaimScheduleOccurrenceResponse,
     ScheduledJobItem,
@@ -230,20 +235,29 @@ def _discussion_action_payload(*, workspace_id: str | None, goal: str) -> JsonOb
                     "provider": "codex",
                     "modelId": "gpt-6.2-sol",
                     "effect": "high",
+                    "label": None,
+                    "assistant": None,
                 },
                 "moderator": {
                     "id": "gpt-6.2-astra",
                     "provider": "codex",
                     "modelId": "gpt-6.2-astra",
                     "effect": "high",
+                    "label": None,
+                    "assistant": None,
                 },
                 "b": {
                     "id": "gpt-6.1-terra",
                     "provider": "codex",
                     "modelId": "gpt-6.1-terra",
                     "effect": "high",
+                    "label": None,
+                    "assistant": None,
                 },
             },
+            "presetId": None,
+            "maxRounds": None,
+            "workspacePath": None,
         },
     }
 
@@ -326,6 +340,12 @@ def test_differential_autonomy_gate_approval_toggle_and_update_lifecycle(tmp_pat
                     "cron_expression": "*/15 * * * *",
                     "timezone": "Asia/Seoul",
                 },
+                "frequency_label": None,
+                "organization_id": None,
+                "organizer_profile_id": None,
+                "organizer_name": None,
+                "organizer_role": None,
+                "escalation_reason": None,
                 "action": _discussion_action_payload(
                     workspace_id=ws_id,
                     goal="Review weekly subsystem drift",
@@ -346,6 +366,15 @@ def test_differential_autonomy_gate_approval_toggle_and_update_lifecycle(tmp_pat
                     "cron_expression": "0 * * * *",
                     "timezone": "Asia/Seoul",
                 },
+                "frequency_label": None,
+                "team_id": None,
+                "team_name": None,
+                "organization_id": None,
+                "organizer_profile_id": None,
+                "organizer_name": None,
+                "organizer_role": None,
+                "source_session_id": None,
+                "escalation_reason": None,
                 "action": _dag_action_payload(
                     workspace_id=ws_id,
                     location_id=loc_id,
@@ -368,6 +397,15 @@ def test_differential_autonomy_gate_approval_toggle_and_update_lifecycle(tmp_pat
                     "cron_expression": "*/30 * * * *",
                     "timezone": "Asia/Seoul",
                 },
+                "frequency_label": None,
+                "team_id": None,
+                "team_name": None,
+                "organization_id": None,
+                "organizer_profile_id": None,
+                "organizer_name": None,
+                "organizer_role": None,
+                "source_session_id": None,
+                "escalation_reason": None,
                 "action": _dag_action_payload(
                     workspace_id=ws_id,
                     location_id=loc_id,
@@ -386,6 +424,15 @@ def test_differential_autonomy_gate_approval_toggle_and_update_lifecycle(tmp_pat
                 "skill_package_id": None,
                 "created_by_kind": "agent_mcp",
                 # "trigger" is stamped right before this case's POST in the loop below.
+                "frequency_label": None,
+                "team_id": None,
+                "team_name": None,
+                "organization_id": None,
+                "organizer_profile_id": None,
+                "organizer_name": None,
+                "organizer_role": None,
+                "source_session_id": None,
+                "escalation_reason": None,
                 "action": {
                     "kind": "chat",
                     "request": {
@@ -414,6 +461,13 @@ def test_differential_autonomy_gate_approval_toggle_and_update_lifecycle(tmp_pat
                     "cron_expression": "*/20 * * * *",
                     "timezone": "Asia/Seoul",
                 },
+                "frequency_label": None,
+                "team_name": None,
+                "organizer_profile_id": None,
+                "organizer_name": None,
+                "organizer_role": None,
+                "source_session_id": None,
+                "escalation_reason": None,
                 "action": _dag_action_payload(
                     workspace_id=ws_id,
                     location_id=loc_id,
@@ -527,6 +581,12 @@ def test_differential_autonomy_gate_approval_toggle_and_update_lifecycle(tmp_pat
                     workspace_id=ws_id,
                     goal="Updated agenda for architecture review",
                 ),
+                "frequency_label": None,
+                "organization_id": None,
+                "organizer_name": None,
+                "organizer_profile_id": None,
+                "organizer_role": None,
+                "skill_package_id": None,
             },
         )
         assert put_resp.status_code == status.HTTP_200_OK, put_resp.text
@@ -563,6 +623,8 @@ def test_team_roster_resolution_prior_summary_continuity_and_fail_closed_blockin
 
     team_state = ["active"]
     member_state = ["joined"]
+    truncated = [False]
+    listed_team_id = [team_id]
     disc_creates: list[JsonObject] = []
     disc_created_ms: dict[str, int] = {}
     dag_created_ms = [0]
@@ -582,12 +644,13 @@ def test_team_roster_resolution_prior_summary_continuity_and_fail_closed_blockin
             runner_config: JsonObject = json.loads(request.content.decode("utf-8"))
             return httpx.Response(status.HTTP_200_OK, json=runner_config)
         if request.method == "GET" and path == f"/internal/v1/workspaces/{ws_id}/teams":
+            assert request.url.params["limit"] == "256"
             return httpx.Response(
                 status.HTTP_200_OK,
                 json={
                     "items": [
                         {
-                            "teamId": team_id,
+                            "teamId": listed_team_id[0],
                             "workspaceId": ws_id,
                             "name": "Platform Reliability Team",
                             "purpose": "Weekly reliability & incident review",
@@ -598,13 +661,14 @@ def test_team_roster_resolution_prior_summary_continuity_and_fail_closed_blockin
                             "formedAtMs": now_ms - 40_000,
                         }
                     ],
-                    "truncated": False,
+                    "truncated": truncated[0],
                 },
             )
         if (
             request.method == "GET"
             and path == f"/internal/v1/workspaces/{ws_id}/teams/{team_id}/members"
         ):
+            assert request.url.params["limit"] == "256"
             return httpx.Response(
                 status.HTTP_200_OK,
                 json={
@@ -646,7 +710,7 @@ def test_team_roster_resolution_prior_summary_continuity_and_fail_closed_blockin
                             "leftAtMs": None if member_state[0] == "joined" else now_ms,
                         },
                     ],
-                    "truncated": False,
+                    "truncated": truncated[0],
                 },
             )
         if request.method == "GET" and path.startswith("/internal/v1/agent-profiles/"):
@@ -875,6 +939,13 @@ def test_team_roster_resolution_prior_summary_continuity_and_fail_closed_blockin
                     workspace_id=ws_id,
                     goal="Assess error budget burn rate",
                 ),
+                "escalation_reason": None,
+                "frequency_label": None,
+                "organization_id": None,
+                "organizer_name": None,
+                "organizer_profile_id": None,
+                "organizer_role": None,
+                "source_session_id": None,
             },
         )
         assert disc_resp.status_code == status.HTTP_200_OK, disc_resp.text
@@ -949,6 +1020,22 @@ def test_team_roster_resolution_prior_summary_continuity_and_fail_closed_blockin
         )
         assert str(blocked_empty.status) == "blocked"
         assert blocked_empty.error is not None and "blocked_team_empty" in blocked_empty.error
+
+        # A page cut at its limit proves nothing about who is missing from it.
+        truncated[0] = True
+        for listed_id, code in ((team_id, "blocked_team_empty"), (ws_id, "blocked_team_missing")):
+            listed_team_id[0] = listed_id
+            client.post(f"{_SCHEDULES}/{disc_sched_id}/run-now", json={"request_id": str(uuid4())})
+            cut_item = _find_schedule(client=client, schedule_id=disc_sched_id).last_occurrence
+            assert cut_item is not None
+            cut = _wait_for_schedule_occurrence(
+                client=client,
+                schedule_id=disc_sched_id,
+                expected_occurrence_id=cut_item.occurrence_id,
+            )
+            assert cut.error is not None and code in cut.error and "cut at 256" in cut.error
+        truncated[0] = False
+        listed_team_id[0] = team_id
         member_state[0] = "joined"
 
         chat_resp = client.post(
@@ -966,6 +1053,14 @@ def test_team_roster_resolution_prior_summary_continuity_and_fail_closed_blockin
                     "cron_expression": "0 8 * * *",
                     "timezone": "Asia/Seoul",
                 },
+                "frequency_label": None,
+                "team_name": None,
+                "organization_id": None,
+                "organizer_profile_id": None,
+                "organizer_name": None,
+                "organizer_role": None,
+                "source_session_id": None,
+                "escalation_reason": None,
                 "action": {
                     "kind": "chat",
                     "request": {
@@ -1052,6 +1147,14 @@ def test_team_roster_resolution_prior_summary_continuity_and_fail_closed_blockin
                     "run_at_ms": now_epoch_ms() + 86_400_000,
                     "timezone": "Asia/Seoul",
                 },
+                "frequency_label": None,
+                "team_name": None,
+                "organization_id": None,
+                "organizer_profile_id": None,
+                "organizer_name": None,
+                "organizer_role": None,
+                "source_session_id": None,
+                "escalation_reason": None,
                 "action": _dag_action_payload(
                     workspace_id=ws_id,
                     location_id=loc_id,
@@ -1410,6 +1513,12 @@ def test_native_organization_team_schedules_resolve_from_ledger_without_fallback
         "created_by_kind": "agent_mcp",
         "inject_prior_summary": False,
         "trigger": {"kind": "cron", "cron_expression": "0 9 * * 1", "timezone": "Asia/Seoul"},
+        "frequency_label": None,
+        "organizer_profile_id": None,
+        "organizer_name": None,
+        "organizer_role": None,
+        "source_session_id": None,
+        "escalation_reason": None,
         "action": _discussion_action_payload(workspace_id=ws_id, goal="Rank research bets"),
     }
     with builder.daemon_client(handler=handler, runner_config_handler=None) as client:
@@ -1481,7 +1590,19 @@ def test_native_organization_team_schedules_resolve_from_ledger_without_fallback
 
         update_body = {
             key: disc_payload[key]
-            for key in ("workspace_id", "workspace_name", "trigger", "action", "team_id")
+            for key in (
+                "workspace_id",
+                "workspace_name",
+                "trigger",
+                "action",
+                "team_id",
+                "team_name",
+                "frequency_label",
+                "skill_package_id",
+                "organizer_profile_id",
+                "organizer_name",
+                "organizer_role",
+            )
         }
         orphan_update = client.put(
             f"{_SCHEDULES}/{disc_sched.schedule_id}",
@@ -1517,6 +1638,13 @@ def test_native_organization_team_schedules_resolve_from_ledger_without_fallback
                     "run_at_ms": now_epoch_ms() + 86_400_000,
                     "timezone": "Asia/Seoul",
                 },
+                "frequency_label": None,
+                "team_name": None,
+                "organizer_profile_id": None,
+                "organizer_name": None,
+                "organizer_role": None,
+                "source_session_id": None,
+                "escalation_reason": None,
                 "action": _dag_action_payload(
                     workspace_id=ws_id,
                     location_id=loc_id,
@@ -1552,6 +1680,12 @@ def test_native_organization_team_schedules_resolve_from_ledger_without_fallback
                     "run_at_ms": now_epoch_ms() + 86_400_000,
                     "timezone": "Asia/Seoul",
                 },
+                "frequency_label": None,
+                "team_name": None,
+                "organizer_name": None,
+                "organizer_role": None,
+                "source_session_id": None,
+                "escalation_reason": None,
                 "action": _dag_action_payload(
                     workspace_id=ws_id,
                     location_id=loc_id,
@@ -1645,6 +1779,15 @@ def test_concurrent_non_blocking_runner_startup_reattach_and_unknown_resolution(
                 workspace_id=None,
                 goal="SLOW_TASK long discussion",
             ),
+            "escalation_reason": None,
+            "frequency_label": None,
+            "organization_id": None,
+            "organizer_name": None,
+            "organizer_profile_id": None,
+            "organizer_role": None,
+            "source_session_id": None,
+            "team_id": None,
+            "team_name": None,
         }
         slow_id = (
             SchedulesResponse.model_validate_json(client.post(_SCHEDULES, json=slow_req).content)
@@ -1658,6 +1801,15 @@ def test_concurrent_non_blocking_runner_startup_reattach_and_unknown_resolution(
             "workspace_name": "Core Workspace",
             "skill_package_id": None,
             "trigger": {"kind": "once", "run_at_ms": due_later, "timezone": "Asia/Seoul"},
+            "frequency_label": None,
+            "team_id": None,
+            "team_name": None,
+            "organization_id": None,
+            "organizer_profile_id": None,
+            "organizer_name": None,
+            "organizer_role": None,
+            "source_session_id": None,
+            "escalation_reason": None,
             "action": _discussion_action_payload(
                 workspace_id=None,
                 goal="FAST_TASK quick discussion",
@@ -1765,6 +1917,15 @@ def test_concurrent_non_blocking_runner_startup_reattach_and_unknown_resolution(
                 "workspace_name": "Core Workspace",
                 "skill_package_id": None,
                 "trigger": {"kind": "once", "run_at_ms": due_later, "timezone": "Asia/Seoul"},
+                "frequency_label": None,
+                "team_id": None,
+                "team_name": None,
+                "organization_id": None,
+                "organizer_profile_id": None,
+                "organizer_name": None,
+                "organizer_role": None,
+                "source_session_id": None,
+                "escalation_reason": None,
                 "action": _discussion_action_payload(workspace_id=ws_id, goal="Survive restart"),
             },
         )
@@ -1781,6 +1942,15 @@ def test_concurrent_non_blocking_runner_startup_reattach_and_unknown_resolution(
                 "workspace_name": "Core Workspace",
                 "skill_package_id": None,
                 "trigger": {"kind": "once", "run_at_ms": due_later, "timezone": "Asia/Seoul"},
+                "frequency_label": None,
+                "team_id": None,
+                "team_name": None,
+                "organization_id": None,
+                "organizer_profile_id": None,
+                "organizer_name": None,
+                "organizer_role": None,
+                "source_session_id": None,
+                "escalation_reason": None,
                 "action": _dag_action_payload(
                     workspace_id=ws_id,
                     location_id=loc_id,
@@ -1902,6 +2072,8 @@ def test_concurrent_non_blocking_runner_startup_reattach_and_unknown_resolution(
                 "claim_token": claim.claim_token,
                 "status": "dispatch_unknown",
                 "execution_id": uncertain_turn,
+                "result_summary": None,
+                "settlement_quality": None,
                 "error": "Lost runner connection",
             },
         )
@@ -1989,7 +2161,7 @@ def test_concurrent_non_blocking_runner_startup_reattach_and_unknown_resolution(
         assert (
             client.post(
                 f"{_RUNS}/{unresolved_id}/resolve",
-                json={"resolution": "mark_completed"},
+                json={"resolution": "mark_completed", "note": None},
             ).status_code
             == status.HTTP_409_CONFLICT
         )
@@ -2465,3 +2637,60 @@ def test_discussion_schedule_handoff_route_and_mcp_schedule_tools(tmp_path: Path
         assert not is_err_del, del_json
         assert json.loads(del_json) == {"deleted": True, "schedule_id": mcp_esc.schedule_id}
         assert parse_qs(urlsplit("http://local?ok=1").query)["ok"] == ["1"]
+
+
+def test_saved_participants_keep_assistants_and_skills_when_reseated() -> None:
+    """Reseating a saved roster keeps each seat's assistant and skills in both layouts."""
+    participants: list[JsonValue] = [
+        {
+            "participantId": participant_id,
+            "displayName": participant_id,
+            "role": role,
+            "provider": "codex",
+            "modelId": "gpt-6.2-sol",
+            "effect": "high",
+            "personaId": None,
+            "moderatorSystemPromptId": None,
+            "attachedSkills": [f"{participant_id}-skill"],
+            "referenceScope": None,
+            "assistantCount": 1 if role == "debater" else 0,
+            "assistant": {
+                "id": "gpt-6.1-terra",
+                "label": None,
+                "provider": "codex",
+                "modelId": "gpt-6.1-terra",
+                "effect": "medium",
+                "attachedSkills": ["assistant-skill"],
+            }
+            if role == "debater"
+            else None,
+        }
+        for participant_id, role in (("chair", "moderator"), ("d1", "debater"), ("d2", "debater"))
+    ]
+    request = CreateDiscussionRequest.model_validate(
+        {
+            "goal": "Keep the roster",
+            "requestId": None,
+            "presetId": None,
+            "maxRounds": None,
+            "models": None,
+            "participants": participants,
+            "workspaceId": None,
+            "workspaceName": None,
+            "workspacePath": None,
+        }
+    )
+    moderator, debaters = configured_discussion_seats(request=request)
+    small = discussion_request_with_seats(
+        request=request, moderator_seat=moderator, debater_seats=list(debaters)
+    )
+    large = discussion_request_with_seats(
+        request=request, moderator_seat=moderator, debater_seats=[*debaters] * 3
+    )
+    assert small.models is not None and large.participants is not None
+    assert small.models.moderator.attached_skills == ["chair-skill"]
+    for seat in (small.models.a, *large.participants[1:]):
+        assert seat.assistant_count == 1
+        assert seat.assistant is not None
+        assert seat.assistant.attached_skills == ["assistant-skill"]
+        assert seat.attached_skills in (["d1-skill"], ["d2-skill"])

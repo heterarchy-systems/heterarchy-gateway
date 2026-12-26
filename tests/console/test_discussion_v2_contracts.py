@@ -21,6 +21,7 @@ def _sample_models() -> JsonObject:
             "provider": "codex",
             "modelId": "gpt-6.2-sol",
             "effect": "xhigh",
+            "assistant": None,
         },
         "moderator": {
             "id": "gpt-6.2-astra",
@@ -28,6 +29,7 @@ def _sample_models() -> JsonObject:
             "provider": "codex",
             "modelId": "gpt-6.2-astra",
             "effect": "high",
+            "assistant": None,
         },
         "b": {
             "id": "gemini-4-hydrogen",
@@ -35,6 +37,7 @@ def _sample_models() -> JsonObject:
             "provider": "agy",
             "modelId": "gemini-4-hydrogen",
             "effect": "high",
+            "assistant": None,
         },
     }
 
@@ -450,7 +453,7 @@ def test_discussion_personas_crud_normalization_and_validation(
 
         created = client.post(
             "/diagnostics/console/discussion/personas",
-            json={"tomlContent": 'schema_version = 1\nid = "custom-reviewer"\n'},
+            json={"tomlContent": 'schema_version = 1\nid = "custom-reviewer"\n', "fileName": None},
         )
         assert created.status_code == status.HTTP_201_CREATED
         assert created.json()["seats"] is None
@@ -487,6 +490,7 @@ def test_discussion_personas_crud_normalization_and_validation(
             json={
                 "tomlContent": 'schema_version = 1\nid = "custom-reviewer"\n',
                 "overwrite": "true",
+                "fileName": None,
             },
         )
         assert bad_overwrite.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
@@ -494,7 +498,7 @@ def test_discussion_personas_crud_normalization_and_validation(
         post_mode = "pack_overflow"
         overflow_resp = client.post(
             "/diagnostics/console/discussion/personas",
-            json={"tomlContent": 'schema_version = 1\nid = "pack-overflow"\n'},
+            json={"tomlContent": 'schema_version = 1\nid = "pack-overflow"\n', "fileName": None},
         )
         assert overflow_resp.status_code == status.HTTP_502_BAD_GATEWAY
 
@@ -651,7 +655,18 @@ def test_discussion_v2_legacy_normalization_and_extended_fields(
                 "models": _sample_models(),
                 "enableWebSearch": False,
                 "attachedSkills": [],
-                "personas": {"a": "pragmatic-builder", "triadPersonaId": None},
+                "personas": {
+                    "a": "pragmatic-builder",
+                    "triadPersonaId": None,
+                    "b": None,
+                    "moderator": None,
+                },
+                "requestId": None,
+                "presetId": None,
+                "maxRounds": None,
+                "workspaceId": None,
+                "workspaceName": None,
+                "workspacePath": None,
             },
         )
         assert create_res.status_code == status.HTTP_201_CREATED
@@ -665,7 +680,7 @@ def test_discussion_v2_legacy_normalization_and_extended_fields(
 
         patch_res = client.patch(
             "/diagnostics/console/discussions/disc-v2-1",
-            json={"favorite": True},
+            json={"favorite": True, "title": None},
         )
         assert patch_res.status_code == status.HTTP_200_OK
 
@@ -737,7 +752,12 @@ def test_discussion_v2_resume_fork_plan_handoff_and_adr_draft(
 
         fork_res = client.post(
             "/diagnostics/console/discussions/disc-1/fork",
-            json={"upToTurnSeq": 2, "branchLabel": "대안", "steeringPrompt": "Explore Redis"},
+            json={
+                "upToTurnSeq": 2,
+                "branchLabel": "대안",
+                "models": None,
+                "steeringPrompt": "Explore Redis",
+            },
         )
         assert fork_res.status_code == status.HTTP_201_CREATED
         assert fork_res.json()["sessionId"] == "disc-fork-1"
@@ -820,6 +840,7 @@ def test_discussion_adr_commit_authority_invariant_and_alexandria_roundtrip(
                     "tags": ["adr"],
                     "markdownBody": "# Decision",
                     "approvalToken": "   ",
+                    "project": None,
                     "humanApproved": True,
                 },
                 status.HTTP_400_BAD_REQUEST,
@@ -831,6 +852,7 @@ def test_discussion_adr_commit_authority_invariant_and_alexandria_roundtrip(
                     "tags": ["adr"],
                     "markdownBody": "# Decision",
                     "approvalToken": "adr-tok-1",
+                    "project": None,
                     "humanApproved": "true",
                 },
                 status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -842,6 +864,7 @@ def test_discussion_adr_commit_authority_invariant_and_alexandria_roundtrip(
                     "tags": ["adr"],
                     "markdownBody": "# Decision",
                     "approvalToken": "adr-tok-1",
+                    "project": None,
                     "humanApproved": True,
                 },
                 status.HTTP_400_BAD_REQUEST,
@@ -1025,7 +1048,12 @@ def test_discussion_citations_and_source_snippet_confinement(
         for rel_path, expected_status in snippet_rejects.values():
             bad_snippet = client.post(
                 "/diagnostics/console/discussion/source-snippet",
-                json={"workspacePath": str(ws), "relativePath": rel_path},
+                json={
+                    "workspacePath": str(ws),
+                    "relativePath": rel_path,
+                    "endLine": None,
+                    "startLine": None,
+                },
             )
             assert bad_snippet.status_code == expected_status
 
@@ -1451,7 +1479,10 @@ def test_discussion_epoch_extension_commit_order_interventions_and_plan_history(
                     "runId": "run-dag-1",
                     "executionMode": "dag",
                     "title": "Cache DAG",
-                }
+                    "launchedAtMs": 1_764_374_400_000,
+                },
+                "favorite": None,
+                "title": None,
             },
         )
         assert patched.status_code == status.HTTP_200_OK
@@ -1465,6 +1496,7 @@ def test_discussion_epoch_extension_commit_order_interventions_and_plan_history(
                     "runId": "run-dag-1",
                     "executionMode": "dag",
                     "title": "Cache DAG",
+                    "launchedAtMs": 1_764_374_400_000,
                 }
             },
         )
@@ -1539,6 +1571,12 @@ def test_discussion_rejects_retired_models_on_write_while_preserving_historical_
                     "models": bad_models,
                     "enableWebSearch": False,
                     "attachedSkills": [],
+                    "requestId": None,
+                    "presetId": None,
+                    "maxRounds": None,
+                    "workspaceId": None,
+                    "workspaceName": None,
+                    "workspacePath": None,
                 },
             )
             assert create_resp.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, retired_model
@@ -1716,6 +1754,12 @@ def test_discussion_assistants_allowlist_moderator_solo_and_harness_constitution
                     "models": models,
                     "enableWebSearch": False,
                     "attachedSkills": [],
+                    "requestId": None,
+                    "presetId": None,
+                    "maxRounds": None,
+                    "workspaceId": None,
+                    "workspaceName": None,
+                    "workspacePath": None,
                 },
             )
             assert resp.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, mod_patch
@@ -1754,6 +1798,12 @@ def test_discussion_assistants_allowlist_moderator_solo_and_harness_constitution
                     "models": models,
                     "enableWebSearch": False,
                     "attachedSkills": [],
+                    "requestId": None,
+                    "presetId": None,
+                    "maxRounds": None,
+                    "workspaceId": None,
+                    "workspaceName": None,
+                    "workspacePath": None,
                 },
             )
             assert resp.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, bad_patch
@@ -1779,6 +1829,12 @@ def test_discussion_assistants_allowlist_moderator_solo_and_harness_constitution
                     "models": models,
                     "enableWebSearch": False,
                     "attachedSkills": [],
+                    "requestId": None,
+                    "presetId": None,
+                    "maxRounds": None,
+                    "workspaceId": None,
+                    "workspaceName": None,
+                    "workspacePath": None,
                 },
             )
             assert create_bad.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, (
@@ -1795,7 +1851,12 @@ def test_discussion_assistants_allowlist_moderator_solo_and_harness_constitution
             )
             fork_bad = client.post(
                 "/diagnostics/console/discussions/disc-assist-1/fork",
-                json={"upToTurnSeq": 1, "branchLabel": "bad", "models": models},
+                json={
+                    "upToTurnSeq": 1,
+                    "branchLabel": "bad",
+                    "steeringPrompt": None,
+                    "models": models,
+                },
             )
             assert fork_bad.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, (
                 bad_provider,
@@ -1816,6 +1877,12 @@ def test_discussion_assistants_allowlist_moderator_solo_and_harness_constitution
                 "models": upstream_rejected_models,
                 "enableWebSearch": False,
                 "attachedSkills": [],
+                "requestId": None,
+                "presetId": None,
+                "maxRounds": None,
+                "workspaceId": None,
+                "workspaceName": None,
+                "workspacePath": None,
             },
         )
         assert upstream_400.status_code == status.HTTP_400_BAD_REQUEST, upstream_400.text
@@ -1910,6 +1977,12 @@ def test_discussion_assistants_allowlist_moderator_solo_and_harness_constitution
                     "models": cross_models,
                     "enableWebSearch": False,
                     "attachedSkills": [],
+                    "requestId": None,
+                    "presetId": None,
+                    "maxRounds": None,
+                    "workspaceId": None,
+                    "workspaceName": None,
+                    "workspacePath": None,
                 },
             )
             assert ok_create.status_code == status.HTTP_201_CREATED, (a_asst_model, b_asst_model)
@@ -1941,7 +2014,12 @@ def test_discussion_assistants_allowlist_moderator_solo_and_harness_constitution
 
         ok_fork = client.post(
             "/diagnostics/console/discussions/disc-assist-1/fork",
-            json={"upToTurnSeq": 1, "branchLabel": "clean", "models": stale_zero_models},
+            json={
+                "upToTurnSeq": 1,
+                "branchLabel": "clean",
+                "steeringPrompt": None,
+                "models": stale_zero_models,
+            },
         )
         assert ok_fork.status_code == status.HTTP_201_CREATED
         assert ok_fork.json()["models"]["a"]["assistant"] is None
@@ -2045,6 +2123,12 @@ def test_triad_models_per_seat_attached_skills_resolve_without_participants(
                 "models": models,
                 "attachedSkills": ["room-base"],
                 "enableWebSearch": False,
+                "requestId": None,
+                "presetId": None,
+                "maxRounds": None,
+                "workspaceId": None,
+                "workspaceName": None,
+                "workspacePath": None,
             },
         )
         assert created.status_code == status.HTTP_201_CREATED, created.text
@@ -2086,6 +2170,7 @@ def test_triad_models_per_seat_attached_skills_resolve_without_participants(
                 "upToTurnSeq": 1,
                 "branchLabel": "triad-skill-fork",
                 "models": fork_models,
+                "steeringPrompt": None,
             },
         )
         assert forked.status_code == status.HTTP_201_CREATED, forked.text
@@ -2139,7 +2224,16 @@ def test_discussion_enable_ui_mockups_roundtrip_and_strict_validation(
         # 1. Omitted enableUiMockups defaults to False on create and legacy response without the key.
         default_res = client.post(
             "/diagnostics/console/discussions",
-            json={"goal": "Standard debate", "models": _sample_models()},
+            json={
+                "goal": "Standard debate",
+                "models": _sample_models(),
+                "requestId": None,
+                "presetId": None,
+                "maxRounds": None,
+                "workspaceId": None,
+                "workspaceName": None,
+                "workspacePath": None,
+            },
         )
         assert default_res.status_code == status.HTTP_201_CREATED, default_res.text
         assert default_res.json()["enableUiMockups"] is False
@@ -2154,6 +2248,12 @@ def test_discussion_enable_ui_mockups_roundtrip_and_strict_validation(
                 "goal": "Design settings screen",
                 "models": _sample_models(),
                 "enableUiMockups": True,
+                "requestId": None,
+                "presetId": None,
+                "maxRounds": None,
+                "workspaceId": None,
+                "workspaceName": None,
+                "workspacePath": None,
             },
         )
         assert active_res.status_code == status.HTTP_201_CREATED, active_res.text
@@ -2168,7 +2268,12 @@ def test_discussion_enable_ui_mockups_roundtrip_and_strict_validation(
 
         fork_res = client.post(
             "/diagnostics/console/discussions/disc-ui-mockup-1/fork",
-            json={"upToTurnSeq": 1, "branchLabel": "mockup-fork"},
+            json={
+                "upToTurnSeq": 1,
+                "steeringPrompt": None,
+                "models": None,
+                "branchLabel": "mockup-fork",
+            },
         )
         assert fork_res.status_code == status.HTTP_201_CREATED
         assert fork_res.json()["enableUiMockups"] is True
@@ -2180,6 +2285,12 @@ def test_discussion_enable_ui_mockups_roundtrip_and_strict_validation(
                 "goal": "Invalid type",
                 "models": _sample_models(),
                 "enableUiMockups": "true",
+                "requestId": None,
+                "presetId": None,
+                "maxRounds": None,
+                "workspaceId": None,
+                "workspaceName": None,
+                "workspacePath": None,
             },
         )
         assert bad_res.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT

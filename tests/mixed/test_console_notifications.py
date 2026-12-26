@@ -821,6 +821,80 @@ async def test_discussion_stream_done_trigger_verifies_completion_and_retries_on
         assert by_sid["disc-retry"].target_turn_seq == 5
 
 
+def _retry_reconciler(*, client: httpx.AsyncClient) -> ConsoleNotificationReconciler:
+    """Build a reconciler whose reads never get as far as Redis."""
+    return ConsoleNotificationReconciler(
+        orchestration_base_url="http://127.0.0.1:7700",
+        client=client,
+        redis_pool=_test_pool("redis://127.0.0.1:1/0"),
+        fallback_authorization_loader=lambda: None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_completion_read_that_can_never_succeed_is_not_queued() -> None:
+    """An undecodable completion is final, unlike an unavailable Orchestration."""
+    replies = {
+        "/v1/discussions/disc-broken": httpx.Response(status.HTTP_200_OK, content=b"not json"),
+        "/v1/discussions/disc-down": httpx.Response(status.HTTP_503_SERVICE_UNAVAILABLE, json={}),
+    }
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda request: replies[request.url.path])
+    ) as client:
+        reconciler = _retry_reconciler(client=client)
+        queued: list[int] = []
+        for session_id in ("disc-broken", "disc-down"):
+            await reconciler.reconcile_session_now(
+                session_id=session_id,
+                orchestration_calling=OrchestrationCalling(
+                    client=client,
+                    base_url="http://127.0.0.1:7700",
+                    authorization="Bearer alice",
+                    trace=None,
+                    session_id=None,
+                ),
+                recipient_id="recipient-alice-test",
+                authorization="Bearer alice",
+                is_missed_recovery=False,
+            )
+            queued.append(reconciler.pending_retry_count())
+        assert queued == [0, 1]
+
+
+@pytest.mark.asyncio
+async def test_queued_retry_expires_and_never_loses_its_credential(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A caller without a credential does not strip the stored one; old entries are dropped."""
+    seen: list[str | None] = []
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers.get("authorization"))
+        return httpx.Response(status.HTTP_401_UNAUTHORIZED, json={"code": "UNAUTHORIZED"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(refuse)) as client:
+        reconciler = _retry_reconciler(client=client)
+        for authorization in ("Bearer alice", None):
+            reconciler.enqueue_session_retry(
+                session_id="disc-refused",
+                recipient_id="recipient-alice-test",
+                authorization=authorization,
+                is_missed_recovery=False,
+            )
+        reconciler.register_recipient(recipient_id="recipient-alice-test", authorization=None)
+        await reconciler.run_once()
+        assert set(seen) == {"Bearer alice"}
+        assert reconciler.pending_retry_count() == 1
+
+        expired_ms = now_epoch_ms() + int(ConsoleNotificationBudgetEnum.RETENTION_MS) + 60_000
+        monkeypatch.setattr(
+            "app.console.application.notifications.console_notification_reconciler.now_epoch_ms",
+            lambda: expired_ms,
+        )
+        await reconciler.run_once()
+        assert reconciler.pending_retry_count() == 0
+
+
 @pytest.mark.asyncio
 async def test_redis_fault_injection_before_store_response_loss_and_publish_failure() -> None:
     """Verify before-store 503, response-loss idempotent retry, and post-commit PUBLISH recovery."""
@@ -1164,6 +1238,7 @@ async def test_concurrent_barrier_races_read_delete_clear_and_retention_cap() ->
                     tone=ConsoleNotificationToneEnum.INFO,
                     dedupeKey=f"cap-item:{idx}",
                     createdAtMs=cap_base + idx,
+                    targetSessionId=None,
                 )
             )
         capped_items = (await app.list_notifications_with_revision())[0].items
@@ -1282,6 +1357,7 @@ async def test_sse_overlap_create_delete_convergence_and_local_user_scope() -> N
                 category=ConsoleNotificationCategoryEnum.SYSTEM,
                 tone=ConsoleNotificationToneEnum.INFO,
                 dedupeKey="local-live-only",
+                targetSessionId=None,
             )
         )
         # The second window sees the new notification on the same stable account scope.
@@ -1318,6 +1394,7 @@ async def test_sse_overlap_create_delete_convergence_and_local_user_scope() -> N
                 category=ConsoleNotificationCategoryEnum.DISCUSSION,
                 tone=ConsoleNotificationToneEnum.SUCCESS,
                 dedupeKey="disc-epoch:overlap-ghost:1",
+                targetSessionId=None,
             )
         )
         await alice_app.delete_notification(notification_id=overlap_item.id)
@@ -1674,6 +1751,7 @@ async def test_notification_pubsub_cancel_during_snapshot_and_disconnect_after_f
                 category=ConsoleNotificationCategoryEnum.SYSTEM,
                 tone=ConsoleNotificationToneEnum.INFO,
                 dedupeKey="snapshot-cancel-seed",
+                targetSessionId=None,
             )
         )
 
@@ -1930,6 +2008,7 @@ async def test_u2_deep_link_normalization_legacy_decode_and_query_filtering() ->
                     "nodeId": "node-7",
                     "eventSeq": 19,
                     "dedupeKey": "u2-dag-settled",
+                    "targetSessionId": None,
                 },
             )
             assert dag_pub.status_code == status.HTTP_201_CREATED, dag_pub.text
@@ -2003,6 +2082,7 @@ async def test_u2_batch_triage_mark_read_archive_idempotency_and_validation() ->
                         "projectId": "proj-1",
                         "entityId": "run-1",
                         "dedupeKey": "triage-dag-1",
+                        "targetSessionId": None,
                     },
                 )
             ).json()
@@ -2016,6 +2096,7 @@ async def test_u2_batch_triage_mark_read_archive_idempotency_and_validation() ->
                         "projectId": "proj-1",
                         "entityId": "sched-1",
                         "dedupeKey": "triage-sched-1",
+                        "targetSessionId": None,
                     },
                 )
             ).json()

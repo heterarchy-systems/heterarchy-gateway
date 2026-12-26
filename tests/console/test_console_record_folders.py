@@ -79,13 +79,16 @@ def test_record_folders_filing_and_fail_closed_cleanup() -> None:
         folder_id = created.json()["folder_id"]
         assert created.json()["name"] == "알파 실험"
 
-        disc_folder = client.post(_FOLDERS, json={"item_kind": "discussion", "name": "토론"})
+        disc_folder = client.post(
+            _FOLDERS, json={"item_kind": "discussion", "name": "토론", "workspace_id": None}
+        )
         mismatch = client.post(
             f"{_FOLDERS}/move",
             json={
                 "item_kind": "dag",
                 "item_ids": [_OPEN_RUN],
                 "folder_id": disc_folder.json()["folder_id"],
+                "workspace_id": None,
             },
         )
         assert mismatch.status_code == status.HTTP_409_CONFLICT
@@ -96,6 +99,7 @@ def test_record_folders_filing_and_fail_closed_cleanup() -> None:
                 "item_kind": "dag",
                 "item_ids": [f"dag-run-{_OPEN_RUN}", _DONE_RUN],
                 "folder_id": folder_id,
+                "workspace_id": None,
             },
         )
         assert moved.status_code == status.HTTP_200_OK, moved.text
@@ -161,12 +165,17 @@ def test_record_folders_filing_and_fail_closed_cleanup() -> None:
         assert deleted_orgs == [_ORG]
 
         # Deleting a folder without its records only releases them back to default grouping.
-        keep_id = client.post(_FOLDERS, json={"item_kind": "discussion", "name": "보관"}).json()[
-            "folder_id"
-        ]
+        keep_id = client.post(
+            _FOLDERS, json={"item_kind": "discussion", "name": "보관", "workspace_id": None}
+        ).json()["folder_id"]
         client.post(
             f"{_FOLDERS}/move",
-            json={"item_kind": "discussion", "item_ids": ["disc-1"], "folder_id": keep_id},
+            json={
+                "item_kind": "discussion",
+                "item_ids": ["disc-1"],
+                "folder_id": keep_id,
+                "workspace_id": None,
+            },
         )
         released = client.post(f"{_FOLDERS}/{keep_id}/delete", json={"delete_items": False}).json()
         assert released == {
@@ -176,7 +185,8 @@ def test_record_folders_filing_and_fail_closed_cleanup() -> None:
         }
 
         removed = client.post(
-            "/diagnostics/console/discussion-records/delete", json={"session_ids": ["disc-1"]}
+            "/diagnostics/console/discussion-records/delete",
+            json={"session_ids": ["disc-1"], "workspace_id": None},
         )
         assert removed.json()["deleted_session_ids"] == ["disc-1"]
         discussions = client.get(_FOLDERS, params={"item_kind": "discussion"}).json()

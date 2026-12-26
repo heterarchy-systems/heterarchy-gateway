@@ -50,11 +50,11 @@ class UpdateConsoleRuntimeSettingsRequest(ConsoleInputModel):
             description="HTTPS public domain origin (e.g. mcp.example.com), or empty/null to clear.",
             max_length=512,
         ),
-    ] = None
+    ]
     excluded_build_root: Annotated[
         str | None,
         Field(
             description="Clean absolute POSIX excluded build root path, or empty/null to clear.",
             max_length=4096,
         ),
-    ] = None
+    ]

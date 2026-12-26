@@ -17,20 +17,23 @@ class RealtimeStreamHeaderFilter(BaseFilter):
         str | None,
         Field(
             alias=RealtimeHeaderNameEnum.AUTHORIZATION.value,
-            description="Optional request-scoped bearer credential for Orchestration.",
+            description=(
+                "Request-scoped bearer credential for Orchestration; required, null "
+                "sends no header."
+            ),
         ),
-    ] = None
+    ]
     last_event_id: Annotated[
         str | None,
         Field(
             alias=RealtimeHeaderNameEnum.LAST_EVENT_ID.value,
-            description="Optional source resume cursor epoch:sequence.",
+            description="Source resume cursor epoch:sequence; required, null sends no header.",
         ),
-    ] = None
+    ]
     session_id: Annotated[
         str | None,
         Field(
             alias=RealtimeHeaderNameEnum.SESSION_ID.value,
-            description="Optional source workspace-read selector.",
+            description="Source workspace-read selector; required, null sends no header.",
         ),
-    ] = None
+    ]

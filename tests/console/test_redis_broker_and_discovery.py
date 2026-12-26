@@ -167,6 +167,8 @@ async def test_broker_read_cache_coalesces_polls_and_invalidates_on_probe_update
                     json={
                         "mode": "single_node",
                         "broker_address": addr_broker,
+                        "quorum_size": 1,
+                        "fencing_epoch": 1,
                         "operations_address": addr_ops,
                     },
                 )
@@ -231,6 +233,8 @@ async def test_broker_read_cache_coalesces_polls_and_invalidates_on_probe_update
                     json={
                         "mode": "single_node",
                         "broker_address": addr_broker_2,
+                        "quorum_size": 1,
+                        "fencing_epoch": 1,
                         "operations_address": addr_ops_2,
                     },
                 )

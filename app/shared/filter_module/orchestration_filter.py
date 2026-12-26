@@ -86,16 +86,26 @@ class CreateDagRunOptionalFilter(BaseFilter):
 
     scope: Annotated[
         JsonObject | None,
-        Field(description="Optional Workspace scope snapshot."),
-    ] = None
+        Field(description="Workspace scope snapshot; required, null leaves it out of the request."),
+    ]
     excluded_models: Annotated[
         list[str] | None,
-        Field(alias="excludedModels", description="Optional excluded model identifiers."),
-    ] = None
+        Field(
+            alias="excludedModels",
+            description=(
+                "Excluded model identifiers; required, null leaves it out of the request."
+            ),
+        ),
+    ]
     staffing_policy: Annotated[
         StaffingPolicyKindEnum | None,
-        Field(alias="staffingPolicy", description="Optional canonical staffing policy kind."),
-    ] = None
+        Field(
+            alias="staffingPolicy",
+            description=(
+                "Canonical staffing policy kind; required, null leaves it out of the request."
+            ),
+        ),
+    ]
 
 
 class ForgeCreateDagRunOptionalFilter(BaseFilter):
@@ -105,12 +115,22 @@ class ForgeCreateDagRunOptionalFilter(BaseFilter):
 
     excluded_models: Annotated[
         list[str] | None,
-        Field(alias="excludedModels", description="Optional excluded model identifiers."),
-    ] = None
+        Field(
+            alias="excludedModels",
+            description=(
+                "Excluded model identifiers; required, null leaves it out of the request."
+            ),
+        ),
+    ]
     staffing_policy: Annotated[
         StaffingPolicyKindEnum | None,
-        Field(alias="staffingPolicy", description="Optional canonical staffing policy kind."),
-    ] = None
+        Field(
+            alias="staffingPolicy",
+            description=(
+                "Canonical staffing policy kind; required, null leaves it out of the request."
+            ),
+        ),
+    ]
 
 
 class PostDagRunEventOptionalFilter(BaseFilter):
@@ -120,8 +140,11 @@ class PostDagRunEventOptionalFilter(BaseFilter):
 
     author_member_id: Annotated[
         WireUUID | None,
-        Field(alias="authorMemberId", description="Optional author member UUID."),
-    ] = None
+        Field(
+            alias="authorMemberId",
+            description="Author member UUID; required, null leaves it out of the request.",
+        ),
+    ]
 
 
 class AddDagRunMemberOptionalFilter(BaseFilter):
@@ -131,12 +154,20 @@ class AddDagRunMemberOptionalFilter(BaseFilter):
 
     parent_member_id: Annotated[
         WireUUID | None,
-        Field(alias="parentMemberId", description="Optional parent member UUID."),
-    ] = None
+        Field(
+            alias="parentMemberId",
+            description="Parent member UUID; required, null leaves it out of the request.",
+        ),
+    ]
     worktree_path: Annotated[
         str | None,
-        Field(alias="worktreePath", description="Optional explicit member worktree path."),
-    ] = None
+        Field(
+            alias="worktreePath",
+            description=(
+                "Explicit member worktree path; required, null leaves it out of the request."
+            ),
+        ),
+    ]
 
 
 class RecordDagRunVerdictOptionalFilter(BaseFilter):
@@ -146,8 +177,11 @@ class RecordDagRunVerdictOptionalFilter(BaseFilter):
 
     panel_id: Annotated[
         WireUUID | None,
-        Field(alias="panelId", description="Optional verification panel UUID."),
-    ] = None
+        Field(
+            alias="panelId",
+            description="Verification panel UUID; required, null leaves it out of the request.",
+        ),
+    ]
 
 
 class ConvergeDagRunOptionalFilter(BaseFilter):
@@ -157,8 +191,13 @@ class ConvergeDagRunOptionalFilter(BaseFilter):
 
     target_state: Annotated[
         DagRunConvergenceTargetEnum | None,
-        Field(alias="targetState", description="Optional explicit convergence target state."),
-    ] = None
+        Field(
+            alias="targetState",
+            description=(
+                "Explicit convergence target state; required, null leaves it out of the request."
+            ),
+        ),
+    ]
 
 
 class ForgeSettleDagRunOutboxOptionalFilter(BaseFilter):
@@ -168,12 +207,18 @@ class ForgeSettleDagRunOutboxOptionalFilter(BaseFilter):
 
     migration_id: Annotated[
         WireUUID | None,
-        Field(alias="outboxMigrationId", description="Optional outbox migration UUID."),
-    ] = None
+        Field(
+            alias="outboxMigrationId",
+            description="Outbox migration UUID; required, null leaves it out of the request.",
+        ),
+    ]
     after_sequence: Annotated[
         UInt64 | None,
-        Field(alias="outboxAfterSequence", description="Optional exclusive outbox sequence."),
-    ] = None
+        Field(
+            alias="outboxAfterSequence",
+            description=("Exclusive outbox sequence; required, null leaves it out of the request."),
+        ),
+    ]
 
 
 class LaunchDagRunAgentSlotOptionalFilter(BaseFilter):
@@ -183,23 +228,40 @@ class LaunchDagRunAgentSlotOptionalFilter(BaseFilter):
 
     objective: Annotated[
         str | None,
-        Field(description="Optional role-specific objective override."),
-    ] = None
+        Field(
+            description=(
+                "Role-specific objective override; required, null leaves it out of the request."
+            )
+        ),
+    ]
     persona_skill_id: Annotated[
         str | None,
-        Field(alias="personaSkillId", description="Optional bound Mission Persona skill ID."),
-    ] = None
+        Field(
+            alias="personaSkillId",
+            description=(
+                "Bound Mission Persona skill ID; required, null leaves it out of the request."
+            ),
+        ),
+    ]
     write_files: Annotated[
         list[str] | None,
-        Field(alias="writeFiles", description="Optional declared worker write paths."),
-    ] = None
+        Field(
+            alias="writeFiles",
+            description=(
+                "Declared worker write paths; required, null leaves it out of the request."
+            ),
+        ),
+    ]
     seat_criticality: Annotated[
         SeatCriticalityEnum | None,
         Field(
             alias="seatCriticality",
-            description="Optional explicit authority/criticality tier for this agent slot.",
+            description=(
+                "Explicit authority/criticality tier for this agent slot; required, "
+                "null leaves it out of the request."
+            ),
         ),
-    ] = None
+    ]
 
 
 class LaunchDagRunMcpServerOptionalFilter(BaseFilter):
@@ -209,23 +271,34 @@ class LaunchDagRunMcpServerOptionalFilter(BaseFilter):
 
     command: Annotated[
         str | None,
-        Field(description="Optional stdio executable path."),
-    ] = None
+        Field(description="Stdio executable path; required, null leaves it out of the request."),
+    ]
     args: Annotated[
         list[str] | None,
-        Field(description="Optional non-empty stdio argument list."),
-    ] = None
+        Field(
+            description=(
+                "Non-empty stdio argument list; required, null leaves it out of the request."
+            )
+        ),
+    ]
     url: Annotated[
         str | None,
-        Field(description="Optional Streamable HTTP endpoint URL."),
-    ] = None
+        Field(
+            description=(
+                "Streamable HTTP endpoint URL; required, null leaves it out of the request."
+            )
+        ),
+    ]
     has_read_pin: Annotated[
         bool | None,
         Field(
             alias="hasReadPin",
-            description="Optional true marker when bridged server has >=1 READ pin.",
+            description=(
+                "True marker when bridged server has >=1 READ pin; required, null "
+                "leaves it out of the request."
+            ),
         ),
-    ] = None
+    ]
 
 
 class LaunchDagRunOptionalFilter(BaseFilter):
@@ -235,121 +308,209 @@ class LaunchDagRunOptionalFilter(BaseFilter):
 
     title: Annotated[
         str | None,
-        Field(description="Optional display title for the launched DAG run."),
-    ] = None
+        Field(
+            description=(
+                "Display title for the launched DAG run; required, null leaves it out "
+                "of the request."
+            )
+        ),
+    ]
     execution_style: Annotated[
         DagRunExecutionStyleEnum | None,
-        Field(alias="executionStyle", description="Optional autonomous execution style."),
-    ] = None
+        Field(
+            alias="executionStyle",
+            description=(
+                "Autonomous execution style; required, null leaves it out of the request."
+            ),
+        ),
+    ]
     execution_plan: Annotated[
         ExecutionPlanKindEnum | None,
         Field(
             alias="executionPlan",
-            description="Optional canonical execution plan kind (GRAPH).",
+            description=(
+                "Canonical execution plan kind (GRAPH); required, null leaves it out of"
+                " the request."
+            ),
         ),
-    ] = None
+    ]
     staffing_policy: Annotated[
         StaffingPolicyKindEnum | None,
         Field(
             alias="staffingPolicy",
-            description="Optional canonical staffing policy kind (AUTO or MANUAL).",
+            description=(
+                "Canonical staffing policy kind (AUTO or MANUAL); required, null leaves"
+                " it out of the request."
+            ),
         ),
-    ] = None
+    ]
     agent_slots: Annotated[
         list[JsonObject] | None,
-        Field(alias="agentSlots", description="Optional explicit roster slot specifications."),
-    ] = None
+        Field(
+            alias="agentSlots",
+            description=(
+                "Explicit roster slot specifications; required, null leaves it out of the request."
+            ),
+        ),
+    ]
     excluded_models: Annotated[
         list[str] | None,
-        Field(alias="excludedModels", description="Optional excluded model identifiers."),
-    ] = None
+        Field(
+            alias="excludedModels",
+            description=(
+                "Excluded model identifiers; required, null leaves it out of the request."
+            ),
+        ),
+    ]
     approval_mode: Annotated[
         ConsoleChatApprovalModeEnum | None,
-        Field(alias="approvalMode", description="Optional CLI approval mode."),
-    ] = None
+        Field(
+            alias="approvalMode",
+            description="CLI approval mode; required, null leaves it out of the request.",
+        ),
+    ]
     permissions: Annotated[
         JsonObject | None,
-        Field(description="Optional explicit execution permission flags."),
-    ] = None
+        Field(
+            description=(
+                "Explicit execution permission flags; required, null leaves it out of the request."
+            )
+        ),
+    ]
     scope: Annotated[
         JsonObject | None,
-        Field(description="Optional Workspace scope proof."),
-    ] = None
+        Field(description="Workspace scope proof; required, null leaves it out of the request."),
+    ]
     scoped_source: Annotated[
         JsonObject | None,
-        Field(alias="scopedSource", description="Optional explicit Forge-scoped source input."),
-    ] = None
+        Field(
+            alias="scopedSource",
+            description=(
+                "Explicit Forge-scoped source input; required, null leaves it out of the request."
+            ),
+        ),
+    ]
     forge_session_id: Annotated[
         WireUUID | None,
-        Field(alias="forgeSessionId", description="Optional Forge session UUID."),
-    ] = None
+        Field(
+            alias="forgeSessionId",
+            description="Forge session UUID; required, null leaves it out of the request.",
+        ),
+    ]
     participant_id: Annotated[
         WireUUID | None,
-        Field(alias="participantId", description="Optional Workspace participant UUID."),
-    ] = None
+        Field(
+            alias="participantId",
+            description=(
+                "Workspace participant UUID; required, null leaves it out of the request."
+            ),
+        ),
+    ]
     start_from_wave_index: Annotated[
         UInt32 | None,
-        Field(alias="startFromWaveIndex", description="Optional staged wave resume index."),
-    ] = None
+        Field(
+            alias="startFromWaveIndex",
+            description="Staged wave resume index; required, null leaves it out of the request.",
+        ),
+    ]
     prior_wave_context: Annotated[
         str | None,
-        Field(alias="priorWaveContext", description="Optional prior wave synthesis context."),
-    ] = None
+        Field(
+            alias="priorWaveContext",
+            description=(
+                "Prior wave synthesis context; required, null leaves it out of the request."
+            ),
+        ),
+    ]
     reused_roster_names: Annotated[
         list[str] | None,
-        Field(alias="reusedRosterNames", description="Optional reused prior wave roster names."),
-    ] = None
+        Field(
+            alias="reusedRosterNames",
+            description=(
+                "Reused prior wave roster names; required, null leaves it out of the request."
+            ),
+        ),
+    ]
     team_id: Annotated[
         WireUUID | None,
-        Field(alias="teamId", description="Optional Organization Team UUID."),
-    ] = None
+        Field(
+            alias="teamId",
+            description="Organization Team UUID; required, null leaves it out of the request.",
+        ),
+    ]
     organization_id: Annotated[
         WireUUID | None,
-        Field(alias="organizationId", description="Optional native Organization UUID."),
-    ] = None
+        Field(
+            alias="organizationId",
+            description="Native Organization UUID; required, null leaves it out of the request.",
+        ),
+    ]
     acceptance_criteria: Annotated[
         list[JsonObject] | None,
         Field(
             alias="acceptanceCriteria",
-            description="Optional declared acceptance criteria evaluated by Orchestration.",
+            description=(
+                "Declared acceptance criteria evaluated by Orchestration; required, "
+                "null leaves it out of the request."
+            ),
         ),
-    ] = None
+    ]
     capture_baseline: Annotated[
         bool | None,
-        Field(alias="captureBaseline", description="Optional baseline capture request flag."),
-    ] = None
+        Field(
+            alias="captureBaseline",
+            description=(
+                "Baseline capture request flag; required, null leaves it out of the request."
+            ),
+        ),
+    ]
     task_lane: Annotated[
         DagRunTaskLaneEnum | None,
-        Field(alias="taskLane", description="Optional task-lane routing hint."),
-    ] = None
+        Field(
+            alias="taskLane",
+            description="Task-lane routing hint; required, null leaves it out of the request.",
+        ),
+    ]
     mcp_servers: Annotated[
         list[JsonObject] | None,
         Field(
             alias="mcpServers",
-            description="Optional workspace-scoped MCP server definitions forwarded to Orchestration.",
+            description=(
+                "Workspace-scoped MCP server definitions forwarded to Orchestration; "
+                "required, null leaves it out of the request."
+            ),
         ),
-    ] = None
+    ]
     settlement_mode: Annotated[
         DagSettlementModeEnum | None,
         Field(
             alias="settlementMode",
-            description="Optional settlement lane override (forge commit vs structured receipt).",
+            description=(
+                "Settlement lane override (forge commit vs structured receipt); "
+                "required, null leaves it out of the request."
+            ),
         ),
-    ] = None
+    ]
     ceo_full_delegation: Annotated[
         bool | None,
         Field(
             alias="ceoFullDelegation",
-            description="Whether the CEO delegated bounded degraded settlement authority.",
+            description=(
+                "Whether the CEO delegated bounded degraded settlement authority; "
+                "required, null leaves it out of the request."
+            ),
         ),
-    ] = None
+    ]
     allow_degraded_ceo_settlement: Annotated[
         bool | None,
         Field(
             alias="allowDegradedCeoSettlement",
-            description="Whether eligible partial-roster degraded settlement is permitted.",
+            description=(
+                "Whether eligible partial-roster degraded settlement is permitted; "
+                "required, null leaves it out of the request."
+            ),
         ),
-    ] = None
+    ]
 
 
 class LaunchDagRunScopedRepositoryOptionalFilter(BaseFilter):
@@ -359,8 +520,13 @@ class LaunchDagRunScopedRepositoryOptionalFilter(BaseFilter):
 
     untracked_paths: Annotated[
         list[str] | None,
-        Field(alias="untrackedPaths", description="Explicit untracked source file paths."),
-    ] = None
+        Field(
+            alias="untrackedPaths",
+            description=(
+                "Explicit untracked source file paths; required, null leaves it out of the request."
+            ),
+        ),
+    ]
 
 
 class PauseDagRunOptionalFilter(BaseFilter):
@@ -370,8 +536,13 @@ class PauseDagRunOptionalFilter(BaseFilter):
 
     request_id: Annotated[
         WireUUID | None,
-        Field(alias="requestId", description="Optional non-nil pause request UUID."),
-    ] = None
+        Field(
+            alias="requestId",
+            description=(
+                "Non-nil pause request UUID; required, null leaves it out of the request."
+            ),
+        ),
+    ]
 
 
 class ResumeDagRunOptionalFilter(BaseFilter):
@@ -381,20 +552,35 @@ class ResumeDagRunOptionalFilter(BaseFilter):
 
     approval_mode: Annotated[
         ConsoleChatApprovalModeEnum | None,
-        Field(alias="approvalMode", description="Optional CLI approval mode."),
-    ] = None
+        Field(
+            alias="approvalMode",
+            description="CLI approval mode; required, null leaves it out of the request.",
+        ),
+    ]
     permissions: Annotated[
         JsonObject | None,
-        Field(description="Optional explicit execution permission flags."),
-    ] = None
+        Field(
+            description=(
+                "Explicit execution permission flags; required, null leaves it out of the request."
+            )
+        ),
+    ]
     excluded_models: Annotated[
         list[str] | None,
-        Field(alias="excludedModels", description="Optional excluded model identifiers."),
-    ] = None
+        Field(
+            alias="excludedModels",
+            description=(
+                "Excluded model identifiers; required, null leaves it out of the request."
+            ),
+        ),
+    ]
     forge_session_id: Annotated[
         WireUUID | None,
-        Field(alias="forgeSessionId", description="Optional Forge session UUID."),
-    ] = None
+        Field(
+            alias="forgeSessionId",
+            description="Forge session UUID; required, null leaves it out of the request.",
+        ),
+    ]
 
 
 class OrganizationCollabListFilter(BaseFilter):
@@ -417,41 +603,65 @@ class LaunchOrganizationCollabOptionalFilter(BaseFilter):
 
     title: Annotated[
         str | None,
-        Field(description="Optional display title for the collaboration session."),
-    ] = None
+        Field(
+            description=(
+                "Display title for the collaboration session; required, null leaves it "
+                "out of the request."
+            )
+        ),
+    ]
     team_ids: Annotated[
         list[str] | None,
-        Field(alias="teamIds", description="Optional explicit participating Team UUIDs."),
-    ] = None
+        Field(
+            alias="teamIds",
+            description=(
+                "Explicit participating Team UUIDs; required, null leaves it out of the request."
+            ),
+        ),
+    ]
     max_peer_rejection_rounds: Annotated[
         int | None,
         Field(
             alias="maxPeerRejectionRounds",
-            description="Optional peer rejection round budget (0..=4).",
+            description=(
+                "Peer rejection round budget (0..=4); required, null leaves it out of the request."
+            ),
         ),
-    ] = None
+    ]
     permissions: Annotated[
         JsonObject | None,
-        Field(description="Optional explicit execution permission flags."),
-    ] = None
+        Field(
+            description=(
+                "Explicit execution permission flags; required, null leaves it out of the request."
+            )
+        ),
+    ]
     default_worktree_path: Annotated[
         str | None,
         Field(
             alias="defaultWorktreePath",
-            description="Optional default workspace worktree path.",
+            description=(
+                "Default workspace worktree path; required, null leaves it out of the request."
+            ),
         ),
-    ] = None
+    ]
     mcp_servers: Annotated[
         list[JsonObject] | None,
         Field(
             alias="mcpServers",
-            description="Optional workspace-scoped R2 MCP server definitions.",
+            description=(
+                "Workspace-scoped R2 MCP server definitions; required, null leaves it "
+                "out of the request."
+            ),
         ),
-    ] = None
+    ]
     candidate_intents: Annotated[
         list[JsonObject] | None,
         Field(
             alias="candidateIntents",
-            description="Optional exact Forge-backed author scopes for selected Teams.",
+            description=(
+                "Exact Forge-backed author scopes for selected Teams; required, null "
+                "leaves it out of the request."
+            ),
         ),
-    ] = None
+    ]

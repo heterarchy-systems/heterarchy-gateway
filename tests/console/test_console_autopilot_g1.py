@@ -192,7 +192,7 @@ def test_g1_autopilot_preflight_coverage_gate_and_criteria_compiler(
     with GatewayTestClientBuilder().build_client() as client:
         ambiguous = client.post(
             "/diagnostics/console/autopilot/preflight-coverage",
-            json={"goalPrompt": "Improve the workflow state management cleanly"},
+            json={"goalPrompt": "Improve the workflow state management cleanly", "taskLane": None},
         )
         assert ambiguous.status_code == status.HTTP_200_OK, ambiguous.text
         ambiguous_body = ambiguous.json()
@@ -240,7 +240,11 @@ def test_g1_autopilot_preflight_coverage_gate_and_criteria_compiler(
         # Expert skip allows launch on an implicit prompt.
         skipped = client.post(
             "/diagnostics/console/autopilot/preflight-coverage",
-            json={"goalPrompt": "Refactor workflow helpers", "skipInterview": True},
+            json={
+                "goalPrompt": "Refactor workflow helpers",
+                "skipInterview": True,
+                "taskLane": None,
+            },
         )
         assert skipped.status_code == status.HTTP_200_OK
         assert skipped.json()["status"] == "skipped_by_expert"
@@ -256,6 +260,7 @@ def test_g1_autopilot_preflight_coverage_gate_and_criteria_compiler(
                     {"id": "dup-id", "text": "First criterion"},
                     {"id": "dup-id", "text": "Second criterion"},
                 ],
+                "taskLane": None,
             },
         )
         assert dup_criteria.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT

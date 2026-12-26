@@ -87,9 +87,12 @@ class UpstreamDiscussionListFilter(BaseFilter):
             alias="workspaceId",
             min_length=1,
             max_length=128,
-            description="Optional Workspace identifier scoping returned discussions.",
+            description=(
+                "Workspace identifier scoping returned discussions; required, null "
+                "leaves it out of the request."
+            ),
         ),
-    ] = None
+    ]
 
 
 class ForkDiscussionSkillsOptionalFilter(BaseFilter):
@@ -97,11 +100,19 @@ class ForkDiscussionSkillsOptionalFilter(BaseFilter):
 
     attached_skills: Annotated[
         list[JsonValue] | None,
-        Field(alias="attachedSkills", description="Optional resolved room attached skills."),
-    ] = None
+        Field(
+            alias="attachedSkills",
+            description=(
+                "Resolved room attached skills; required, null leaves it out of the request."
+            ),
+        ),
+    ]
     skill_instructions: Annotated[
         list[JsonValue] | None,
         Field(
-            alias="skillInstructions", description="Optional resolved skill instruction payloads."
+            alias="skillInstructions",
+            description=(
+                "Resolved skill instruction payloads; required, null leaves it out of the request."
+            ),
         ),
-    ] = None
+    ]

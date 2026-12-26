@@ -284,8 +284,15 @@ def test_roundtable_create_4_to_6_seats_round1_mode_personas_and_triad_isolation
                     "c": "persona-c",
                     "d": "persona-d",
                     "e": "persona-e",
+                    "triadPersonaId": None,
                 },
                 "totalCallBudget": 13,
+                "requestId": None,
+                "presetId": None,
+                "maxRounds": None,
+                "workspaceId": None,
+                "workspaceName": None,
+                "workspacePath": None,
             },
         )
         assert created_six.status_code == status.HTTP_201_CREATED, created_six.text
@@ -321,6 +328,12 @@ def test_roundtable_create_4_to_6_seats_round1_mode_personas_and_triad_isolation
                 "round1Mode": "parallel",
                 "models": _roundtable_models(seat_count=4),
                 "totalCallBudget": 8,
+                "requestId": None,
+                "presetId": None,
+                "maxRounds": None,
+                "workspaceId": None,
+                "workspaceName": None,
+                "workspacePath": None,
             },
         )
         assert low_budget.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
@@ -333,6 +346,12 @@ def test_roundtable_create_4_to_6_seats_round1_mode_personas_and_triad_isolation
                 "round1Mode": "parallel",
                 "models": _roundtable_models(seat_count=4),
                 "totalCallBudget": 9,
+                "requestId": None,
+                "presetId": None,
+                "maxRounds": None,
+                "workspaceId": None,
+                "workspaceName": None,
+                "workspacePath": None,
             },
         )
         assert ok_four.status_code == status.HTTP_201_CREATED, ok_four.text
@@ -348,6 +367,12 @@ def test_roundtable_create_4_to_6_seats_round1_mode_personas_and_triad_isolation
                 "goal": "Three-seat regression check",
                 "round1Mode": "sequential",
                 "models": _roundtable_models(seat_count=3),
+                "requestId": None,
+                "presetId": None,
+                "maxRounds": None,
+                "workspaceId": None,
+                "workspaceName": None,
+                "workspacePath": None,
             },
         )
         assert triad_res.status_code == status.HTTP_201_CREATED, triad_res.text
@@ -368,6 +393,12 @@ def test_roundtable_create_4_to_6_seats_round1_mode_personas_and_triad_isolation
                 "goal": "Invalid round1Mode",
                 "round1Mode": "broadcast",
                 "models": _roundtable_models(seat_count=4),
+                "requestId": None,
+                "presetId": None,
+                "maxRounds": None,
+                "workspaceId": None,
+                "workspaceName": None,
+                "workspacePath": None,
             },
         )
         assert bad_mode.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
@@ -460,7 +491,16 @@ def test_roundtable_contiguity_retired_models_and_assistant_rejection_across_cre
         for case_name, bad_models in invalid_model_cases.items():
             create_res = client.post(
                 "/diagnostics/console/discussions",
-                json={"goal": f"Invalid case {case_name}", "models": bad_models},
+                json={
+                    "goal": f"Invalid case {case_name}",
+                    "models": bad_models,
+                    "requestId": None,
+                    "presetId": None,
+                    "maxRounds": None,
+                    "workspaceId": None,
+                    "workspaceName": None,
+                    "workspacePath": None,
+                },
             )
             assert create_res.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, case_name
 
@@ -476,6 +516,7 @@ def test_roundtable_contiguity_retired_models_and_assistant_rejection_across_cre
                     "upToTurnSeq": 1,
                     "branchLabel": f"fork-{case_name}",
                     "models": bad_models,
+                    "steeringPrompt": None,
                 },
             )
             assert fork_res.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, case_name
@@ -498,7 +539,12 @@ def test_roundtable_contiguity_retired_models_and_assistant_rejection_across_cre
 
         fork_ok = client.post(
             "/diagnostics/console/discussions/disc-rt-2/fork",
-            json={"upToTurnSeq": 2, "branchLabel": "five-seat-branch", "models": valid_five},
+            json={
+                "upToTurnSeq": 2,
+                "branchLabel": "five-seat-branch",
+                "models": valid_five,
+                "steeringPrompt": None,
+            },
         )
         assert fork_ok.status_code == status.HTTP_201_CREATED, fork_ok.text
         sent_fork = recorded[-1][2]
@@ -641,6 +687,12 @@ def test_roundtable_skill_resolution_and_fork_for_seats_c_d_e_and_assistants(
                 "goal": "Six-seat skill scoping",
                 "models": models,
                 "attachedSkills": ["room-base"],
+                "requestId": None,
+                "presetId": None,
+                "maxRounds": None,
+                "workspaceId": None,
+                "workspaceName": None,
+                "workspacePath": None,
             },
         )
         assert created.status_code == status.HTTP_201_CREATED, created.text
@@ -692,6 +744,7 @@ def test_roundtable_skill_resolution_and_fork_for_seats_c_d_e_and_assistants(
                 "upToTurnSeq": 2,
                 "branchLabel": "rt-skill-fork",
                 "models": fork_models,
+                "steeringPrompt": None,
             },
         )
         assert forked.status_code == status.HTTP_201_CREATED, forked.text
@@ -718,7 +771,16 @@ def test_roundtable_skill_resolution_and_fork_for_seats_c_d_e_and_assistants(
         )
         missing_res = client.post(
             "/diagnostics/console/discussions",
-            json={"goal": "Missing seat e skill", "models": bad_models},
+            json={
+                "goal": "Missing seat e skill",
+                "models": bad_models,
+                "requestId": None,
+                "presetId": None,
+                "maxRounds": None,
+                "workspaceId": None,
+                "workspaceName": None,
+                "workspacePath": None,
+            },
         )
         assert missing_res.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
         assert "UnresolvedSkillOrPersona" in missing_res.text

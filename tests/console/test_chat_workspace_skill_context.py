@@ -40,6 +40,7 @@ async def test_workspace_skill_is_injected_into_runner_payload(tmp_path: Path) -
                             workspace_path=str(tmp_path),
                             message="Inspect the current task",
                             attached_skills=("scheduled-local-contract",),
+                            workspace_id=None,
                         ),
                         run_id="run-local-skill",
                         workspace_cwd=tmp_path,
@@ -68,6 +69,7 @@ def test_explicit_missing_workspace_never_falls_back_to_unbound_runner(tmp_path:
                 "thread_id": "scheduled-removed-project",
                 "message": "Inspect this project",
                 "workspace_path": str(tmp_path / "removed-project"),
+                "workspace_id": None,
             },
         )
         assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, response.text

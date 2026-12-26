@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from uuid import UUID
 
 import httpx
@@ -209,44 +210,28 @@ def _resolve_terminal_report(
 _POLL_RETRY_BASE_SECONDS = 0.5
 
 
-async def inspect_dag_run_with_backoff(
-    *,
-    run_app: DagRunApplication,
-    workspace_id: UUID,
-    dag_run_id: UUID,
-    deadline: float | None,
-) -> OrchestrationOutcomeDto[DagRunInspectionResponseDict]:
-    """Inspect a DAG run with up to 5 exponential retries on transient 502/503/504/network errors.
+async def read_with_poll_backoff[ReadT](
+    *, read: Callable[[], Awaitable[ReadT]], deadline: float | None
+) -> ReadT:
+    """Repeat one monitor read up to 5 times on transient 502/503/504/network errors.
 
     Args:
-        run_app: Request-scoped DagRunApplication instance.
-        workspace_id: Workspace UUID owning the DAG run.
-        dag_run_id: Target DAG-run UUID.
+        read: Source read to perform; any other error it raises passes through.
         deadline: Optional monotonic deadline capping retry sleeps.
     Return:
-        Validated OrchestrationOutcomeDto from inspect_dag_run.
+        First successful read.
     """
     consecutive_transient_errors = 0
     while True:
-        transient_status: int | None = None
-        inspected: OrchestrationOutcomeDto[DagRunInspectionResponseDict] | None = None
         try:
-            inspected = await run_app.inspect_dag_run(
-                workspace_id=workspace_id, dag_run_id=dag_run_id
-            )
+            result = await read()
+            return result
         except httpx.HTTPError, OSError, TimeoutError:
             transient_status = status.HTTP_503_SERVICE_UNAVAILABLE
         except BaseExcept as calling_error:
             if calling_error.status_code not in _TRANSIENT_POLL_STATUS_CODES:
-                raise RuntimeError(
-                    "Orchestration rejected scheduled DAG status inspection"
-                ) from calling_error
+                raise
             transient_status = calling_error.status_code
-        else:
-            if inspected.status_code in _TRANSIENT_POLL_STATUS_CODES:
-                transient_status = inspected.status_code
-            else:
-                return inspected
         consecutive_transient_errors += 1
         if consecutive_transient_errors > _MAX_TRANSIENT_POLL_RETRIES:
             raise RuntimeError(
@@ -257,6 +242,49 @@ async def inspect_dag_run_with_backoff(
             backoff = min(deadline - time.monotonic(), backoff)
         if backoff > 0:
             await asyncio.sleep(backoff)
+
+
+async def inspect_dag_run_with_backoff(
+    *,
+    run_app: DagRunApplication,
+    workspace_id: UUID,
+    dag_run_id: UUID,
+    deadline: float | None,
+) -> OrchestrationOutcomeDto[DagRunInspectionResponseDict]:
+    """Inspect a DAG run, retrying transient failures.
+
+    Args:
+        run_app: Request-scoped DagRunApplication instance.
+        workspace_id: Workspace UUID owning the DAG run.
+        dag_run_id: Target DAG-run UUID.
+        deadline: Optional monotonic deadline capping retry sleeps.
+    Return:
+        Validated OrchestrationOutcomeDto from inspect_dag_run.
+    """
+
+    async def inspect_once() -> OrchestrationOutcomeDto[DagRunInspectionResponseDict]:
+        """Inspect once, raising a transient upstream status so that it is retried.
+
+        Args:
+            None.
+        Return:
+            Inspection outcome with a non-transient status.
+        """
+        outcome = await run_app.inspect_dag_run(workspace_id=workspace_id, dag_run_id=dag_run_id)
+        if outcome.status_code in _TRANSIENT_POLL_STATUS_CODES:
+            raise BaseExcept(
+                status_code=outcome.status_code,
+                code="DAG_RUN_INSPECTION_UNAVAILABLE",
+                message="Orchestration could not answer the DAG run inspection",
+                retryable=True,
+            )
+        return outcome
+
+    try:
+        inspected = await read_with_poll_backoff(read=inspect_once, deadline=deadline)
+    except BaseExcept as error:
+        raise RuntimeError("Orchestration rejected scheduled DAG status inspection") from error
+    return inspected
 
 
 async def _abort_timed_out_dag_run(
@@ -316,7 +344,7 @@ def scheduled_run_max_runtime_seconds(
     )
 
 
-async def report_dag_running_once(
+async def report_running_once(
     *,
     database: ConsoleDatabase,
     orchestration_calling: OrchestrationCalling,
@@ -444,7 +472,7 @@ async def monitor_scheduled_dag_until_terminal(
             and run_state == DagRunStateEnum.ACTIVE.value
             and driver_status == DagRunDriverStatusEnum.RUNNING.value
         ):
-            await report_dag_running_once(
+            await report_running_once(
                 database=database,
                 orchestration_calling=orchestration_calling,
                 occurrence_id=occurrence_id,

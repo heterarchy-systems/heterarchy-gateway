@@ -175,7 +175,12 @@ def test_workspace_confinement_blocks_sensitive_dirs_root_and_chat_skill_symlink
         ):
             snippet = client.post(
                 "/diagnostics/console/discussion/source-snippet",
-                json={"workspacePath": forbidden_dir, "relativePath": target_file},
+                json={
+                    "workspacePath": forbidden_dir,
+                    "relativePath": target_file,
+                    "endLine": None,
+                    "startLine": None,
+                },
             )
             assert snippet.status_code == status.HTTP_400_BAD_REQUEST, forbidden_dir
 
@@ -576,6 +581,8 @@ def test_broker_ssrf_and_public_domain_private_ip_rejection() -> None:
                 json={
                     "mode": "single_node",
                     "broker_address": forbidden_addr,
+                    "quorum_size": 1,
+                    "fencing_epoch": 1,
                     "operations_address": "127.0.0.1:9811",
                 },
             )

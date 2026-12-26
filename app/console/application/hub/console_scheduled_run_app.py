@@ -53,6 +53,26 @@ _UNRESOLVED_STATUSES = (
 )
 
 
+def _validation_reason(*, error: HTTPException | ValueError | OSError) -> str:
+    """Say why stored schedule data was refused, without repeating the stored values.
+
+    Args:
+        error: Error raised while validating or preflighting the stored data.
+    Return:
+        Field locations and messages for schema errors, otherwise the message of the error.
+    """
+    if isinstance(error, ValidationError):
+        reason = "; ".join(
+            f"{'.'.join(str(part) for part in item['loc'])}: {item['msg']}"
+            for item in error.errors(include_input=False, include_url=False)
+        )
+    elif isinstance(error, HTTPException):
+        reason = error.detail
+    else:
+        reason = str(error)
+    return reason
+
+
 def _occurrence_item(*, row: ScheduledOccurrenceORM) -> ScheduledOccurrenceItem:
     """Map one durable occurrence row to its strict public projection.
 
@@ -159,12 +179,15 @@ async def load_pending_occurrences(
                 prompt_text=row.prompt_text,
                 skill_ids=list(row.skill_ids_json),
             )
-        except ValidationError:
-            _LOGGER.warning("Blocking invalid pending schedule occurrence %s", row.occurrence_id)
+        except ValidationError as error:
+            reason = _validation_reason(error=error)
+            _LOGGER.warning(
+                "Blocking invalid pending schedule occurrence %s: %s", row.occurrence_id, reason
+            )
             await block_waiting_occurrence(
                 session=session,
                 row=row,
-                error="Stored schedule occurrence failed validation",
+                error=f"Stored schedule occurrence failed validation: {reason}",
                 now_ms=now_ms,
             )
             continue
@@ -310,13 +333,15 @@ async def admit_due_schedule_occurrences(
                     timezone=trigger.timezone,
                     after_ms=now_ms,
                 )
-        except HTTPException, ValidationError, ValueError, OSError:
+        except (HTTPException, ValidationError, ValueError, OSError) as error:
+            reason = _validation_reason(error=error)
+            _LOGGER.warning("Disabling invalid schedule %s: %s", schedule.schedule_id, reason)
             await _disable_invalid_schedule(
                 session=session,
                 schedule=schedule,
                 due_at_ms=due_at_ms,
                 now_ms=now_ms,
-                detail="Stored schedule configuration failed validation",
+                detail=f"Stored schedule configuration failed validation: {reason}",
             )
             continue
         changed_id = await session.scalar(

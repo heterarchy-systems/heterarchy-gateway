@@ -1162,7 +1162,7 @@ def test_r2_mcp_runner_live_sync_preserves_servers_and_chat_forwards_scoped_moun
             client.put(
                 "/diagnostics/console/runtime-settings",
                 headers={"host": "127.0.0.1:7979"},
-                json={"public_domain": "mcp.example.com"},
+                json={"public_domain": "mcp.example.com", "excluded_build_root": None},
             ).status_code
             == status.HTTP_200_OK
         )
@@ -1479,6 +1479,7 @@ def test_mcp_sync_failure_blocks_chat_and_stream_launches_with_stale_runner_stat
                 "provider": "codex",
                 "model_id": "gpt-6.2-sol",
                 "effect": "high",
+                "workspace_id": None,
             },
         )
         assert chat.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
@@ -1492,6 +1493,7 @@ def test_mcp_sync_failure_blocks_chat_and_stream_launches_with_stale_runner_stat
                 "provider": "codex",
                 "model_id": "gpt-6.2-sol",
                 "effect": "high",
+                "workspace_id": None,
             },
         )
         assert stream.status_code == status.HTTP_200_OK
@@ -1595,6 +1597,7 @@ def test_r2_mcp_runner_sync_and_chat_mount_enforce_identical_32_server_cap(
                 "provider": "codex",
                 "model_id": "gpt-6.2-sol",
                 "effect": "high",
+                "workspace_id": None,
             },
         )
         assert chat_resp.status_code == status.HTTP_200_OK

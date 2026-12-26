@@ -293,10 +293,10 @@ class UpsertDiscussionPersonaRequest(ConsoleInputModel):
         str | None,
         Field(
             alias="fileName",
-            description="Optional target .toml filename hint.",
+            description="Target .toml filename hint; required, null for no hint.",
             max_length=160,
         ),
-    ] = None
+    ]
     toml_content: Annotated[
         str,
         Field(
@@ -373,10 +373,10 @@ class UpsertModeratorSystemPromptRequest(ConsoleInputModel):
         str | None,
         Field(
             alias="promptId",
-            description="Optional custom protocol identifier slug.",
+            description="Custom protocol identifier slug; required, null when none is chosen.",
             max_length=64,
         ),
-    ] = None
+    ]
     display_name: Annotated[
         str,
         Field(
@@ -394,10 +394,10 @@ class UpsertModeratorSystemPromptRequest(ConsoleInputModel):
         str | None,
         Field(
             alias="protocolKind",
-            description="Optional protocol family tag.",
+            description="Protocol family tag; required, null for none.",
             max_length=64,
         ),
-    ] = None
+    ]
     instructions: Annotated[
         str,
         Field(

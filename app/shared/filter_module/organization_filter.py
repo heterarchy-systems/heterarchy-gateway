@@ -11,26 +11,26 @@ from app.shared.ingredient_element.orchestration.organization_enums import (
 
 
 class TeamListFilter(BaseFilter):
-    """Optional bounded query filter for listing Workspace Teams."""
+    """Bounded query filter for listing Workspace Teams."""
 
     limit: Annotated[
-        int | None,
+        int,
         Field(
-            description="Optional maximum number of Teams to return (1..256).",
+            description="Maximum number of Teams to return (1..256).",
             ge=1,
             le=int(OrganizationBudgetEnum.MAX_TEAMS_PER_READ),
         ),
-    ] = None
+    ]
 
 
 class TeamMemberListFilter(BaseFilter):
-    """Optional bounded query filter for listing Team members."""
+    """Bounded query filter for listing Team members."""
 
     limit: Annotated[
-        int | None,
+        int,
         Field(
-            description="Optional maximum number of Team members to return (1..256).",
+            description="Maximum number of Team members to return (1..256).",
             ge=1,
             le=int(OrganizationBudgetEnum.MAX_TEAM_MEMBERS_PER_READ),
         ),
-    ] = None
+    ]

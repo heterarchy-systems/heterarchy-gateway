@@ -307,6 +307,7 @@ def test_chat_and_discussion_forward_validated_image_paths_and_reject_unsafe_pat
                     "thread_id": "thread-bad-img",
                     "message": "Check image",
                     "imagePaths": bad_paths,
+                    "workspace_id": None,
                 },
             )
             assert chat_bad.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, bad_paths
@@ -316,6 +317,12 @@ def test_chat_and_discussion_forward_validated_image_paths_and_reject_unsafe_pat
                     "goal": "Bad image discussion",
                     "models": _sample_models(),
                     "imagePaths": bad_paths,
+                    "requestId": None,
+                    "presetId": None,
+                    "maxRounds": None,
+                    "workspaceId": None,
+                    "workspaceName": None,
+                    "workspacePath": None,
                 },
             )
             assert disc_bad.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, bad_paths
@@ -333,6 +340,7 @@ def test_chat_and_discussion_forward_validated_image_paths_and_reject_unsafe_pat
                 "thread_id": "thread-img-1",
                 "message": "Inspect screenshot",
                 "imagePaths": [staged_path],
+                "workspace_id": None,
             },
         )
         assert chat_ok.status_code == status.HTTP_200_OK
@@ -346,6 +354,7 @@ def test_chat_and_discussion_forward_validated_image_paths_and_reject_unsafe_pat
                 "thread_id": "thread-img-2",
                 "message": "Inspect screenshot stream",
                 "image_paths": [staged_path],
+                "workspace_id": None,
             },
         )
         assert stream_ok.status_code == status.HTTP_200_OK
@@ -360,6 +369,12 @@ def test_chat_and_discussion_forward_validated_image_paths_and_reject_unsafe_pat
                 "goal": "Review UI screenshot",
                 "models": _sample_models(),
                 "imagePaths": [staged_path],
+                "requestId": None,
+                "presetId": None,
+                "maxRounds": None,
+                "workspaceId": None,
+                "workspaceName": None,
+                "workspacePath": None,
             },
         )
         assert disc_ok.status_code == status.HTTP_201_CREATED

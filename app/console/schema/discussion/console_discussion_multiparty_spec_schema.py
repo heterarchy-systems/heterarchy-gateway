@@ -71,20 +71,30 @@ class DiscussionReferenceScopeInputSchema(ConsoleInputModel):
     workspace_id: Annotated[
         str | None,
         Strict(),
-        Field(alias="workspaceId", description="Optional Workspace scope id.", max_length=128),
-    ] = None
+        Field(
+            alias="workspaceId",
+            description="Workspace scope id; required, null for no workspace.",
+            max_length=128,
+        ),
+    ]
     workspace_name: Annotated[
         str | None,
         Strict(),
-        Field(alias="workspaceName", description="Optional Workspace name.", max_length=200),
-    ] = None
+        Field(
+            alias="workspaceName",
+            description="Workspace name; required, null for no workspace.",
+            max_length=200,
+        ),
+    ]
     workspace_path: Annotated[
         str | None,
         Strict(),
         Field(
-            alias="workspacePath", description="Optional read-only folder path.", max_length=4096
+            alias="workspacePath",
+            description="Read-only folder path; required, null for no folder.",
+            max_length=4096,
         ),
-    ] = None
+    ]
     attached_documents: Annotated[
         list[str] | None,
         Field(alias="attachedDocuments", description="Read-only attached document paths."),
@@ -128,8 +138,10 @@ class DiscussionParticipantAssistantInputSchema(ConsoleInputModel):
         Field(description="Catalog assistant model id.", min_length=1, max_length=128),
     ]
     label: Annotated[
-        str | None, Strict(), Field(description="Optional display label.", max_length=120)
-    ] = None
+        str | None,
+        Strict(),
+        Field(description="Display label; required, null for none.", max_length=120),
+    ]
     provider: Annotated[WireDiscussionSeatProvider, Field(description="Assistant CLI provider.")]
     model_id: Annotated[
         str,
@@ -247,25 +259,38 @@ class DiscussionParticipantSpecInputSchema(ConsoleInputModel):
     persona_id: Annotated[
         str | None,
         Strict(),
-        Field(alias="personaId", description="Optional persona id for this seat.", max_length=64),
-    ] = None
+        Field(
+            alias="personaId",
+            description="Persona id for this seat; required, null for none.",
+            max_length=64,
+        ),
+    ]
     moderator_system_prompt_id: Annotated[
         str | None,
         Strict(),
         Field(
             alias="moderatorSystemPromptId",
-            description="Moderator-only system prompt protocol id (forbidden on debaters).",
+            description=(
+                "Moderator-only system prompt protocol id; required, null for none and "
+                "always null on debaters."
+            ),
             max_length=64,
         ),
-    ] = None
+    ]
     attached_skills: Annotated[
-        list[str] | None,
-        Field(alias="attachedSkills", description="Optional seat-level skill identifiers."),
-    ] = None
+        list[str],
+        Field(
+            alias="attachedSkills",
+            description="Seat-level skill identifiers; an empty list for none.",
+        ),
+    ]
     reference_scope: Annotated[
         DiscussionReferenceScopeInputSchema | None,
-        Field(alias="referenceScope", description="Optional seat-level read-only reference scope."),
-    ] = None
+        Field(
+            alias="referenceScope",
+            description="Seat-level read-only reference scope; required, null for none.",
+        ),
+    ]
     assistant_count: Annotated[
         int,
         Strict(),
@@ -278,8 +303,10 @@ class DiscussionParticipantSpecInputSchema(ConsoleInputModel):
     ] = 0
     assistant: Annotated[
         DiscussionParticipantAssistantInputSchema | None,
-        Field(description="Backstage assistant spec required when assistantCount >= 1."),
-    ] = None
+        Field(
+            description=("Backstage assistant spec; required, null only when assistantCount is 0.")
+        ),
+    ]
 
 
 class DiscussionSpecSchema(StrictSchemaModel):
@@ -398,7 +425,7 @@ class ParticipantModelSwapInputSchema(ConsoleInputModel):
         Field(description="Replacement reasoning effort.", min_length=1, max_length=64),
     ]
     reason: Annotated[
-        str | None,
+        str,
         Strict(),
-        Field(description="Optional reason for swapping the seat model.", max_length=240),
-    ] = None
+        Field(description="Reason for swapping the seat model; may be empty.", max_length=240),
+    ]

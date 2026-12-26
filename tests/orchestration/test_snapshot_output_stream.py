@@ -34,7 +34,7 @@ def _attempt_query(
         "dagRevision": "2",
         "nodeId": _NODE_ID,
         "assignmentId": _ASSIGNMENT_ID,
-        "attempt": str(0),
+        "attempt": "0",
     }
     if from_offset is not None:
         params["fromOffset"] = str(from_offset)

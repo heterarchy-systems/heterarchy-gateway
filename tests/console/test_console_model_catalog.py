@@ -823,6 +823,7 @@ def test_console_chat_and_stream_translate_custom_effect_and_fail_closed(
                 "model_id": "gpt-6.2-sol",
                 "provider": "codex",
                 "effect": "high",
+                "workspace_id": None,
             },
         )
         assert native_resp.status_code == status.HTTP_200_OK, native_resp.text
@@ -839,6 +840,7 @@ def test_console_chat_and_stream_translate_custom_effect_and_fail_closed(
                 "model_id": "gpt-6.2-sol",
                 "provider": "codex",
                 "effect": "deep",
+                "workspace_id": None,
             },
         )
         assert custom_resp.status_code == status.HTTP_200_OK, custom_resp.text
@@ -861,6 +863,7 @@ def test_console_chat_and_stream_translate_custom_effect_and_fail_closed(
                 "message": "Deep stream check",
                 "model_id": "gemini-5-xenon",
                 "provider": "agy",
+                "workspace_id": None,
                 "effect": "deep",
             },
         )
@@ -883,6 +886,7 @@ def test_console_chat_and_stream_translate_custom_effect_and_fail_closed(
                     "message": "Unknown effect check",
                     "model_id": "gpt-6.2-sol",
                     "provider": "codex",
+                    "workspace_id": None,
                     "effect": "not_in_catalog",
                 },
             )
@@ -902,6 +906,7 @@ def test_console_chat_and_stream_translate_custom_effect_and_fail_closed(
                     "message": "Unavailable catalog check",
                     "model_id": "gpt-6.2-sol",
                     "provider": "codex",
+                    "workspace_id": None,
                     "effect": "deep",
                 },
             )

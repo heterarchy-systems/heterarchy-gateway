@@ -300,6 +300,8 @@ def test_p6_legacy_and_upgraded_payloads_and_fork_prompt_bundle_flag(
                 "upToTurnSeq": 2,
                 "branchLabel": "Rebundle",
                 "applyCurrentPromptBundle": True,
+                "models": None,
+                "steeringPrompt": None,
             },
         )
         assert fork_upgrade.status_code == status.HTTP_201_CREATED
@@ -312,6 +314,8 @@ def test_p6_legacy_and_upgraded_payloads_and_fork_prompt_bundle_flag(
             json={
                 "upToTurnSeq": 2,
                 "branchLabel": "KeepLegacy",
+                "models": None,
+                "steeringPrompt": None,
             },
         )
         assert fork_default.status_code == status.HTTP_201_CREATED
@@ -324,6 +328,8 @@ def test_p6_legacy_and_upgraded_payloads_and_fork_prompt_bundle_flag(
             json={
                 "upToTurnSeq": 2,
                 "branchLabel": "BadFlag",
+                "steeringPrompt": None,
+                "models": None,
                 "applyCurrentPromptBundle": "true",
             },
         )

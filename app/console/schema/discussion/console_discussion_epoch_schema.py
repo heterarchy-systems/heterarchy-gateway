@@ -239,6 +239,6 @@ class RecordDiscussionPlanLaunchSchema(ConsoleInputModel):
     ]
     title: Annotated[str, Field(description="Launch run title.", min_length=1, max_length=240)]
     launched_at_ms: Annotated[
-        int | None,
-        Field(alias="launchedAtMs", description="Optional launch timestamp in ms.", ge=0),
-    ] = None
+        int,
+        Field(alias="launchedAtMs", description="Launch timestamp in ms.", ge=0),
+    ]

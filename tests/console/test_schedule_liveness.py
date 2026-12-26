@@ -1257,6 +1257,7 @@ def test_tier0_multi_window_skip_forced_audit_and_scout_miss(tmp_path: Path) -> 
                             execution_id=_DAG_RUN_ID,
                             error=None,
                             result_summary="ACTION_REQUIRED: regime shift detected",
+                            settlement_quality=None,
                         ),
                         now_ms=_BASE_NOW_MS + 310_000,
                         orchestration_calling=calling,

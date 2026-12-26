@@ -159,7 +159,7 @@ def test_runner_busy_and_stream_timeout_parity_and_sse_headers(
     ) as client:
         sync_busy = client.post(
             "/diagnostics/console/chat",
-            json={"thread_id": "busy-sync", "message": "hello"},
+            json={"thread_id": "busy-sync", "message": "hello", "workspace_id": None},
         )
         assert sync_busy.status_code == status.HTTP_200_OK
         assert sync_busy.json()["execution_status"] == "unavailable"
@@ -168,7 +168,7 @@ def test_runner_busy_and_stream_timeout_parity_and_sse_headers(
         mode = "busy_503"
         stream_busy = client.post(
             "/diagnostics/console/chat/stream",
-            json={"thread_id": "busy-stream", "message": "hello"},
+            json={"thread_id": "busy-stream", "message": "hello", "workspace_id": None},
         )
         assert stream_busy.status_code == status.HTTP_200_OK
         assert stream_busy.headers["cache-control"] == "no-cache"
@@ -179,7 +179,7 @@ def test_runner_busy_and_stream_timeout_parity_and_sse_headers(
         mode = "timeout"
         stream_timeout = client.post(
             "/diagnostics/console/chat/stream",
-            json={"thread_id": "timeout-stream", "message": "hello"},
+            json={"thread_id": "timeout-stream", "workspace_id": None, "message": "hello"},
         )
         assert stream_timeout.status_code == status.HTTP_200_OK
         assert '"execution_status":"failed"' in stream_timeout.text
@@ -470,7 +470,11 @@ async def test_chat_stream_cancel_before_upstream_headers_closes_and_cancels_run
                 app=app,
                 method="POST",
                 path="/diagnostics/console/chat/stream",
-                json_body={"thread_id": "pre-header-cancel", "message": "wait for headers"},
+                json_body={
+                    "thread_id": "pre-header-cancel",
+                    "workspace_id": None,
+                    "message": "wait for headers",
+                },
                 disconnect_event=disconnect_event,
                 disconnect_after_body_chunks=None,
             )
@@ -541,7 +545,11 @@ async def test_chat_stream_disconnect_after_first_body_order_zero_tasks_and_dish
             app=app,
             method="POST",
             path="/diagnostics/console/chat/stream",
-            json_body={"thread_id": "disconnect-after-body", "message": "stream turn"},
+            json_body={
+                "thread_id": "disconnect-after-body",
+                "workspace_id": None,
+                "message": "stream turn",
+            },
             disconnect_after_body_chunks=1,
             disconnect_event=None,
         )
@@ -610,7 +618,9 @@ async def test_chat_stream_cleanup_survives_recancellation_joins_task_and_reprop
             async def run_stream() -> None:
                 gen = stream_chat_turn_sse(
                     database=database,
-                    request=ConsoleChatRequest(thread_id="recancel-thread", message="hello"),
+                    request=ConsoleChatRequest(
+                        thread_id="recancel-thread", message="hello", workspace_id=None
+                    ),
                     runner_calling=runner_calling,
                     runner_stream_calling=stream_calling,
                     runner_url="http://127.0.0.1:8800",
@@ -683,7 +693,9 @@ async def test_chat_stream_cleanup_survives_recancellation_joins_task_and_reprop
                 baseline_hang = set(asyncio.all_tasks())
                 gen = stream_chat_turn_sse(
                     database=database,
-                    request=ConsoleChatRequest(thread_id="hang-cancel-thread", message="hello"),
+                    request=ConsoleChatRequest(
+                        thread_id="hang-cancel-thread", message="hello", workspace_id=None
+                    ),
                     runner_calling=RunnerCalling(
                         client=hang_client, base_url="http://127.0.0.1:8800"
                     ),
@@ -753,7 +765,9 @@ async def test_chat_stream_cleanup_completes_remaining_steps_after_first_close_f
             )
             gen_a = stream_chat_turn_sse(
                 database=database,
-                request=ConsoleChatRequest(thread_id="close-fail-a", message="hi"),
+                request=ConsoleChatRequest(
+                    thread_id="close-fail-a", message="hi", workspace_id=None
+                ),
                 runner_calling=RunnerCalling(client=client_a, base_url="http://127.0.0.1:8800"),
                 runner_stream_calling=stream_calling_a,
                 runner_url="http://127.0.0.1:8800",
@@ -802,7 +816,9 @@ async def test_chat_stream_cleanup_completes_remaining_steps_after_first_close_f
             )
             gen_b = stream_chat_turn_sse(
                 database=database,
-                request=ConsoleChatRequest(thread_id="close-fail-b", message="hi"),
+                request=ConsoleChatRequest(
+                    thread_id="close-fail-b", message="hi", workspace_id=None
+                ),
                 runner_calling=RunnerCalling(client=client_b, base_url="http://127.0.0.1:8800"),
                 runner_stream_calling=stream_calling_b,
                 runner_url="http://127.0.0.1:8800",
@@ -893,6 +909,7 @@ async def test_chat_stream_cancel_receipt_classification_logs_unconfirmed_outcom
                         request=ConsoleChatRequest(
                             thread_id=f"cancel-outcome-{scenario}",
                             message="hello",
+                            workspace_id=None,
                         ),
                         runner_calling=RunnerCalling(
                             client=client, base_url="http://127.0.0.1:8800"
@@ -969,7 +986,7 @@ async def test_plan_handoff_stream_disconnect_closes_upstream_and_recovers_after
             app=app,
             method="POST",
             path="/diagnostics/console/discussions/disc-plan-1/plan-handoff/stream",
-            json_body={},
+            json_body={"additionalInstructions": None},
             disconnect_after_body_chunks=1,
             disconnect_event=None,
         )
@@ -1019,7 +1036,7 @@ async def test_plan_handoff_stream_disconnect_closes_upstream_and_recovers_after
         sse_response = await open_discussion_plan_handoff_stream_response(
             calling=flaky_calling,
             session_id="disc-plan-dual",
-            request=PlanDiscussionHandoffRequest(),
+            request=PlanDiscussionHandoffRequest(additionalInstructions=None),
         )
 
         disconnect_trigger = asyncio.Event()
@@ -1095,7 +1112,9 @@ async def test_chat_stream_midstream_http_error_persists_failure_frame_and_cance
             frames: list[bytes] = []
             async for chunk in stream_chat_turn_sse(
                 database=database,
-                request=ConsoleChatRequest(thread_id="midstream-drop-thread", message="hello"),
+                request=ConsoleChatRequest(
+                    thread_id="midstream-drop-thread", message="hello", workspace_id=None
+                ),
                 runner_calling=RunnerCalling(client=client, base_url="http://127.0.0.1:8800"),
                 runner_stream_calling=RunnerStreamCalling(
                     client=client,
@@ -1152,7 +1171,7 @@ def test_non_streaming_chat_turn_holds_zero_db_sessions_during_runner_call(
     with client:
         response = client.post(
             "/diagnostics/console/chat",
-            json={"thread_id": "no-hold-thread", "message": "ping"},
+            json={"thread_id": "no-hold-thread", "message": "ping", "workspace_id": None},
         )
         assert response.status_code == status.HTTP_200_OK
         assert response.json()["reply"] == "done cleanly"

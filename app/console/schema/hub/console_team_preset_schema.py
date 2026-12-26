@@ -308,17 +308,17 @@ class ApplyTeamPresetRequest(ConsoleInputModel):
     team_name: Annotated[
         str | None,
         Field(
-            description="Optional Team name override (defaults to preset display_name).",
+            description="Team name override; required, null uses the preset display_name.",
             max_length=128,
         ),
-    ] = None
+    ]
     purpose: Annotated[
         str | None,
         Field(
-            description="Optional Team purpose override (defaults to preset description).",
+            description="Team purpose override; required, null uses the preset description.",
             max_length=2048,
         ),
-    ] = None
+    ]
     reuse_idle_profiles: Annotated[
         bool,
         Field(

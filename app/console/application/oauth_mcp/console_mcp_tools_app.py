@@ -89,6 +89,7 @@ from app.shared.exception import BaseExcept, OrchestrationExcept
 from app.shared.filter_module.organization_filter import TeamListFilter
 from app.shared.ingredient_element.gateway.oauth_mcp_enums import HeterarchyMcpToolNameEnum
 from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
+from app.shared.ingredient_element.orchestration.organization_enums import OrganizationBudgetEnum
 from app.shared.redis.redis_store import RedisCacheStore
 from app.shared.types.base_types import JsonValue
 from app.shared.types.json_contract import validate_json_object
@@ -220,21 +221,21 @@ async def _teams_tool(
         _session: Unused console database session.
         orchestration_calling: Request-scoped Orchestration caller.
     Return:
-        JSON text containing a list of live Team projections, or [] for non-UUID defaults.
+        JSON text of the Team page: ``items`` (empty for non-UUID defaults) and ``truncated``.
     """
     workspace_id = _workspace_arg(arguments=arguments)
     parsed_workspace_id = _parse_canonical_workspace_uuid(workspace_id=workspace_id)
     if parsed_workspace_id is None:
-        empty = _dump(value=[])
+        empty = _dump(value=TeamPageResponse(items=[], truncated=False))
         return empty
     outcome = await OrganizationTeamApplication(calling=orchestration_calling).list_teams(
         workspace_id=parsed_workspace_id,
-        filters=TeamListFilter(),
+        filters=TeamListFilter(limit=int(OrganizationBudgetEnum.MAX_TEAMS_PER_READ)),
     )
     if outcome.body_kind is not UpstreamReplyKind.RESULT:
         raise RuntimeError(f"Orchestration rejected team list ({outcome.status_code})")
     page = TeamPageResponse.model_validate(outcome.response)
-    result = _dump(value=list(page.items))
+    result = _dump(value=page)
     return result
 
 
@@ -335,7 +336,7 @@ _TOOLS: tuple[tuple[HeterarchyMcpToolNameEnum, str, ToolRunner | None], ...] = (
     ),
     (
         HeterarchyMcpToolNameEnum.LIST_TEAMS,
-        "List organization teams with members, roles, voter eligibility and elected leaders.",
+        "List organization teams under items; truncated is true when the list was cut at 256.",
         _teams_tool,
     ),
     (

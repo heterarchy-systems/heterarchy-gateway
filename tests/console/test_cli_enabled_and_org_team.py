@@ -418,6 +418,7 @@ def test_disabled_cli_blocks_chat_discussion_and_dag_launch_and_unions_excluded_
                 "model_id": "gpt-6.2-astra",
                 "effect": "high",
                 "message": "hello",
+                "workspace_id": None,
             },
         )
         assert chat_res.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
@@ -433,6 +434,7 @@ def test_disabled_cli_blocks_chat_discussion_and_dag_launch_and_unions_excluded_
                 "model_id": "gpt-6.2-astra",
                 "effect": "high",
                 "message": "hello",
+                "workspace_id": None,
             },
         )
         assert stream_res.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
@@ -451,20 +453,32 @@ def test_disabled_cli_blocks_chat_discussion_and_dag_launch_and_unions_excluded_
                         "provider": "codex",
                         "modelId": "gpt-6.2-astra",
                         "effect": "high",
+                        "label": None,
+                        "assistant": None,
                     },
                     "moderator": {
                         "id": "claude-opus-4-7",
                         "provider": "claude",
                         "modelId": "claude-opus-4-7",
                         "effect": "high",
+                        "label": None,
+                        "assistant": None,
                     },
                     "b": {
                         "id": "gemini-4-neon",
                         "provider": "agy",
                         "modelId": "gemini-4-neon",
                         "effect": "high",
+                        "label": None,
+                        "assistant": None,
                     },
                 },
+                "requestId": None,
+                "presetId": None,
+                "maxRounds": None,
+                "workspaceId": None,
+                "workspaceName": None,
+                "workspacePath": None,
             },
         )
         assert discussion_create.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
@@ -480,9 +494,11 @@ def test_disabled_cli_blocks_chat_discussion_and_dag_launch_and_unions_excluded_
                         "participantId": "seat-a",
                         "provider": "codex",
                         "modelId": "gpt-6.2-sol",
+                        "reason": "Seat recovery",
                         "effect": "xhigh",
                     }
-                ]
+                ],
+                "models": None,
             },
         )
         assert discussion_resume.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT

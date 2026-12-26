@@ -254,6 +254,7 @@ def test_runtime_settings_lifecycle_updates_oauth_mcp_origins_and_enforces_build
                 "thread_id": "thread-build-root",
                 "message": "Inspect",
                 "imagePaths": [f"{expected_root}/leak.png"],
+                "workspace_id": None,
             },
         )
         assert chat_blocked.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT

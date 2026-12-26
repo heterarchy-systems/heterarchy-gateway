@@ -139,23 +139,19 @@ async def validate_broker_update(
         split_host_port(address=node.operations_address)
     if len({node.node_id for node in nodes}) != len(nodes):
         raise ValueError("cluster node_id values must be unique")
-    derived_quorum = derive_topology_quorum(mode=request.mode, node_count=len(nodes))
-    if request.mode == BrokerTopologyModeEnum.CLUSTER.value and request.quorum_size is not None:
+    if request.mode == BrokerTopologyModeEnum.CLUSTER.value:
         if request.quorum_size > len(nodes):
             raise ValueError("quorum_size must not exceed the number of cluster nodes")
         resolved_quorum = request.quorum_size
     else:
-        resolved_quorum = derived_quorum
-    resolved_epoch = (
-        request.fencing_epoch if request.fencing_epoch is not None else current.fencing_epoch
-    )
+        resolved_quorum = derive_topology_quorum(mode=request.mode, node_count=len(nodes))
     return StoredBrokerSettings(
         mode=request.mode,
         broker_address=request.broker_address.strip(),
         operations_address=request.operations_address.strip(),
         cluster_nodes=tuple(sorted(nodes, key=lambda node: node.node_id)),
         quorum_size=resolved_quorum,
-        fencing_epoch=resolved_epoch,
+        fencing_epoch=request.fencing_epoch,
         updated_at_ms=now_epoch_ms(),
     )
 

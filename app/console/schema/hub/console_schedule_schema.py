@@ -534,52 +534,73 @@ class CreateScheduleRequest(ConsoleInputModel):
     action: Annotated[ScheduledAction, Field(description="Explicit action and execution settings.")]
     frequency_label: Annotated[
         str | None,
-        Field(description="Optional human-readable cadence label override.", max_length=128),
-    ] = None
+        Field(
+            description=(
+                "Human-readable cadence label override; required, null uses the label "
+                "of the trigger."
+            ),
+            max_length=128,
+        ),
+    ]
     team_id: Annotated[
         str | None,
-        Field(description="Optional assigned Organization Team UUID.", max_length=128),
-    ] = None
+        Field(
+            description="Assigned Organization Team UUID; required, null for none.", max_length=128
+        ),
+    ]
     team_name: Annotated[
         str | None,
-        Field(description="Optional assigned Organization Team display name.", max_length=255),
-    ] = None
+        Field(
+            description="Assigned Organization Team display name; required, null for none.",
+            max_length=255,
+        ),
+    ]
     organization_id: Annotated[
         str | None,
         Field(
             description=(
-                "Optional native Organization UUID; requires team_id and makes the Organization "
-                "ledger the team authority."
+                "Native Organization UUID; needs team_id and makes the Organization "
+                "ledger the team authority. Required, null for none."
             ),
             max_length=128,
         ),
-    ] = None
+    ]
     organizer_profile_id: Annotated[
         str | None,
         Field(
             description=(
-                "Optional Agent Profile UUID of the party placing or hosting this schedule "
-                "(CEO orchestrator, team leader, or specific team member)."
+                "Agent Profile UUID of the party placing or hosting this schedule (CEO "
+                "orchestrator, team leader, or specific team member); required, null "
+                "for none."
             ),
             max_length=128,
         ),
-    ] = None
+    ]
     organizer_name: Annotated[
         str | None,
-        Field(description="Optional display label of the schedule organizer.", max_length=255),
-    ] = None
+        Field(
+            description="Display label of the schedule organizer; required, null for none.",
+            max_length=255,
+        ),
+    ]
     organizer_role: Annotated[
         str | None,
-        Field(description="Optional role label of the schedule organizer.", max_length=128),
-    ] = None
+        Field(
+            description="Role label of the schedule organizer; required, null for none.",
+            max_length=128,
+        ),
+    ]
     created_by_kind: Annotated[
         WireScheduleCreatorKind,
         Field(description="Schedule creator origin category."),
     ] = ScheduleCreatorKindEnum.USER
     source_session_id: Annotated[
         str | None,
-        Field(description="Optional originating Discussion or chat session ID.", max_length=160),
-    ] = None
+        Field(
+            description="Originating Discussion or chat session ID; required, null for none.",
+            max_length=160,
+        ),
+    ]
     inject_prior_summary: Annotated[
         bool,
         Field(description="Whether to prepend the latest completed result summary into next runs."),
@@ -590,8 +611,11 @@ class CreateScheduleRequest(ConsoleInputModel):
     ] = False
     escalation_reason: Annotated[
         str | None,
-        Field(description="Optional explanation when CEO approval is requested.", max_length=500),
-    ] = None
+        Field(
+            description="Explanation when CEO approval is requested; required, null for none.",
+            max_length=500,
+        ),
+    ]
     on_parked: Annotated[
         ScheduleOnParkedPolicyEnum,
         Field(description="Policy for subsequent cron ticks when an occurrence is parked."),
@@ -632,57 +656,78 @@ class UpdateScheduleRequest(ConsoleInputModel):
     title: Annotated[str, Field(description="Schedule name.", min_length=1, max_length=160)]
     workspace_id: Annotated[
         str | None,
-        Field(description="Optional local project/workspace identity.", max_length=160),
+        Field(
+            description="Local project/workspace identity; required, null clears it.",
+            max_length=160,
+        ),
         AfterValidator(_require_non_blank_workspace_id),
-    ] = None
+    ]
     workspace_name: Annotated[
         str, Field(description="Target workspace display label.", min_length=1, max_length=200)
     ]
     frequency_label: Annotated[
         str | None,
-        Field(description="Optional human-readable cadence label override.", max_length=128),
-    ] = None
+        Field(
+            description=(
+                "Human-readable cadence label override; required, null uses the label "
+                "of the trigger."
+            ),
+            max_length=128,
+        ),
+    ]
     skill_package_id: Annotated[
-        str | None, Field(description="Optional skill package identity.")
-    ] = None
+        str | None, Field(description="Skill package identity; required, null clears it.")
+    ]
     trigger: Annotated[ScheduleTrigger, Field(description="One-shot or recurring time trigger.")]
     action: Annotated[ScheduledAction, Field(description="Explicit action and execution settings.")]
     team_id: Annotated[
         str | None,
-        Field(description="Optional assigned Organization Team UUID.", max_length=128),
-    ] = None
+        Field(
+            description="Assigned Organization Team UUID; required, null clears it.", max_length=128
+        ),
+    ]
     team_name: Annotated[
         str | None,
-        Field(description="Optional assigned Organization Team display name.", max_length=255),
-    ] = None
+        Field(
+            description="Assigned Organization Team display name; required, null clears it.",
+            max_length=255,
+        ),
+    ]
     organization_id: Annotated[
         str | None,
         Field(
             description=(
-                "Optional native Organization UUID; requires team_id and makes the Organization "
-                "ledger the team authority."
+                "Native Organization UUID; needs team_id and makes the Organization "
+                "ledger the team authority. Required, null clears it."
             ),
             max_length=128,
         ),
-    ] = None
+    ]
     organizer_profile_id: Annotated[
         str | None,
         Field(
             description=(
-                "Optional Agent Profile UUID of the party hosting this schedule "
-                "(CEO orchestrator, team leader, or specific team member)."
+                "Agent Profile UUID of the party hosting this schedule (CEO "
+                "orchestrator, team leader, or specific team member); required, null "
+                "clears it."
             ),
             max_length=128,
         ),
-    ] = None
+    ]
     organizer_name: Annotated[
         str | None,
-        Field(description="Optional display label of the schedule organizer.", max_length=255),
-    ] = None
+        Field(
+            description="Display label of the schedule organizer; required, null clears it.",
+            max_length=255,
+        ),
+    ]
     organizer_role: Annotated[
         str | None,
-        Field(description="Optional role label of the schedule organizer.", max_length=128),
-    ] = None
+        Field(
+            description="Role label of the schedule organizer; required, null clears it.",
+            max_length=128,
+        ),
+    ]
     inject_prior_summary: Annotated[
         bool,
         Field(description="Whether to prepend the latest completed result summary into next runs."),
@@ -743,9 +788,10 @@ class ResolveScheduleOccurrenceRequest(ConsoleInputModel):
     note: Annotated[
         str | None,
         Field(
-            description="Optional operator audit note explaining the resolution.", max_length=500
+            description=("Operator audit note explaining the resolution; required, null for none."),
+            max_length=500,
         ),
-    ] = None
+    ]
 
 
 class ToggleScheduleRequest(ConsoleInputModel):
@@ -819,11 +865,19 @@ class ReportScheduleOccurrenceRequest(ConsoleInputModel):
     result_summary: Annotated[
         str | None,
         Field(
-            description="Optional bounded conclusion summary captured on completion.",
+            description=(
+                "Bounded conclusion summary captured on completion; required, null when"
+                " there is none."
+            ),
             max_length=int(ScheduleBudgetEnum.RESULT_SUMMARY_MAX_CHARS),
         ),
-    ] = None
+    ]
     settlement_quality: Annotated[
         SettlementQualityEnum | None,
-        Field(description="Optional settlement completeness quality observed for DAG completion."),
-    ] = None
+        Field(
+            description=(
+                "Settlement completeness quality observed for DAG completion; required,"
+                " null when none was observed."
+            )
+        ),
+    ]

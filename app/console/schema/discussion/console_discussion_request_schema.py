@@ -36,8 +36,8 @@ class DiscussionSeatAssistantInputSchema(ConsoleInputModel):
     label: Annotated[
         str | None,
         Strict(),
-        Field(description="Optional assistant display label."),
-    ] = None
+        Field(description="Assistant display label; required, null for none."),
+    ]
     provider: Annotated[
         WireDiscussionSeatProvider, Field(description="Target CLI provider for assistant runs.")
     ]
@@ -78,7 +78,9 @@ class DiscussionSeatSpecInputSchema(ConsoleInputModel):
         Strict(),
         Field(description="Catalog model identifier.", min_length=1, max_length=128),
     ]
-    label: Annotated[str | None, Strict(), Field(description="Optional display label.")] = None
+    label: Annotated[
+        str | None, Strict(), Field(description="Display label; required, null for none.")
+    ]
     provider: Annotated[WireDiscussionSeatProvider, Field(description="Target CLI provider.")]
     model_id: Annotated[
         str,
@@ -107,8 +109,12 @@ class DiscussionSeatSpecInputSchema(ConsoleInputModel):
     ] = 0
     assistant: Annotated[
         DiscussionSeatAssistantInputSchema | None,
-        Field(description="Backstage assistant model spec required when assistantCount >= 1."),
-    ] = None
+        Field(
+            description=(
+                "Backstage assistant model spec; required, null only when assistantCount is 0."
+            )
+        ),
+    ]
     attached_skills: Annotated[
         list[str],
         Field(
@@ -144,14 +150,17 @@ class DiscussionRequestedPersonasSchema(ConsoleInputModel):
     """Optional persona selections supplied when creating a Discussion session."""
 
     a: Annotated[
-        str | None, Field(description="Optional persona id for Participant A.", max_length=128)
-    ] = None
+        str | None,
+        Field(description="Persona id for Participant A; required, null for none.", max_length=128),
+    ]
     moderator: Annotated[
-        str | None, Field(description="Optional persona id for Moderator.", max_length=128)
-    ] = None
+        str | None,
+        Field(description="Persona id for Moderator; required, null for none.", max_length=128),
+    ]
     b: Annotated[
-        str | None, Field(description="Optional persona id for Participant B.", max_length=128)
-    ] = None
+        str | None,
+        Field(description="Persona id for Participant B; required, null for none.", max_length=128),
+    ]
     c: Annotated[
         str | None, Field(description="Optional persona id for Participant C.", max_length=128)
     ] = None
@@ -165,10 +174,10 @@ class DiscussionRequestedPersonasSchema(ConsoleInputModel):
         str | None,
         Field(
             alias="triadPersonaId",
-            description="Optional triad or roundtable persona pack identifier.",
+            description="Triad or roundtable persona pack identifier; required, null for none.",
             max_length=128,
         ),
-    ] = None
+    ]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -193,12 +202,16 @@ class CreateDiscussionRequest(ConsoleInputModel):
     """Public Gateway request creating and starting an Orchestration Discussion session."""
 
     request_id: Annotated[
-        str | None, Field(alias="requestId", description="Optional client correlation id.")
-    ] = None
+        str | None,
+        Field(alias="requestId", description="Client correlation id; required, null for none."),
+    ]
     goal: Annotated[str, Field(description="Discussion prompt or question.", min_length=1)]
     preset_id: Annotated[
-        str | None, Field(alias="presetId", description="Optional Discussion harness preset slug.")
-    ] = None
+        str | None,
+        Field(
+            alias="presetId", description="Discussion harness preset slug; required, null for none."
+        ),
+    ]
     context_preset: Annotated[
         WireDiscussionContextPreset | None,
         Field(
@@ -208,8 +221,13 @@ class CreateDiscussionRequest(ConsoleInputModel):
     ] = None
     max_rounds: Annotated[
         int | None,
-        Field(alias="maxRounds", description="Optional max rounds override.", ge=2, le=16),
-    ] = None
+        Field(
+            alias="maxRounds",
+            description="Max rounds override; required, null uses the harness default.",
+            ge=2,
+            le=16,
+        ),
+    ]
     round1_mode: Annotated[
         WireDiscussionRound1Mode | None,
         Field(
@@ -224,11 +242,11 @@ class CreateDiscussionRequest(ConsoleInputModel):
         DiscussionModelsInputSchema | None,
         Field(
             description=(
-                "Optional 3-seat Triad or 4-to-6-seat Roundtable model assignment "
-                "(when participants omitted)."
+                "3-seat Triad or 4-to-6-seat Roundtable model assignment; required, "
+                "null only when participants are given."
             )
         ),
-    ] = None
+    ]
     participants: Annotated[
         list[DiscussionParticipantSpecInputSchema] | None,
         Field(description="Optional unified multi-party roster (2..=8 debaters + 1 moderator)."),
@@ -281,14 +299,24 @@ class CreateDiscussionRequest(ConsoleInputModel):
         tuple[str, ...], Field(alias="attachedSkills", description="Skill identifiers to attach.")
     ] = ()
     workspace_id: Annotated[
-        str | None, Field(alias="workspaceId", description="Optional Workspace scope id.")
-    ] = None
+        str | None,
+        Field(
+            alias="workspaceId", description="Workspace scope id; required, null for no workspace."
+        ),
+    ]
     workspace_name: Annotated[
-        str | None, Field(alias="workspaceName", description="Optional Workspace display name.")
-    ] = None
+        str | None,
+        Field(
+            alias="workspaceName",
+            description="Workspace display name; required, null for no workspace.",
+        ),
+    ]
     workspace_path: Annotated[
-        str | None, Field(alias="workspacePath", description="Optional read-only project root.")
-    ] = None
+        str | None,
+        Field(
+            alias="workspacePath", description="Read-only project root; required, null for none."
+        ),
+    ]
     personas: Annotated[
         DiscussionRequestedPersonasSchema | None,
         Field(description="Optional per-seat or triad persona selections."),
@@ -353,8 +381,14 @@ class CreateDiscussionRequest(ConsoleInputModel):
 class UpdateDiscussionRequest(ConsoleInputModel):
     """Update title, favorite state, or ADR receipt on an existing Discussion session."""
 
-    title: Annotated[str | None, Field(description="Updated discussion title.")] = None
-    favorite: Annotated[bool | None, Field(description="Updated favorite pin state.")] = None
+    title: Annotated[
+        str | None,
+        Field(description="Updated discussion title; required, null keeps the current one."),
+    ]
+    favorite: Annotated[
+        bool | None,
+        Field(description="Updated favorite pin state; required, null keeps the current one."),
+    ]
     adr_receipt: Annotated[
         DiscussionAdrReceiptSchema | None,
         Field(alias="adrReceipt", description="Committed Alexandria ADR note receipt."),

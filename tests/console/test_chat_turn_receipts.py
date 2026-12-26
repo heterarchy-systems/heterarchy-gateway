@@ -40,7 +40,9 @@ async def test_chat_turn_receipt_survives_reopen_with_real_outcome() -> None:
                     result = await persist_chat_result(
                         session=session,
                         request=ConsoleChatRequest(
-                            thread_id=f"thread-{name}", workspace_id="workspace-a", message="Check"
+                            thread_id=f"thread-{name}",
+                            workspace_id="workspace-a",
+                            message="Check",
                         ),
                         reply="actual reply",
                         execution_status=execution_status,
@@ -110,7 +112,9 @@ async def test_receipt_write_failure_does_not_commit_chat_messages() -> None:
                 with pytest.raises(IntegrityError, match="receipt unavailable"):
                     await persist_chat_result(
                         session=session,
-                        request=ConsoleChatRequest(thread_id="thread-atomic", message="Check"),
+                        request=ConsoleChatRequest(
+                            thread_id="thread-atomic", message="Check", workspace_id=None
+                        ),
                         reply="actual reply",
                         execution_status=ConsoleChatExecutionStatusEnum.COMPLETED,
                         latency_ms=1,
@@ -142,7 +146,9 @@ async def test_delete_chat_history_prunes_thread_turn_receipts_without_touching_
             async with database.create_session() as session:
                 await persist_chat_result(
                     session=session,
-                    request=ConsoleChatRequest(thread_id="thread-drop", message="drop me"),
+                    request=ConsoleChatRequest(
+                        thread_id="thread-drop", message="drop me", workspace_id=None
+                    ),
                     reply="drop reply",
                     execution_status=ConsoleChatExecutionStatusEnum.COMPLETED,
                     latency_ms=3,
@@ -153,7 +159,9 @@ async def test_delete_chat_history_prunes_thread_turn_receipts_without_touching_
                 )
                 await persist_chat_result(
                     session=session,
-                    request=ConsoleChatRequest(thread_id="thread-keep", message="keep me"),
+                    request=ConsoleChatRequest(
+                        thread_id="thread-keep", message="keep me", workspace_id=None
+                    ),
                     reply="keep reply",
                     execution_status=ConsoleChatExecutionStatusEnum.COMPLETED,
                     latency_ms=4,

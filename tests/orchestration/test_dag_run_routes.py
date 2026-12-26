@@ -121,13 +121,13 @@ def member_payload(
         "createdAtMs": 100,
         "updatedAtMs": 100,
     }
-    if False or execution_preference is not None:
+    if execution_preference is not None:
         member["executionPreference"] = execution_preference
     if include_active_snapshot_id or active_snapshot_id is not None:
         member["activeSnapshotId"] = active_snapshot_id
-    if False or latest_snapshot_id is not None:
+    if latest_snapshot_id is not None:
         member["latestSnapshotId"] = latest_snapshot_id
-    if False or latest_snapshot_attempt is not None:
+    if latest_snapshot_attempt is not None:
         member["latestSnapshotAttempt"] = latest_snapshot_attempt
     result: JsonValue = member
     return result

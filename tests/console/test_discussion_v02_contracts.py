@@ -102,6 +102,10 @@ def _sample_three_debater_participants() -> list[JsonValue]:
             "modelId": "gpt-6.1-terra",
             "effect": "medium",
             "personaId": "macro-analyst",
+            "assistant": None,
+            "moderatorSystemPromptId": None,
+            "attachedSkills": [],
+            "referenceScope": None,
         },
         {
             "participantId": "seat-2",
@@ -111,6 +115,10 @@ def _sample_three_debater_participants() -> list[JsonValue]:
             "modelId": "gpt-6.1-terra",
             "effect": "medium",
             "personaId": "rates-strategist",
+            "assistant": None,
+            "moderatorSystemPromptId": None,
+            "attachedSkills": [],
+            "referenceScope": None,
         },
         {
             "participantId": "seat-3",
@@ -120,6 +128,10 @@ def _sample_three_debater_participants() -> list[JsonValue]:
             "modelId": "gemini-4-hydrogen",
             "effect": "medium",
             "personaId": "risk-skeptic",
+            "assistant": None,
+            "attachedSkills": [],
+            "moderatorSystemPromptId": None,
+            "referenceScope": None,
         },
         {
             "participantId": "moderator",
@@ -130,6 +142,9 @@ def _sample_three_debater_participants() -> list[JsonValue]:
             "effect": "high",
             "personaId": "neutral-steering-chair",
             "moderatorSystemPromptId": "inquiry",
+            "assistant": None,
+            "attachedSkills": [],
+            "referenceScope": None,
         },
     ]
 
@@ -199,12 +214,20 @@ def test_ac20_per_seat_workspace_catalog_parity_and_ambiguous_alias_rejection(
         seat_1 = roster[0]
         seat_2 = roster[1]
         assert isinstance(seat_1, dict) and isinstance(seat_2, dict)
-        seat_1["referenceScope"] = {"workspacePath": str(ws_alpha)}
+        seat_1["referenceScope"] = {
+            "workspaceId": None,
+            "workspaceName": None,
+            "workspacePath": str(ws_alpha),
+        }
         seat_1["attachedSkills"] = [
             ".agents/skills/domain-check",
             ".agents/skills/team-a/shared-audit",
         ]
-        seat_2["referenceScope"] = {"workspacePath": str(ws_beta)}
+        seat_2["referenceScope"] = {
+            "workspaceId": None,
+            "workspaceName": None,
+            "workspacePath": str(ws_beta),
+        }
         seat_2["attachedSkills"] = [".agents/skills/domain-check"]
 
         ok_resp = client.post(
@@ -213,6 +236,13 @@ def test_ac20_per_seat_workspace_catalog_parity_and_ambiguous_alias_rejection(
                 "goal": "Compare alpha vs beta rate assumptions",
                 "participants": roster,
                 "attachedSkills": ["macro/rates/yield-curve"],
+                "maxRounds": None,
+                "models": None,
+                "presetId": None,
+                "requestId": None,
+                "workspaceId": None,
+                "workspaceName": None,
+                "workspacePath": None,
             },
         )
         assert ok_resp.status_code == status.HTTP_201_CREATED
@@ -240,6 +270,12 @@ def test_ac20_per_seat_workspace_catalog_parity_and_ambiguous_alias_rejection(
                 "participants": _sample_three_debater_participants(),
                 "workspacePath": str(ws_alpha),
                 "attachedSkills": ["shared-audit"],
+                "maxRounds": None,
+                "models": None,
+                "presetId": None,
+                "requestId": None,
+                "workspaceId": None,
+                "workspaceName": None,
             },
         )
         assert ambig_resp.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
@@ -254,6 +290,12 @@ def test_ac20_per_seat_workspace_catalog_parity_and_ambiguous_alias_rejection(
                 "participants": _sample_three_debater_participants(),
                 "workspacePath": str(ws_alpha),
                 "attachedSkills": ["non-existent-skill-xyz"],
+                "maxRounds": None,
+                "models": None,
+                "presetId": None,
+                "requestId": None,
+                "workspaceId": None,
+                "workspaceName": None,
             },
         )
         assert missing_resp.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
@@ -354,6 +396,12 @@ def test_skill_limits_reject_without_silent_truncation(
                 "participants": _sample_three_debater_participants(),
                 "workspacePath": str(ws),
                 "attachedSkills": ["oversized-single"],
+                "maxRounds": None,
+                "models": None,
+                "presetId": None,
+                "requestId": None,
+                "workspaceId": None,
+                "workspaceName": None,
             },
         )
         assert single_resp.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
@@ -368,6 +416,12 @@ def test_skill_limits_reject_without_silent_truncation(
                 "participants": _sample_three_debater_participants(),
                 "workspacePath": str(ws),
                 "attachedSkills": [f"skill-{i}" for i in range(33)],
+                "maxRounds": None,
+                "models": None,
+                "presetId": None,
+                "requestId": None,
+                "workspaceId": None,
+                "workspaceName": None,
             },
         )
         assert count_resp.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
@@ -400,6 +454,7 @@ def test_skill_limits_reject_without_silent_truncation(
                 "modelId": "gpt-6.2-astra",
                 "effect": "high",
                 "attachedSkills": ["dev-skill-guide-pack"],
+                "assistant": None,
             },
             "b": {
                 "id": "gemini-4-hydrogen",
@@ -426,6 +481,11 @@ def test_skill_limits_reject_without_silent_truncation(
                 "models": shared_models,
                 "workspacePath": str(ws),
                 "attachedSkills": ["dev-skill-guide-pack"],
+                "requestId": None,
+                "presetId": None,
+                "maxRounds": None,
+                "workspaceId": None,
+                "workspaceName": None,
             },
         )
         assert dedup_resp.status_code == status.HTTP_201_CREATED, dedup_resp.text
@@ -444,6 +504,12 @@ def test_skill_limits_reject_without_silent_truncation(
                 "participants": seat_overflow_roster,
                 "workspacePath": str(ws),
                 "attachedSkills": ["dev-skill-guide-pack"],
+                "maxRounds": None,
+                "models": None,
+                "presetId": None,
+                "requestId": None,
+                "workspaceId": None,
+                "workspaceName": None,
             },
         )
         assert seat_std_resp.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
@@ -460,6 +526,12 @@ def test_skill_limits_reject_without_silent_truncation(
                 "participants": seat_overflow_roster,
                 "workspacePath": str(ws),
                 "attachedSkills": ["dev-skill-guide-pack"],
+                "maxRounds": None,
+                "models": None,
+                "presetId": None,
+                "requestId": None,
+                "workspaceId": None,
+                "workspaceName": None,
             },
         )
         assert seat_deep_resp.status_code == status.HTTP_201_CREATED, seat_deep_resp.text
@@ -486,6 +558,12 @@ def test_skill_limits_reject_without_silent_truncation(
                 "participants": asst_roster,
                 "workspacePath": str(ws),
                 "attachedSkills": ["dev-skill-guide-pack"],
+                "maxRounds": None,
+                "models": None,
+                "presetId": None,
+                "requestId": None,
+                "workspaceId": None,
+                "workspaceName": None,
             },
         )
         assert asst_std_resp.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
@@ -500,6 +578,12 @@ def test_skill_limits_reject_without_silent_truncation(
                 "participants": asst_roster,
                 "workspacePath": str(ws),
                 "attachedSkills": ["dev-skill-guide-pack"],
+                "maxRounds": None,
+                "models": None,
+                "presetId": None,
+                "requestId": None,
+                "workspaceId": None,
+                "workspaceName": None,
             },
         )
         assert asst_deep_resp.status_code == status.HTTP_201_CREATED, asst_deep_resp.text
@@ -527,6 +611,9 @@ def test_skill_limits_reject_without_silent_truncation(
                     if idx < 3
                     else None
                 ),
+                "personaId": None,
+                "moderatorSystemPromptId": None,
+                "referenceScope": None,
             }
             for idx in range(5)
         ]
@@ -538,6 +625,11 @@ def test_skill_limits_reject_without_silent_truncation(
                 "provider": "agy",
                 "modelId": "gemini-4-neon",
                 "effect": "high",
+                "personaId": None,
+                "moderatorSystemPromptId": None,
+                "attachedSkills": [],
+                "referenceScope": None,
+                "assistant": None,
             }
         )
         before_session_cap = len(sent_bodies)
@@ -547,6 +639,12 @@ def test_skill_limits_reject_without_silent_truncation(
                 "goal": "Session unique exceeds 96k standard cap",
                 "participants": unique_roster,
                 "workspacePath": str(ws),
+                "maxRounds": None,
+                "models": None,
+                "presetId": None,
+                "requestId": None,
+                "workspaceId": None,
+                "workspaceName": None,
             },
         )
         assert unique_std_resp.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
@@ -561,6 +659,12 @@ def test_skill_limits_reject_without_silent_truncation(
                 "contextPreset": "deep",
                 "participants": unique_roster,
                 "workspacePath": str(ws),
+                "maxRounds": None,
+                "models": None,
+                "presetId": None,
+                "requestId": None,
+                "workspaceId": None,
+                "workspaceName": None,
             },
         )
         assert unique_deep_resp.status_code == status.HTTP_201_CREATED, unique_deep_resp.text
@@ -584,6 +688,9 @@ def test_skill_limits_reject_without_silent_truncation(
                     "effect": "medium",
                     "attachedSkills": ["shared-wire-a", "shared-wire-b"],
                 },
+                "personaId": None,
+                "moderatorSystemPromptId": None,
+                "referenceScope": None,
             }
             for idx in range(8)
         ]
@@ -595,6 +702,11 @@ def test_skill_limits_reject_without_silent_truncation(
                 "provider": "agy",
                 "modelId": "gemini-4-neon",
                 "effect": "high",
+                "personaId": None,
+                "moderatorSystemPromptId": None,
+                "attachedSkills": [],
+                "referenceScope": None,
+                "assistant": None,
             }
         )
         large_wire_resp = client.post(
@@ -603,6 +715,12 @@ def test_skill_limits_reject_without_silent_truncation(
                 "goal": "32 deduplicated bindings exceeding 1 MiB wire bytes succeed under 4 MiB cap",
                 "participants": large_wire_roster,
                 "workspacePath": str(ws),
+                "maxRounds": None,
+                "models": None,
+                "presetId": None,
+                "requestId": None,
+                "workspaceId": None,
+                "workspaceName": None,
             },
         )
         assert large_wire_resp.status_code == status.HTTP_201_CREATED, large_wire_resp.text
@@ -718,6 +836,13 @@ def test_context_preset_wire_normalization_fail_closed_and_fork_budget(
                 "goal": "Invalid preset",
                 "contextPreset": "ultra",
                 "participants": _sample_three_debater_participants(),
+                "maxRounds": None,
+                "models": None,
+                "presetId": None,
+                "requestId": None,
+                "workspaceId": None,
+                "workspaceName": None,
+                "workspacePath": None,
             },
         )
         assert bad_client.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
@@ -730,6 +855,8 @@ def test_context_preset_wire_normalization_fail_closed_and_fork_budget(
                 "branchLabel": "std-overflow",
                 "workspacePath": str(ws_fork),
                 "attachedSkills": ["fork-pack-a", "fork-pack-b"],
+                "models": None,
+                "steeringPrompt": None,
             },
         )
         assert fork_std_fail.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
@@ -744,6 +871,8 @@ def test_context_preset_wire_normalization_fail_closed_and_fork_budget(
                 "contextPreset": "deep",
                 "workspacePath": str(ws_fork),
                 "attachedSkills": ["fork-pack-a", "fork-pack-b"],
+                "models": None,
+                "steeringPrompt": None,
             },
         )
         assert fork_deep_ok.status_code == status.HTTP_201_CREATED, fork_deep_ok.text
@@ -865,6 +994,10 @@ def test_fork_skill_resolution_inherits_unchanged_and_blocks_unresolved_before_m
                 "modelId": "gpt-6.1-terra",
                 "effect": "medium",
                 "attachedSkills": ["frozen-deleted-on-disk"],
+                "assistant": None,
+                "moderatorSystemPromptId": None,
+                "personaId": None,
+                "referenceScope": None,
             },
             {
                 "participantId": "seat-2",
@@ -873,8 +1006,15 @@ def test_fork_skill_resolution_inherits_unchanged_and_blocks_unresolved_before_m
                 "provider": "codex",
                 "modelId": "gpt-6.1-terra",
                 "effect": "medium",
-                "referenceScope": {"workspacePath": str(ws_fork)},
+                "referenceScope": {
+                    "workspacePath": str(ws_fork),
+                    "workspaceId": None,
+                    "workspaceName": None,
+                },
                 "attachedSkills": ["missing-fork-skill"],
+                "assistant": None,
+                "moderatorSystemPromptId": None,
+                "personaId": None,
             },
             {
                 "participantId": "moderator",
@@ -884,6 +1024,10 @@ def test_fork_skill_resolution_inherits_unchanged_and_blocks_unresolved_before_m
                 "modelId": "gemini-4-neon",
                 "effect": "high",
                 "moderatorSystemPromptId": "inquiry",
+                "assistant": None,
+                "attachedSkills": [],
+                "personaId": None,
+                "referenceScope": None,
             },
         ]
         bad_fork_resp = client.post(
@@ -892,6 +1036,8 @@ def test_fork_skill_resolution_inherits_unchanged_and_blocks_unresolved_before_m
                 "upToTurnSeq": 2,
                 "branchLabel": "bad-branch",
                 "participants": bad_fork_participants,
+                "models": None,
+                "steeringPrompt": None,
             },
         )
         assert bad_fork_resp.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
@@ -908,6 +1054,8 @@ def test_fork_skill_resolution_inherits_unchanged_and_blocks_unresolved_before_m
                 "upToTurnSeq": 2,
                 "branchLabel": "rates-recheck",
                 "participants": bad_fork_participants,
+                "models": None,
+                "steeringPrompt": None,
             },
         )
         assert ok_fork_resp.status_code == status.HTTP_201_CREATED
@@ -945,7 +1093,17 @@ def test_ac01_ac05_ac13_rejects_debater_prompt_roster_and_sub_2n_plus_3_budget(
         first["moderatorSystemPromptId"] = "inquiry"
         resp_sys = client.post(
             "/diagnostics/console/discussions",
-            json={"goal": "Test separation", "participants": bad_debater},
+            json={
+                "goal": "Test separation",
+                "participants": bad_debater,
+                "maxRounds": None,
+                "models": None,
+                "presetId": None,
+                "requestId": None,
+                "workspaceId": None,
+                "workspaceName": None,
+                "workspacePath": None,
+            },
         )
         assert resp_sys.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
         assert upstream_calls == 0
@@ -956,7 +1114,17 @@ def test_ac01_ac05_ac13_rejects_debater_prompt_roster_and_sub_2n_plus_3_budget(
         ]
         resp_few = client.post(
             "/diagnostics/console/discussions",
-            json={"goal": "Test min debaters", "participants": too_few},
+            json={
+                "goal": "Test min debaters",
+                "participants": too_few,
+                "maxRounds": None,
+                "models": None,
+                "presetId": None,
+                "requestId": None,
+                "workspaceId": None,
+                "workspaceName": None,
+                "workspacePath": None,
+            },
         )
         assert resp_few.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
         assert upstream_calls == 0
@@ -968,6 +1136,13 @@ def test_ac01_ac05_ac13_rejects_debater_prompt_roster_and_sub_2n_plus_3_budget(
                 "goal": "Test 2N+3 budget floor",
                 "participants": _sample_three_debater_participants(),
                 "totalCallBudget": 8,
+                "maxRounds": None,
+                "models": None,
+                "presetId": None,
+                "requestId": None,
+                "workspaceId": None,
+                "workspaceName": None,
+                "workspacePath": None,
             },
         )
         assert resp_low_budget.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
@@ -979,6 +1154,13 @@ def test_ac01_ac05_ac13_rejects_debater_prompt_roster_and_sub_2n_plus_3_budget(
                 "goal": "Exact 2N+3 budget floor",
                 "participants": _sample_three_debater_participants(),
                 "totalCallBudget": 9,
+                "maxRounds": None,
+                "models": None,
+                "presetId": None,
+                "requestId": None,
+                "workspaceId": None,
+                "workspaceName": None,
+                "workspacePath": None,
             },
         )
         assert resp_min_budget.status_code == status.HTTP_201_CREATED
@@ -1128,6 +1310,7 @@ def test_intervention_receipt_closed_phase_draft_revision_and_builtin_prompt_gua
                     "displayName": "충돌 시도",
                     "description": "내장 덮어쓰기 시도",
                     "instructions": "허용 불가",
+                    "protocolKind": None,
                 },
             )
             assert collide_upsert.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
@@ -1281,7 +1464,17 @@ def test_per_assistant_skills_validation_catalog_resolution_and_legacy_readback(
         }
         mp_resp = client.post(
             "/diagnostics/console/discussions",
-            json={"goal": "Verify assistant skill isolation", "participants": participants},
+            json={
+                "goal": "Verify assistant skill isolation",
+                "participants": participants,
+                "maxRounds": None,
+                "models": None,
+                "presetId": None,
+                "requestId": None,
+                "workspaceId": None,
+                "workspaceName": None,
+                "workspacePath": None,
+            },
         )
         assert mp_resp.status_code == status.HTTP_201_CREATED, mp_resp.text
         sent_mp = recorded[-1][2]
@@ -1344,6 +1537,7 @@ def test_per_assistant_skills_validation_catalog_resolution_and_legacy_readback(
                 "provider": "codex",
                 "modelId": "gpt-6.2-astra",
                 "effect": "high",
+                "assistant": None,
             },
             "b": {
                 "id": "gemini-4-hydrogen",
@@ -1351,11 +1545,21 @@ def test_per_assistant_skills_validation_catalog_resolution_and_legacy_readback(
                 "provider": "agy",
                 "modelId": "gemini-4-hydrogen",
                 "effect": "high",
+                "assistant": None,
             },
         }
         legacy_create = client.post(
             "/diagnostics/console/discussions",
-            json={"goal": "Legacy models assistant skill", "models": legacy_models},
+            json={
+                "goal": "Legacy models assistant skill",
+                "models": legacy_models,
+                "requestId": None,
+                "presetId": None,
+                "maxRounds": None,
+                "workspaceId": None,
+                "workspaceName": None,
+                "workspacePath": None,
+            },
         )
         assert legacy_create.status_code == status.HTTP_201_CREATED, legacy_create.text
         sent_legacy = recorded[-1][2]
@@ -1392,7 +1596,17 @@ def test_per_assistant_skills_validation_catalog_resolution_and_legacy_readback(
             }
             bad_res = client.post(
                 "/diagnostics/console/discussions",
-                json={"goal": "Reject bad assistant skill", "participants": bad_participants},
+                json={
+                    "goal": "Reject bad assistant skill",
+                    "participants": bad_participants,
+                    "maxRounds": None,
+                    "models": None,
+                    "presetId": None,
+                    "requestId": None,
+                    "workspaceId": None,
+                    "workspaceName": None,
+                    "workspacePath": None,
+                },
             )
             assert bad_res.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, bad_skill
         assert len(recorded) == before_calls
@@ -1461,6 +1675,13 @@ def test_multiparty_assistant_delegates_pool_to_orchestration_and_blocks_retired
             json={
                 "goal": "7th assistant model from models.toml",
                 "participants": seventh_participants,
+                "maxRounds": None,
+                "models": None,
+                "presetId": None,
+                "requestId": None,
+                "workspaceId": None,
+                "workspaceName": None,
+                "workspacePath": None,
             },
         )
         assert ok_resp.status_code == status.HTTP_201_CREATED, ok_resp.text
@@ -1479,6 +1700,13 @@ def test_multiparty_assistant_delegates_pool_to_orchestration_and_blocks_retired
             json={
                 "goal": "Orchestration rejects non-pool assistant",
                 "participants": seventh_participants,
+                "maxRounds": None,
+                "models": None,
+                "presetId": None,
+                "requestId": None,
+                "workspaceId": None,
+                "workspaceName": None,
+                "workspacePath": None,
             },
         )
         assert err_resp.status_code == status.HTTP_400_BAD_REQUEST, err_resp.text
@@ -1495,7 +1723,17 @@ def test_multiparty_assistant_delegates_pool_to_orchestration_and_blocks_retired
         }
         retired_resp = client.post(
             "/diagnostics/console/discussions",
-            json={"goal": "Block retired assistant modelId", "participants": seventh_participants},
+            json={
+                "goal": "Block retired assistant modelId",
+                "participants": seventh_participants,
+                "maxRounds": None,
+                "models": None,
+                "presetId": None,
+                "requestId": None,
+                "workspaceId": None,
+                "workspaceName": None,
+                "workspacePath": None,
+            },
         )
         assert retired_resp.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, retired_resp.text
         assert forwarded_models == ["gemini-5-xenon", "gpt-6.2-sol"]

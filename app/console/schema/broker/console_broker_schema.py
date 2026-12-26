@@ -53,26 +53,20 @@ class UpdateBrokerSettingsRequest(ConsoleInputModel):
     ] = ()
     tls_enabled: Annotated[bool, Field(description="Whether TLS transport is enabled.")] = False
     quorum_size: Annotated[
-        int | None,
+        int,
         Field(
-            description=(
-                "Optional cluster health quorum override (derived from active topology "
-                "when omitted: 1 for single_node, 2 for 3-node cluster)."
-            ),
+            description=("Cluster health quorum; single_node ignores it and derives its own."),
             ge=1,
             le=64,
         ),
-    ] = None
+    ]
     fencing_epoch: Annotated[
-        int | None,
+        int,
         Field(
-            description=(
-                "Optional monotonic fencing epoch override for cluster mode "
-                "(derived from persisted topology state when omitted)."
-            ),
+            description=("Monotonic fencing epoch of the topology."),
             ge=0,
         ),
-    ] = None
+    ]
 
 
 class BrokerSettingsResponse(StrictSchemaModel):

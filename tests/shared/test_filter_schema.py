@@ -52,10 +52,13 @@ def test_header_serialization_omits_none_and_preserves_wire_header_names() -> No
             },
         ),
         "partial_headers": (
-            RealtimeStreamHeaderFilter(last_event_id="1:0"),
+            RealtimeStreamHeaderFilter(authorization=None, last_event_id="1:0", session_id=None),
             {"last-event-id": "1:0"},
         ),
-        "empty": (RealtimeStreamHeaderFilter(), {}),
+        "empty": (
+            RealtimeStreamHeaderFilter(authorization=None, last_event_id=None, session_id=None),
+            {},
+        ),
     }
     for filters, expected in cases.values():
         assert filters.to_headers() == expected

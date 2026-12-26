@@ -23,6 +23,8 @@ from app.console.application.hub.schedule.console_schedule_dag_monitor_app impor
     extract_inspection_settlement_quality,
     inspect_dag_run_with_backoff,
     monitor_scheduled_dag_until_terminal,
+    read_with_poll_backoff,
+    report_running_once,
     scheduled_run_max_runtime_seconds,
 )
 from app.console.application.hub.schedule.console_schedule_source_app import _action_from_json
@@ -51,6 +53,7 @@ from app.shared.ingredient_element.orchestration.dag_run_enums import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+_STOP_RETRY_SECONDS = int(ScheduleBudgetEnum.DISCUSSION_STOP_RETRY_INTERVAL_MS) / 1000
 type OccurrenceTaskTracker = Callable[[str, asyncio.Task[None]], None]
 INTERRUPTED_OCCURRENCE_STATUSES: tuple[str, ...] = (
     ScheduleOccurrenceStatusEnum.DISPATCHING.value,
@@ -152,22 +155,27 @@ async def _stop_overdue_discussion(
     occurrence_id: str,
     claim_token: str,
     session_id: str,
-) -> None:
-    """Stop an overdue Discussion and report FAILED, or COMPLETED when it ended just in time."""
+) -> bool:
+    """Stop an overdue Discussion and report FAILED, or COMPLETED when it ended just in time.
+
+    False means that the stop failed and nothing was reported, so the caller must poll again.
+    """
     try:
         stopped = await disc_app.stop_session(session_id=session_id)
-    except BaseExcept, HTTPException, OSError, RuntimeError:
-        _LOGGER.warning("Failed explicit stop on timed-out Discussion %s", session_id)
-    else:
-        if str(stopped.status) == DiscussionStatusEnum.COMPLETED.value:
-            await report_discussion_if_terminal(
-                database=database,
-                orchestration_calling=orchestration_calling,
-                occurrence_id=occurrence_id,
-                claim_token=claim_token,
-                snapshot=stopped,
-            )
-            return
+    except (BaseExcept, HTTPException, OSError, RuntimeError) as error:
+        _LOGGER.warning(
+            "Stop of overdue Discussion %s failed and will be repeated: %r", session_id, error
+        )
+        return False
+    if str(stopped.status) == DiscussionStatusEnum.COMPLETED.value:
+        completed = await report_discussion_if_terminal(
+            database=database,
+            orchestration_calling=orchestration_calling,
+            occurrence_id=occurrence_id,
+            claim_token=claim_token,
+            snapshot=stopped,
+        )
+        return completed
     await report_occurrence_transition(
         database=database,
         orchestration_calling=orchestration_calling,
@@ -179,6 +187,7 @@ async def _stop_overdue_discussion(
         result_summary=None,
         settlement_quality=None,
     )
+    return True
 
 
 async def monitor_discussion_until_terminal(
@@ -196,8 +205,10 @@ async def monitor_discussion_until_terminal(
     """Poll one Discussion until it ends, reporting RUNNING once along the way.
 
     A changed session or workspace identity ends monitoring as DISPATCH_UNKNOWN; a Discussion
-    past its runtime cap is stopped and reported as FAILED.
+    past its runtime cap is stopped and reported as FAILED. A failed stop is repeated every
+    ``_STOP_RETRY_SECONDS`` without a limit, because giving up would leave it running.
     """
+    # As for DAG runs, the cap counts from the start of this monitor: a Gateway restart restarts it.
     deadline = time.monotonic() + scheduled_run_max_runtime_seconds(
         timeout_floor_seconds=timeout_floor_seconds,
         max_tick_duration_seconds=max_tick_duration_seconds,
@@ -209,7 +220,10 @@ async def monitor_discussion_until_terminal(
     while True:
         await asyncio.sleep(min(0.05, poll_seconds) if first_poll else poll_seconds)
         first_poll = False
-        snap = await disc_app.read_session(session_id=session_id)
+        # No deadline here: an overdue Discussion still needs the full backoff to reach the stop.
+        snap = await read_with_poll_backoff(
+            read=lambda: disc_app.read_session(session_id=session_id), deadline=None
+        )
         if snap.session_id != session_id or snap.workspace_id != expected_workspace_id:
             await report_occurrence_transition(
                 database=database,
@@ -232,26 +246,23 @@ async def monitor_discussion_until_terminal(
         ):
             return
         if time.monotonic() >= deadline:
-            await _stop_overdue_discussion(
+            if await _stop_overdue_discussion(
                 database=database,
                 orchestration_calling=orchestration_calling,
                 disc_app=disc_app,
                 occurrence_id=occurrence_id,
                 claim_token=claim_token,
                 session_id=session_id,
-            )
-            return
+            ):
+                return
+            deadline = time.monotonic() + _STOP_RETRY_SECONDS
         if not reported_running and str(snap.status) == DiscussionStatusEnum.RUNNING.value:
-            await report_occurrence_transition(
+            await report_running_once(
                 database=database,
                 orchestration_calling=orchestration_calling,
                 occurrence_id=occurrence_id,
                 claim_token=claim_token,
-                report_status=ScheduleReportStatusEnum.RUNNING,
                 execution_id=session_id,
-                error=None,
-                result_summary=None,
-                settlement_quality=None,
             )
             reported_running = True
 

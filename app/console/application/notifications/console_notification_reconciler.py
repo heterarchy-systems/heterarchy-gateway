@@ -43,6 +43,7 @@ class _PendingSessionRetry:
     authorization: str | None
     session_id: str
     is_missed_recovery: bool
+    queued_at_ms: int
 
 
 def _command_timeout_seconds() -> float:
@@ -63,13 +64,16 @@ def _upsert_bounded_recipient(
 ) -> None:
     """Insert or refresh a tracked recipient target while enforcing MAX_TRACKED_RECIPIENTS.
 
+    A refresh without a credential keeps the stored one.
+
     Args:
         targets: Mutable recipient registry keyed by recipient ID.
         recipient_id: Opaque recipient identifier.
         authorization: Optional bearer credential forwarded to Orchestration.
     """
     if recipient_id in targets:
-        del targets[recipient_id]
+        stored = targets.pop(recipient_id)
+        authorization = authorization if authorization is not None else stored.authorization
     elif len(targets) >= int(ConsoleNotificationBudgetEnum.MAX_TRACKED_RECIPIENTS):
         oldest_key = next(iter(targets))
         del targets[oldest_key]
@@ -86,8 +90,11 @@ def _upsert_bounded_retry(
     authorization: str | None,
     session_id: str,
     is_missed_recovery: bool,
+    queued_at_ms: int,
 ) -> None:
     """Queue a session retry target while enforcing MAX_PENDING_RETRY_TARGETS.
+
+    Queueing the same session again without a credential keeps the stored one.
 
     Args:
         retries: Mutable pending retry mapping keyed by ``(recipient_id, session_id)``.
@@ -95,10 +102,12 @@ def _upsert_bounded_retry(
         authorization: Optional bearer credential forwarded to Orchestration.
         session_id: Target Discussion session identifier.
         is_missed_recovery: True when queued from offline recovery; False from live ``done``.
+        queued_at_ms: Unix epoch milliseconds from which the retry ages out.
     """
     retry_key = (recipient_id, session_id)
     if retry_key in retries:
-        del retries[retry_key]
+        stored = retries.pop(retry_key)
+        authorization = authorization if authorization is not None else stored.authorization
     elif len(retries) >= int(ConsoleNotificationBudgetEnum.MAX_PENDING_RETRY_TARGETS):
         oldest_key = next(iter(retries))
         del retries[oldest_key]
@@ -107,6 +116,7 @@ def _upsert_bounded_retry(
         authorization=authorization,
         session_id=session_id,
         is_missed_recovery=is_missed_recovery,
+        queued_at_ms=queued_at_ms,
     )
 
 
@@ -121,11 +131,14 @@ async def _drain_pending_session_retries(
 ) -> int:
     """Retry failed session-completion notification writes without requiring an active viewer.
 
+    Entries older than the notification retention are dropped: their notification would be
+    outside the retained window as well.
+
     Args:
         orchestration_base_url: Validated Orchestration base URL.
         client: Shared bounded async HTTP client.
         redis_pool: Shared RedisConnectionPool for bounded Pub/Sub publish.
-        retries: Mutable pending retry queue updated in place as entries succeed.
+        retries: Mutable pending retry queue updated in place as entries succeed or expire.
         targets: Tracked recipients holding the newest credential of each recipient.
         now_ms: Current Unix epoch milliseconds.
     Return:
@@ -135,12 +148,21 @@ async def _drain_pending_session_retries(
         return 0
     timeout_seconds = _command_timeout_seconds()
     resolved = 0
+    expired_before_ms = now_ms - int(ConsoleNotificationBudgetEnum.RETENTION_MS)
     snapshot = list(retries.items())
     for retry_key, pending in snapshot:
+        if pending.queued_at_ms < expired_before_ms and retries.get(retry_key) is pending:
+            _LOGGER.warning("Dropping expired notification retry for %s", pending.session_id)
+            del retries[retry_key]
+            continue
+        target = targets.get(pending.recipient_id)
+        newest_authorization = target.authorization if target is not None else None
         calling = OrchestrationCalling(
             client=client,
             base_url=orchestration_base_url,
-            authorization=targets.get(pending.recipient_id, pending).authorization,
+            authorization=(
+                newest_authorization if newest_authorization is not None else pending.authorization
+            ),
             trace=None,
             session_id=None,
         )
@@ -334,6 +356,7 @@ class ConsoleNotificationReconciler:
             authorization=resolved_auth,
             session_id=session_id,
             is_missed_recovery=is_missed_recovery,
+            queued_at_ms=now_epoch_ms(),
         )
 
     def pending_retry_count(self) -> int:

@@ -199,7 +199,7 @@ def resolve_create_discussion_skills_sync(
                 fallback_ws_path=room_desc.workspace_path,
             )
             seat_skills = tuple(
-                _clean_requested_skill_id(raw_skill_id=s) for s in (seat.attached_skills or ())
+                _clean_requested_skill_id(raw_skill_id=s) for s in (seat.attached_skills)
             )
             scope_requests.append(
                 _ScopeSkillRequestDto(

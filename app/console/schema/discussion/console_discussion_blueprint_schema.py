@@ -373,8 +373,11 @@ class AutopilotPreflightCoverageRequest(ConsoleInputModel):
     ] = False
     task_lane: Annotated[
         DagRunTaskLane | None,
-        Field(alias="taskLane", description="Optional G2 task-lane routing context."),
-    ] = None
+        Field(
+            alias="taskLane",
+            description="G2 task-lane routing context; required, null when no lane is chosen.",
+        ),
+    ]
 
     @model_validator(mode="after")
     def validate_request_invariants(self) -> Self:

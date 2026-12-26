@@ -5,6 +5,7 @@ import json
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from itertools import pairwise
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -14,13 +15,14 @@ from fastapi import status
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
+from app.console.application.hub.schedule import console_schedule_reconciler_app
 from app.console.application.hub.schedule.console_schedule_dag_launch_app import (
     _format_launch_prompt,
 )
 from app.console.application.hub.schedule.console_schedule_dag_scope_app import (
     expected_forge_locator,
 )
-from app.console.database.console_hub_orm import ScheduledOccurrenceORM
+from app.console.database.console_hub_orm import ScheduledOccurrenceORM, ScheduleORM
 from app.console.schema.hub.console_schedule_schema import (
     ClaimScheduleOccurrenceResponse,
     PendingScheduleRunsResponse,
@@ -115,6 +117,8 @@ def test_completed_requires_exact_source_receipt_and_cannot_be_downgraded(tmp_pa
             "status": "completed",
             "execution_id": "invented-turn",
             "error": None,
+            "result_summary": None,
+            "settlement_quality": None,
         }
         assert client.post(report_path, json=report).status_code == status.HTTP_409_CONFLICT
         unrelated = asyncio.run(
@@ -170,6 +174,8 @@ def test_unknown_outcome_blocks_new_manual_occurrence_across_restart(tmp_path: P
                 "status": "dispatch_unknown",
                 "execution_id": uncertain_turn,
                 "error": "Reply was lost after sending",
+                "result_summary": None,
+                "settlement_quality": None,
             },
         )
         assert reported.status_code == status.HTTP_200_OK, reported.text
@@ -299,20 +305,29 @@ def test_discussion_reports_follow_real_source_lifecycle(
                     "provider": "codex",
                     "modelId": "gpt-6.2-sol",
                     "effect": "high",
+                    "label": None,
+                    "assistant": None,
                 },
                 "moderator": {
                     "id": "gpt-6.2-astra",
                     "provider": "codex",
                     "modelId": "gpt-6.2-astra",
                     "effect": "high",
+                    "label": None,
+                    "assistant": None,
                 },
                 "b": {
                     "id": "gpt-6.1-terra",
                     "provider": "codex",
                     "modelId": "gpt-6.1-terra",
                     "effect": "high",
+                    "label": None,
+                    "assistant": None,
                 },
             },
+            "presetId": None,
+            "maxRounds": None,
+            "workspacePath": None,
         },
     }
     with client_builder.build_client() as client:
@@ -340,6 +355,8 @@ def test_discussion_reports_follow_real_source_lifecycle(
             "status": "run_created",
             "execution_id": "scheduled-discussion-source",
             "error": None,
+            "result_summary": None,
+            "settlement_quality": None,
         }
         started = client.post(report_path, json=report)
         assert started.status_code == status.HTTP_200_OK, started.text
@@ -494,6 +511,8 @@ def test_dag_receipts_use_source_snapshot_and_do_not_confuse_active_with_running
             "status": "run_created",
             "execution_id": run_id,
             "error": None,
+            "result_summary": None,
+            "settlement_quality": None,
         }
         started = client.post(report_path, json=report)
         assert started.status_code == status.HTTP_200_OK, started.text
@@ -594,21 +613,45 @@ def test_daemon_executes_scheduled_chat_without_desktop_client(tmp_path: Path) -
         assert "Executed directly by Gateway daemon" in history.text
 
 
-@pytest.mark.parametrize("overdue", [False, True])
+@pytest.mark.parametrize(
+    ("scenario", "expected_status", "expected_stops"),
+    [
+        ("ends_in_time", "completed", 0),
+        ("one_read_fails", "completed", 0),
+        ("overdue", "failed", 1),
+        ("overdue_first_stop_fails", "failed", 2),
+        ("completed_as_stop_arrives", "completed", 1),
+        ("completed_but_stop_refused", "completed", 1),
+    ],
+)
 def test_daemon_executes_scheduled_discussion_without_desktop_client(
-    tmp_path: Path, overdue: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    scenario: str,
+    expected_status: str,
+    expected_stops: int,
 ) -> None:
+    """A Discussion reaches its true outcome despite failed reads and failed deadline stops."""
+    # Longer than the 1 s poll interval, so that a retry on the next poll would be noticed.
+    stop_retry_seconds = 2.0
+    monkeypatch.setattr(console_schedule_reconciler_app, "_STOP_RETRY_SECONDS", stop_retry_seconds)
+    overdue = expected_stops > 0
+    ended_status = "partial" if expected_status == "failed" else "completed"
     builder = ScheduledTestBuilder(root=tmp_path)
     session_id = "disc-daemon-01"
     poll_count = [0]
-    stops: list[str] = []
+    stops: list[float] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         now_ms = now_epoch_ms()
         if request.method == "POST" and request.url.path == f"/v1/discussions/{session_id}/stop":
-            stops.append(request.url.path)
+            stops.append(time.monotonic())
+            if len(stops) < expected_stops:
+                return httpx.Response(status.HTTP_503_SERVICE_UNAVAILABLE, json={"code": "DOWN"})
+            if scenario == "completed_but_stop_refused":
+                return httpx.Response(status.HTTP_409_CONFLICT, json={"code": "INVALID_STATE"})
             doc = _minimal_session_response(session_id=session_id)
-            doc["status"] = "partial"
+            doc["status"] = ended_status
             return httpx.Response(status.HTTP_200_OK, json=doc)
         if request.method == "POST" and request.url.path == "/v1/discussions":
             doc = _minimal_session_response(session_id=session_id)
@@ -620,11 +663,14 @@ def test_daemon_executes_scheduled_discussion_without_desktop_client(
             return httpx.Response(status.HTTP_201_CREATED, json=doc)
         if request.method == "GET" and request.url.path == f"/v1/discussions/{session_id}":
             poll_count[0] += 1
+            # Reads 1 and 2 confirm the RUN_CREATED and RUNNING reports; read 3 is the monitor's.
+            if scenario == "one_read_fails" and poll_count[0] == 3:
+                return httpx.Response(status.HTTP_503_SERVICE_UNAVAILABLE, json={"code": "DOWN"})
             doc = _minimal_session_response(session_id=session_id)
             doc["workspaceId"] = None
             doc["workspaceName"] = "General"
-            if stops:
-                doc["status"] = "partial"
+            if overdue and len(stops) == expected_stops:
+                doc["status"] = ended_status
             else:
                 doc["status"] = "completed" if poll_count[0] >= 3 and not overdue else "running"
             doc["createdAtMs"] = now_ms
@@ -646,20 +692,29 @@ def test_daemon_executes_scheduled_discussion_without_desktop_client(
                     "provider": "codex",
                     "modelId": "gpt-6.2-sol",
                     "effect": "high",
+                    "label": None,
+                    "assistant": None,
                 },
                 "moderator": {
                     "id": "gpt-6.2-astra",
                     "provider": "codex",
                     "modelId": "gpt-6.2-astra",
                     "effect": "high",
+                    "label": None,
+                    "assistant": None,
                 },
                 "b": {
                     "id": "gpt-6.1-terra",
                     "provider": "codex",
                     "modelId": "gpt-6.1-terra",
                     "effect": "high",
+                    "label": None,
+                    "assistant": None,
                 },
             },
+            "presetId": None,
+            "maxRounds": None,
+            "workspacePath": None,
         },
     }
     if overdue:
@@ -675,11 +730,13 @@ def test_daemon_executes_scheduled_discussion_without_desktop_client(
             json={"request_id": str(uuid4())},
         )
         assert triggered.status_code == status.HTTP_200_OK, triggered.text
-        final = _wait_for_terminal_occurrence(client=client)
-        assert str(final.status) == ("failed" if overdue else "completed")
+        final = _wait_for_terminal_occurrence(client=client, timeout_seconds=10.0)
+        assert str(final.status) == expected_status, final.error
         assert final.execution_id == session_id
-        assert len(stops) == int(overdue)
-        assert not overdue or (final.error is not None and "max tick duration" in final.error)
+        assert len(stops) == expected_stops
+        assert all(later - earlier >= stop_retry_seconds for earlier, later in pairwise(stops))
+        if expected_status == "failed":
+            assert final.error is not None and "max tick duration" in final.error
 
 
 def test_daemon_executes_lease_free_readonly_dag_and_blocks_conflicting_write_lease(
@@ -1266,14 +1323,24 @@ def test_invalid_stored_action_is_blocked_without_hiding_other_pending_occurrenc
 ) -> None:
     builder = ScheduledTestBuilder(root=tmp_path)
 
-    async def _corrupt(occurrence_id: str) -> None:
+    async def _corrupt(model: type[ScheduledOccurrenceORM | ScheduleORM], row_id: str) -> None:
         database = builder.database()
         try:
             async with database.create_session() as session:
-                row = await session.get(ScheduledOccurrenceORM, occurrence_id)
+                row = await session.get(model, row_id)
                 assert row is not None
                 row.action_json = '{"kind": "removed"}'
                 await session.commit()
+        finally:
+            await database.dispose()
+
+    async def _stored_outcome(schedule_id: str) -> tuple[bool, str | None]:
+        database = builder.database()
+        try:
+            async with database.create_session() as session:
+                row = await session.get(ScheduleORM, schedule_id)
+                assert row is not None
+                return row.enabled, row.last_run_status
         finally:
             await database.dispose()
 
@@ -1288,7 +1355,7 @@ def test_invalid_stored_action_is_blocked_without_hiding_other_pending_occurrenc
         path = f"{_RUNS}/pending"
         runs = PendingScheduleRunsResponse.model_validate_json(client.get(path).content).runs
         assert len(runs) == 2
-        asyncio.run(_corrupt(runs[0].occurrence.occurrence_id))
+        asyncio.run(_corrupt(ScheduledOccurrenceORM, runs[0].occurrence.occurrence_id))
         remaining = client.get(path)
         assert remaining.status_code == status.HTTP_200_OK, remaining.text
         assert PendingScheduleRunsResponse.model_validate_json(remaining.content).runs == runs[1:]
@@ -1302,6 +1369,20 @@ def test_invalid_stored_action_is_blocked_without_hiding_other_pending_occurrenc
             runs[0].occurrence.occurrence_id: "blocked",
             runs[1].occurrence.occurrence_id: "waiting_executor",
         }
+        errors = [row.last_occurrence.error for row in schedules if row.last_occurrence is not None]
+        assert any(error is not None and "'kind'" in error for error in errors)
+
+        known_ids = {row.schedule_id for row in schedules}
+        created = client.post(
+            _SCHEDULES, json=builder.request(due_ms=due_ms + 1, thread_id="misconfigured")
+        )
+        rows = SchedulesResponse.model_validate_json(created.content).schedules
+        [schedule_id] = {row.schedule_id for row in rows} - known_ids
+        asyncio.run(_corrupt(ScheduleORM, schedule_id))
+        assert asyncio.run(builder.admit(now_ms=due_ms + 1)) == 0
+        enabled, last_run_status = asyncio.run(_stored_outcome(schedule_id))
+        assert not enabled
+        assert last_run_status is not None and "'kind'" in last_run_status
 
 
 def test_transport_error_before_dag_launch_blocks_without_skipping_the_next_tick(

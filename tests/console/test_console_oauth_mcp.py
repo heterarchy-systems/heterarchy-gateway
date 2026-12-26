@@ -339,7 +339,7 @@ def test_mcp_initialize_tools_list_and_tools_call(client: TestClient) -> None:
         },
     ).json()
     assert teams["result"]["isError"] is False
-    assert teams["result"]["content"][0]["text"] == "[]"
+    assert json.loads(teams["result"]["content"][0]["text"]) == {"items": [], "truncated": False}
 
     for name in _ZERO_ARG_READ_TOOLS:
         called = client.post(
@@ -583,7 +583,7 @@ def test_mcp_teams_tool_reads_live_orchestration_for_canonical_uuid(
                 "formedAtMs": 1_700_000_000_500,
             }
         ],
-        "truncated": False,
+        "truncated": True,
     }
     routes: RouteResponseTable = {
         ("GET", f"/internal/v1/workspaces/{workspace_id}/teams"): (200, team_payload),
@@ -611,8 +611,7 @@ def test_mcp_teams_tool_reads_live_orchestration_for_canonical_uuid(
             },
         ).json()
         assert teams_resp["result"]["isError"] is False
-        assert team_id in teams_resp["result"]["content"][0]["text"]
-        assert "Core Ops" in teams_resp["result"]["content"][0]["text"]
+        assert json.loads(teams_resp["result"]["content"][0]["text"]) == team_payload
 
     assert seen_paths == [
         f"/internal/v1/workspaces/{workspace_id}/teams",

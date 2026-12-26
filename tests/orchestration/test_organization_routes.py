@@ -122,11 +122,11 @@ def test_organization_routes_enforce_strict_schema_and_query_rejections() -> Non
 
     invalid_get_cases: dict[str, str] = {
         "teams_over_limit": f"/orchestrations/workspaces/{_WORKSPACE_ID}/teams?limit=257",
-        "teams_unknown_query": f"/orchestrations/workspaces/{_WORKSPACE_ID}/teams?extra=1",
+        "teams_unknown_query": f"/orchestrations/workspaces/{_WORKSPACE_ID}/teams?limit=1&extra=1",
         "teams_duplicate_limit": f"/orchestrations/workspaces/{_WORKSPACE_ID}/teams?limit=1&limit=2",
-        "nil_workspace_uuid": "/orchestrations/workspaces/00000000-0000-0000-0000-000000000000/teams",
+        "nil_workspace_uuid": "/orchestrations/workspaces/00000000-0000-0000-0000-000000000000/teams?limit=1",
         "uppercase_workspace_uuid": (
-            "/orchestrations/workspaces/00000000-0000-7000-8000-0000000000AA/teams"
+            "/orchestrations/workspaces/00000000-0000-7000-8000-0000000000AA/teams?limit=1"
         ),
     }
 

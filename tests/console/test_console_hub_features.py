@@ -229,6 +229,7 @@ def test_chat_runs_registered_codex_and_persists_actual_reply(
                 "effect": "xhigh",
                 "fast_mode": True,
                 "attached_skills": ["code_core_skills"],
+                "workspace_id": None,
             },
         )
 
@@ -262,6 +263,7 @@ def test_chat_runs_registered_codex_and_persists_actual_reply(
                 "thread_id": "thread-1",
                 "message": "Follow up",
                 "approvalMode": "full-access",
+                "workspace_id": None,
             },
         )
         assert second.status_code == 200
@@ -274,6 +276,7 @@ def test_chat_runs_registered_codex_and_persists_actual_reply(
             json={
                 "thread_id": "thread-1",
                 "message": "Workspace turn",
+                "workspace_id": None,
                 "approval_mode": "workspace-write",
             },
         )
@@ -285,6 +288,7 @@ def test_chat_runs_registered_codex_and_persists_actual_reply(
             json={
                 "thread_id": "thread-1",
                 "message": "Bad approval",
+                "workspace_id": None,
                 "approvalMode": "full_access",
             },
         )
@@ -441,6 +445,7 @@ def test_chat_runs_registered_agy_and_claude_providers_and_maps_failures(
                     "provider": provider,
                     "model_id": model_id,
                     "effect": effect,
+                    "workspace_id": None,
                 },
             )
             assert ok.status_code == 200
@@ -461,6 +466,7 @@ def test_chat_runs_registered_agy_and_claude_providers_and_maps_failures(
                     "provider": provider,
                     "model_id": model_id,
                     "effect": effect,
+                    "workspace_id": None,
                 },
             )
             assert err.status_code == 200
@@ -527,7 +533,12 @@ def test_chat_maps_runner_error_codes_and_unreachable_runner_without_secrets(
     with _runner_client(handler=handler, runner_config_handler=None) as test_client:
         missing = test_client.post(
             "/diagnostics/console/chat",
-            json={"thread_id": "missing-cli", "message": "Hello", "provider": "agy"},
+            json={
+                "thread_id": "missing-cli",
+                "message": "Hello",
+                "provider": "agy",
+                "workspace_id": None,
+            },
         )
         assert missing.status_code == 200
         missing_body = missing.json()
@@ -544,7 +555,7 @@ def test_chat_maps_runner_error_codes_and_unreachable_runner_without_secrets(
         mode = "auth"
         login = test_client.post(
             "/diagnostics/console/chat",
-            json={"thread_id": "login-required", "message": "Hello"},
+            json={"thread_id": "login-required", "message": "Hello", "workspace_id": None},
         )
         assert login.status_code == 200
         login_body = login.json()
@@ -558,7 +569,7 @@ def test_chat_maps_runner_error_codes_and_unreachable_runner_without_secrets(
         mode = "cancelled"
         cancelled = test_client.post(
             "/diagnostics/console/chat",
-            json={"thread_id": "cancelled-run", "message": "Hello"},
+            json={"thread_id": "cancelled-run", "workspace_id": None, "message": "Hello"},
         )
         assert cancelled.status_code == 200
         assert cancelled.json()["execution_status"] == "failed"
@@ -567,7 +578,7 @@ def test_chat_maps_runner_error_codes_and_unreachable_runner_without_secrets(
         mode = "unreachable"
         down = test_client.post(
             "/diagnostics/console/chat",
-            json={"thread_id": "runner-down", "message": "Hello"},
+            json={"thread_id": "runner-down", "workspace_id": None, "message": "Hello"},
         )
         assert down.status_code == 200
         assert down.json()["execution_status"] == "unavailable"
@@ -577,7 +588,7 @@ def test_chat_maps_runner_error_codes_and_unreachable_runner_without_secrets(
         mode = "http_500"
         http_err = test_client.post(
             "/diagnostics/console/chat",
-            json={"thread_id": "cli-process-io", "message": "Hello"},
+            json={"thread_id": "cli-process-io", "workspace_id": None, "message": "Hello"},
         )
         assert http_err.status_code == 200
         assert http_err.json()["execution_status"] == "failed"
@@ -598,13 +609,13 @@ def test_local_console_routes_reject_untrusted_origin_or_forwarded_peer(
         "chat_remote_origin": (
             "POST",
             "/diagnostics/console/chat",
-            {"thread_id": "remote", "message": "Hello"},
+            {"thread_id": "remote", "workspace_id": None, "message": "Hello"},
             {"Origin": "https://attacker.example"},
         ),
         "chat_forwarded": (
             "POST",
             "/diagnostics/console/chat",
-            {"thread_id": "forwarded", "message": "Hello"},
+            {"thread_id": "forwarded", "workspace_id": None, "message": "Hello"},
             {"X-Forwarded-For": "127.0.0.1"},
         ),
         "history_remote_origin": (
@@ -652,7 +663,12 @@ def test_chat_rejects_unsafe_cli_tokens_before_launch(
             {"workspace_path": "/Users/dev/bad\npath"},
         )
         for index, invalid in enumerate(invalid_payloads):
-            payload = {"thread_id": f"invalid-{index}", "message": "Hello", **invalid}
+            payload = {
+                "workspace_id": None,
+                "thread_id": f"invalid-{index}",
+                "message": "Hello",
+                **invalid,
+            }
             response = test_client.post("/diagnostics/console/chat", json=payload)
             assert response.status_code == 422
 
@@ -717,6 +733,7 @@ def test_chat_binds_workspace_cwd_enables_live_web_search_and_injects_attached_s
                 "message": "Inspect the repo and search the web.",
                 "model_id": "gpt-6.2-sol",
                 "effect": "high",
+                "workspace_id": None,
             },
         )
 
@@ -761,7 +778,7 @@ def test_chat_leaves_turn_deadline_to_runner_and_maps_its_timeout(
     with _runner_client(handler=handler, runner_config_handler=None) as test_client:
         response = test_client.post(
             "/diagnostics/console/chat",
-            json={"thread_id": "timed-out", "message": "wait"},
+            json={"thread_id": "timed-out", "message": "wait", "workspace_id": None},
         )
         assert response.status_code == 200
         assert captured_timeouts == [None]
@@ -782,6 +799,8 @@ def test_broker_settings_default_update_and_probe(client: TestClient, listeners:
         json={
             "mode": "single_node",
             "broker_address": listeners[0],
+            "quorum_size": 1,
+            "fencing_epoch": 1,
             "operations_address": listeners[1],
         },
     ).json()
@@ -804,6 +823,7 @@ def test_broker_settings_default_update_and_probe(client: TestClient, listeners:
                 {"node_id": 2, "broker_address": listeners[2], "operations_address": listeners[3]},
                 {"node_id": 3, "broker_address": dead, "operations_address": dead},
             ],
+            "quorum_size": 2,
             "fencing_epoch": 7,
         },
     ).json()
@@ -821,7 +841,13 @@ def test_broker_settings_default_update_and_probe(client: TestClient, listeners:
 
     invalid = client.post(
         "/diagnostics/console/broker",
-        json={"mode": "mesh", "broker_address": "127.0.0.1:1", "operations_address": "127.0.0.1:2"},
+        json={
+            "mode": "mesh",
+            "broker_address": "127.0.0.1:1",
+            "quorum_size": 1,
+            "fencing_epoch": 1,
+            "operations_address": "127.0.0.1:2",
+        },
     )
     assert invalid.status_code == 422
     too_big_quorum = client.post(
@@ -830,6 +856,7 @@ def test_broker_settings_default_update_and_probe(client: TestClient, listeners:
             "mode": "cluster",
             "broker_address": "127.0.0.1:8811",
             "operations_address": "127.0.0.1:9811",
+            "fencing_epoch": 1,
             "quorum_size": 4,
         },
     )
@@ -845,7 +872,12 @@ def test_chat_model_policy_rejects_retired_and_accepts_active_models(client: Tes
     ):
         chat_rejected = client.post(
             "/diagnostics/console/chat",
-            json={"thread_id": "t-retired", "message": "hi", "model_id": retired_chat_model},
+            json={
+                "thread_id": "t-retired",
+                "message": "hi",
+                "model_id": retired_chat_model,
+                "workspace_id": None,
+            },
         )
         assert chat_rejected.status_code == 422, retired_chat_model
 
@@ -854,6 +886,7 @@ def test_chat_model_policy_rejects_retired_and_accepts_active_models(client: Tes
             thread_id="t-active-catalog",
             message="hi",
             model_id=active_chat_model,
+            workspace_id=None,
         )
         assert validated_req.model_id == active_chat_model
 
@@ -1002,6 +1035,8 @@ def test_broker_upstream_readback_and_probe_detail(
             json={
                 "mode": "single_node",
                 "broker_address": listeners[0],
+                "quorum_size": 1,
+                "fencing_epoch": 1,
                 "operations_address": listeners[1],
             },
         )
@@ -1900,7 +1935,7 @@ def test_chat_stream_emits_live_cli_events_and_persists_final_response(
     ) as test_client:
         rejected = test_client.post(
             "/diagnostics/console/chat/stream",
-            json={"thread_id": "stream-untrusted", "message": "Hi"},
+            json={"thread_id": "stream-untrusted", "message": "Hi", "workspace_id": None},
             headers={"Origin": "https://attacker.example"},
         )
         assert rejected.status_code == 403
@@ -1924,6 +1959,7 @@ def test_chat_stream_emits_live_cli_events_and_persists_final_response(
                 "provider": "codex",
                 "effect": "high",
                 "enable_web_search": True,
+                "workspace_id": None,
             },
         )
         assert response.status_code == 200
@@ -2293,6 +2329,7 @@ def test_discussion_bff_proxies_orchestration_harness_skills_lifecycle_and_sse(
             "provider": "codex",
             "modelId": "gpt-6.2-sol",
             "effect": "xhigh",
+            "assistant": None,
         },
         "moderator": {
             "id": "gpt-6.2-astra",
@@ -2300,6 +2337,7 @@ def test_discussion_bff_proxies_orchestration_harness_skills_lifecycle_and_sse(
             "provider": "codex",
             "modelId": "gpt-6.2-astra",
             "effect": "high",
+            "assistant": None,
         },
         "b": {
             "id": "gemini-4-hydrogen",
@@ -2307,6 +2345,7 @@ def test_discussion_bff_proxies_orchestration_harness_skills_lifecycle_and_sse(
             "provider": "agy",
             "modelId": "gemini-4-hydrogen",
             "effect": "high",
+            "assistant": None,
         },
     }
 
@@ -2545,14 +2584,19 @@ def test_backend_owns_untruncated_multi_round_discussion_context_budget() -> Non
                 ("a", "최신 심화 응답 "),
             )
         ]
-        payload = {"goal": "적응형 다중 라운드 토론 설계", "previousTurns": turns}
+        payload = {
+            "goal": "적응형 다중 라운드 토론 설계",
+            "previousTurns": turns,
+        }
         return "토론 하네스 지침\n\n" + json.dumps(
             payload, ensure_ascii=False, separators=(",", ":")
         )
 
     within_budget = discussion_prompt(filler_repeats=1_200)
     assert len(within_budget) > 19_000
-    validated = ConsoleChatRequest(thread_id="discussion-budget-1", message=within_budget)
+    validated = ConsoleChatRequest(
+        thread_id="discussion-budget-1", message=within_budget, workspace_id=None
+    )
     assert validated.message == within_budget
     assert bound_cli_prompt_budget(prompt=within_budget) == within_budget
 

@@ -63,8 +63,13 @@ class ConsoleChatRequest(ConsoleInputModel):
         str, Field(description="Target chat thread identifier.", min_length=1, max_length=160)
     ]
     workspace_id: Annotated[
-        str | None, Field(description="Optional owning workspace identifier.")
-    ] = None
+        str | None,
+        Field(
+            description=(
+                "Owning workspace identifier; required, null when the chat belongs to no workspace."
+            )
+        ),
+    ]
     workspace_name: Annotated[
         str, Field(description="Display name of the target workspace.", max_length=200)
     ] = "workspace-0"

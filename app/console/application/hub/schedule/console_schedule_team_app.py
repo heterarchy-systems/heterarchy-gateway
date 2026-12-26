@@ -14,11 +14,13 @@ from app.console.application.hub.schedule.console_schedule_dag_scope_app import 
     ScheduleBlockedPreflightError,
 )
 from app.console.schema.discussion.console_discussion_multiparty_spec_schema import (
+    DiscussionParticipantAssistantInputSchema,
     DiscussionParticipantSpecInputSchema,
 )
 from app.console.schema.discussion.console_discussion_request_schema import (
     CreateDiscussionRequest,
     DiscussionModelsInputSchema,
+    DiscussionSeatAssistantInputSchema,
     DiscussionSeatSpecInputSchema,
 )
 from app.orchestration.application.organization.organization_team_app import (
@@ -44,6 +46,7 @@ from app.shared.ingredient_element.gateway.console_discussion_enums import (
 )
 from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
 from app.shared.ingredient_element.orchestration.organization_enums import (
+    OrganizationBudgetEnum,
     TeamMembershipStateEnum,
     TeamStateEnum,
 )
@@ -169,9 +172,11 @@ def _default_codex_seat(*, model_id: str) -> DiscussionSeatSpecInputSchema:
     """
     return DiscussionSeatSpecInputSchema(
         id=model_id,
+        label=None,
         provider=DiscussionSeatProviderEnum.CODEX,
         modelId=model_id,
         effect="high",
+        assistant=None,
     )
 
 
@@ -202,6 +207,20 @@ def configured_discussion_seats(
                 provider=DiscussionSeatProviderEnum(str(p.provider)),
                 modelId=p.model_id,
                 effect=p.effect,
+                assistantCount=p.assistant_count,
+                assistant=(
+                    DiscussionSeatAssistantInputSchema(
+                        id=p.assistant.id,
+                        label=p.assistant.label,
+                        provider=p.assistant.provider,
+                        modelId=p.assistant.model_id,
+                        effect=p.assistant.effect,
+                        attachedSkills=p.assistant.attached_skills,
+                    )
+                    if p.assistant is not None
+                    else None
+                ),
+                attachedSkills=p.attached_skills,
             )
             for p in request.participants
             if str(p.role) == DiscussionSeatRoleEnum.DEBATER
@@ -213,6 +232,8 @@ def configured_discussion_seats(
                 provider=DiscussionSeatProviderEnum(str(mod_p.provider)),
                 modelId=mod_p.model_id,
                 effect=mod_p.effect,
+                assistant=None,
+                attachedSkills=mod_p.attached_skills,
             )
             return (mod_seat, deb_specs)
     return (
@@ -360,7 +381,10 @@ async def apply_live_team_roster_to_discussion_request(
         return request
 
     team_app = OrganizationTeamApplication(calling=orchestration_calling)
-    teams_out = await team_app.list_teams(workspace_id=ws_uuid, filters=TeamListFilter())
+    teams_out = await team_app.list_teams(
+        workspace_id=ws_uuid,
+        filters=TeamListFilter(limit=int(OrganizationBudgetEnum.MAX_TEAMS_PER_READ)),
+    )
     if teams_out.body_kind is not UpstreamReplyKind.RESULT:
         raise ScheduleBlockedPreflightError(
             f"blocked_team_lookup: Orchestration rejected team list ({teams_out.status_code})"
@@ -368,8 +392,14 @@ async def apply_live_team_roster_to_discussion_request(
     team_page = TeamPageResponse.model_validate(teams_out.response)
     team = next((item for item in team_page.items if item.team_id == team_uuid), None)
     if team is None:
+        reason = (
+            "is not in the workspace team list, which was cut at "
+            f"{int(OrganizationBudgetEnum.MAX_TEAMS_PER_READ)}"
+            if team_page.truncated
+            else "was not found in workspace"
+        )
         raise ScheduleBlockedPreflightError(
-            f"blocked_team_missing: assigned team '{team_uuid}' was not found in workspace"
+            f"blocked_team_missing: assigned team '{team_uuid}' {reason}"
         )
     if str(team.state) == TeamStateEnum.RETIRED.value:
         raise ScheduleBlockedPreflightError(
@@ -377,7 +407,9 @@ async def apply_live_team_roster_to_discussion_request(
         )
 
     members_out = await team_app.list_team_members(
-        workspace_id=ws_uuid, team_id=team_uuid, filters=TeamMemberListFilter()
+        workspace_id=ws_uuid,
+        team_id=team_uuid,
+        filters=TeamMemberListFilter(limit=int(OrganizationBudgetEnum.MAX_TEAM_MEMBERS_PER_READ)),
     )
     if members_out.body_kind is not UpstreamReplyKind.RESULT:
         raise ScheduleBlockedPreflightError(
@@ -390,8 +422,14 @@ async def apply_live_team_roster_to_discussion_request(
         if str(m.state) == TeamMembershipStateEnum.JOINED.value and m.left_at_ms is None
     ]
     if not active_members:
+        reason = (
+            "has no active member in its member list, which was cut at "
+            f"{int(OrganizationBudgetEnum.MAX_TEAM_MEMBERS_PER_READ)}"
+            if members_page.truncated
+            else "has 0 active members"
+        )
         raise ScheduleBlockedPreflightError(
-            f"blocked_team_empty: assigned team '{team.name}' has 0 active members"
+            f"blocked_team_empty: assigned team '{team.name}' {reason}"
         )
 
     leader_pid, debater_members = _select_leader_and_debaters(
@@ -465,9 +503,12 @@ def discussion_request_with_seats(
             provider=moderator_seat.provider,
             modelId=moderator_seat.model_id,
             effect=moderator_seat.effect,
+            personaId=None,
             moderatorSystemPromptId=request.moderator_system_prompt_id,
             attachedSkills=list(moderator_seat.attached_skills),
+            referenceScope=None,
             assistantCount=0,
+            assistant=None,
         ),
         *[
             DiscussionParticipantSpecInputSchema(
@@ -477,8 +518,23 @@ def discussion_request_with_seats(
                 provider=seat.provider,
                 modelId=seat.model_id,
                 effect=seat.effect,
+                personaId=None,
+                moderatorSystemPromptId=None,
                 attachedSkills=list(seat.attached_skills),
-                assistantCount=0,
+                referenceScope=None,
+                assistantCount=seat.assistant_count,
+                assistant=(
+                    DiscussionParticipantAssistantInputSchema(
+                        id=seat.assistant.id,
+                        label=seat.assistant.label,
+                        provider=seat.assistant.provider,
+                        modelId=seat.assistant.model_id,
+                        effect=seat.assistant.effect,
+                        attachedSkills=seat.assistant.attached_skills,
+                    )
+                    if seat.assistant is not None
+                    else None
+                ),
             )
             for idx, seat in enumerate(debater_seats)
         ],

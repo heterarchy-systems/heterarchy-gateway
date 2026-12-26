@@ -475,6 +475,7 @@ def test_chat_stream_enriches_started_and_final_mcp_receipt_on_https_502(
                 "provider": "claude",
                 "model_id": "claude-fable-5-2",
                 "effect": "high",
+                "workspace_id": None,
             },
         )
         assert stream_resp.status_code == status.HTTP_200_OK, stream_resp.text

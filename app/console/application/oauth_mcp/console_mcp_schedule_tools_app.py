@@ -219,9 +219,11 @@ def _seat_from_model_spec(*, spec: tuple[str, str, str]) -> DiscussionSeatSpecIn
     provider, model_id, effect = spec
     return DiscussionSeatSpecInputSchema(
         id=model_id,
+        label=None,
         provider=DiscussionSeatProviderEnum(provider),
         modelId=model_id,
         effect=effect,
+        assistant=None,
     )
 
 
@@ -276,6 +278,7 @@ async def _build_mcp_scheduled_action(
                 request=CreateDiscussionRequest(
                     requestId=str(uuid4()),
                     goal=prompt,
+                    presetId=None,
                     maxRounds=max_rounds,
                     models=DiscussionModelsInputSchema(
                         moderator=_seat_from_model_spec(spec=lead_spec),

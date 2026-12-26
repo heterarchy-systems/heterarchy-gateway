@@ -276,7 +276,7 @@ def _build_seat_fork_requests(
             fallback_ws_id=effective_room_desc.workspace_id,
             fallback_ws_path=effective_room_desc.workspace_path,
         )
-        seat_skills = _dedupe_requested_skills(raw_skills=seat.attached_skills or ())
+        seat_skills = _dedupe_requested_skills(raw_skills=seat.attached_skills)
         assistant_skills: tuple[str, ...] = (
             _normalize_assistant_skill_ids(raw_skills=seat.assistant.attached_skills)
             if str(seat.role) != "moderator"
