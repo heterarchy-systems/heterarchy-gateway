@@ -1,7 +1,7 @@
 """Strict common request and success envelope schemas for Forge commands."""
 
 from collections.abc import Mapping
-from typing import Annotated, Literal
+from typing import Annotated
 
 from pydantic import Field
 
@@ -16,7 +16,6 @@ from app.forge.schema.types.forge_types import (
 from app.shared.base_schema import StrictSchemaModel
 from app.shared.ingredient_element.forge.forge_enums import (
     ForgeCommandOpEnum,
-    ForgePrincipalKindEnum,
 )
 from app.shared.types.json_contract import validate_json_object
 
@@ -44,55 +43,6 @@ class ForgeWorkspaceScope(StrictSchemaModel):
         Field(description="Observed Workspace revision."),
     ]
     locator: Annotated[ForgeLocator, Field(description="Source Location locator.")]
-
-
-class ForgeTrustedStdioPrincipal(StrictSchemaModel):
-    """Trusted local stdio principal identity without token or grant identifiers."""
-
-    kind: Annotated[
-        Literal[ForgePrincipalKindEnum.TRUSTED_STDIO],
-        Field(description="Trusted stdio principal kind discriminator."),
-    ]
-
-
-class ForgeDirectTokenPrincipal(StrictSchemaModel):
-    """Direct token principal identity carrying only token_id."""
-
-    kind: Annotated[
-        Literal[ForgePrincipalKindEnum.DIRECT_TOKEN],
-        Field(description="Direct token principal kind discriminator."),
-    ]
-    token_id: Annotated[
-        ForgeUUID,
-        Field(description="Direct token identity."),
-    ]
-
-
-class ForgeOAuthGrantPrincipal(StrictSchemaModel):
-    """OAuth grant principal identity carrying only grant_id."""
-
-    kind: Annotated[
-        Literal[ForgePrincipalKindEnum.OAUTH_GRANT],
-        Field(description="OAuth grant principal kind discriminator."),
-    ]
-    grant_id: Annotated[
-        ForgeUUID,
-        Field(description="OAuth grant identity."),
-    ]
-
-
-type ForgePrincipal = Annotated[
-    ForgeTrustedStdioPrincipal | ForgeDirectTokenPrincipal | ForgeOAuthGrantPrincipal,
-    Field(discriminator="kind"),
-]
-
-
-class ForgeSessionActor(StrictSchemaModel):
-    """Caller session and principal identity bound to a Workspace."""
-
-    session_id: Annotated[ForgeUUID, Field(description="Forge Agent session identity.")]
-    principal: Annotated[ForgePrincipal, Field(description="Authenticated principal identity.")]
-    workspace_id: Annotated[ForgeUUID, Field(description="Workspace identity bound to the actor.")]
 
 
 class ForgeCommandRequest[PayloadSchema: StrictSchemaModel](StrictSchemaModel):

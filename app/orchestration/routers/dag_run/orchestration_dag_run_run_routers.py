@@ -22,8 +22,6 @@ from app.orchestration.schema.dag_run.orchestration_dag_run_run_schema import (
     DagRunInspectionResponse,
     DagRunListResponse,
     DeleteDagRunResponse,
-    ForgeCreateDagRunRequest,
-    ForgeCreateDagRunResponse,
     KillDagRunMemberRequest,
     KillDagRunMemberResponse,
 )
@@ -48,9 +46,6 @@ router = APIRouter(
 
 _CREATE_RUN_RESPONSES: ResponseModels = build_idempotent_replay_responses(
     model=CreateDagRunResponse,
-)
-_FORGE_CREATE_RUN_RESPONSES: ResponseModels = build_idempotent_replay_responses(
-    model=ForgeCreateDagRunResponse,
 )
 
 
@@ -84,41 +79,6 @@ async def create_dag_run_route(
         outcome=outcome,
         response=response,
         response_model=CreateDagRunResponse,
-        workspace_id=workspace_id,
-    )
-    return result
-
-
-@router.post(
-    "/forge-create",
-    response_model=ForgeCreateDagRunResponse | OrchestrationBackendErrorResponse,
-    responses=_FORGE_CREATE_RUN_RESPONSES,
-    status_code=status.HTTP_201_CREATED,
-)
-async def forge_create_dag_run_route(
-    workspace_id: NonNilCanonicalDagRunUUID,
-    payload: ForgeCreateDagRunRequest,
-    response: Response,
-    calling: FromDishka[OrchestrationCalling],
-) -> ForgeCreateDagRunResponse | OrchestrationBackendErrorResponse:
-    """Create or replay one DAG run from a Forge baseline member.
-
-    Args:
-        workspace_id: Workspace selected by the Gateway path.
-        payload: Strict Forge-backed DAG-run command.
-        response: HTTP response carrying the original source status.
-        calling: Request-scoped authenticated Orchestration caller.
-    Return:
-        Typed run result or backend rejection.
-    """
-    outcome = await DagRunApplication(calling=calling).forge_create_dag_run(
-        workspace_id=workspace_id,
-        request=payload,
-    )
-    result = orchestration_http_response(
-        outcome=outcome,
-        response=response,
-        response_model=ForgeCreateDagRunResponse,
         workspace_id=workspace_id,
     )
     return result

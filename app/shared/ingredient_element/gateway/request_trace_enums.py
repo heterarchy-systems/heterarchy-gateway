@@ -24,26 +24,12 @@ class DiagnosticsBudgetEnum(IntEnum):
 class ContractName(StrEnum):
     """Concrete public operation response identities in the diagnostics catalog."""
 
-    MIXED_DAG_RUN_OVERVIEW = "mixed.dag_run_overview"
-    MIXED_DAG_RUN_FORGE_DISPATCH = "mixed.dag_run_forge_dispatch"
     MIXED_WORKSPACE_SKILLS = "mixed.workspace_skills"
 
     FORGE_LOCATION_LIST = "forge.location_list"
     FORGE_LOCATION_REMOVE = "forge.location_remove"
-    FORGE_WORKSPACE_LIST = "forge.workspace_list"
     FORGE_WORKSPACE_SCOPE_SNAPSHOT = "forge.workspace_scope_snapshot"
     FORGE_WORKSPACE_INVENTORY = "forge.workspace_inventory"
-    FORGE_ACTIVITY_LIST = "forge.activity_list"
-    FORGE_WRITER_LEASE_GET = "forge.writer_lease_get"
-    FORGE_DAG_READ_CURRENT = "forge.dag_read_current"
-    FORGE_DAG_SETTLE = "forge.dag_settle"
-    FORGE_DAG_RUN_WORKSPACE_PROVISION = "forge.dag_run_workspace_provision"
-    FORGE_DAG_RUN_WORKSPACE_GET = "forge.dag_run_workspace_get"
-    FORGE_DAG_RUN_MEMBER_CAPTURE = "forge.dag_run_member_capture"
-    FORGE_DAG_RUN_CONVERGE = "forge.dag_run_converge"
-    FORGE_DAG_RUN_SETTLE = "forge.dag_run_settle"
-    FORGE_DAG_RUN_SETTLEMENT_GET = "forge.dag_run_settlement_get"
-    FORGE_DAG_RUN_PURGE = "forge.dag_run_purge"
     ORCHESTRATION_PROFILE_CREATE = "orchestration.profile_create"
     ORCHESTRATION_PROFILE_LIST = "orchestration.profile_list"
     ORCHESTRATION_PROFILE_GET = "orchestration.profile_get"
@@ -53,8 +39,6 @@ class ContractName(StrEnum):
     ORCHESTRATION_WORKSPACE_SCOPE_LIST = "orchestration.workspace_scope_list"
     ORCHESTRATION_WORKSPACE_SCOPE_REGISTER = "orchestration.workspace_scope_register"
     ORCHESTRATION_WORKSPACE_SCOPE_GET = "orchestration.workspace_scope_get"
-    ORCHESTRATION_FORGE_GOAL_LIST = "orchestration.forge_goal_list"
-    ORCHESTRATION_FORGE_DAG_PROGRESS = "orchestration.forge_dag_progress"
     ORCHESTRATION_EXECUTION_SNAPSHOT_PREPARE = "orchestration.execution_snapshot_prepare"
     ORCHESTRATION_EXECUTION_SNAPSHOT_GET = "orchestration.execution_snapshot_get"
     ORCHESTRATION_EXECUTION_SNAPSHOT_OUTPUT_STREAM = (
@@ -144,7 +128,6 @@ class ContractName(StrEnum):
         "orchestration.organization_orchestrator_governance_decision_resolve"
     )
     ORCHESTRATION_DAG_RUN_CREATE = "orchestration.dag_run_create"
-    ORCHESTRATION_DAG_RUN_FORGE_CREATE = "orchestration.dag_run_forge_create"
     ORCHESTRATION_DAG_RUN_LAUNCH = "orchestration.dag_run_launch"
     ORCHESTRATION_DAG_RUN_PAUSE = "orchestration.dag_run_pause"
     ORCHESTRATION_DAG_RUN_RESUME = "orchestration.dag_run_resume"
@@ -164,9 +147,6 @@ class ContractName(StrEnum):
     ORCHESTRATION_DAG_RUN_SETTLE = "orchestration.dag_run_settle"
     ORCHESTRATION_DAG_RUN_ABORT = "orchestration.dag_run_abort"
 
-    ORCHESTRATION_DAG_RUN_FORGE_CONVERGE = "orchestration.dag_run_forge_converge"
-    ORCHESTRATION_DAG_RUN_FORGE_SETTLE = "orchestration.dag_run_forge_settle"
-    ORCHESTRATION_AUTONOMY_OUTBOX_SYNC = "orchestration.autonomy_outbox_sync"
     ORCHESTRATION_EVENTS = "orchestration.events"
 
 

@@ -2,7 +2,6 @@
 
 import asyncio
 from collections.abc import Callable
-from time import time_ns
 from uuid import UUID
 
 import httpx
@@ -236,7 +235,6 @@ def _request_cases() -> dict[str, tuple[str, str, dict[str, JsonValue], JsonValu
                 "dispatchedAtMs": None,
                 "cleanExitOutputCommitOid": None,
                 "cleanExitOutputTreeBlake3Hex": None,
-                "forgeSessionId": None,
             },
             _dispatch_payload(),
         ),
@@ -323,8 +321,6 @@ def test_turn_routes_forward_both_optional_values_and_switch_shapes() -> None:
     """Preserve Some/None request controls for dispatch and model switching."""
     cases = _request_cases()
     dispatch_path, dispatch_source, dispatch_body, dispatch_response = cases["dispatch"]
-    dispatch_body["defaultWorktreePath"] = ""
-    dispatch_body["forgeSessionId"] = _ACTIVITY_ID
     dispatch_body["mcpGrant"] = {
         "tokenId": _TOKEN_ID,
         "issuedAtMs": 10,
@@ -390,256 +386,6 @@ def test_dag_run_dispatch_preserves_gateway_timeout_status() -> None:
 
     assert response.status_code == 504
     assert response.json() == timeout
-
-
-@pytest.mark.parametrize("session_matches", [True, False])
-def test_forge_dag_run_dispatch_uses_current_lease_and_fences_session(
-    session_matches: bool,
-) -> None:
-    """Check Forge-first ordering and preserve a stale session before any dispatch."""
-    _, source_path, _, receipt = _request_cases()["dispatch"]
-    lease_path = "/api/v1/commands/writer_lease.get"
-    now = time_ns() // 1_000_000
-    expiry = now + 240_000
-    scope: dict[str, JsonValue] = {
-        "workspace_id": _WORKSPACE_ID,
-        "workspace_revision": 1,
-        "locator": {
-            "location_id": _GOAL_ID,
-            "expected_revision": 1,
-            "relative_root": "project",
-        },
-    }
-    lease: dict[str, JsonValue] = {
-        "found": True,
-        "scope": scope,
-        "writer_lease_id": _LEASE_ID,
-        "workspace_id": _WORKSPACE_ID,
-        "activity_id": _ACTIVITY_ID,
-        "owner_activity_id": _ACTIVITY_ID,
-        "agent_id": _ASSIGNMENT_ID,
-        "session_id": _REQUEST_ID,
-        "owner_session_id": _REQUEST_ID,
-        "revision": 1,
-        "state": "active",
-        "observed_at_ms": now,
-        "status": "active",
-        "blocking_reason": None,
-        "recovery_action": "none",
-        "acquired_at_ms": now,
-        "updated_at_ms": now,
-        "lease_until_ms": expiry,
-        "scopes": [{"kind": "exact_path", "path_base64": "UkVBRE1F"}],
-        "total_scope_count": 1,
-        "scope_offset": 0,
-        "next_scope_offset": None,
-        "scope_page_limit": 16,
-    }
-    called: list[tuple[str, str | None, JsonValue]] = []
-
-    def capture(request: httpx.Request) -> None:
-        called.append(
-            (request.url.path, request.headers.get("authorization"), decode_json(request.content))
-        )
-
-    client = _build_client(
-        {
-            ("POST", lease_path): (
-                200,
-                {"forge_api": 1, "request_id": _SNAPSHOT_REQUEST_ID, "ok": True, "result": lease},
-            ),
-            ("POST", source_path): (200, receipt),
-        },
-        on_match=capture,
-    )
-    with client:
-        response = client.post(
-            f"/mixed/workspaces/{_WORKSPACE_ID}/dag-runs/{_RUN_ID}/members/{_MEMBER_ID}/forge-dispatch",
-            headers={
-                "X-Forge-Authorization": "Bearer forge-fixture",
-                "X-Orchestration-Authorization": "Bearer orch-fixture",
-            },
-            json={
-                "scope": scope,
-                "writerLeaseId": _LEASE_ID,
-                "expectedLeaseRevision": 1,
-                "expectedForgeSessionId": _REQUEST_ID if session_matches else _NODE_ID,
-                "snapshotRequestId": _SNAPSHOT_REQUEST_ID,
-                "snapshotId": _SNAPSHOT_ID,
-            },
-        )
-    assert called[0][:2] == (lease_path, "Bearer forge-fixture")
-    if not session_matches:
-        assert response.status_code == 409
-        assert response.json()["code"] == "forge_writer_lease_inactive"
-        assert len(called) == 1
-        return
-
-    assert response.status_code == 200
-    assert len(called) == 2
-    assert called[1][:2] == (source_path, "Bearer orch-fixture")
-    dispatch = called[1][2]
-    assert isinstance(dispatch, dict)
-    assert dispatch["activityId"] == _ACTIVITY_ID
-    assert dispatch["forgeSessionId"] == _REQUEST_ID
-    assert dispatch["leaseId"] == _LEASE_ID
-    assert dispatch["leaseExpiresAtMs"] == expiry
-    assert dispatch["defaultWorktreePath"] == ""
-    assert dispatch["allowSubagents"] is False
-    assert dispatch["permissions"] == {
-        "allowWorkspaceWrite": False,
-        "allowLocalShell": False,
-        "allowNetwork": False,
-    }
-
-
-def test_forge_dag_run_dispatch_propagates_approval_mode_and_explicit_permissions() -> None:
-    """Propagate full-access, workspace-write, and explicit permissions through Forge dispatch."""
-    _, source_path, _, receipt = _request_cases()["dispatch"]
-    lease_path = "/api/v1/commands/writer_lease.get"
-    now = time_ns() // 1_000_000
-    expiry = now + 240_000
-    scope: dict[str, JsonValue] = {
-        "workspace_id": _WORKSPACE_ID,
-        "workspace_revision": 1,
-        "locator": {
-            "location_id": _GOAL_ID,
-            "expected_revision": 1,
-            "relative_root": "project",
-        },
-    }
-    lease: dict[str, JsonValue] = {
-        "found": True,
-        "scope": scope,
-        "writer_lease_id": _LEASE_ID,
-        "workspace_id": _WORKSPACE_ID,
-        "activity_id": _ACTIVITY_ID,
-        "owner_activity_id": _ACTIVITY_ID,
-        "agent_id": _ASSIGNMENT_ID,
-        "session_id": _REQUEST_ID,
-        "owner_session_id": _REQUEST_ID,
-        "revision": 1,
-        "state": "active",
-        "observed_at_ms": now,
-        "status": "active",
-        "blocking_reason": None,
-        "recovery_action": "none",
-        "acquired_at_ms": now,
-        "updated_at_ms": now,
-        "lease_until_ms": expiry,
-        "scopes": [{"kind": "exact_path", "path_base64": "UkVBRE1F"}],
-        "total_scope_count": 1,
-        "scope_offset": 0,
-        "next_scope_offset": None,
-        "scope_page_limit": 16,
-    }
-    cases: dict[str, tuple[dict[str, JsonValue], dict[str, bool], bool]] = {
-        "workspace_write": (
-            {"approvalMode": "workspace-write"},
-            {
-                "allowWorkspaceWrite": True,
-                "allowLocalShell": True,
-                "allowNetwork": False,
-            },
-            False,
-        ),
-        "full_access_with_subagents": (
-            {"approvalMode": "full-access", "allowSubagents": True},
-            {
-                "allowWorkspaceWrite": True,
-                "allowLocalShell": True,
-                "allowNetwork": True,
-            },
-            True,
-        ),
-        "explicit_permissions_subagents_false": (
-            {
-                "permissions": {
-                    "allowWorkspaceWrite": True,
-                    "allowLocalShell": True,
-                    "allowNetwork": False,
-                },
-                "allowSubagents": False,
-            },
-            {
-                "allowWorkspaceWrite": True,
-                "allowLocalShell": True,
-                "allowNetwork": False,
-            },
-            False,
-        ),
-        "legacy_with_subagents_true": (
-            {"allowSubagents": True},
-            {
-                "allowWorkspaceWrite": False,
-                "allowLocalShell": False,
-                "allowNetwork": False,
-            },
-            True,
-        ),
-    }
-    for case_id, (extra_fields, expected_permissions, expected_subagents) in cases.items():
-        captured: list[httpx.Request] = []
-        client = _build_client(
-            {
-                ("POST", lease_path): (
-                    200,
-                    {
-                        "forge_api": 1,
-                        "request_id": _SNAPSHOT_REQUEST_ID,
-                        "ok": True,
-                        "result": lease,
-                    },
-                ),
-                ("POST", source_path): (200, receipt),
-            },
-            on_match=captured.append,
-        )
-        with client:
-            response = client.post(
-                f"/mixed/workspaces/{_WORKSPACE_ID}/dag-runs/{_RUN_ID}/members/{_MEMBER_ID}/forge-dispatch",
-                headers={
-                    "X-Forge-Authorization": "Bearer forge-fixture",
-                    "X-Orchestration-Authorization": "Bearer orch-fixture",
-                },
-                json={
-                    "scope": scope,
-                    "writerLeaseId": _LEASE_ID,
-                    "expectedLeaseRevision": 1,
-                    "expectedForgeSessionId": _REQUEST_ID,
-                    "snapshotRequestId": _SNAPSHOT_REQUEST_ID,
-                    "snapshotId": _SNAPSHOT_ID,
-                    **extra_fields,
-                },
-            )
-        assert response.status_code == 200, (case_id, response.text)
-        dispatch = decode_json(captured[1].content)
-        assert isinstance(dispatch, dict), case_id
-        assert dispatch["permissions"] == expected_permissions, case_id
-        assert dispatch["allowSubagents"] is expected_subagents, case_id
-
-    for bad_subagents in ("true", 1, None):
-        forwarded_bad: list[httpx.Request] = []
-        bad_client = _build_client({}, on_match=forwarded_bad.append)
-        with bad_client:
-            bad_response = bad_client.post(
-                f"/mixed/workspaces/{_WORKSPACE_ID}/dag-runs/{_RUN_ID}/members/{_MEMBER_ID}/forge-dispatch",
-                headers={
-                    "X-Forge-Authorization": "Bearer forge-fixture",
-                    "X-Orchestration-Authorization": "Bearer orch-fixture",
-                },
-                json={
-                    "scope": scope,
-                    "writerLeaseId": _LEASE_ID,
-                    "expectedLeaseRevision": 1,
-                    "expectedForgeSessionId": _REQUEST_ID,
-                    "snapshotRequestId": _SNAPSHOT_REQUEST_ID,
-                    "snapshotId": _SNAPSHOT_ID,
-                    "allowSubagents": bad_subagents,
-                },
-            )
-        assert bad_response.status_code == 422, bad_subagents
-        assert forwarded_bad == [], bad_subagents
 
 
 def test_turn_routes_reject_correlated_source_identity_mismatches() -> None:
@@ -709,7 +455,7 @@ def test_turn_routes_reject_bad_identity_overflow_and_non_boolean_inputs() -> No
         "nil_body_uuid": (request_path, bad_nil_id),
         "signed_revision_overflow": (request_path, bad_revision),
         "integer_as_boolean": (request_path, bad_boolean),
-        "empty_worktree_without_session": (request_path, bad_worktree),
+        "empty_worktree": (request_path, bad_worktree),
         "subagents_int": (request_path, bad_subagents_int),
         "subagents_str": (request_path, bad_subagents_str),
         "subagents_null": (request_path, bad_subagents_null),

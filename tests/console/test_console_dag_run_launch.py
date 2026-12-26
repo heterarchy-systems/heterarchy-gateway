@@ -24,15 +24,6 @@ _OTHER_WORKSPACE_ID = "00000000-0000-0000-0000-000000000099"
 _LOCATION_ID = "00000000-0000-0000-0000-000000000010"
 _RUN_ID = "00000000-0000-0000-0000-000000000002"
 _REQUEST_ID = "00000000-0000-0000-0000-000000000007"
-_LEASE_ID = "00000000-0000-0000-0000-000000000011"
-_ACTIVITY_ID = "00000000-0000-0000-0000-000000000012"
-_FORGE_SESSION_ID = "00000000-0000-0000-0000-000000000013"
-_PARTICIPANT_ID = "00000000-0000-0000-0000-000000000014"
-_GOAL_ID = "00000000-0000-0000-0000-000000000020"
-_DAG_REV_ID = "00000000-0000-0000-0000-000000000021"
-_ACTIVE_NODE_ID = "00000000-0000-0000-0000-000000000022"
-_DONE_NODE_ID = "00000000-0000-0000-0000-000000000023"
-_VALID_DIGEST = "a" * 64
 
 _LAUNCH_ENDPOINT = f"/diagnostics/console/workspaces/{_WORKSPACE_ID}/dag-runs/launch"
 
@@ -92,11 +83,6 @@ class _DagRunLaunchMockState:
     orchestration_scope_registered: bool = True
     orchestration_scope_active: bool = True
     orchestration_scope_revision: int = 3
-    live_foreign_lease: bool = False
-    pinned_lease_active: bool = True
-    pinned_lease_expired: bool = False
-    dag_found: bool = True
-    dag_node_lifecycle: str = "active"
     codex_valid: bool = True
     codex_login: str = "logged_in"
     claude_valid: bool = True
@@ -146,16 +132,6 @@ def _build_launch_client(*, state: _DagRunLaunchMockState) -> TestClient:
                         },
                     },
                 )
-            if op == "workspace.list":
-                return httpx.Response(
-                    status.HTTP_200_OK,
-                    json={
-                        "forge_api": 1,
-                        "request_id": req_id,
-                        "ok": True,
-                        "result": {"entries": []},
-                    },
-                )
             if op == "workspace.inventory":
                 return httpx.Response(
                     status.HTTP_200_OK,
@@ -182,151 +158,6 @@ def _build_launch_client(*, state: _DagRunLaunchMockState) -> TestClient:
                                     },
                                 }
                             ],
-                        },
-                    },
-                )
-            if op == "activity.list":
-                activities: list[JsonValue] = []
-                if state.live_foreign_lease:
-                    activities.append(
-                        {
-                            "activity_id": _ACTIVITY_ID,
-                            "workspace_id": _WORKSPACE_ID,
-                            "state": "open",
-                            "liveness": "live",
-                            "revision": 1,
-                            "created_at_ms": now_ms - 5_000,
-                            "updated_at_ms": now_ms,
-                            "lease_owner_id": "00000000-0000-0000-0000-000000000055",
-                            "lease_until_ms": now_ms + 60_000,
-                            "lease_revision": 1,
-                        }
-                    )
-                return httpx.Response(
-                    status.HTTP_200_OK,
-                    json={
-                        "forge_api": 1,
-                        "request_id": req_id,
-                        "ok": True,
-                        "result": {
-                            "scope": {
-                                "workspace_id": _WORKSPACE_ID,
-                                "workspace_revision": state.forge_workspace_revision,
-                                "locator": locator,
-                            },
-                            "activities": activities,
-                        },
-                    },
-                )
-            if op == "writer_lease.get":
-                if not state.pinned_lease_active:
-                    return httpx.Response(
-                        status.HTTP_200_OK,
-                        json={
-                            "forge_api": 1,
-                            "request_id": req_id,
-                            "ok": True,
-                            "result": {"found": False},
-                        },
-                    )
-                lease_until = now_ms - 1_000 if state.pinned_lease_expired else now_ms + 60_000
-                return httpx.Response(
-                    status.HTTP_200_OK,
-                    json={
-                        "forge_api": 1,
-                        "request_id": req_id,
-                        "ok": True,
-                        "result": {
-                            "found": True,
-                            "scope": _forge_scope_dict(
-                                workspace_revision=state.forge_workspace_revision
-                            ),
-                            "writer_lease_id": _LEASE_ID,
-                            "workspace_id": _WORKSPACE_ID,
-                            "activity_id": _ACTIVITY_ID,
-                            "owner_activity_id": _ACTIVITY_ID,
-                            "agent_id": "00000000-0000-0000-0000-000000000033",
-                            "session_id": _FORGE_SESSION_ID,
-                            "owner_session_id": _FORGE_SESSION_ID,
-                            "revision": 2,
-                            "state": "active",
-                            "observed_at_ms": now_ms - 2_000,
-                            "status": "active",
-                            "blocking_reason": None,
-                            "recovery_action": "none",
-                            "acquired_at_ms": now_ms - 10_000,
-                            "updated_at_ms": now_ms - 2_000,
-                            "lease_until_ms": lease_until,
-                            "scopes": [],
-                            "total_scope_count": 0,
-                            "scope_offset": 0,
-                            "next_scope_offset": None,
-                            "scope_page_limit": 100,
-                        },
-                    },
-                )
-            if op == "dag.read_current":
-                if not state.dag_found:
-                    return httpx.Response(
-                        status.HTTP_200_OK,
-                        json={
-                            "forge_api": 1,
-                            "request_id": req_id,
-                            "ok": True,
-                            "result": {"found": False},
-                        },
-                    )
-                return httpx.Response(
-                    status.HTTP_200_OK,
-                    json={
-                        "forge_api": 1,
-                        "request_id": req_id,
-                        "ok": True,
-                        "result": {
-                            "found": True,
-                            "goal_id": _GOAL_ID,
-                            "revision_id": _DAG_REV_ID,
-                            "base_goal_revision": 1,
-                            "dag_revision": 4,
-                            "parent_revision": 3,
-                            "created_at_ms": now_ms,
-                            "head_revision": 4,
-                            "head_updated_at_ms": now_ms,
-                            "node_count": 2,
-                            "nodes": [
-                                {
-                                    "node_id": _DONE_NODE_ID,
-                                    "ordinal": 1,
-                                    "title": "Done node",
-                                    "objective": "Completed",
-                                    "acceptance": [],
-                                    "lifecycle": "completed",
-                                    "lifecycle_reason": None,
-                                    "status": "completed",
-                                    "waiting_on": [],
-                                    "revision": 1,
-                                    "evidence_count": 1,
-                                    "created_at_ms": now_ms,
-                                    "updated_at_ms": now_ms,
-                                },
-                                {
-                                    "node_id": _ACTIVE_NODE_ID,
-                                    "ordinal": 2,
-                                    "title": "Active node",
-                                    "objective": "Implement slice",
-                                    "acceptance": ["tests pass"],
-                                    "lifecycle": state.dag_node_lifecycle,
-                                    "lifecycle_reason": None,
-                                    "status": "ready",
-                                    "waiting_on": [],
-                                    "revision": 1,
-                                    "evidence_count": 0,
-                                    "created_at_ms": now_ms,
-                                    "updated_at_ms": now_ms,
-                                },
-                            ],
-                            "edges": [],
-                            "lineage": [],
                         },
                     },
                 )
@@ -527,6 +358,7 @@ def test_console_dag_run_launch_happy_path_auto_registers_scope_maps_slots_and_r
         assert len(state.registered_scope_bodies) == 1
         assert state.registered_scope_bodies[0]["requestId"] == expected_scope_req_id
 
+        assert set(state.forge_ops) == {"location.list", "workspace.inventory"}
         assert len(state.launch_bodies) == 1
         forwarded = state.launch_bodies[0]
         assert "scopedSource" not in forwarded
@@ -579,23 +411,8 @@ def test_console_dag_run_launch_happy_path_auto_registers_scope_maps_slots_and_r
         assert replay_resp.json()["replayed"] is True
 
 
-def test_console_dag_run_launch_scope_lease_and_cli_preflight_rejections() -> None:
-    """Verify SCOPE_STALE, LEASE_REQUIRED, LEASE_CONFLICT, CLI_PROVIDER_NOT_READY, and read-only bypass."""
-    valid_registered_scope: JsonObject = {
-        "workspaceId": _WORKSPACE_ID,
-        "revision": 3,
-        "locationId": _LOCATION_ID,
-        "locationRevision": 1,
-        "workspaceRevision": 2,
-        "locator": _locator_for(workspace_revision=2),
-        "active": True,
-    }
-    pinned_authority: JsonObject = {
-        "writerLeaseId": _LEASE_ID,
-        "expectedLeaseRevision": 2,
-        "participantId": _PARTICIPANT_ID,
-    }
-
+def test_console_dag_run_launch_scope_and_cli_preflight_rejections() -> None:
+    """Reject stale scope, retired request keys and unready providers before launch."""
     rejection_cases: dict[str, tuple[_DagRunLaunchMockState, JsonObject, int, str]] = {
         "workspace_scope_mismatch": (
             _DagRunLaunchMockState(),
@@ -606,49 +423,11 @@ def test_console_dag_run_launch_scope_lease_and_cli_preflight_rejections() -> No
             status.HTTP_400_BAD_REQUEST,
             "INVALID_WORKSPACE_SCOPE",
         ),
-        "pinned_authority_inactive_client_registered_scope": (
-            _DagRunLaunchMockState(),
-            {
-                **_base_launch_payload(),
-                "authority": pinned_authority,
-                "registeredScope": {**valid_registered_scope, "active": False},
-            },
-            status.HTTP_409_CONFLICT,
-            "SCOPE_STALE",
-        ),
-        "pinned_authority_missing_orchestration_scope": (
-            _DagRunLaunchMockState(orchestration_scope_registered=False),
-            {**_base_launch_payload(), "authority": pinned_authority},
-            status.HTTP_409_CONFLICT,
-            "SCOPE_STALE",
-        ),
         "stale_forge_revision": (
             _DagRunLaunchMockState(forge_workspace_revision=9),
             _base_launch_payload(),
             status.HTTP_409_CONFLICT,
             "SCOPE_STALE",
-        ),
-        "pinned_lease_expired": (
-            _DagRunLaunchMockState(pinned_lease_expired=True),
-            {
-                **_base_launch_payload(),
-                "authority": pinned_authority,
-                "registeredScope": valid_registered_scope,
-            },
-            status.HTTP_409_CONFLICT,
-            "LEASE_REQUIRED",
-        ),
-        "implicit_write_default_approval_lease_conflict": (
-            _DagRunLaunchMockState(live_foreign_lease=True),
-            _base_launch_payload(),
-            status.HTTP_409_CONFLICT,
-            "LEASE_CONFLICT",
-        ),
-        "implicit_write_approve_for_me_lease_conflict": (
-            _DagRunLaunchMockState(live_foreign_lease=True),
-            {**_base_launch_payload(), "approvalMode": "approve_for_me"},
-            status.HTTP_409_CONFLICT,
-            "LEASE_CONFLICT",
         ),
         "cli_coordinator_logged_out": (
             _DagRunLaunchMockState(codex_login="logged_out"),
@@ -686,16 +465,22 @@ def test_console_dag_run_launch_scope_lease_and_cli_preflight_rejections() -> No
             expected_prov = "codex" if "coordinator" in case_id else "claude"
             assert expected_prov in err["message"], (case_id, err)
 
-    ro_state = _DagRunLaunchMockState(live_foreign_lease=True)
+    for retired_key in ("authority", "dagTarget", "registeredScope"):
+        retired_state = _DagRunLaunchMockState()
+        with _build_launch_client(state=retired_state) as client:
+            retired_resp = client.post(
+                _LAUNCH_ENDPOINT, json={**_base_launch_payload(), retired_key: None}
+            )
+        assert retired_resp.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, retired_key
+        assert retired_state.forge_ops == [], retired_key
+
+    ro_state = _DagRunLaunchMockState()
     with _build_launch_client(state=ro_state) as client:
         ro_resp = client.post(
             _LAUNCH_ENDPOINT,
             json={**_base_launch_payload(), "approvalMode": "ask_for_approval"},
         )
     assert ro_resp.status_code == status.HTTP_201_CREATED, ro_resp.text
-    assert "activity.list" not in ro_state.forge_ops
-    assert "workspace.inventory" in ro_state.forge_ops
-    assert "workspace.list" not in ro_state.forge_ops
     assert ro_state.launch_bodies[0]["approvalMode"] == "read-only"
     assert ro_state.launch_bodies[0]["permissions"] == {
         "allowWorkspaceWrite": False,
@@ -703,93 +488,9 @@ def test_console_dag_run_launch_scope_lease_and_cli_preflight_rejections() -> No
         "allowNetwork": False,
     }
 
-    pinned_state = _DagRunLaunchMockState()
-    with _build_launch_client(state=pinned_state) as client:
-        pinned_resp = client.post(
-            _LAUNCH_ENDPOINT,
-            json={
-                **_base_launch_payload(),
-                "authority": pinned_authority,
-                "registeredScope": valid_registered_scope,
-            },
-        )
-    assert pinned_resp.status_code == status.HTTP_201_CREATED, pinned_resp.text
-    assert pinned_state.launch_bodies[0]["forgeSessionId"] == _FORGE_SESSION_ID
-    assert pinned_state.launch_bodies[0]["participantId"] == _PARTICIPANT_ID
 
-
-def test_console_dag_run_launch_dag_target_fail_closed_and_upstream_error_passthrough() -> None:
-    """Verify INVALID_MANIFEST_DIGEST, DAG_NODE_NOT_ACTIVE, clean GRAPH launch, and upstream errors."""
-    dag_reject_cases: dict[str, tuple[_DagRunLaunchMockState, JsonObject, int, str]] = {
-        "missing_manifest_digest": (
-            _DagRunLaunchMockState(),
-            {**_base_launch_payload(), "dagTarget": {"goalId": _GOAL_ID}},
-            status.HTTP_400_BAD_REQUEST,
-            "INVALID_MANIFEST_DIGEST",
-        ),
-        "all_zero_manifest_digest": (
-            _DagRunLaunchMockState(),
-            {
-                **_base_launch_payload(),
-                "dagTarget": {
-                    "goalId": _GOAL_ID,
-                    "declaredWriteManifestBlake3Hex": "0" * 64,
-                },
-            },
-            status.HTTP_400_BAD_REQUEST,
-            "INVALID_MANIFEST_DIGEST",
-        ),
-        "missing_dag_revision": (
-            _DagRunLaunchMockState(dag_found=False),
-            {
-                **_base_launch_payload(),
-                "dagTarget": {
-                    "goalId": _GOAL_ID,
-                    "declaredWriteManifestBlake3Hex": _VALID_DIGEST,
-                },
-            },
-            status.HTTP_409_CONFLICT,
-            "DAG_NODE_NOT_ACTIVE",
-        ),
-        "target_node_not_active": (
-            _DagRunLaunchMockState(),
-            {
-                **_base_launch_payload(),
-                "dagTarget": {
-                    "goalId": _GOAL_ID,
-                    "nodeId": _DONE_NODE_ID,
-                    "declaredWriteManifestBlake3Hex": _VALID_DIGEST,
-                },
-            },
-            status.HTTP_409_CONFLICT,
-            "DAG_NODE_NOT_ACTIVE",
-        ),
-    }
-
-    for case_id, (state, req_body, expected_status, expected_code) in dag_reject_cases.items():
-        with _build_launch_client(state=state) as client:
-            resp = client.post(_LAUNCH_ENDPOINT, json=req_body)
-        assert resp.status_code == expected_status, (case_id, resp.text)
-        assert resp.json()["code"] == expected_code, (case_id, resp.text)
-        assert state.launch_bodies == [], case_id
-
-    verified_target_state = _DagRunLaunchMockState()
-    with _build_launch_client(state=verified_target_state) as client:
-        target_resp = client.post(
-            _LAUNCH_ENDPOINT,
-            json={
-                **_base_launch_payload(),
-                "dagTarget": {
-                    "goalId": _GOAL_ID,
-                    "declaredWriteManifestBlake3Hex": _VALID_DIGEST,
-                },
-            },
-        )
-    assert target_resp.status_code == status.HTTP_201_CREATED, target_resp.text
-    assert "dag.read_current" in verified_target_state.forge_ops
-    assert "mode" not in verified_target_state.launch_bodies[0]
-    assert target_resp.json()["run"]["executionPlan"] == "GRAPH"
-
+def test_console_dag_run_launch_preserves_upstream_rejections() -> None:
+    """Pass deterministic Orchestration launch rejections through unchanged."""
     upstream_cases: dict[str, tuple[int, JsonObject]] = {
         "model_excluded": (
             status.HTTP_409_CONFLICT,
@@ -1141,7 +842,7 @@ def test_console_dag_run_launch_g2_six_roles_task_lane_and_read_only_roster() ->
     assert legacy_resp.status_code == status.HTTP_201_CREATED, legacy_resp.text
     assert "taskLane" not in legacy_state.launch_bodies[0]
 
-    read_only_state = _DagRunLaunchMockState(live_foreign_lease=True)
+    read_only_state = _DagRunLaunchMockState()
     with _build_launch_client(state=read_only_state) as client:
         ro_resp = client.post(
             _LAUNCH_ENDPOINT,
@@ -1172,7 +873,6 @@ def test_console_dag_run_launch_g2_six_roles_task_lane_and_read_only_roster() ->
             },
         )
     assert ro_resp.status_code == status.HTTP_201_CREATED, ro_resp.text
-    assert "activity.list" not in read_only_state.forge_ops
     assert read_only_state.launch_bodies[0]["approvalMode"] == "read-only"
     assert read_only_state.launch_bodies[0]["permissions"] == {
         "allowWorkspaceWrite": False,

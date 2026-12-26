@@ -21,7 +21,6 @@ from app.console.schema.types.console_schedule_types import (
 from app.forge.schema.envelope.forge_envelope_schema import ForgeWorkspaceScope
 from app.orchestration.schema.types.dag_run_types import (
     DagSettlementMode,
-    NonNilCanonicalDagRunUUID,
     SeatCriticality,
 )
 from app.shared.base_schema import StrictSchemaModel
@@ -189,20 +188,6 @@ class ScheduledAgentSlot(StrictSchemaModel):
         return result
 
 
-class ScheduledDagAuthority(StrictSchemaModel):
-    """Reference to an existing Forge participant and writer lease, never an authority grant."""
-
-    writer_lease_id: Annotated[
-        NonNilCanonicalDagRunUUID, Field(description="Existing Forge Writer Lease UUID.")
-    ]
-    expected_lease_revision: Annotated[
-        int, Field(description="Observed Writer Lease revision.", ge=1)
-    ]
-    participant_id: Annotated[
-        NonNilCanonicalDagRunUUID, Field(description="Existing Forge participant UUID.")
-    ]
-
-
 def _normalize_optional_dag_authority(value: JsonValue) -> JsonValue:
     """Populate explicit None when optional DAG schedule fields are omitted.
 
@@ -216,17 +201,12 @@ def _normalize_optional_dag_authority(value: JsonValue) -> JsonValue:
 
 
 class ScheduledDagRequest(StrictSchemaModel):
-    """Immutable declared DAG-run configuration; live leases and snapshots are never stored."""
+    """Immutable declared DAG-run configuration; live snapshots are never stored."""
 
     scope: Annotated[ForgeWorkspaceScope, Field(description="Declared Forge scope snapshot.")]
     authority: Annotated[
-        ScheduledDagAuthority | None,
-        Field(
-            description=(
-                "Optional pinned lease reference; null selects lease-free read-only or "
-                "just-in-time ephemeral write lease."
-            )
-        ),
+        None,
+        Field(description="Always null; stored schedules carry this retired lease key."),
     ]
     count: Annotated[int, Field(description="Requested agent count.", ge=1, le=12)]
     provider: Annotated[WireScheduleCliProvider, Field(description="Coordinator CLI provider.")]

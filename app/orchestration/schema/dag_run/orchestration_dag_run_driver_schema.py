@@ -14,8 +14,6 @@ from app.orchestration.application.inner_dto.dag_run.dag_run_driver_inner_dto im
     DagRunWaveResumeSpecDto,
     LaunchAutonomousDagRunCommandDto,
     LaunchDagRunAgentSlotDto,
-    LaunchDagRunScopedRepositoryDto,
-    LaunchDagRunScopedSourceDto,
 )
 from app.orchestration.schema.autonomy.orchestration_autonomy_scope_schema import (
     WorkspaceQueryScopeSchema,
@@ -57,8 +55,6 @@ from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleChat
 from app.shared.ingredient_element.orchestration.dag_run_enums import (
     MAX_DAG_RUN_ACCEPTANCE_CRITERIA,
     MAX_DAG_RUN_MCP_SERVERS,
-    MAX_DAG_RUN_SCOPED_REPOSITORIES,
-    MAX_DAG_RUN_SCOPED_UNTRACKED_PATHS,
     DagRunExecutionStyleEnum,
     DagRunLaunchSlotProviderEnum,
     DagRunLaunchSlotRoleEnum,
@@ -83,7 +79,6 @@ _SLOT_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
     ("writeFiles", None),
     ("seatCriticality", None),
 )
-_SCOPED_REPOSITORY_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (("untrackedPaths", None),)
 _LAUNCH_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
     ("title", None),
     ("executionStyle", None),
@@ -94,8 +89,6 @@ _LAUNCH_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
     ("approvalMode", None),
     ("permissions", None),
     ("scope", None),
-    ("scopedSource", None),
-    ("forgeSessionId", None),
     ("participantId", None),
     ("startFromWaveIndex", None),
     ("priorWaveContext", None),
@@ -362,93 +355,6 @@ class LaunchDagRunAgentSlotSchema(StrictSchemaModel):
         return result
 
 
-class LaunchDagRunScopedRepositorySchema(StrictSchemaModel):
-    """One Workspace-relative repository root and explicitly selected untracked files."""
-
-    root: Annotated[
-        NonBlankDagRunDriverText,
-        Field(
-            description="Workspace-relative Git repository root validated by Forge.",
-            max_length=4096,
-        ),
-    ]
-    expected_head_commit_oid: Annotated[
-        str,
-        Field(
-            alias="expectedHeadCommitOid",
-            description="Canonical lowercase SHA-1 HEAD observed for the repository.",
-            pattern=r"^[0-9a-f]{40}$",
-        ),
-    ]
-    untracked_paths: Annotated[
-        list[Annotated[NonBlankDagRunDriverText, Field(max_length=4096)]] | None,
-        Field(
-            alias="untrackedPaths",
-            description="Explicit Workspace-relative untracked source paths, if any.",
-            max_length=MAX_DAG_RUN_SCOPED_UNTRACKED_PATHS,
-        ),
-    ]
-
-    @model_validator(mode="before")
-    @classmethod
-    def normalize_optional_fields(cls, value: JsonValue) -> JsonValue:
-        """Normalize omitted untrackedPaths without changing the source list.
-
-        Args:
-            value: Unvalidated scoped repository JSON payload.
-        Return:
-            Payload with the optional wire key explicitly represented.
-        """
-        result = fill_optional_wire_keys(
-            value=value,
-            defaults=_SCOPED_REPOSITORY_OPTIONAL_KEYS,
-        )
-        return result
-
-    def to_inner_dto(self) -> LaunchDagRunScopedRepositoryDto:
-        """Convert the validated repository source into an immutable DTO.
-
-        Args:
-            None.
-        Return:
-            Typed repository scope for the Orchestration wire adapter.
-        """
-        result = LaunchDagRunScopedRepositoryDto(
-            root=self.root,
-            expected_head_commit_oid=self.expected_head_commit_oid,
-            untracked_paths=(
-                tuple(self.untracked_paths) if self.untracked_paths is not None else None
-            ),
-        )
-        return result
-
-
-class LaunchDagRunScopedSourceSchema(StrictSchemaModel):
-    """Bounded explicit multi-repository source intent forwarded to Forge."""
-
-    repositories: Annotated[
-        list[LaunchDagRunScopedRepositorySchema],
-        Field(
-            description="Exact repository roots to snapshot from the registered Workspace.",
-            min_length=1,
-            max_length=MAX_DAG_RUN_SCOPED_REPOSITORIES,
-        ),
-    ]
-
-    def to_inner_dto(self) -> LaunchDagRunScopedSourceDto:
-        """Convert the validated source intent into an immutable DTO.
-
-        Args:
-            None.
-        Return:
-            Typed scoped source for the Orchestration wire adapter.
-        """
-        result = LaunchDagRunScopedSourceDto(
-            repositories=tuple(repository.to_inner_dto() for repository in self.repositories),
-        )
-        return result
-
-
 class LaunchAutonomousDagRunRequest(StrictSchemaModel):
     """Launch or replay a backend-driven autonomous DAG run in Orchestration."""
 
@@ -537,17 +443,6 @@ class LaunchAutonomousDagRunRequest(StrictSchemaModel):
     scope: Annotated[
         WorkspaceQueryScopeSchema | None,
         Field(description="Optional operator-owned Workspace scope proof."),
-    ]
-    scoped_source: Annotated[
-        LaunchDagRunScopedSourceSchema | None,
-        Field(
-            alias="scopedSource",
-            description="Optional explicit read-only Forge source snapshot scope.",
-        ),
-    ]
-    forge_session_id: Annotated[
-        NonNilCanonicalDagRunUUID | None,
-        Field(alias="forgeSessionId", description="Optional canonical non-nil Forge session UUID."),
     ]
     participant_id: Annotated[
         NonNilCanonicalDagRunUUID | None,
@@ -738,9 +633,6 @@ class LaunchAutonomousDagRunRequest(StrictSchemaModel):
             Immutable autonomous DAG-run launch command DTO.
         """
         scope_dto = self.scope.to_inner_dto() if self.scope is not None else None
-        scoped_source_dto = (
-            self.scoped_source.to_inner_dto() if self.scoped_source is not None else None
-        )
         slots_dto = (
             tuple(slot.to_inner_dto() for slot in self.agent_slots)
             if self.agent_slots is not None
@@ -811,8 +703,6 @@ class LaunchAutonomousDagRunRequest(StrictSchemaModel):
             default_worktree_path=self.default_worktree_path,
             forge_context=DagRunForgeContextDto(
                 scope=scope_dto,
-                scoped_source=scoped_source_dto,
-                forge_session_id=self.forge_session_id,
                 participant_id=self.participant_id,
             ),
             wave_resume=wave_resume_dto,

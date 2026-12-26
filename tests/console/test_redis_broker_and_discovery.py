@@ -474,14 +474,14 @@ async def test_workspace_skills_cache_hits_and_busts_on_skill_edit(
                         "entries": [
                             {
                                 "status": "registered",
-                                "locator": "v1:loc:ws",
+                                "locator": f"hf1:{_LOCATION_ID}:1:d3M",
                                 "display_name": "Repo",
                                 "workspace": {
                                     "workspace_id": _WORKSPACE_ID,
                                     "workspace_revision": 1,
                                     "location_id": _LOCATION_ID,
                                     "root_path_base64": _encode_forge_root(ws_root),
-                                    "root_fingerprint": "f" * 64,
+                                    "root_fingerprint": "f" * 32,
                                     "created_at_ms": 100,
                                     "updated_at_ms": 200,
                                 },

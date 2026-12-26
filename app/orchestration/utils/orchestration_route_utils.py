@@ -72,20 +72,3 @@ def orchestration_http_response[ResultDictT, ResponseSchema: BaseModel](
         ) from error
     response.status_code = outcome.status_code
     return result
-
-
-def validate_workspace_scope(*, workspace_id: UUID, request_scope_workspace_id: UUID) -> None:
-    """Fail closed when a selector's scope differs from its route identity.
-
-    Args:
-        workspace_id: Workspace selected by the public route.
-        request_scope_workspace_id: Workspace carried by the source scope.
-    """
-    if workspace_id.int == 0 or workspace_id != request_scope_workspace_id:
-        raise OrchestrationExcept(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            code="orchestration_invalid_request",
-            message="Forge dashboard scope does not match the Workspace path",
-            retryable=False,
-            workspace_id=workspace_id,
-        )

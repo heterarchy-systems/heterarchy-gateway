@@ -18,12 +18,6 @@ from app.orchestration.routers.dag_run.orchestration_dag_run_run_routers import 
 from app.orchestration.routers.dag_run.orchestration_dag_run_turn_routers import (
     router as dag_run_turn_router,
 )
-from app.orchestration.routers.forge_bridge.orchestration_forge_bridge_routers import (
-    router as forge_bridge_router,
-)
-from app.orchestration.routers.forge_dashboard.orchestration_forge_dashboard_routers import (
-    router as forge_dashboard_router,
-)
 from app.orchestration.routers.organization.orchestration_native_organization_routers import (
     router as native_organization_router,
 )
@@ -72,7 +66,4 @@ router.include_router(dag_run_router)
 router.include_router(dag_run_driver_router)
 router.include_router(dag_run_turn_router)
 router.include_router(dag_run_event_router)
-
-router.include_router(forge_bridge_router)
-router.include_router(forge_dashboard_router)
 router.include_router(realtime_router)

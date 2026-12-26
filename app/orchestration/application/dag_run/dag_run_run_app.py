@@ -13,7 +13,6 @@ from app.orchestration.application.dag_run.dag_run_run_parsers import (
     parse_dag_run_inspection,
     parse_dag_run_list,
     parse_delete_dag_run,
-    parse_forge_create_dag_run,
     parse_killed_members,
     validate_create_dag_run_status,
     validate_create_scope,
@@ -21,7 +20,6 @@ from app.orchestration.application.dag_run.dag_run_run_parsers import (
 from app.orchestration.application.inner_dto.dag_run.dag_run_run_inner_dto import (
     AddDagRunMemberCommandDto,
     CreateDagRunCommandDto,
-    ForgeCreateDagRunCommandDto,
     KillDagRunMemberCommandDto,
 )
 from app.orchestration.application.inner_dto.orchestration_outcome_dto import (
@@ -32,7 +30,6 @@ from app.orchestration.application.inner_dto.types.dag_run.dag_run_run_types imp
     DagRunInspectionResponseDict,
     DagRunListResponseDict,
     DeleteDagRunResponseDict,
-    ForgeCreateDagRunResponseDict,
     KillDagRunMemberResponseDict,
 )
 from app.orchestration.application.inner_dto.types.dag_run.dag_run_state_types import (
@@ -45,7 +42,6 @@ from app.orchestration.application.orchestration_command_utils import (
 from app.orchestration.schema.dag_run.orchestration_dag_run_run_schema import (
     AddDagRunMemberRequest,
     CreateDagRunRequest,
-    ForgeCreateDagRunRequest,
     KillDagRunMemberRequest,
 )
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
@@ -90,39 +86,6 @@ class DagRunApplication:
             method="POST",
             path=path,
             parse_result=partial(parse_create_dag_run, expected_workspace_id=workspace_id),
-            body=command.to_dict(),
-            result_statuses=(status.HTTP_200_OK, status.HTTP_201_CREATED),
-            validate_result_status=validate_create_dag_run_status,
-            workspace_id=workspace_id,
-            exchange_policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
-            params=None,
-        )
-        return result
-
-    async def forge_create_dag_run(
-        self,
-        workspace_id: UUID,
-        request: ForgeCreateDagRunRequest,
-    ) -> OrchestrationOutcomeDto[ForgeCreateDagRunResponseDict]:
-        """Create or replay a DAG run from a validated Forge baseline member.
-
-        Args:
-            workspace_id: Workspace selected by the Gateway path.
-            request: Strict Forge-backed run command.
-        Return:
-            Source status and typed run creation result.
-        """
-        validate_create_scope(workspace_id=workspace_id, scope=request.scope)
-        command: ForgeCreateDagRunCommandDto = request.to_inner_dto()
-        path = f"/v1/workspaces/{workspace_id}/dag-runs/forge-create"
-        result = await execute_orchestration_operation(
-            calling=self._calling,
-            method="POST",
-            path=path,
-            parse_result=partial(
-                parse_forge_create_dag_run,
-                expected_workspace_id=workspace_id,
-            ),
             body=command.to_dict(),
             result_statuses=(status.HTTP_200_OK, status.HTTP_201_CREATED),
             validate_result_status=validate_create_dag_run_status,

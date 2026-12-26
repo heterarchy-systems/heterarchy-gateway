@@ -54,20 +54,6 @@ class LaunchDagRunMcpServerRequestDict(TypedDict, total=True, closed=True):
     hasReadPin: NotRequired[bool]
 
 
-class LaunchDagRunScopedRepositoryDict(TypedDict, total=True, closed=True):
-    """One explicit repository root forwarded to Orchestration without path normalization."""
-
-    root: str
-    expectedHeadCommitOid: str
-    untrackedPaths: NotRequired[list[str]]
-
-
-class LaunchDagRunScopedSourceDict(TypedDict, total=True, closed=True):
-    """Explicit repository roots and untracked inputs for a Forge-owned read-only baseline."""
-
-    repositories: list[LaunchDagRunScopedRepositoryDict]
-
-
 class LaunchAutonomousDagRunRequestDict(TypedDict, total=True, closed=True):
     """Complete camelCase command forwarded to Orchestration DAG-run launch."""
 
@@ -87,7 +73,6 @@ class LaunchAutonomousDagRunRequestDict(TypedDict, total=True, closed=True):
     approvalMode: NotRequired[str]
     permissions: NotRequired[ExecutionPermissionsDict]
     scope: NotRequired[WorkspaceQueryScopeDict]
-    forgeSessionId: NotRequired[str]
     participantId: NotRequired[str]
     startFromWaveIndex: NotRequired[UInt32]
     priorWaveContext: NotRequired[str]
@@ -101,7 +86,6 @@ class LaunchAutonomousDagRunRequestDict(TypedDict, total=True, closed=True):
     settlementMode: NotRequired[str]
     ceoFullDelegation: NotRequired[bool]
     allowDegradedCeoSettlement: NotRequired[bool]
-    scopedSource: NotRequired[LaunchDagRunScopedSourceDict]
 
 
 class PauseAutonomousDagRunRequestDict(TypedDict, total=True, closed=True):
@@ -118,7 +102,6 @@ class ResumeAutonomousDagRunRequestDict(TypedDict, total=True, closed=True):
     approvalMode: NotRequired[str]
     permissions: NotRequired[ExecutionPermissionsDict]
     excludedModels: NotRequired[list[str]]
-    forgeSessionId: NotRequired[str]
 
 
 class LaunchAutonomousDagRunResponseDict(TypedDict, total=True, closed=True):

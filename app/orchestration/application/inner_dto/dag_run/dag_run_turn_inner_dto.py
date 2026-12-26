@@ -53,7 +53,6 @@ class DispatchDagRunTurnCommandDto:
     dispatched_at_ms: UnixTimestampMs | None
     clean_exit_output_commit_oid: str | None
     clean_exit_output_tree_blake3_hex: str | None
-    forge_session_id: UUID | None
     allow_subagents: bool
 
     def to_dict(self) -> DispatchDagRunTurnRequestDict:
@@ -65,7 +64,6 @@ class DispatchDagRunTurnCommandDto:
             Closed typed DAG-run dispatch request.
         """
         mcp_grant = self.mcp_grant.to_dict() if self.mcp_grant is not None else None
-        forge_session_id = str(self.forge_session_id) if self.forge_session_id is not None else None
         result = DispatchDagRunTurnRequestDict(
             snapshotRequestId=str(self.snapshot_request_id),
             snapshotId=str(self.snapshot_id),
@@ -80,7 +78,6 @@ class DispatchDagRunTurnCommandDto:
             dispatchedAtMs=self.dispatched_at_ms,
             cleanExitOutputCommitOid=self.clean_exit_output_commit_oid,
             cleanExitOutputTreeBlake3Hex=self.clean_exit_output_tree_blake3_hex,
-            forgeSessionId=forge_session_id,
             allowSubagents=self.allow_subagents,
         )
         return result

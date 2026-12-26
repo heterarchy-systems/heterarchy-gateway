@@ -10,7 +10,6 @@ from app.shared.types.wire_scalar_types import (
     INT64_MAX,
     INT64_MIN,
     UINT32_MAX,
-    UINT64_MAX,
     parse_wire_uuid,
 )
 
@@ -65,25 +64,6 @@ def require_wire_object(
         label=label,
     )
     result: JsonObject = payload
-    return result
-
-
-def normalize_omitted_wire_fields(payload: JsonValue, field_names: tuple[str, ...]) -> JsonValue:
-    """Copy a JSON object and populate missing listed optional keys with explicit None.
-
-    Args:
-        payload: Decoded upstream JSON value.
-        field_names: Declared wire field names that may be omitted when null.
-    Return:
-        Shallow dict copy with missing fields set to None, or payload unchanged.
-    """
-    if not isinstance(payload, dict):
-        result = payload
-        return result
-    normalized: JsonObject = dict(payload)
-    for field_name in field_names:
-        normalized.setdefault(field_name, None)
-    result = normalized
     return result
 
 
@@ -166,19 +146,6 @@ def parse_wire_uint32(value: JsonValue, *, label: str) -> int:
         Validated integer within [0, 2**32 - 1].
     """
     result = parse_wire_int(value=value, minimum=0, maximum=UINT32_MAX, label=label)
-    return result
-
-
-def parse_wire_uint64(value: JsonValue, *, label: str) -> int:
-    """Parse one strict unsigned 64-bit wire integer.
-
-    Args:
-        value: Decoded JSON field value.
-        label: Field label included in validation errors.
-    Return:
-        Validated integer within [0, 2**64 - 1].
-    """
-    result = parse_wire_int(value=value, minimum=0, maximum=UINT64_MAX, label=label)
     return result
 
 

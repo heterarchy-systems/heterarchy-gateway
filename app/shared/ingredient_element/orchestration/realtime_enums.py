@@ -26,7 +26,6 @@ class RealtimeEventKindEnum(StrEnum):
     DAG_RUN_MEMBER_STATE_CHANGED = "dag_run_member_state_changed"
     DAG_RUN_EVENT_POSTED = "dag_run_event_posted"
     DAG_RUN_VERDICT_RECORDED = "dag_run_verdict_recorded"
-    SETTLEMENT_PROJECTED = "settlement_projected"
 
 
 class RealtimeResyncUnitReasonEnum(StrEnum):

@@ -1,6 +1,8 @@
 """ASGI and security boundary tests for the Mixed workspace/global skills catalog."""
 
+import asyncio
 import base64
+from collections.abc import AsyncIterator
 from pathlib import Path
 
 import httpx
@@ -72,10 +74,10 @@ def _build_forge_handler(
                         "error": {
                             "code": err_code,
                             "message": err_message,
-                            "category": "auth",
+                            "category": "authentication",
                             "retryable": False,
-                            "recovery_action": "reauthenticate",
-                            "recovery_hint": "Provide a valid Forge authorization token.",
+                            "recovery_action": "authenticate",
+                            "recovery_hint": "",
                             "readback": None,
                         },
                     },
@@ -114,8 +116,8 @@ def _build_forge_handler(
                     entries.append(
                         {
                             "status": "unavailable",
-                            "locator": "v1:loc:ws",
-                            "reason": "directory missing",
+                            "locator": f"hf1:{_LOCATION_ENABLED_ID}:5:d3M",
+                            "reason": "CONTROL_WORKSPACE_STATE_UNAVAILABLE",
                             "known_workspace_id": _WORKSPACE_ID,
                         }
                     )
@@ -123,14 +125,14 @@ def _build_forge_handler(
                     entries.append(
                         {
                             "status": "registered",
-                            "locator": "v1:loc:ws",
+                            "locator": f"hf1:{_LOCATION_ENABLED_ID}:5:d3M",
                             "display_name": "Target Repo",
                             "workspace": {
                                 "workspace_id": _WORKSPACE_ID,
                                 "workspace_revision": 3,
                                 "location_id": _LOCATION_ENABLED_ID,
                                 "root_path_base64": _encode_forge_root(workspace_root),
-                                "root_fingerprint": "f" * 64,
+                                "root_fingerprint": "f" * 32,
                                 "created_at_ms": 100,
                                 "updated_at_ms": 200,
                             },
@@ -367,7 +369,7 @@ def test_workspace_skills_handles_missing_workspace_404_and_forge_error_propagat
         .with_handler(
             _build_forge_handler(
                 workspace_root=tmp_path,
-                location_error=(400, "AUTH_FAILED", "Invalid Forge token"),
+                location_error=(400, "AUTH_FAILED", "authentication failed"),
                 observed_requests=None,
             )
         )
@@ -398,6 +400,48 @@ def test_workspace_skills_handles_missing_workspace_404_and_forge_error_propagat
         )
     assert denied_res.status_code == 400
     assert denied_res.json()["failures"][0]["kind"] == "forge_source"
+
+
+def test_workspace_skills_attributes_forge_transport_failure_and_gateway_deadline() -> None:
+    """A lost Forge is a Forge 502; an exceeded deadline is a Gateway 504 that cancels the read."""
+    cancelled: list[bool] = []
+
+    class _StalledBody(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            try:
+                await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                cancelled.append(True)
+                raise
+            yield b"{}"
+
+    def lost(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("forge down", request=request)
+
+    def stalled(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=_StalledBody())
+
+    cases: dict[str, tuple[RequestHandler, int, str, str]] = {
+        "transport": (lost, 502, "forge", "forge_gateway"),
+        "deadline": (stalled, 504, "gateway", "mixed_gateway_timeout"),
+    }
+    for name, (handler, expected_status, backend, kind) in cases.items():
+        with (
+            GatewayTestClientBuilder()
+            .with_global_skill_roots(())
+            .with_plugin_skill_roots(())
+            .with_handler(handler)
+            .build_client() as client
+        ):
+            response = client.get(
+                _SKILLS_PATH,
+                params={"workspaceId": _WORKSPACE_ID},
+                headers={"X-Forge-Authorization": "Bearer forge-token"},
+            )
+        assert response.status_code == expected_status, (name, response.text)
+        failures = response.json()["failures"]
+        assert [(item["backend"], item["kind"]) for item in failures] == [(backend, kind)], name
+    assert cancelled == [True]
 
 
 def test_workspace_skills_rejects_symlinks_caps_file_bytes_and_caps_count(tmp_path: Path) -> None:
@@ -664,14 +708,14 @@ def test_workspace_skills_isolates_unrelated_unavailable_forge_locations(
                         "entries": [
                             {
                                 "status": "registered",
-                                "locator": "v1:loc:ws",
+                                "locator": f"hf1:{_LOCATION_ENABLED_ID}:5:d3M",
                                 "display_name": "Healthy Repo",
                                 "workspace": {
                                     "workspace_id": _WORKSPACE_ID,
                                     "workspace_revision": 1,
                                     "location_id": _LOCATION_ENABLED_ID,
                                     "root_path_base64": _encode_forge_root(healthy_ws),
-                                    "root_fingerprint": "a" * 64,
+                                    "root_fingerprint": "a" * 32,
                                     "created_at_ms": 100,
                                     "updated_at_ms": 200,
                                 },

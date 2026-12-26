@@ -185,23 +185,6 @@ class _IntegratedMockBackend:
                         },
                     },
                 )
-            if op == "activity.list":
-                return httpx.Response(
-                    status.HTTP_200_OK,
-                    json={
-                        "forge_api": 1,
-                        "request_id": req_id,
-                        "ok": True,
-                        "result": {
-                            "scope": {
-                                "workspace_id": _WORKSPACE_ID,
-                                "workspace_revision": 2,
-                                "locator": locator,
-                            },
-                            "activities": [],
-                        },
-                    },
-                )
 
         if request.method == "GET" and path == f"/internal/v1/workspaces/{_WORKSPACE_ID}/scopes":
             scope = ForgeWorkspaceScope.model_validate(_forge_scope_dict())

@@ -186,7 +186,7 @@ async def assemble_optional_launch_turn_context_pack(
             workspaceId=str(workspace_id),
             project=options.project if options else None,
             workspaceHostPath=verified_root_path or request.workspace_host_path,
-            nodeId=request.dag_target.node_id if request.dag_target is not None else None,
+            nodeId=None,
             roundOrdinal=1,
             previouslyDelivered=options.previously_delivered if options else [],
             codeGraphByteBudget=(

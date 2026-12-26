@@ -21,7 +21,6 @@ from tests.shared.gateway_test_builder import GatewayTestClientBuilder
 _WORKSPACE_ID = "00000000-0000-0000-0000-000000000001"
 _DAG_RUN_ID = "00000000-0000-0000-0000-000000000002"
 _REQUEST_ID = "00000000-0000-0000-0000-000000000007"
-_FORGE_SESSION_ID = "00000000-0000-0000-0000-000000000008"
 _PARTICIPANT_ID = "00000000-0000-0000-0000-000000000006"
 _LOCATION_ID = "00000000-0000-0000-0000-000000000010"
 _WORKTREE_PATH = "/workspaces/heterarchy-worktree"
@@ -176,7 +175,6 @@ def test_launch_dag_run_forwards_omitted_and_full_payloads_and_checks_replay_sta
             "workspaceRevision": 2,
             "locator": "hf1:loc:1:root",
         },
-        "forgeSessionId": _FORGE_SESSION_ID,
         "participantId": _PARTICIPANT_ID,
         "startFromWaveIndex": 1,
         "priorWaveContext": "Wave 0 summary",
@@ -188,19 +186,6 @@ def test_launch_dag_run_forwards_omitted_and_full_payloads_and_checks_replay_sta
             {"id": "0-docs", "text": "README documents the new flag"},
         ],
         "captureBaseline": False,
-        "scopedSource": {
-            "repositories": [
-                {
-                    "root": "repo-a",
-                    "expectedHeadCommitOid": "1" * 40,
-                    "untrackedPaths": ["repo-a/new.rs"],
-                },
-                {
-                    "root": "repo-b",
-                    "expectedHeadCommitOid": "2" * 40,
-                },
-            ],
-        },
     }
     full_reply = _launch_response_payload(replayed=True, driver_status="RUNNING")
     assert isinstance(full_reply, dict) and isinstance(full_reply["run"], dict)
@@ -247,7 +232,6 @@ def test_launch_dag_run_forwards_omitted_and_full_payloads_and_checks_replay_sta
         {"id": "0-docs", "text": "README documents the new flag"},
     ]
     assert forwarded_full["captureBaseline"] is False
-    assert forwarded_full["scopedSource"] == full_request["scopedSource"]
     assert forwarded_full["teamId"] == _TEAM_ID
     assert forwarded_full["organizationId"] == _ORGANIZATION_ID
 
@@ -307,31 +291,6 @@ def test_launch_dag_run_rejects_invalid_inputs_and_foreign_scope_before_transpor
                     "personaSkillId": "../etc/passwd",
                 }
             ],
-        ),
-        "invalid_scoped_source_head": request_with_field(
-            base,
-            "scopedSource",
-            {
-                "repositories": [
-                    {
-                        "root": "repo-a",
-                        "expectedHeadCommitOid": "A" * 40,
-                    }
-                ]
-            },
-        ),
-        "unknown_scoped_source_field": request_with_field(
-            base,
-            "scopedSource",
-            {
-                "repositories": [
-                    {
-                        "root": "repo-a",
-                        "expectedHeadCommitOid": "1" * 40,
-                        "unexpected": True,
-                    }
-                ]
-            },
         ),
         "invalid_slot_persona_overlong": request_with_field(
             base,
@@ -442,7 +401,6 @@ def test_pause_and_resume_dag_run_forward_strict_contracts_and_reject_mismatches
         "defaultWorktreePath": _WORKTREE_PATH,
         "approvalMode": "full-access",
         "excludedModels": ["retired-b"],
-        "forgeSessionId": _FORGE_SESSION_ID,
     }
     for resume_status in (200, 202):
         captured_resume: list[httpx.Request] = []
@@ -470,7 +428,6 @@ def test_pause_and_resume_dag_run_forward_strict_contracts_and_reject_mismatches
             "defaultWorktreePath": _WORKTREE_PATH,
             "approvalMode": "full-access",
             "excludedModels": ["retired-b"],
-            "forgeSessionId": _FORGE_SESSION_ID,
         }
 
     captured_conflict: list[httpx.Request] = []

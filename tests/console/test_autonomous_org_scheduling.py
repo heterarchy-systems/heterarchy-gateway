@@ -15,9 +15,7 @@ from fastapi import status
 from fastapi.testclient import TestClient
 from sqlalchemy import select, update
 
-from app.console.application.hub.schedule.console_schedule_dag_scope_app import (
-    expected_forge_locator,
-)
+from app.console.application.dag_run.console_dag_run_context_app import expected_forge_locator
 from app.console.application.hub.schedule.console_schedule_team_app import (
     configured_discussion_seats,
     discussion_request_with_seats,

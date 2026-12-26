@@ -2,26 +2,6 @@
 
 from pydantic import BaseModel
 
-from app.forge.schema.activity.forge_activity_schema import ForgeActivityListResponse
-from app.forge.schema.dag.forge_dag_schema import (
-    ForgeDagReadCurrentResponse,
-    ForgeDagSettleResponse,
-)
-from app.forge.schema.dag_run.capture.forge_dag_run_capture_schema import (
-    ForgeDagRunMemberCaptureResponse,
-)
-from app.forge.schema.dag_run.convergence.forge_dag_run_convergence_schema import (
-    ForgeDagRunConvergeResponse,
-)
-from app.forge.schema.dag_run.settlement.forge_dag_run_settlement_schema import (
-    ForgeDagRunSettlementGetResponse,
-    ForgeDagRunSettleResponse,
-)
-from app.forge.schema.dag_run.workspace.forge_dag_run_workspace_schema import (
-    ForgeDagRunPurgeResponse,
-    ForgeDagRunWorkspaceGetResponse,
-    ForgeDagRunWorkspaceProvisionResponse,
-)
 from app.forge.schema.location.forge_location_schema import (
     ForgeLocationListResponse,
     ForgeLocationRemoveResponse,
@@ -30,8 +10,6 @@ from app.forge.schema.workspace.forge_workspace_inventory_schema import (
     ForgeWorkspaceInventoryResponse,
 )
 from app.forge.schema.workspace.forge_workspace_schema import ForgeWorkspaceListResponse
-from app.forge.schema.writer_lease.forge_writer_lease_schema import ForgeWriterLeaseGetResponse
-from app.mixed_module.schema.mixed_dag_run_overview_schema import MixedDagRunOverviewResponse
 from app.mixed_module.schema.mixed_workspace_skills_schema import MixedWorkspaceSkillsResponse
 from app.orchestration.schema.autonomy.orchestration_autonomy_scope_schema import (
     RegisteredWorkspaceScopeResponse,
@@ -61,7 +39,6 @@ from app.orchestration.schema.dag_run.orchestration_dag_run_run_schema import (
     DagRunInspectionResponse,
     DagRunListResponse,
     DeleteDagRunResponse,
-    ForgeCreateDagRunResponse,
     KillDagRunMemberResponse,
 )
 from app.orchestration.schema.dag_run.orchestration_dag_run_state_schema import (
@@ -79,15 +56,6 @@ from app.orchestration.schema.dag_run.orchestration_dag_run_usage_schema import 
 )
 from app.orchestration.schema.execution.orchestration_execution_schema import (
     PurgeExecutionSnapshotsResponse,
-)
-from app.orchestration.schema.forge_bridge.orchestration_forge_bridge_schema import (
-    ForgeConvergeDagRunResponse,
-    ForgeSettleDagRunResponse,
-    SyncAutonomyOutboxResponse,
-)
-from app.orchestration.schema.forge_dashboard.orchestration_forge_dashboard_schema import (
-    ForgeDagProgressResponse,
-    ForgeGoalListResponse,
 )
 from app.orchestration.schema.organization.orchestration_native_organization_schema import (
     OrganizationArchiveResponse,
@@ -166,20 +134,8 @@ def create_contract_catalog() -> dict[ContractName, type[BaseModel]]:
     result: dict[ContractName, type[BaseModel]] = {
         ContractName.FORGE_LOCATION_LIST: ForgeLocationListResponse,
         ContractName.FORGE_LOCATION_REMOVE: ForgeLocationRemoveResponse,
-        ContractName.FORGE_WORKSPACE_LIST: ForgeWorkspaceListResponse,
         ContractName.FORGE_WORKSPACE_SCOPE_SNAPSHOT: ForgeWorkspaceListResponse,
         ContractName.FORGE_WORKSPACE_INVENTORY: ForgeWorkspaceInventoryResponse,
-        ContractName.FORGE_ACTIVITY_LIST: ForgeActivityListResponse,
-        ContractName.FORGE_WRITER_LEASE_GET: ForgeWriterLeaseGetResponse,
-        ContractName.FORGE_DAG_READ_CURRENT: ForgeDagReadCurrentResponse,
-        ContractName.FORGE_DAG_SETTLE: ForgeDagSettleResponse,
-        ContractName.FORGE_DAG_RUN_WORKSPACE_PROVISION: ForgeDagRunWorkspaceProvisionResponse,
-        ContractName.FORGE_DAG_RUN_WORKSPACE_GET: ForgeDagRunWorkspaceGetResponse,
-        ContractName.FORGE_DAG_RUN_MEMBER_CAPTURE: ForgeDagRunMemberCaptureResponse,
-        ContractName.FORGE_DAG_RUN_CONVERGE: ForgeDagRunConvergeResponse,
-        ContractName.FORGE_DAG_RUN_SETTLE: ForgeDagRunSettleResponse,
-        ContractName.FORGE_DAG_RUN_SETTLEMENT_GET: ForgeDagRunSettlementGetResponse,
-        ContractName.FORGE_DAG_RUN_PURGE: ForgeDagRunPurgeResponse,
         ContractName.ORCHESTRATION_PROFILE_CREATE: ProfileCreateResponse,
         ContractName.ORCHESTRATION_PROFILE_LIST: ProfileListResponse,
         ContractName.ORCHESTRATION_PROFILE_GET: ProfileResponse,
@@ -189,8 +145,6 @@ def create_contract_catalog() -> dict[ContractName, type[BaseModel]]:
         ContractName.ORCHESTRATION_WORKSPACE_SCOPE_LIST: WorkspaceScopeListResponse,
         ContractName.ORCHESTRATION_WORKSPACE_SCOPE_REGISTER: RegisteredWorkspaceScopeResponse,
         ContractName.ORCHESTRATION_WORKSPACE_SCOPE_GET: WorkspaceScopeQueryResponse,
-        ContractName.ORCHESTRATION_FORGE_GOAL_LIST: ForgeGoalListResponse,
-        ContractName.ORCHESTRATION_FORGE_DAG_PROGRESS: ForgeDagProgressResponse,
         ContractName.ORCHESTRATION_EXECUTION_SNAPSHOT_PREPARE: ExecutionSnapshotOutcomeResponse,
         ContractName.ORCHESTRATION_EXECUTION_SNAPSHOT_GET: ExecutionSnapshotQueryResponse,
         ContractName.ORCHESTRATION_EXECUTION_SNAPSHOT_OUTPUT_STREAM: (
@@ -248,7 +202,6 @@ def create_contract_catalog() -> dict[ContractName, type[BaseModel]]:
         ContractName.ORCHESTRATION_ORGANIZATION_COLLAB_READ: OrganizationCollabInspectionResponse,
         ContractName.ORCHESTRATION_ORGANIZATION_COLLAB_DELETE: DeleteOrganizationCollabResponse,
         ContractName.ORCHESTRATION_DAG_RUN_CREATE: CreateDagRunResponse,
-        ContractName.ORCHESTRATION_DAG_RUN_FORGE_CREATE: ForgeCreateDagRunResponse,
         ContractName.ORCHESTRATION_DAG_RUN_LAUNCH: LaunchAutonomousDagRunResponse,
         ContractName.ORCHESTRATION_DAG_RUN_PAUSE: DagRunDriverControlResponse,
         ContractName.ORCHESTRATION_DAG_RUN_RESUME: DagRunDriverControlResponse,
@@ -267,12 +220,7 @@ def create_contract_catalog() -> dict[ContractName, type[BaseModel]]:
         ContractName.ORCHESTRATION_DAG_RUN_CONVERGE: ConvergeDagRunResponse,
         ContractName.ORCHESTRATION_DAG_RUN_SETTLE: ConvergeDagRunResponse,
         ContractName.ORCHESTRATION_DAG_RUN_ABORT: DagRunSchema,
-        ContractName.MIXED_DAG_RUN_OVERVIEW: MixedDagRunOverviewResponse,
-        ContractName.MIXED_DAG_RUN_FORGE_DISPATCH: DispatchDagRunTurnResponse,
         ContractName.MIXED_WORKSPACE_SKILLS: MixedWorkspaceSkillsResponse,
-        ContractName.ORCHESTRATION_DAG_RUN_FORGE_CONVERGE: ForgeConvergeDagRunResponse,
-        ContractName.ORCHESTRATION_DAG_RUN_FORGE_SETTLE: ForgeSettleDagRunResponse,
-        ContractName.ORCHESTRATION_AUTONOMY_OUTBOX_SYNC: SyncAutonomyOutboxResponse,
         ContractName.ORCHESTRATION_EVENTS: OrchestrationRealtimeData,
     }
     return result

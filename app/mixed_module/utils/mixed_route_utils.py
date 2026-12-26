@@ -1,15 +1,10 @@
 """Trace, cancellation, and HTTP response handling for Mixed routes."""
 
-import asyncio
-from time import perf_counter
-from uuid import UUID, uuid4
+from uuid import uuid4
 
-from fastapi import HTTPException, Request, Response, status
+from fastapi import Request, Response, status
 from fastapi.exceptions import RequestValidationError
 
-from app.mixed_module.application.inner_dto.mixed_dag_run_overview_inner_dto import (
-    MixedDagRunOverviewInnerDto,
-)
 from app.mixed_module.application.inner_dto.mixed_dependency_failure_inner_dto import (
     MixedDependencyFailureSetDto,
 )
@@ -17,34 +12,14 @@ from app.mixed_module.application.mixed_application_utils import (
     dependency_failure_set,
     gateway_deadline_failure,
 )
-from app.mixed_module.application.mixed_dag_run_dispatch_app import MixedDagRunDispatchApplication
-from app.mixed_module.application.mixed_dag_run_overview_app import (
-    MixedDagRunOverviewApplication,
-)
 from app.mixed_module.exceptions.mixed_exceptions import (
-    MixedDependencyFailureError,
     MixedDependencyFailureResponse,
 )
-from app.mixed_module.schema.mixed_dag_run_dispatch_schema import ForgeDispatchDagRunTurnRequest
-from app.mixed_module.schema.mixed_dag_run_overview_schema import (
-    MixedDagRunOverviewResponse,
-)
-from app.orchestration.exceptions.orchestration_exceptions import (
-    OrchestrationBackendErrorResponse,
-)
-from app.orchestration.schema.dag_run.orchestration_dag_run_turn_schema import (
-    DispatchDagRunTurnResponse,
-)
-from app.orchestration.utils.orchestration_route_utils import orchestration_http_response
-from app.shared.api_calling_box.forge_calling import ForgeCalling
-from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.filter_module.base_filter import BaseFilter
-from app.shared.filter_module.mixed_module_filter import MixedDagRunOverviewFilter
 from app.shared.ingredient_element.gateway.mixed_enums import MixedDependencyFailureTagEnum
 from app.shared.ingredient_element.gateway.request_trace_enums import (
     UpstreamOutcome,
 )
-from app.shared.settings_modules.gateway_settings import GatewayRuntimeSettings
 from app.shared.tracing.request_trace import RequestTrace, TraceStore
 from app.shared.types.upstream_payload import model_to_json_value
 from app.shared.utils.query_validation import checked_query_filter
@@ -183,157 +158,5 @@ def build_mixed_timeout_response(
         response=response,
         trace=trace,
         stage_started=stage_started,
-    )
-    return result
-
-
-class MixedRouteExecutor:
-    """Own request tracing, deadline, and response handling for Mixed reads."""
-
-    def __init__(
-        self,
-        forge_calling: ForgeCalling,
-        orchestration_calling: OrchestrationCalling,
-        runtime_settings: GatewayRuntimeSettings,
-        trace_store: TraceStore,
-    ) -> None:
-        """Bind the request-specific callers and runtime policies.
-
-        Args:
-            forge_calling: Caller carrying the Forge authorization header.
-            orchestration_calling: Caller carrying the Orchestration header.
-            runtime_settings: Configured request deadline.
-            trace_store: Bounded request trace store.
-        Return:
-            None.
-        """
-        self._forge_calling = forge_calling
-        self._orchestration_calling = orchestration_calling
-        self._runtime_settings = runtime_settings
-        self._trace_store = trace_store
-
-    async def execute_dag_run_overview(
-        self,
-        request: Request,
-        response: Response,
-        workspace_id: UUID,
-        dag_run_id: UUID,
-        filters: MixedDagRunOverviewFilter,
-    ) -> MixedDagRunOverviewResponse | MixedDependencyFailureResponse:
-        """Execute the filtered Mixed DAG-run overview request.
-
-        Args:
-            request: Incoming request retaining the original query multimap.
-            response: HTTP response for trace and upstream source status.
-            workspace_id: Workspace identity selected by the route path.
-            dag_run_id: DAG-run identity selected by the route path.
-            filters: Required Forge caller context and optional observations.
-        Return:
-            Validated overview or preserved dependency failure response.
-        """
-        trace = start_mixed_trace(response=response)
-        checked_filters = checked_traced_query_filter(
-            request=request,
-            filters=filters,
-            trace_store=self._trace_store,
-            trace=trace,
-        )
-        application = MixedDagRunOverviewApplication(
-            forge_calling=self._forge_calling.with_trace(trace=trace),
-            orchestration_calling=self._orchestration_calling.with_trace(trace=trace),
-        )
-        stage_started = perf_counter()
-        try:
-            async with asyncio.timeout(self._runtime_settings.http_timeout_seconds):
-                outcome = await application.execute(
-                    workspace_id=workspace_id, dag_run_id=dag_run_id, filters=checked_filters
-                )
-        except TimeoutError:
-            result = build_mixed_timeout_response(
-                trace_store=self._trace_store,
-                response=response,
-                trace=trace,
-                stage_started=stage_started,
-            )
-            return result
-        match outcome:
-            case MixedDependencyFailureSetDto():
-                result = build_mixed_failure_response(
-                    trace_store=self._trace_store,
-                    failure=outcome,
-                    response=response,
-                    trace=trace,
-                    stage_started=stage_started,
-                )
-                return result
-            case MixedDagRunOverviewInnerDto() if not outcome.matches_filter:
-                public_response = MixedDagRunOverviewResponse.model_validate(outcome.to_dict())
-                inner_json = model_to_json_value(model=public_response)
-                trace.record_stage(name="BFF compose", started=stage_started, status="success")
-                trace.finish(
-                    status=status.HTTP_404_NOT_FOUND, inner_dto=inner_json, public_response=None
-                )
-                record_mixed_trace(trace_store=self._trace_store, trace=trace)
-                raise HTTPException(
-                    status.HTTP_404_NOT_FOUND,
-                    detail="No DAG-run overview matches the requested observations",
-                    headers={"X-Trace-ID": trace.trace_id},
-                )
-            case MixedDagRunOverviewInnerDto():
-                result = MixedDagRunOverviewResponse.model_validate(outcome.to_dict())
-                trace.record_stage(name="BFF compose", started=stage_started, status="success")
-                public_json = model_to_json_value(model=result)
-                trace.finish(
-                    status=status.HTTP_200_OK, inner_dto=public_json, public_response=public_json
-                )
-                record_mixed_trace(trace_store=self._trace_store, trace=trace)
-                return result
-
-
-async def execute_forge_dispatch(
-    *,
-    forge_calling: ForgeCalling,
-    orchestration_calling: OrchestrationCalling,
-    response: Response,
-    workspace_id: UUID,
-    dag_run_id: UUID,
-    member_id: UUID,
-    payload: ForgeDispatchDagRunTurnRequest,
-) -> (
-    DispatchDagRunTurnResponse | OrchestrationBackendErrorResponse | MixedDependencyFailureResponse
-):
-    """Resolve the current Forge lease and execute one typed Orchestration dispatch turn.
-
-    Args:
-        forge_calling: Request-scoped Forge upstream caller.
-        orchestration_calling: Request-scoped Orchestration upstream caller.
-        response: HTTP response retaining upstream status codes.
-        workspace_id: Workspace identity selected by the route path.
-        dag_run_id: DAG-run identity selected by the route path.
-        member_id: DAG-run member identity selected by the route path.
-        payload: Dispatch request carrying scope, lease fence, and snapshot identity.
-    Return:
-        Validated dispatch response, Orchestration error envelope, or Mixed dependency failure.
-    """
-    try:
-        outcome = await MixedDagRunDispatchApplication(
-            forge_calling=forge_calling,
-            orchestration_calling=orchestration_calling,
-        ).dispatch_turn(
-            workspace_id=workspace_id,
-            dag_run_id=dag_run_id,
-            member_id=member_id,
-            request=payload,
-        )
-    except MixedDependencyFailureError as error:
-        failure = dependency_failure_set(errors=(error,))
-        response.status_code = failure.status_code
-        failed = MixedDependencyFailureResponse.model_validate(failure.to_dict())
-        return failed
-    result = orchestration_http_response(
-        outcome=outcome,
-        response=response,
-        response_model=DispatchDagRunTurnResponse,
-        workspace_id=workspace_id,
     )
     return result

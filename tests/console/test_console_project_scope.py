@@ -427,10 +427,10 @@ def test_console_project_ensure_scope_recovers_root_conflict_via_inventory_and_r
                     "ok": False,
                     "error": {
                         "code": "WORKSPACE_ROOT_CONFLICT",
-                        "message": "Conflict with an existing Workspace root",
-                        "category": "conflict",
+                        "message": "the Workspace root no longer matches",
+                        "category": "workspace_state",
                         "retryable": False,
-                        "recovery_action": "read_back",
+                        "recovery_action": "inspect_workspace",
                         "recovery_hint": "",
                         "readback": None,
                     },

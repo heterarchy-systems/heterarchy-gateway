@@ -134,10 +134,6 @@ class _DispatchDagRunTurnBase(StrictSchemaModel):
             description="Clean-exit nonzero output tree digest, or null.",
         ),
     ]
-    forge_session_id: Annotated[
-        NonNilDagRunUUID | None,
-        Field(alias="forgeSessionId", description="Forge session UUID, or null."),
-    ]
 
     @model_validator(mode="after")
     def validate_dispatch_controls(self) -> Self:
@@ -148,8 +144,8 @@ class _DispatchDagRunTurnBase(StrictSchemaModel):
         Return:
             Validated immutable dispatch request.
         """
-        if not self.default_worktree_path.strip() and self.forge_session_id is None:
-            raise ValueError("An empty worktree path requires a Forge session UUID")
+        if not self.default_worktree_path.strip():
+            raise ValueError("defaultWorktreePath must not be blank")
         if (self.clean_exit_output_commit_oid is None) != (
             self.clean_exit_output_tree_blake3_hex is None
         ):

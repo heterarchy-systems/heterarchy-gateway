@@ -142,6 +142,9 @@ def test_settings_boundaries_reject_missing_and_invalid_inputs(
         "excluded_build_root_relative_rejected": lambda: (
             GatewaySettingsBuilder().with_excluded_build_root("relative/path").build_runtime()
         ),
+        "excluded_build_root_single_dot_rejected": lambda: (
+            GatewaySettingsBuilder().with_excluded_build_root("/srv/./build").build_runtime()
+        ),
         "console_media_dir_under_excluded_root": lambda: (
             GatewaySettingsBuilder()
             .with_excluded_build_root("/Volumes/256.SSD/RustBuild")

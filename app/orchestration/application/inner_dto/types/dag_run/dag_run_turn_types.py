@@ -44,7 +44,6 @@ class DispatchDagRunTurnRequestDict(TypedDict, total=True, closed=True):
     dispatchedAtMs: UnixTimestampMs | None
     cleanExitOutputCommitOid: str | None
     cleanExitOutputTreeBlake3Hex: str | None
-    forgeSessionId: str | None
     allowSubagents: bool
 
 

@@ -1,14 +1,12 @@
-"""Typed Forge command failure envelopes and readback identities."""
+"""Typed Forge command failure envelopes."""
 
-from typing import Annotated, Literal
+from typing import Annotated
 
 from fastapi import status
 from pydantic import Field
 
 from app.forge.application.inner_dto.forge_envelope_dto import (
     ForgeCommandFailureEnvelopeDto,
-    ForgeDagRunSettlementReadbackDto,
-    ForgeDagRunWorkspaceReadbackDto,
     ForgeWireErrorDto,
 )
 from app.forge.schema.types.forge_types import (
@@ -21,73 +19,12 @@ from app.shared.base_schema import StrictSchemaModel
 from app.shared.exception.forge_exception import ForgeErrorResponse
 from app.shared.ingredient_element.forge.forge_enums import (
     ForgeErrorCodeEnum,
-    ForgeReadbackKindEnum,
 )
 from app.shared.types.http_types import (
     ResponseModelDefinition,
     ResponseModels,
     build_response_models,
 )
-
-
-class ForgeDagRunWorkspaceReadback(StrictSchemaModel):
-    """Durable identity for DAG-run workspace readback after unknown outcome."""
-
-    kind: Annotated[
-        Literal[ForgeReadbackKindEnum.DAG_RUN_WORKSPACE],
-        Field(description="Readback identity kind."),
-    ]
-    workspace_id: Annotated[ForgeUUID, Field(description="Workspace identity.")]
-    dag_run_id: Annotated[ForgeUUID, Field(description="DAG-run identity.")]
-    member_id: Annotated[ForgeUUID, Field(description="DAG-run member identity.")]
-
-    def to_inner_dto(self) -> ForgeDagRunWorkspaceReadbackDto:
-        """Build an immutable DAG-run workspace readback DTO.
-
-        Args:
-            None.
-        Return:
-            Typed workspace readback identity.
-        """
-        result = ForgeDagRunWorkspaceReadbackDto(
-            workspace_id=self.workspace_id,
-            dag_run_id=self.dag_run_id,
-            member_id=self.member_id,
-        )
-        return result
-
-
-class ForgeDagRunSettlementReadback(StrictSchemaModel):
-    """Durable identity for DAG-run settlement readback after unknown outcome."""
-
-    kind: Annotated[
-        Literal[ForgeReadbackKindEnum.DAG_RUN_SETTLEMENT],
-        Field(description="Readback identity kind."),
-    ]
-    workspace_id: Annotated[ForgeUUID, Field(description="Workspace identity.")]
-    dag_run_id: Annotated[ForgeUUID, Field(description="DAG-run identity.")]
-    settlement_id: Annotated[ForgeUUID, Field(description="DAG-run settlement identity.")]
-
-    def to_inner_dto(self) -> ForgeDagRunSettlementReadbackDto:
-        """Build an immutable DAG-run settlement readback DTO.
-
-        Args:
-            None.
-        Return:
-            Typed settlement readback identity.
-        """
-        result = ForgeDagRunSettlementReadbackDto(
-            workspace_id=self.workspace_id,
-            dag_run_id=self.dag_run_id,
-            settlement_id=self.settlement_id,
-        )
-        return result
-
-
-type ForgeReadbackHint = Annotated[
-    ForgeDagRunWorkspaceReadback | ForgeDagRunSettlementReadback,
-    Field(discriminator="kind"),
-]
 
 
 class ForgeWireError(StrictSchemaModel):
@@ -100,8 +37,14 @@ class ForgeWireError(StrictSchemaModel):
     recovery_action: Annotated[str, Field(description="Source recovery action.")]
     recovery_hint: Annotated[str, Field(description="Source recovery guidance, possibly empty.")]
     readback: Annotated[
-        ForgeReadbackHint | None,
-        Field(description="Durable operation identity for Source readback, when available."),
+        None,
+        Field(
+            description=(
+                "Source readback key; only null is accepted. Forge attaches one on UNKNOWN_OUTCOME "
+                "(202) for workspace.register (kind workspace_registration) and location.remove "
+                "(kind location_removal), which the Gateway answers with 502 forge_invalid_payload."
+            )
+        ),
     ]
 
     def to_inner_dto(self) -> ForgeWireErrorDto:
@@ -112,7 +55,6 @@ class ForgeWireError(StrictSchemaModel):
         Return:
             Typed Forge failure details.
         """
-        readback = self.readback.to_inner_dto() if self.readback is not None else None
         result = ForgeWireErrorDto(
             code=ForgeErrorCodeEnum(self.code),
             message=self.message,
@@ -120,7 +62,7 @@ class ForgeWireError(StrictSchemaModel):
             retryable=self.retryable,
             recovery_action=self.recovery_action,
             recovery_hint=self.recovery_hint,
-            readback=readback,
+            readback=self.readback,
         )
         return result
 

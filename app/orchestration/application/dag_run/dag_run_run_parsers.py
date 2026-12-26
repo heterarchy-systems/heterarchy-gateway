@@ -21,7 +21,6 @@ from app.orchestration.application.inner_dto.dag_run.dag_run_run_inner_dto impor
     DagRunInspectionInnerDto,
     DagRunListInnerDto,
     DeleteDagRunInnerDto,
-    ForgeCreateDagRunInnerDto,
     KillDagRunMemberInnerDto,
 )
 from app.orchestration.application.inner_dto.dag_run.dag_run_state_inner_dto import (
@@ -29,15 +28,11 @@ from app.orchestration.application.inner_dto.dag_run.dag_run_state_inner_dto imp
     DagRunMemberDto,
     DagRunVerificationPanelDto,
 )
-from app.orchestration.application.inner_dto.orchestration_execution_dto import (
-    PrincipalIdentityDto,
-)
 from app.orchestration.application.inner_dto.types.dag_run.dag_run_run_types import (
     CreateDagRunResponseDict,
     DagRunInspectionResponseDict,
     DagRunListResponseDict,
     DeleteDagRunResponseDict,
-    ForgeCreateDagRunResponseDict,
     KillDagRunMemberResponseDict,
 )
 from app.orchestration.application.inner_dto.types.dag_run.dag_run_state_types import (
@@ -59,7 +54,6 @@ from app.shared.ingredient_element.orchestration.dag_run_enums import (
     EscalationLifecycleStatusEnum,
     SettlementQualityEnum,
 )
-from app.shared.ingredient_element.orchestration.principal_enums import PrincipalKindEnum
 from app.shared.types.threaded_mapping import threaded_map
 from app.shared.types.wire_scalar_types import parse_wire_enum, parse_wire_uuid
 from app.shared.utils.wire_type_validation import (
@@ -136,7 +130,7 @@ def validate_create_scope(
 
     Args:
         workspace_id: Workspace selected by the Gateway path.
-        scope: Optional or required Workspace scope from a public DAG-run command.
+        scope: Optional Workspace scope from a public DAG-run command.
     """
     if scope is not None and (scope.workspace_id != workspace_id or scope.location_id.int == 0):
         raise OrchestrationExcept(
@@ -150,7 +144,7 @@ def validate_create_scope(
 
 def validate_create_dag_run_status(
     status_code: int,
-    result: CreateDagRunResponseDict | ForgeCreateDagRunResponseDict,
+    result: CreateDagRunResponseDict,
 ) -> None:
     """Keep new-run and exact-replay source statuses paired with replay state.
 
@@ -180,40 +174,6 @@ def parse_create_dag_run(
     run = parse_dag_run(value=payload["run"])
     require_run_scope(expected_workspace_id=expected_workspace_id, run=run)
     result = CreateDagRunInnerDto(run=run).to_dict()
-    return result
-
-
-def parse_forge_create_dag_run(
-    value: JsonValue,
-    *,
-    expected_workspace_id: UUID,
-) -> ForgeCreateDagRunResponseDict:
-    """Parse a Forge-backed create result and its authenticated creator.
-
-    Args:
-        value: Decoded Orchestration response JSON.
-        expected_workspace_id: Workspace selected by the Gateway path.
-    Return:
-        Typed run result with the validated authenticated principal.
-    """
-    payload = require_wire_object(
-        payload=value,
-        required_keys=("run", "principal"),
-        optional_keys=(),
-    )
-    run = parse_dag_run(value=payload["run"])
-    principal_payload = require_wire_object(
-        payload=payload["principal"],
-        required_keys=("kind", "id"),
-        optional_keys=(),
-        label="DAG-run create principal",
-    )
-    principal = PrincipalIdentityDto(
-        kind=parse_wire_enum(enum_type=PrincipalKindEnum, value=principal_payload["kind"]),
-        id=parse_wire_str(value=principal_payload["id"], label="DAG-run create principal id"),
-    )
-    require_run_scope(expected_workspace_id=expected_workspace_id, run=run)
-    result = ForgeCreateDagRunInnerDto(run=run, principal=principal).to_dict()
     return result
 
 

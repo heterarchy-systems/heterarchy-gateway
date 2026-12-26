@@ -1,4 +1,4 @@
-"""Workspace scope, lease-free/ephemeral lease policy, and profile resolution for scheduled DAG runs."""
+"""Workspace scope and execution permission resolution for scheduled DAG runs."""
 
 from __future__ import annotations
 
@@ -8,11 +8,8 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 from app.console.application.dag_run.console_dag_run_context_app import (
-    assert_no_conflicting_forge_lease,
-    expected_forge_locator,
     verify_forge_workspace_scope,
     verify_or_register_orchestration_scope,
-    verify_pinned_forge_lease,
 )
 from app.console.exceptions.console_exceptions import ConsoleDagRunPreflightError
 from app.console.schema.hub.console_schedule_schema import (
@@ -49,7 +46,6 @@ from app.shared.ingredient_element.gateway.console_hub_enums import (
 __all__ = [
     "ResolvedScheduledDagContext",
     "ScheduleBlockedPreflightError",
-    "expected_forge_locator",
     "is_write_approval_mode",
     "resolve_dag_permissions",
     "resolve_scheduled_dag_context",
@@ -57,16 +53,15 @@ __all__ = [
 
 
 class ScheduleBlockedPreflightError(Exception):
-    """Raised when a scheduled action fails pre-effect scope, skill, or lease verification."""
+    """Raised when a scheduled action fails pre-effect scope or skill verification."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ResolvedScheduledDagContext:
-    """Verified scope, execution permissions, and lease context for one scheduled DAG run."""
+    """Verified scope and execution permissions for one scheduled DAG run."""
 
     query_scope: WorkspaceQueryScopeSchema
     worktree_path: str
-    forge_session_id: UUID | None
     participant_id: UUID
     permissions: ExecutionPermissionsSchema
 
@@ -211,16 +206,14 @@ async def resolve_scheduled_dag_context(
     orchestration_calling: OrchestrationCalling,
     request: ScheduledDagRequest,
     resolved_worktree_path: str,
-    now_ms: int,
 ) -> ResolvedScheduledDagContext:
-    """Validate scope and resolve lease-free, ephemeral write-lease, or pinned lease context.
+    """Validate the workspace scope and resolve the scheduled DAG-run launch context.
 
     Args:
         forge_calling: Authenticated Forge command caller.
         orchestration_calling: Authenticated Orchestration caller.
         request: Validated ScheduledDagRequest snapshot.
         resolved_worktree_path: Verified local host worktree path.
-        now_ms: Current Unix epoch milliseconds.
     Return:
         Immutable ResolvedScheduledDagContext ready for DAG-run launch.
     """
@@ -234,7 +227,7 @@ async def resolve_scheduled_dag_context(
                 workspace_request_id=uuid4(),
             )
         except ConsoleDagRunPreflightError as stale_error:
-            if request.authority is not None or stale_error.code != "SCOPE_STALE":
+            if stale_error.code != "SCOPE_STALE":
                 raise
             refreshed = await _refresh_current_forge_scope(
                 forge_calling=forge_calling,
@@ -257,43 +250,15 @@ async def resolve_scheduled_dag_context(
             orchestration_calling=orchestration_calling,
             scope=active_scope,
             locator=locator,
-            allow_register=True,
             register_request_id=uuid4(),
-            expected_registered_revision=None,
         )
         permissions = resolve_dag_permissions(approval_mode=request.approval_mode)
-        write_requested = is_write_approval_mode(approval_mode=request.approval_mode)
-        if request.authority is not None:
-            pinned = await verify_pinned_forge_lease(
-                forge_calling=forge_calling,
-                scope=active_scope,
-                writer_lease_id=request.authority.writer_lease_id,
-                expected_lease_revision=request.authority.expected_lease_revision,
-                now_ms=now_ms,
-                request_id=uuid4(),
-            )
-            return ResolvedScheduledDagContext(
-                query_scope=query_scope,
-                worktree_path=effective_worktree,
-                forge_session_id=pinned.forge_session_id,
-                participant_id=request.authority.participant_id,
-                permissions=permissions,
-            )
-        if write_requested:
-            await assert_no_conflicting_forge_lease(
-                forge_calling=forge_calling,
-                scope=active_scope,
-                locator=locator,
-                now_ms=now_ms,
-                request_id=uuid4(),
-            )
     except ConsoleDagRunPreflightError as error:
         raise ScheduleBlockedPreflightError(f"{error.schedule_prefix}: {error.message}") from error
 
     return ResolvedScheduledDagContext(
         query_scope=query_scope,
         worktree_path=effective_worktree,
-        forge_session_id=None,
         participant_id=uuid4(),
         permissions=permissions,
     )

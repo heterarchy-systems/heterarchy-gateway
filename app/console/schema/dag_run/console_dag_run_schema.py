@@ -29,7 +29,6 @@ from app.orchestration.schema.dag_run.orchestration_dag_run_state_schema import 
     DagRunMemberSchema,
     DagRunSchema,
 )
-from app.orchestration.schema.types.autonomy_types import PositiveInt64, UnsignedRevision
 from app.orchestration.schema.types.dag_run_types import (
     DagRunApprovalModeInput,
     DagRunCoordinatorProvider,
@@ -51,14 +50,9 @@ from app.shared.ingredient_element.orchestration.dag_run_enums import (
 )
 from app.shared.types.wire_scalar_types import (
     OptionalPersonaSkillIdInput,
-    WireUUID,
     fill_optional_wire_keys,
 )
 
-_DAG_TARGET_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
-    ("nodeId", None),
-    ("declaredWriteManifestBlake3Hex", None),
-)
 _CONSOLE_SLOT_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
     ("rosterName", None),
     ("objective", None),
@@ -69,9 +63,6 @@ _CONSOLE_SLOT_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
 )
 _CONSOLE_LAUNCH_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
     ("title", None),
-    ("registeredScope", None),
-    ("authority", None),
-    ("dagTarget", None),
     ("stagedDagWaves", False),
     ("autonomousCoordinator", False),
     ("executionPlan", None),
@@ -95,93 +86,6 @@ _CONSOLE_LAUNCH_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
     ("ceoFullDelegation", None),
     ("allowDegradedCeoSettlement", None),
 )
-
-
-class ConsoleRegisteredScopeInputSchema(StrictSchemaModel):
-    """Client-observed Orchestration Workspace scope snapshot for staleness verification."""
-
-    workspace_id: Annotated[
-        WireUUID,
-        Field(alias="workspaceId", description="Workspace UUID."),
-    ]
-    revision: Annotated[
-        UnsignedRevision,
-        Field(description="Observed Orchestration scope mutation revision."),
-    ]
-    location_id: Annotated[
-        WireUUID,
-        Field(alias="locationId", description="Parent Forge Location UUID."),
-    ]
-    location_revision: Annotated[
-        PositiveInt64,
-        Field(alias="locationRevision", ge=1, description="Observed Forge Location revision."),
-    ]
-    workspace_revision: Annotated[
-        PositiveInt64,
-        Field(alias="workspaceRevision", ge=1, description="Observed Forge Workspace revision."),
-    ]
-    locator: Annotated[
-        str,
-        Field(description="Canonical Forge workspace locator string."),
-    ]
-    active: Annotated[
-        bool,
-        Field(description="Whether the client observed this registered scope as active."),
-    ]
-
-
-class ConsoleDagRunAuthoritySchema(StrictSchemaModel):
-    """Explicit Forge Writer Lease and Workspace participant proof for DAG-run launch."""
-
-    writer_lease_id: Annotated[
-        NonNilCanonicalDagRunUUID,
-        Field(alias="writerLeaseId", description="Active Forge Writer Lease UUID."),
-    ]
-    expected_lease_revision: Annotated[
-        int,
-        Field(
-            alias="expectedLeaseRevision",
-            ge=1,
-            description="Expected positive Forge Writer Lease revision.",
-        ),
-    ]
-    participant_id: Annotated[
-        NonNilCanonicalDagRunUUID,
-        Field(alias="participantId", description="Canonical non-nil Workspace participant UUID."),
-    ]
-
-
-class ConsoleDagTargetSchema(StrictSchemaModel):
-    """Client-selected Forge DAG target resolved fail-closed on the server before launch."""
-
-    goal_id: Annotated[
-        str,
-        Field(alias="goalId", description="Target Forge Goal UUID string."),
-    ]
-    node_id: Annotated[
-        str | None,
-        Field(alias="nodeId", description="Optional target active DAG node UUID string."),
-    ]
-    declared_write_manifest_blake3_hex: Annotated[
-        str | None,
-        Field(
-            alias="declaredWriteManifestBlake3Hex",
-            description="Required non-zero 64-hex BLAKE3 digest of declared write paths.",
-        ),
-    ]
-
-    @model_validator(mode="before")
-    @classmethod
-    def normalize_optional_fields(cls, value: JsonValue) -> JsonValue:
-        """Supply explicit None for omitted optional DAG target keys.
-
-        Args:
-            value: Unvalidated DAG target JSON payload.
-        Return:
-            Normalized DAG target payload ready for strict validation.
-        """
-        result = fill_optional_wire_keys(value=value, defaults=_DAG_TARGET_OPTIONAL_KEYS)
-        return result
 
 
 class ConsoleLaunchAgentSlotSchema(StrictSchemaModel):
@@ -260,7 +164,7 @@ class ConsoleLaunchAgentSlotSchema(StrictSchemaModel):
 
 
 class ConsoleLaunchDagRunRequest(StrictSchemaModel):
-    """Single-call Console BFF request performing scope, lease, DAG, and CLI preflight."""
+    """Single-call Console BFF request performing scope and CLI preflight."""
 
     request_id: Annotated[
         NonNilCanonicalDagRunUUID,
@@ -297,21 +201,6 @@ class ConsoleLaunchDagRunRequest(StrictSchemaModel):
     title: Annotated[
         str | None,
         Field(description="Optional explicit DAG-run title; omit so Orchestration derives it."),
-    ]
-    registered_scope: Annotated[
-        ConsoleRegisteredScopeInputSchema | None,
-        Field(
-            alias="registeredScope",
-            description="Optional client-observed Orchestration Workspace scope snapshot.",
-        ),
-    ]
-    authority: Annotated[
-        ConsoleDagRunAuthoritySchema | None,
-        Field(description="Optional explicit Forge Writer Lease and participant proof."),
-    ]
-    dag_target: Annotated[
-        ConsoleDagTargetSchema | None,
-        Field(alias="dagTarget", description="Optional Forge DAG target resolved fail-closed."),
     ]
     staged_dag_waves: Annotated[
         bool,

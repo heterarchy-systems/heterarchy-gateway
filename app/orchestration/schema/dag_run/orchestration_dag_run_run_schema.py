@@ -7,7 +7,6 @@ from pydantic import Field, JsonValue, field_validator, model_validator
 from app.orchestration.application.inner_dto.dag_run.dag_run_run_inner_dto import (
     AddDagRunMemberCommandDto,
     CreateDagRunCommandDto,
-    ForgeCreateDagRunCommandDto,
     KillDagRunMemberCommandDto,
 )
 from app.orchestration.application.inner_dto.dag_run.dag_run_state_inner_dto import (
@@ -35,7 +34,6 @@ from app.orchestration.schema.types.dag_run_types import (
     DagRunStaffingPolicyKind,
     DagRunTerminalDisposition,
     DagRunUInt8,
-    DagRunUUID,
     DagRunWorkspaceModeInput,
     DagSettlementMode,
     EscalationLifecycleStatus,
@@ -62,16 +60,11 @@ from app.shared.types.wire_scalar_types import fill_optional_wire_keys
 MAX_DAG_RUN_MEMBERS = 12
 
 
-def _normalize_create_optional_fields(
-    value: JsonValue,
-    *,
-    include_scope: bool,
-) -> JsonValue:
+def _normalize_create_optional_fields(value: JsonValue) -> JsonValue:
     """Populate explicit None for omitted optional fields on DAG-run creation.
 
     Args:
         value: Unvalidated JSON payload.
-        include_scope: Whether `scope` is optional on this request schema.
     Return:
         Normalized payload ready for strict validation.
     """
@@ -82,8 +75,7 @@ def _normalize_create_optional_fields(
         normalized["excludedModels"] = normalized.pop("excluded_models")
     normalized.setdefault("excludedModels", None)
     normalized.setdefault("staffingPolicy", None)
-    if include_scope:
-        normalized.setdefault("scope", None)
+    normalized.setdefault("scope", None)
     result: JsonValue = normalized
     return result
 
@@ -232,7 +224,7 @@ class CreateDagRunRequest(StrictSchemaModel):
         Return:
             Normalized request payload.
         """
-        result = _normalize_create_optional_fields(value=value, include_scope=True)
+        result = _normalize_create_optional_fields(value=value)
         return result
 
     @field_validator("excluded_models")
@@ -273,126 +265,6 @@ class CreateDagRunRequest(StrictSchemaModel):
             baseline_commit_oid=self.baseline_commit_oid,
             baseline_tree_blake3_hex=self.baseline_tree_blake3_hex,
             scope=scope_dto,
-            excluded_models=_clean_excluded_models(values=self.excluded_models),
-            staffing_policy=staffing_policy,
-        )
-        return result
-
-
-class ForgeCreateDagRunRequest(StrictSchemaModel):
-    """Create a DAG run from an operator-owned Forge baseline member."""
-
-    request_id: Annotated[
-        NonNilCanonicalDagRunUUID,
-        Field(alias="requestId", description="Canonical non-nil request UUID."),
-    ]
-    title: Annotated[
-        NonBlankDagRunTitle,
-        Field(description="Nonblank display title for the DAG run.", min_length=1),
-    ]
-    max_members: Annotated[
-        UInt32,
-        Field(
-            alias="maxMembers",
-            description="Positive maximum roster size accepted by Orchestration (1..12).",
-            gt=0,
-            le=MAX_DAG_RUN_MEMBERS,
-        ),
-    ]
-    max_spawn_depth: Annotated[
-        DagRunUInt8,
-        Field(alias="maxSpawnDepth", description="Maximum nested spawn depth."),
-    ]
-    max_total_turns: Annotated[
-        UInt64,
-        Field(alias="maxTotalTurns", description="Positive maximum total DAG-run turns.", gt=0),
-    ]
-    required_verifier_quorum: Annotated[
-        UInt32,
-        Field(
-            alias="requiredVerifierQuorum",
-            description="Positive required independent verifier quorum.",
-            gt=0,
-        ),
-    ]
-    scope: Annotated[
-        WorkspaceQueryScopeSchema,
-        Field(description="Required operator-owned Workspace scope proof."),
-    ]
-    forge_session_id: Annotated[
-        NonNilCanonicalDagRunUUID,
-        Field(alias="forgeSessionId", description="Canonical non-nil Forge session UUID."),
-    ]
-    baseline_member_id: Annotated[
-        NonNilCanonicalDagRunUUID,
-        Field(alias="baselineMemberId", description="Canonical non-nil baseline member UUID."),
-    ]
-    excluded_models: Annotated[
-        list[str] | None,
-        Field(
-            alias="excludedModels",
-            description="Optional model or family identifiers excluded from DAG-run routing.",
-        ),
-    ]
-    staffing_policy: Annotated[
-        DagRunStaffingPolicyKind | None,
-        Field(
-            alias="staffingPolicy",
-            description="Optional canonical staffing policy kind (AUTO or MANUAL).",
-        ),
-    ]
-
-    @model_validator(mode="before")
-    @classmethod
-    def normalize_optional_fields(cls, value: JsonValue) -> JsonValue:
-        """Supply explicit None when optional excludedModels or staffingPolicy is omitted.
-
-        Args:
-            value: Unvalidated request payload.
-        Return:
-            Normalized request payload.
-        """
-        result = _normalize_create_optional_fields(value=value, include_scope=False)
-        return result
-
-    @field_validator("excluded_models")
-    @classmethod
-    def validate_nonblank_excluded_models(cls, value: list[str] | None) -> list[str] | None:
-        """Reject blank model identifiers in excludedModels.
-
-        Args:
-            value: Optional list of excluded model identifiers.
-        Return:
-            Validated list of excluded model identifiers or None.
-        """
-        _ = _clean_excluded_models(values=value)
-        result = value
-        return result
-
-    def to_inner_dto(self) -> ForgeCreateDagRunCommandDto:
-        """Convert the validated Forge-backed request into an immutable command.
-
-        Args:
-            None.
-        Return:
-            Complete Forge-backed DAG-run command.
-        """
-        scope = self.scope.to_inner_dto()
-        staffing_policy = (
-            StaffingPolicyKindEnum(self.staffing_policy)
-            if self.staffing_policy is not None
-            else None
-        )
-        result = ForgeCreateDagRunCommandDto(
-            request_id=self.request_id,
-            title=self.title,
-            max_members=self.max_members,
-            max_spawn_depth=self.max_spawn_depth,
-            max_total_turns=self.max_total_turns,
-            required_verifier_quorum=self.required_verifier_quorum,
-            scope=scope,
-            forge_session_id=self.forge_session_id,
-            baseline_member_id=self.baseline_member_id,
             excluded_models=_clean_excluded_models(values=self.excluded_models),
             staffing_policy=staffing_policy,
         )
@@ -497,16 +369,6 @@ class CreateDagRunResponse(StrictSchemaModel):
     """Run creation or exact replay result."""
 
     run: Annotated[DagRunSchema, Field(description="Canonical run readback.")]
-
-
-class ForgeCreateDagRunResponse(StrictSchemaModel):
-    """Forge-backed run result with the authenticated creator identity."""
-
-    run: Annotated[DagRunSchema, Field(description="Canonical run readback.")]
-    principal: Annotated[
-        PrincipalIdentitySchema,
-        Field(description="Authenticated principal that created the DAG run."),
-    ]
 
 
 class DagRunListResponse(StrictSchemaModel):
@@ -683,10 +545,3 @@ class DeleteDagRunResponse(StrictSchemaModel):
         bool,
         Field(description="True when the DAG run existed and was hard-deleted."),
     ]
-
-
-class DagRunScopeIdentity(StrictSchemaModel):
-    """Comparable run identity used to check source path echoes."""
-
-    workspace_id: Annotated[DagRunUUID, Field(description="Workspace UUID.")]
-    dag_run_id: Annotated[DagRunUUID, Field(description="DAG-run UUID.")]

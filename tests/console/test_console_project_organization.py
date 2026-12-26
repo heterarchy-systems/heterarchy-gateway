@@ -875,6 +875,7 @@ def test_forge_credential_on_orchestrations_paths_is_never_the_orchestration_bea
 def test_project_delete_removes_orphan_forge_location_but_keeps_shared_location(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Deleting a project removes its Forge Location via list_only iff no sibling project shares it."""
     _setup_operator_auth(tmp_path, monkeypatch)
@@ -934,10 +935,18 @@ def test_project_delete_removes_orphan_forge_location_but_keeps_shared_location(
             return forge_reply(
                 body,
                 {
-                    "location_id": location_id,
-                    "location_revision": 2,
-                    "state": "disabled",
-                    "cleanup": {"workspaces_removed": 0, "files_deleted": 0},
+                    "location": {
+                        "location_id": location_id,
+                        "display_name": "SharedRoot",
+                        "root_path_base64": _b64_nopad(str(resolved_a.parent)),
+                        "revision": 2,
+                        "state": "disabled",
+                        "created_at_ms": 1_700_000_000_000,
+                        "updated_at_ms": 1_700_000_000_100,
+                    },
+                    "cleanup": "listing_only",
+                    "retry_authorized": False,
+                    "request_equivalence_proven": False,
                 },
             )
         if path == "/internal/v1/workspaces/scopes":
@@ -982,3 +991,5 @@ def test_project_delete_removes_orphan_forge_location_but_keeps_shared_location(
         assert len(removed_locations) == 1
         assert removed_locations[0]["location_id"] == location_id
         assert removed_locations[0]["mode"] == {"kind": "list_only"}
+        # A rejected Forge reply is only logged, so the log is where a contract mismatch shows.
+        assert not [m for m in caplog.messages if m.startswith("Forge location.remove failed")]

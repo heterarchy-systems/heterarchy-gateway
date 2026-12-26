@@ -16,9 +16,6 @@ from app.orchestration.application.inner_dto.dag_run.dag_run_state_inner_dto imp
     DagRunVerdictDto,
     DagRunVerificationPanelDto,
 )
-from app.orchestration.application.inner_dto.orchestration_execution_dto import (
-    PrincipalIdentityDto,
-)
 from app.orchestration.application.inner_dto.types.dag_run.dag_run_run_types import (
     AddDagRunMemberRequestDict,
     CreateDagRunRequestDict,
@@ -27,8 +24,6 @@ from app.orchestration.application.inner_dto.types.dag_run.dag_run_run_types imp
     DagRunInspectionResponseDict,
     DagRunListResponseDict,
     DeleteDagRunResponseDict,
-    ForgeCreateDagRunRequestDict,
-    ForgeCreateDagRunResponseDict,
     KillDagRunMemberRequestDict,
     KillDagRunMemberResponseDict,
 )
@@ -37,7 +32,6 @@ from app.orchestration.schema.types.orchestration_types import UInt32, UInt64
 from app.shared.filter_module.orchestration_filter import (
     AddDagRunMemberOptionalFilter,
     CreateDagRunOptionalFilter,
-    ForgeCreateDagRunOptionalFilter,
 )
 from app.shared.ingredient_element.orchestration.dag_run_enums import (
     DagRunDriverStatusEnum,
@@ -56,7 +50,6 @@ from app.shared.types.base_types import JsonObject
 from app.shared.types.json_contract import validate_json_object
 
 _CREATE_DAG_RUN_REQUEST_ADAPTER = TypeAdapter(CreateDagRunRequestDict)
-_FORGE_CREATE_DAG_RUN_REQUEST_ADAPTER = TypeAdapter(ForgeCreateDagRunRequestDict)
 _ADD_DAG_RUN_MEMBER_REQUEST_ADAPTER = TypeAdapter(AddDagRunMemberRequestDict)
 
 
@@ -103,52 +96,6 @@ class CreateDagRunCommandDto:
             staffing_policy=self.staffing_policy,
         ).to_body()
         result = _CREATE_DAG_RUN_REQUEST_ADAPTER.validate_python(
-            {**base, **optional_fields},
-            strict=True,
-        )
-        return result
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class ForgeCreateDagRunCommandDto:
-    """Immutable command for creating a DAG run from Forge state."""
-
-    request_id: UUID
-    title: str
-    max_members: UInt32
-    max_spawn_depth: DagRunUInt8
-    max_total_turns: UInt64
-    required_verifier_quorum: UInt32
-    scope: WorkspaceQueryScopeDto
-    forge_session_id: UUID
-    baseline_member_id: UUID
-    excluded_models: tuple[str, ...]
-    staffing_policy: StaffingPolicyKindEnum | None
-
-    def to_dict(self) -> ForgeCreateDagRunRequestDict:
-        """Serialize the complete Forge-backed command using source wire keys.
-
-        Args:
-            None.
-        Return:
-            Complete camelCase Forge-backed DAG-run creation request.
-        """
-        base = ForgeCreateDagRunRequestDict(
-            requestId=str(self.request_id),
-            title=self.title,
-            maxMembers=self.max_members,
-            maxSpawnDepth=self.max_spawn_depth,
-            maxTotalTurns=self.max_total_turns,
-            requiredVerifierQuorum=self.required_verifier_quorum,
-            scope=self.scope.to_dict(),
-            forgeSessionId=str(self.forge_session_id),
-            baselineMemberId=str(self.baseline_member_id),
-        )
-        optional_fields = ForgeCreateDagRunOptionalFilter(
-            excluded_models=list(self.excluded_models) if self.excluded_models else None,
-            staffing_policy=self.staffing_policy,
-        ).to_body()
-        result = _FORGE_CREATE_DAG_RUN_REQUEST_ADAPTER.validate_python(
             {**base, **optional_fields},
             strict=True,
         )
@@ -224,28 +171,6 @@ class CreateDagRunInnerDto:
             Complete create response dictionary.
         """
         result = CreateDagRunResponseDict(run=self.run.to_dict())
-        return result
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class ForgeCreateDagRunInnerDto:
-    """Immutable Forge-backed DAG-run creation result and authenticated principal."""
-
-    run: DagRunDto
-    principal: PrincipalIdentityDto
-
-    def to_dict(self) -> ForgeCreateDagRunResponseDict:
-        """Serialize the Forge-backed run and creator identity.
-
-        Args:
-            None.
-        Return:
-            Complete typed Forge-backed run creation result.
-        """
-        result = ForgeCreateDagRunResponseDict(
-            run=self.run.to_dict(),
-            principal=self.principal.to_schema_dict(),
-        )
         return result
 
 

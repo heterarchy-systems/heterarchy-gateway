@@ -10,28 +10,13 @@ from app.forge.application.inner_dto.forge_envelope_dto import (
     ForgeCommandEnvelopeDto,
     ForgeCommandOutcomeDto,
     ForgeCommandSuccessEnvelopeDto,
-    ForgeDirectTokenPrincipalDto,
-    ForgeLocatorDto,
-    ForgeOAuthGrantPrincipalDto,
-    ForgePrincipalDto,
-    ForgeSessionActorDto,
-    ForgeTrustedStdioPrincipalDto,
-    ForgeWorkspaceScopeDto,
 )
 from app.forge.exceptions.forge_exceptions import (
-    ForgeDagRunSettlementReadback,
-    ForgeDagRunWorkspaceReadback,
     ForgeFailureEnvelope,
-    ForgeReadbackHint,
 )
 from app.forge.schema.envelope.forge_envelope_schema import (
     ForgeCommandRequest,
-    ForgeDirectTokenPrincipal,
-    ForgeOAuthGrantPrincipal,
-    ForgeSessionActor,
     ForgeSuccessEnvelope,
-    ForgeTrustedStdioPrincipal,
-    ForgeWorkspaceScope,
 )
 from app.shared.api_calling_box.forge_calling import ForgeCalling
 from app.shared.base_schema import StrictSchemaModel
@@ -39,11 +24,8 @@ from app.shared.exception import ForgeExcept
 from app.shared.ingredient_element.forge.forge_enums import (
     ForgeCommandOpEnum,
     ForgeErrorCodeEnum,
-    ForgeReadbackKindEnum,
 )
-from app.shared.types.base_types import JsonObject
 from app.shared.types.upstream_exchange import UpstreamJsonExchange
-from app.shared.types.wire_scalar_types import parse_wire_uuid
 
 _PRE_ENVELOPE_REJECTIONS: dict[int, tuple[ForgeErrorCodeEnum, ...]] = {
     status.HTTP_400_BAD_REQUEST: (
@@ -58,53 +40,6 @@ _SOURCE_FAILURE_STATUSES = (
     status.HTTP_409_CONFLICT,
     status.HTTP_503_SERVICE_UNAVAILABLE,
 )
-
-
-def workspace_scope_dto(scope: ForgeWorkspaceScope) -> ForgeWorkspaceScopeDto:
-    """Convert the strict Workspace scope schema to its immutable DTO.
-
-    Args:
-        scope: Validated Forge Workspace scope.
-    Return:
-        Immutable Forge Workspace scope DTO.
-    """
-    locator = ForgeLocatorDto(
-        location_id=scope.locator.location_id,
-        expected_revision=scope.locator.expected_revision,
-        relative_root=scope.locator.relative_root,
-    )
-    result = ForgeWorkspaceScopeDto(
-        workspace_id=scope.workspace_id,
-        workspace_revision=scope.workspace_revision,
-        locator=locator,
-    )
-    return result
-
-
-def session_actor_dto(actor: ForgeSessionActor) -> ForgeSessionActorDto:
-    """Convert the strict Session actor schema to its immutable DTO.
-
-    Args:
-        actor: Validated Forge Session actor.
-    Return:
-        Immutable Forge Session actor DTO.
-    """
-    principal = actor.principal
-    principal_dto: ForgePrincipalDto
-    if isinstance(principal, ForgeTrustedStdioPrincipal):
-        principal_dto = ForgeTrustedStdioPrincipalDto()
-    elif isinstance(principal, ForgeDirectTokenPrincipal):
-        principal_dto = ForgeDirectTokenPrincipalDto(token_id=principal.token_id)
-    elif isinstance(principal, ForgeOAuthGrantPrincipal):
-        principal_dto = ForgeOAuthGrantPrincipalDto(grant_id=principal.grant_id)
-    else:
-        raise ValueError(f"Unsupported Forge principal type: {type(principal).__name__}")
-    result = ForgeSessionActorDto(
-        session_id=actor.session_id,
-        principal=principal_dto,
-        workspace_id=actor.workspace_id,
-    )
-    return result
 
 
 async def execute_forge_operation[
@@ -155,7 +90,7 @@ def validate_command_exchange[ResultDictT](
 
     Args:
         exchange: Decoded JSON value and HTTP status from the bounded caller.
-        envelope: Original caller-supplied command identity and readback scope.
+        envelope: Original caller-supplied command identity.
         parse_result: Operation parser returning its concrete result TypedDict.
     Return:
         Typed Source response DTO preserving its original HTTP status.
@@ -169,67 +104,11 @@ def validate_command_exchange[ResultDictT](
         failure = _validate_failure(
             status_code=exchange.status_code, payload=exchange.payload, request_id=request_id
         )
-        _validate_readback_identity(envelope=envelope, readback=failure.error.readback)
         result = ForgeCommandOutcomeDto(
             status_code=exchange.status_code,
             response=failure.to_inner_dto(),
         )
     return result
-
-
-def _readback_scope_and_dag_run(payload: JsonValue) -> tuple[JsonObject, UUID, UUID]:
-    """Extract common scope workspace and DAG-run IDs from a Forge command payload."""
-    if not isinstance(payload, dict):
-        raise ValueError("Forge command payload must be an object")
-    scope = ForgeWorkspaceScope.model_validate(payload["scope"])
-    result = (payload, scope.workspace_id, parse_wire_uuid(value=payload["dag_run_id"]))
-    return result
-
-
-def _workspace_readback(payload: JsonValue) -> ForgeDagRunWorkspaceReadback:
-    """Project the exact source workspace readback identity from a command payload."""
-    object_payload, workspace_id, dag_run_id = _readback_scope_and_dag_run(payload=payload)
-    result = ForgeDagRunWorkspaceReadback(
-        kind=ForgeReadbackKindEnum.DAG_RUN_WORKSPACE,
-        workspace_id=workspace_id,
-        dag_run_id=dag_run_id,
-        member_id=parse_wire_uuid(value=object_payload["member_id"]),
-    )
-    return result
-
-
-def _settlement_readback(payload: JsonValue) -> ForgeDagRunSettlementReadback:
-    """Project the exact source settlement readback identity from a command payload."""
-    object_payload, workspace_id, dag_run_id = _readback_scope_and_dag_run(payload=payload)
-    result = ForgeDagRunSettlementReadback(
-        kind=ForgeReadbackKindEnum.DAG_RUN_SETTLEMENT,
-        workspace_id=workspace_id,
-        dag_run_id=dag_run_id,
-        settlement_id=parse_wire_uuid(value=object_payload["settlement_id"]),
-    )
-    return result
-
-
-_READBACK_IDENTITIES: dict[ForgeCommandOpEnum, Callable[[JsonValue], ForgeReadbackHint]] = {
-    ForgeCommandOpEnum.DAG_RUN_WORKSPACE_PROVISION: _workspace_readback,
-    ForgeCommandOpEnum.DAG_RUN_MEMBER_CAPTURE: _workspace_readback,
-    ForgeCommandOpEnum.DAG_RUN_SETTLE: _settlement_readback,
-}
-
-
-def _validate_readback_identity(
-    envelope: ForgeCommandEnvelopeDto,
-    readback: ForgeReadbackHint | None,
-) -> None:
-    """Fence a present source readback to the exact operation and caller scope."""
-    if readback is None:
-        return
-    try:
-        expected = _READBACK_IDENTITIES[envelope.op](envelope.payload)
-    except (KeyError, ValueError) as error:
-        raise _invalid_forge_exchange(request_id=envelope.request_id) from error
-    if readback != expected:
-        raise _invalid_forge_exchange(request_id=envelope.request_id)
 
 
 def _validate_success[ResultDictT](

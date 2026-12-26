@@ -1,4 +1,4 @@
-"""DAG target preflight, roster slot mapping, and CLI readiness checks for Console DAG runs."""
+"""Roster slot mapping and CLI readiness checks for Console DAG runs."""
 
 from __future__ import annotations
 
@@ -10,36 +10,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.console_cli_app import ConsoleCliSettingsApplication
 from app.console.schema.dag_run.console_dag_run_schema import (
-    ConsoleDagTargetSchema,
     ConsoleLaunchAgentSlotSchema,
     ConsoleLaunchDagRunRequest,
 )
-from app.forge.application.forge_workspace_app import ForgeWorkspaceApplication
-from app.forge.application.inner_dto.forge_envelope_dto import ForgeCommandSuccessEnvelopeDto
-from app.forge.schema.dag.forge_dag_schema import (
-    ForgeDagCurrentFoundResult,
-    ForgeDagCurrentResult,
-    ForgeDagReadCurrentRequest,
-)
-from app.forge.schema.envelope.forge_envelope_schema import ForgeWorkspaceScope
 from app.orchestration.schema.dag_run.orchestration_dag_run_driver_schema import (
     LaunchDagRunAgentSlotSchema,
 )
 from app.orchestration.schema.execution.orchestration_execution_schema import (
     ExecutionPermissionsSchema,
 )
-from app.orchestration.schema.types.dag_run_types import (
-    parse_canonical_dag_run_uuid,
-    parse_non_zero_digest_hex,
-)
-from app.shared.api_calling_box.forge_calling import ForgeCalling
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.api_calling_box.runner_calling import RunnerCalling
 from app.shared.exception import BaseExcept
-from app.shared.ingredient_element.forge.forge_enums import (
-    DagNodeLifecycleEnum,
-    ForgeCommandOpEnum,
-)
 from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleChatApprovalModeEnum
 from app.shared.ingredient_element.gateway.console_hub_enums import (
     CliLoginStateEnum,
@@ -94,157 +76,6 @@ def deterministic_sub_request_id(*, namespace_label: str, request_id: UUID) -> U
     """
     result = uuid5(NAMESPACE_URL, f"{namespace_label}:{request_id}")
     return result
-
-
-def _parse_required_manifest_digest(*, raw_digest: str | None) -> str:
-    """Require a real non-zero 64-character lowercase hexadecimal manifest digest.
-
-    Args:
-        raw_digest: Optional client-supplied BLAKE3 manifest digest string.
-    Return:
-        Validated 64-character lowercase hexadecimal digest string.
-    """
-    if raw_digest is None:
-        raise BaseExcept(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            code="INVALID_MANIFEST_DIGEST",
-            message=(
-                "DAG target launch requires a non-zero 64-character lowercase hexadecimal "
-                "declaredWriteManifestBlake3Hex."
-            ),
-            retryable=False,
-        )
-    try:
-        validated = parse_non_zero_digest_hex(value=raw_digest.strip())
-    except ValueError as error:
-        raise BaseExcept(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            code="INVALID_MANIFEST_DIGEST",
-            message=(
-                "declaredWriteManifestBlake3Hex must be a non-zero 64-character lowercase "
-                "hexadecimal digest."
-            ),
-            retryable=False,
-        ) from error
-    return validated
-
-
-def _parse_non_nil_dag_uuid(*, raw_value: str, field_name: str) -> UUID:
-    """Parse a canonical non-nil UUID from a DAG target field.
-
-    Args:
-        raw_value: Trimmed UUID text.
-        field_name: Wire field label for error reporting.
-    Return:
-        Validated non-nil canonical UUID.
-    """
-    try:
-        parsed = parse_canonical_dag_run_uuid(value=raw_value)
-    except ValueError as error:
-        raise BaseExcept(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            code="INVALID_DAG_TARGET",
-            message=f"{field_name} must be a canonical non-nil UUID.",
-            retryable=False,
-        ) from error
-    if parsed.int == 0:
-        raise BaseExcept(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            code="INVALID_DAG_TARGET",
-            message=f"{field_name} must be a canonical non-nil UUID.",
-            retryable=False,
-        )
-    return parsed
-
-
-async def verify_console_dag_target(
-    *,
-    forge_calling: ForgeCalling,
-    scope: ForgeWorkspaceScope,
-    request_id: UUID,
-    dag_target: ConsoleDagTargetSchema | None,
-) -> None:
-    """Verify optional Forge DAG target node lifecycle and manifest digest fail-closed.
-
-    Args:
-        forge_calling: Authenticated Forge command caller.
-        scope: Verified Forge workspace scope.
-        request_id: Client idempotency request UUID.
-        dag_target: Optional client-selected DAG target.
-    Return:
-        None when omitted or verified against active Forge DAG state.
-    """
-    if dag_target is None or not dag_target.goal_id.strip():
-        return
-
-    _ = _parse_required_manifest_digest(raw_digest=dag_target.declared_write_manifest_blake3_hex)
-    goal_uuid = _parse_non_nil_dag_uuid(
-        raw_value=dag_target.goal_id.strip(),
-        field_name="dagTarget.goalId",
-    )
-    requested_node_uuid = (
-        _parse_non_nil_dag_uuid(
-            raw_value=dag_target.node_id.strip(),
-            field_name="dagTarget.nodeId",
-        )
-        if dag_target.node_id is not None and dag_target.node_id.strip()
-        else None
-    )
-    dag_request = ForgeDagReadCurrentRequest.model_validate(
-        {
-            "forge_api": 1,
-            "request_id": deterministic_sub_request_id(
-                namespace_label="console-dag-run-dag",
-                request_id=request_id,
-            ),
-            "op": ForgeCommandOpEnum.DAG_READ_CURRENT,
-            "payload": {
-                "scope": scope,
-                "goal_id": goal_uuid,
-            },
-        }
-    )
-    dag_outcome = await ForgeWorkspaceApplication(forge_calling=forge_calling).read_current_dag(
-        request=dag_request
-    )
-    if not isinstance(dag_outcome.response, ForgeCommandSuccessEnvelopeDto):
-        raise BaseExcept(
-            status_code=status.HTTP_409_CONFLICT,
-            code="DAG_NODE_NOT_ACTIVE",
-            message="Unable to read current Forge DAG revision for the requested goal.",
-            retryable=False,
-        )
-    dag_root = ForgeDagCurrentResult.model_validate(dag_outcome.response.result).root
-    if not isinstance(dag_root, ForgeDagCurrentFoundResult):
-        raise BaseExcept(
-            status_code=status.HTTP_409_CONFLICT,
-            code="DAG_NODE_NOT_ACTIVE",
-            message="No stored DAG revision was found for the requested goal.",
-            retryable=False,
-        )
-    matched_node = (
-        next(
-            (
-                node
-                for node in dag_root.nodes
-                if node.node_id == requested_node_uuid
-                and node.lifecycle == DagNodeLifecycleEnum.ACTIVE
-            ),
-            None,
-        )
-        if requested_node_uuid is not None
-        else next(
-            (node for node in dag_root.nodes if node.lifecycle == DagNodeLifecycleEnum.ACTIVE),
-            None,
-        )
-    )
-    if matched_node is None:
-        raise BaseExcept(
-            status_code=status.HTTP_409_CONFLICT,
-            code="DAG_NODE_NOT_ACTIVE",
-            message="No active DAG node matches the requested target.",
-            retryable=False,
-        )
 
 
 def _map_console_slots(

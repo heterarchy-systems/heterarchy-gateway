@@ -8,9 +8,6 @@ from typing_extensions import TypedDict
 from app.forge.application.inner_dto.types.forge_envelope_types import (
     ForgeFailureEnvelopeDict,
 )
-from app.orchestration.application.inner_dto.types.orchestration_outcome_types import (
-    OrchestrationBackendErrorDict,
-)
 from app.shared.ingredient_element.gateway.mixed_enums import (
     MixedBackendEnum,
     MixedDependencyFailureTagEnum,
@@ -24,15 +21,6 @@ class ForgeGatewayErrorDict(TypedDict, total=True, closed=True):
     message: str
     retryable: bool
     request_id: UUID | None
-
-
-class OrchestrationGatewayErrorDict(TypedDict, total=True, closed=True):
-    """Sanitized Orchestration error correlated to the Workspace."""
-
-    code: str
-    message: str
-    retryable: bool
-    workspace_id: UUID | None
 
 
 class MixedGatewayErrorDict(TypedDict, total=True, closed=True):
@@ -52,15 +40,6 @@ class ForgeSourceFailureDict(TypedDict, total=True, closed=True):
     response: ForgeFailureEnvelopeDict
 
 
-class OrchestrationSourceFailureDict(TypedDict, total=True, closed=True):
-    """Original typed Orchestration rejection and source status."""
-
-    backend: Literal[MixedBackendEnum.ORCHESTRATION]
-    kind: Literal[MixedDependencyFailureTagEnum.ORCHESTRATION_SOURCE]
-    status_code: int
-    response: OrchestrationBackendErrorDict
-
-
 class ForgeGatewayFailureDict(TypedDict, total=True, closed=True):
     """Sanitized Forge transport or boundary error."""
 
@@ -68,15 +47,6 @@ class ForgeGatewayFailureDict(TypedDict, total=True, closed=True):
     kind: Literal[MixedDependencyFailureTagEnum.FORGE_GATEWAY]
     status_code: int
     response: ForgeGatewayErrorDict
-
-
-class OrchestrationGatewayFailureDict(TypedDict, total=True, closed=True):
-    """Sanitized Orchestration transport or boundary error."""
-
-    backend: Literal[MixedBackendEnum.ORCHESTRATION]
-    kind: Literal[MixedDependencyFailureTagEnum.ORCHESTRATION_GATEWAY]
-    status_code: int
-    response: OrchestrationGatewayErrorDict
 
 
 class MixedGatewayTimeoutFailureDict(TypedDict, total=True, closed=True):
@@ -89,11 +59,7 @@ class MixedGatewayTimeoutFailureDict(TypedDict, total=True, closed=True):
 
 
 type MixedDependencyFailureDict = (
-    ForgeSourceFailureDict
-    | OrchestrationSourceFailureDict
-    | ForgeGatewayFailureDict
-    | OrchestrationGatewayFailureDict
-    | MixedGatewayTimeoutFailureDict
+    ForgeSourceFailureDict | ForgeGatewayFailureDict | MixedGatewayTimeoutFailureDict
 )
 
 

@@ -29,9 +29,7 @@ def test_harness_response_bounds_match_the_shared_transport_limit() -> None:
                 RealtimeSourceReadTimeoutSecondsEnum.IDLE_TIMEOUT_SECONDS * 1000
             )
             assert operation["timeout_scope"] == "read_phase"
-        elif operation_id.startswith("orchestration.dag_run_") or (
-            operation_id == ContractName.ORCHESTRATION_AUTONOMY_OUTBOX_SYNC.value
-        ):
+        elif operation_id.startswith("orchestration.dag_run_"):
             assert (
                 operation["max_response_bytes"]
                 == ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY.max_response_bytes

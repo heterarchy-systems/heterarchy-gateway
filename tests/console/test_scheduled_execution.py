@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from itertools import pairwise
 from pathlib import Path
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -15,12 +15,10 @@ from fastapi import status
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
+from app.console.application.dag_run.console_dag_run_context_app import expected_forge_locator
 from app.console.application.hub.schedule import console_schedule_reconciler_app
 from app.console.application.hub.schedule.console_schedule_dag_launch_app import (
     _format_launch_prompt,
-)
-from app.console.application.hub.schedule.console_schedule_dag_scope_app import (
-    expected_forge_locator,
 )
 from app.console.database.console_hub_orm import ScheduledOccurrenceORM, ScheduleORM
 from app.console.schema.hub.console_schedule_schema import (
@@ -481,12 +479,10 @@ def test_dag_receipts_use_source_snapshot_and_do_not_confuse_active_with_running
         assert isinstance(action, dict)
         action_request = action["request"]
         assert isinstance(action_request, dict)
-        authority = action_request["authority"]
-        assert isinstance(authority, dict)
-        authority["expected_lease_revision"] = "1"
         invalid = client.post(_SCHEDULES, json=payload)
         assert invalid.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-        authority["expected_lease_revision"] = 1
+        # Schedules stored before the lease removal carry this key as null and must keep loading.
+        action_request["authority"] = None
         created = client.post(_SCHEDULES, json=payload)
         assert created.status_code == status.HTTP_200_OK, created.text
         schedule_id = (
@@ -739,7 +735,7 @@ def test_daemon_executes_scheduled_discussion_without_desktop_client(
             assert final.error is not None and "max tick duration" in final.error
 
 
-def test_daemon_executes_lease_free_readonly_dag_and_blocks_conflicting_write_lease(
+def test_daemon_executes_readonly_and_write_dags_with_scope_checks_only(
     tmp_path: Path,
 ) -> None:
     workspace_id = str(uuid4())
@@ -758,7 +754,7 @@ def test_daemon_executes_lease_free_readonly_dag_and_blocks_conflicting_write_le
     launch_bodies: list[JsonObject] = []
     disallowed_paths: list[str] = []
     inspect_polls = [0]
-    live_conflict = [False]
+    forge_ops: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         now_ms = now_epoch_ms()
@@ -766,6 +762,7 @@ def test_daemon_executes_lease_free_readonly_dag_and_blocks_conflicting_write_le
         if request.method == "POST" and path.startswith("/api/v1/commands/"):
             cmd = json.loads(request.content.decode("utf-8"))
             op = cmd["op"]
+            forge_ops.append(op)
             req_id = cmd["request_id"]
             if op == "location.list":
                 return httpx.Response(
@@ -812,41 +809,6 @@ def test_daemon_executes_lease_free_readonly_dag_and_blocks_conflicting_write_le
                                     },
                                 }
                             ],
-                        },
-                    },
-                )
-            if op == "activity.list":
-                activities = (
-                    [
-                        {
-                            "activity_id": str(uuid4()),
-                            "workspace_id": workspace_id,
-                            "state": "open",
-                            "liveness": "live",
-                            "revision": 1,
-                            "created_at_ms": now_ms,
-                            "updated_at_ms": now_ms,
-                            "lease_owner_id": str(uuid4()),
-                            "lease_until_ms": now_ms + 120_000,
-                            "lease_revision": 1,
-                        }
-                    ]
-                    if live_conflict[0]
-                    else []
-                )
-                return httpx.Response(
-                    status.HTTP_200_OK,
-                    json={
-                        "forge_api": 1,
-                        "request_id": req_id,
-                        "ok": True,
-                        "result": {
-                            "scope": {
-                                "workspace_id": workspace_id,
-                                "workspace_revision": 1,
-                                "locator": locator,
-                            },
-                            "activities": activities,
                         },
                     },
                 )
@@ -965,7 +927,7 @@ def test_daemon_executes_lease_free_readonly_dag_and_blocks_conflicting_write_le
     assert launch_bodies[0]["coordinatorProvider"] == "codex"
     assert "agentSlots" not in launch_bodies[0]
 
-    live_conflict[0] = True
+    inspect_polls[0] = 0
     rw_dir = tmp_path / "rw"
     rw_dir.mkdir()
     rw_builder = ScheduledTestBuilder(root=rw_dir)
@@ -987,10 +949,12 @@ def test_daemon_executes_lease_free_readonly_dag_and_blocks_conflicting_write_le
         )
         client.post(f"{_SCHEDULES}/{rw_sched_id}/run-now", json={"request_id": str(uuid4())})
         final_rw = _wait_for_terminal_occurrence(client=client)
-        assert str(final_rw.status) == "blocked"
-        assert final_rw.execution_id is None
-        assert final_rw.error is not None and "blocked_authority" in final_rw.error
-        assert UUID(workspace_id) is not None
+        assert str(final_rw.status) == "completed", final_rw.error
+        assert final_rw.execution_id == run_id
+
+    assert launch_bodies[1]["approvalMode"] == "workspace-write"
+    assert "forgeSessionId" not in launch_bodies[1]
+    assert set(forge_ops) == {"location.list", "workspace.inventory"}
 
 
 @pytest.mark.parametrize(
@@ -1383,6 +1347,70 @@ def test_invalid_stored_action_is_blocked_without_hiding_other_pending_occurrenc
         enabled, last_run_status = asyncio.run(_stored_outcome(schedule_id))
         assert not enabled
         assert last_run_status is not None and "'kind'" in last_run_status
+
+
+def test_invalid_stored_schedule_is_omitted_without_breaking_the_schedule_list(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """One stored row with a retired lease must not block listing, creating or its own deletion."""
+    builder = ScheduledTestBuilder(root=tmp_path)
+    due_ms = now_epoch_ms() + 86_400_000
+    stored_action: JsonObject = json.loads(
+        build_dag_action_json(workspace_id=str(uuid4()), workspace_host_path=str(tmp_path))
+    )
+    dag_request = stored_action["request"]
+    assert isinstance(dag_request, dict)
+    dag_request["authority"] = {"writer_lease_id": str(uuid4())}
+    retired_action = json.dumps(stored_action)
+
+    async def _swap_stored_action(schedule_id: str, action_json: str) -> str | None:
+        database = builder.database()
+        try:
+            async with database.create_session() as session:
+                row = await session.get(ScheduleORM, schedule_id)
+                assert row is not None
+                previous = row.action_json
+                row.action_json = action_json
+                await session.commit()
+                return previous
+        finally:
+            await database.dispose()
+
+    def _listed_ids(response: httpx.Response) -> set[str]:
+        assert response.status_code == status.HTTP_200_OK, response.text
+        rows = SchedulesResponse.model_validate_json(response.content).schedules
+        return {row.schedule_id for row in rows}
+
+    with builder.client() as client:
+        [invalid_id] = _listed_ids(
+            client.post(_SCHEDULES, json=builder.request(due_ms=due_ms, thread_id="invalid"))
+        )
+        both = _listed_ids(
+            client.post(_SCHEDULES, json=builder.request(due_ms=due_ms, thread_id="valid"))
+        )
+        asyncio.run(_swap_stored_action(invalid_id, retired_action))
+
+        caplog.clear()
+        assert _listed_ids(client.get(_SCHEDULES)) == both - {invalid_id}
+        [warning] = [m for m in caplog.messages if m.startswith("Omitting invalid schedule")]
+        assert invalid_id in warning and "authority" in warning
+
+        created = _listed_ids(
+            client.post(_SCHEDULES, json=builder.request(due_ms=due_ms, thread_id="new"))
+        )
+        assert invalid_id not in created and len(created) == 2
+        assert asyncio.run(_swap_stored_action(invalid_id, retired_action)) == retired_action
+        assert _listed_ids(client.delete(f"{_SCHEDULES}/{invalid_id}")) == created
+
+    async def _is_stored() -> bool:
+        database = builder.database()
+        try:
+            async with database.create_session() as session:
+                return await session.get(ScheduleORM, invalid_id) is not None
+        finally:
+            await database.dispose()
+
+    assert not asyncio.run(_is_stored())
 
 
 def test_transport_error_before_dag_launch_blocks_without_skipping_the_next_tick(

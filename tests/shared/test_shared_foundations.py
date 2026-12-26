@@ -32,11 +32,9 @@ from app.shared.utils.file_safety import (
     read_bounded_utf8_text,
 )
 from app.shared.utils.wire_type_validation import (
-    normalize_omitted_wire_fields,
     parse_wire_bool,
     parse_wire_int,
     parse_wire_uint32,
-    parse_wire_uint64,
     parse_wire_uuid_tuple,
     require_wire_object,
 )
@@ -110,8 +108,7 @@ def test_wire_type_validation_and_scalar_guards_fail_closed() -> None:
         required_keys=("a",),
         optional_keys=("b", "c"),
     )
-    assert normalize_omitted_wire_fields(raw, ("c", "b")) == {"a": "ok", "b": 7, "c": None}
-    assert normalize_omitted_wire_fields("not-a-dict", ("c",)) == "not-a-dict"
+    assert raw == {"a": "ok", "b": 7}
 
     with pytest.raises(ValueError):
         require_wire_object({"a": "ok", "extra": 1}, required_keys=("a",))
@@ -121,7 +118,6 @@ def test_wire_type_validation_and_scalar_guards_fail_closed() -> None:
         parse_wire_bool(1, label="field")
 
     assert parse_wire_uint32(0, label="field") == 0
-    assert parse_wire_uint64(2**64 - 1, label="field") == 2**64 - 1
     uid = "11111111-1111-1111-1111-111111111111"
     assert parse_wire_uuid_tuple([uid], label="field") == (UUID(uid),)
 

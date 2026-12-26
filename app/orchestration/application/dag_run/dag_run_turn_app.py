@@ -89,7 +89,6 @@ class DagRunTurnApplication:
             dispatched_at_ms=request.dispatched_at_ms,
             clean_exit_output_commit_oid=request.clean_exit_output_commit_oid,
             clean_exit_output_tree_blake3_hex=request.clean_exit_output_tree_blake3_hex,
-            forge_session_id=request.forge_session_id,
             allow_subagents=allow_subagents,
         )
         result = await execute_orchestration_operation(

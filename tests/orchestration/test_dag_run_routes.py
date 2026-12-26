@@ -16,13 +16,8 @@ _MEMBER_ID = "00000000-0000-0000-0000-000000000004"
 _PROFILE_ID = "00000000-0000-0000-0000-000000000005"
 _PARTICIPANT_ID = "00000000-0000-0000-0000-000000000006"
 _REQUEST_ID = "00000000-0000-0000-0000-000000000007"
-_FORGE_SESSION_ID = "00000000-0000-0000-0000-000000000008"
-_BASELINE_MEMBER_ID = "00000000-0000-0000-0000-000000000009"
-_LOCATION_ID = "00000000-0000-0000-0000-000000000010"
 _GATEWAY_DAG_RUN_PATH = f"/orchestrations/workspaces/{_WORKSPACE_ID}/dag-runs"
 _SOURCE_DAG_RUN_PATH = f"/v1/workspaces/{_WORKSPACE_ID}/dag-runs"
-_GATEWAY_FORGE_CREATE_PATH = f"{_GATEWAY_DAG_RUN_PATH}/forge-create"
-_SOURCE_FORGE_CREATE_PATH = f"{_SOURCE_DAG_RUN_PATH}/forge-create"
 
 
 def run_payload(
@@ -153,32 +148,6 @@ def create_run_request_payload() -> JsonValue:
     return result
 
 
-def forge_create_run_request_payload() -> JsonValue:
-    """Build a complete Forge-backed DAG-run creation request.
-
-    Return:
-        Strict Gateway Forge-backed run request JSON.
-    """
-    result: JsonValue = {
-        "requestId": _REQUEST_ID,
-        "title": "Gateway Forge-backed run",
-        "maxMembers": 8,
-        "maxSpawnDepth": 3,
-        "maxTotalTurns": 64,
-        "requiredVerifierQuorum": 1,
-        "scope": {
-            "workspaceId": _WORKSPACE_ID,
-            "locationId": _LOCATION_ID,
-            "locationRevision": 2,
-            "workspaceRevision": 3,
-            "locator": "v1:location:2:workspace:3",
-        },
-        "forgeSessionId": _FORGE_SESSION_ID,
-        "baselineMemberId": _BASELINE_MEMBER_ID,
-    }
-    return result
-
-
 def add_member_request_payload() -> JsonValue:
     """Build a complete public member request with explicit nullable fields.
 
@@ -305,7 +274,7 @@ def test_create_run_preserves_create_replay_statuses_and_source_omission() -> No
         }, case_id
 
 
-def test_create_and_forge_create_run_forward_excluded_models_and_accept_wire_echo() -> None:
+def test_create_run_forwards_excluded_models_and_accepts_wire_echo() -> None:
     captured_create: list[httpx.Request] = []
     run_with_excluded = request_with_field(run_payload(), "excludedModels", ["claude-sonnet-4-6"])
     create_response_payload: JsonValue = {"run": run_with_excluded}
@@ -326,136 +295,6 @@ def test_create_and_forge_create_run_forward_excluded_models_and_accept_wire_ech
     assert isinstance(forwarded_create, dict)
     assert forwarded_create["maxMembers"] == 12
     assert forwarded_create["excludedModels"] == ["claude-sonnet-4-6"]
-
-    captured_forge: list[httpx.Request] = []
-    forge_response_payload: JsonValue = {
-        "run": run_with_excluded,
-        "principal": {"kind": "trusted_stdio", "id": ""},
-    }
-    forge_client = make_client(
-        "POST", _SOURCE_FORGE_CREATE_PATH, 201, forge_response_payload, captured_forge
-    )
-    with forge_client:
-        forge_response = forge_client.post(
-            _GATEWAY_FORGE_CREATE_PATH,
-            json=request_with_field(
-                forge_create_run_request_payload(),
-                "excludedModels",
-                ["claude-opus-4-6"],
-            ),
-        )
-    assert forge_response.status_code == 201, forge_response.text
-    forwarded_forge = decode_json(captured_forge[0].content)
-    assert isinstance(forwarded_forge, dict)
-    assert forwarded_forge["excludedModels"] == ["claude-opus-4-6"]
-
-
-def test_forge_create_run_forwards_typed_request_and_create_replay_statuses() -> None:
-    cases: dict[str, tuple[int, bool]] = {
-        "new_run": (201, False),
-        "exact_replay": (200, True),
-    }
-    for case_id, (source_status, replayed) in cases.items():
-        captured: list[httpx.Request] = []
-        response_payload: JsonValue = {
-            "run": run_payload(replayed=replayed),
-            "principal": {"kind": "trusted_stdio", "id": ""},
-        }
-        client = make_client(
-            "POST", _SOURCE_FORGE_CREATE_PATH, source_status, response_payload, captured
-        )
-        with client:
-            response = client.post(
-                _GATEWAY_FORGE_CREATE_PATH,
-                json=forge_create_run_request_payload(),
-            )
-
-        assert response.status_code == source_status, (case_id, response.text)
-        assert response.json()["run"]["replayed"] is replayed, case_id
-        assert response.json()["principal"] == {"kind": "trusted_stdio", "id": ""}, case_id
-        assert len(captured) == 1, case_id
-        assert captured[0].url.path == _SOURCE_FORGE_CREATE_PATH, case_id
-        assert decode_json(captured[0].content) == {
-            "requestId": _REQUEST_ID,
-            "title": "Gateway Forge-backed run",
-            "maxMembers": 8,
-            "maxSpawnDepth": 3,
-            "maxTotalTurns": 64,
-            "requiredVerifierQuorum": 1,
-            "scope": {
-                "workspaceId": _WORKSPACE_ID,
-                "locationId": _LOCATION_ID,
-                "locationRevision": 2,
-                "workspaceRevision": 3,
-                "locator": "v1:location:2:workspace:3",
-            },
-            "forgeSessionId": _FORGE_SESSION_ID,
-            "baselineMemberId": _BASELINE_MEMBER_ID,
-        }, case_id
-
-
-def test_forge_create_run_rejects_missing_and_invalid_operator_inputs_before_transport() -> None:
-    request = forge_create_run_request_payload()
-    cases: dict[str, JsonValue] = {
-        "missing_scope": request_without_field(request, "scope"),
-        "missing_forge_session": request_without_field(request, "forgeSessionId"),
-        "missing_baseline_member": request_without_field(request, "baselineMemberId"),
-        "nil_forge_session": request_with_field(
-            request, "forgeSessionId", "00000000-0000-0000-0000-000000000000"
-        ),
-        "uppercase_baseline_member": request_with_field(
-            request, "baselineMemberId", "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"
-        ),
-    }
-    for case_id, payload in cases.items():
-        captured: list[httpx.Request] = []
-        client = make_client("POST", _SOURCE_FORGE_CREATE_PATH, 201, run_payload(), captured)
-        with client:
-            response = client.post(_GATEWAY_FORGE_CREATE_PATH, json=payload)
-
-        assert response.status_code == 422, (case_id, response.text)
-        assert captured == [], case_id
-
-
-def test_forge_create_run_rejects_invalid_source_principal() -> None:
-    principals: dict[str, JsonValue] = {
-        "missing_id": {"kind": "trusted_stdio"},
-        "unknown_kind": {"kind": "unknown", "id": "principal"},
-    }
-    for case_id, principal in principals.items():
-        captured: list[httpx.Request] = []
-        response_payload: JsonValue = {
-            "run": run_payload(),
-            "principal": principal,
-        }
-        client = make_client("POST", _SOURCE_FORGE_CREATE_PATH, 201, response_payload, captured)
-        with client:
-            response = client.post(
-                _GATEWAY_FORGE_CREATE_PATH,
-                json=forge_create_run_request_payload(),
-            )
-
-        assert response.status_code == 502, (case_id, response.text)
-        assert response.json()["code"] == "orchestration_invalid_payload", case_id
-        assert len(captured) == 1, case_id
-
-
-def test_forge_create_run_rejects_scope_path_mismatch_before_transport() -> None:
-    scope: JsonValue = {
-        "workspaceId": "00000000-0000-0000-0000-000000000011",
-        "locationId": _LOCATION_ID,
-        "locationRevision": 2,
-        "workspaceRevision": 3,
-        "locator": "v1:location:2:workspace:3",
-    }
-    payload = request_with_field(forge_create_run_request_payload(), "scope", scope)
-    captured: list[httpx.Request] = []
-    client = make_client("POST", _SOURCE_FORGE_CREATE_PATH, 201, run_payload(), captured)
-    with client:
-        response = client.post(_GATEWAY_FORGE_CREATE_PATH, json=payload)
-
-    assert response.status_code == 400, response.text
-    assert captured == []
 
 
 def test_create_run_rejects_source_client_invalid_requests_before_transport() -> None:

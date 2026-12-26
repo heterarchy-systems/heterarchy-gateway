@@ -43,7 +43,6 @@ from app.console.schema.hub.console_schedule_schema import (
     ScheduledAgentSlot,
     ScheduledDagRequest,
 )
-from app.console.utils.time_utils import now_epoch_ms
 from app.orchestration.application.dag_run.dag_run_driver_app import DagRunDriverApplication
 from app.orchestration.exceptions.orchestration_exceptions import (
     OrchestrationBackendErrorResponse,
@@ -290,8 +289,6 @@ def _build_launch_request(
         permissions=ctx.permissions,
         defaultWorktreePath=ctx.worktree_path,
         scope=ctx.query_scope,
-        scopedSource=None,
-        forgeSessionId=ctx.forge_session_id,
         participantId=ctx.participant_id,
         startFromWaveIndex=None,
         priorWaveContext=None,
@@ -365,7 +362,6 @@ async def execute_scheduled_dag_on_backend(
                 orchestration_calling=orchestration_calling,
                 request=request,
                 resolved_worktree_path=worktree_path,
-                now_ms=now_epoch_ms(),
             )
             resolved_mcp_servers = await resolve_launch_mcp_servers_from_database(
                 database=database,

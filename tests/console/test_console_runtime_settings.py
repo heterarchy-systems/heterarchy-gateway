@@ -341,6 +341,7 @@ def test_runtime_settings_rejects_invalid_inputs_fail_closed_and_honors_env_fall
         "relative_build_root": {"excluded_build_root": "relative/path"},
         "root_slash_build_root": {"excluded_build_root": "/"},
         "parent_traversal_build_root": {"excluded_build_root": "/tmp/../etc"},  # noqa: S108
+        "single_dot_build_root": {"excluded_build_root": "/tmp/./etc"},  # noqa: S108
         "trailing_space_build_root": {"excluded_build_root": "/srv/build /"},
     }
 
@@ -436,7 +437,7 @@ def test_cli_read_probe_reconciles_drift_once_without_redundant_puts_or_runner_f
     runner_puts: list[JsonObject] = []
     orch_puts: list[JsonObject] = []
     settings_queries: list[dict[str, str]] = []
-    put_status = status.HTTP_200_OK
+    put_status: int | None = status.HTTP_200_OK
 
     def handle(request: httpx.Request) -> httpx.Response:
         decoded: JsonValue = (
@@ -474,6 +475,8 @@ def test_cli_read_probe_reconciles_drift_once_without_redundant_puts_or_runner_f
             return httpx.Response(status.HTTP_200_OK, json=dict(orch_state))
         if request.method == "PUT" and request.url.path == "/internal/v1/cli-config":
             orch_puts.append(body)
+            if put_status is None:
+                raise httpx.ConnectError("orchestration down", request=request)
             if put_status != status.HTTP_200_OK:
                 return httpx.Response(put_status, json={"detail": "rejected"})
             orch_state.update(body)
@@ -530,10 +533,13 @@ def test_cli_read_probe_reconciles_drift_once_without_redundant_puts_or_runner_f
         rejected = client.get("/diagnostics/console/cli", headers=_LOOPBACK_HEADERS)
         assert "Orchestration 동기화: HTTP 422" in rejected.json()["tools"][0]["notes"]
         assert "Orchestration CLI config sync rejected: HTTP 422" in caplog.messages
+        put_status = None
+        client.get("/diagnostics/console/cli", headers=_LOOPBACK_HEADERS)
+        assert any(m.startswith("Orchestration CLI config sync failed: ") for m in caplog.messages)
         put_status = status.HTTP_200_OK
         for _ in range(2):
             client.get("/diagnostics/console/cli", headers=_LOOPBACK_HEADERS)
-        assert len(orch_puts) == 4
+        assert len(orch_puts) == 5
         assert orch_puts[-1] == {
             "codexBinary": "/opt/homebrew/bin/codex",
             "agyBinary": "agy",

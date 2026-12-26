@@ -37,7 +37,6 @@ _RESUME_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
     ("approvalMode", None),
     ("permissions", None),
     ("excludedModels", None),
-    ("forgeSessionId", None),
 )
 _CONTROL_RESPONSE_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
     ("terminalDisposition", None),
@@ -108,10 +107,6 @@ class ResumeAutonomousDagRunRequest(StrictSchemaModel):
             description="Optional excluded model or family identifiers.",
         ),
     ]
-    forge_session_id: Annotated[
-        NonNilCanonicalDagRunUUID | None,
-        Field(alias="forgeSessionId", description="Optional canonical non-nil Forge session UUID."),
-    ]
 
     @model_validator(mode="before")
     @classmethod
@@ -160,7 +155,6 @@ class ResumeAutonomousDagRunRequest(StrictSchemaModel):
             approval_mode=approval,
             permissions=permissions_dto,
             excluded_models=deduplicate_optional_models(values=self.excluded_models),
-            forge_session_id=self.forge_session_id,
         )
         return result
 

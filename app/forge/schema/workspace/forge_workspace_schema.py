@@ -16,13 +16,6 @@ from app.shared.base_schema import StrictSchemaModel
 from app.shared.ingredient_element.forge.forge_enums import ForgeCommandOpEnum
 
 
-class ForgeWorkspaceListPayload(StrictSchemaModel):
-    """Strict payload for listing Workspaces within one Location revision."""
-
-    location_id: Annotated[ForgeUUID, Field(description="Registered Location identity.")]
-    expected_revision: Annotated[Int64, Field(description="Expected Location revision.")]
-
-
 class ForgeWorkspaceEntry(StrictSchemaModel):
     """One Workspace discovered at the requested Location revision."""
 
@@ -33,18 +26,9 @@ class ForgeWorkspaceEntry(StrictSchemaModel):
 
 
 class ForgeWorkspaceListResult(StrictSchemaModel):
-    """Workspace collection returned by workspace.list."""
+    """Workspace collection returned by the scope snapshot."""
 
     entries: Annotated[list[ForgeWorkspaceEntry], Field(description="Discovered Workspaces.")]
-
-
-class ForgeWorkspaceListRequest(ForgeCommandRequest[ForgeWorkspaceListPayload]):
-    """Versioned workspace.list command request."""
-
-    op: Annotated[
-        Literal[ForgeCommandOpEnum.WORKSPACE_LIST],
-        Field(description="This route executes workspace.list."),
-    ]
 
 
 class ForgeWorkspaceScopeSnapshotRequest(ForgeCommandRequest[ForgeWorkspaceInventoryPayload]):
@@ -57,4 +41,4 @@ class ForgeWorkspaceScopeSnapshotRequest(ForgeCommandRequest[ForgeWorkspaceInven
 
 
 class ForgeWorkspaceListResponse(ForgeSuccessEnvelope[ForgeWorkspaceListResult]):
-    """Successful workspace.list response envelope."""
+    """Successful workspace scope snapshot response envelope."""

@@ -19,7 +19,6 @@ from app.shared.base_schema import StrictSchemaModel
 from app.shared.ingredient_element.forge.forge_enums import (
     ForgeCommandOpEnum,
     ForgeLocationRemovalModeKindEnum,
-    ForgeLocationRemovalStateKindEnum,
 )
 
 
@@ -64,77 +63,14 @@ class ForgeLocationRemoveModeListOnly(StrictSchemaModel):
     ]
 
 
-class ForgeLocationRemoveModePurgeMissing(StrictSchemaModel):
-    """Permanently purge a Location row whose root directory no longer exists on disk."""
-
-    kind: Annotated[
-        Literal[ForgeLocationRemovalModeKindEnum.PURGE_MISSING],
-        Field(description="Missing-root purge removal mode discriminator."),
-    ]
-
-
-class ForgeLocationRemoveStateAbsent(StrictSchemaModel):
-    """Expected Location-root state when the physical root is absent."""
-
-    kind: Annotated[
-        Literal[ForgeLocationRemovalStateKindEnum.ABSENT],
-        Field(description="Absent Location-root state discriminator."),
-    ]
-
-
-class ForgeLocationRemoveStateUninitialized(StrictSchemaModel):
-    """Expected Location-root state when no Forge workspace metadata exists."""
-
-    kind: Annotated[
-        Literal[ForgeLocationRemovalStateKindEnum.UNINITIALIZED],
-        Field(description="Uninitialized Location-root state discriminator."),
-    ]
-
-
-class ForgeLocationRemoveStateWorkspace(StrictSchemaModel):
-    """Expected Location-root state when a specific Workspace revision is present."""
-
-    kind: Annotated[
-        Literal[ForgeLocationRemovalStateKindEnum.WORKSPACE],
-        Field(description="Registered Workspace state discriminator."),
-    ]
-    workspace_id: Annotated[ForgeUUID, Field(description="Expected Workspace UUID.")]
-    workspace_revision: Annotated[Int64, Field(description="Expected Workspace revision.", ge=1)]
-
-
-class ForgeLocationRemoveModeDeleteState(StrictSchemaModel):
-    """Confirm physical root fingerprint/state, remove Forge state, and disable the Location."""
-
-    kind: Annotated[
-        Literal[ForgeLocationRemovalModeKindEnum.DELETE_STATE],
-        Field(description="Delete-state removal mode discriminator."),
-    ]
-    expected_root_fingerprint: Annotated[
-        str,
-        Field(
-            description="Expected 32-character hex root fingerprint.",
-            min_length=32,
-            max_length=32,
-        ),
-    ]
-    expected_state: Annotated[
-        ForgeLocationRemoveStateAbsent
-        | ForgeLocationRemoveStateUninitialized
-        | ForgeLocationRemoveStateWorkspace,
-        Field(description="Expected Location-root state prior to removal."),
-    ]
-
-
 class ForgeLocationRemovePayload(StrictSchemaModel):
     """Closed payload accepted by Forge location.remove."""
 
     location_id: Annotated[ForgeUUID, Field(description="Target registered Location UUID.")]
     expected_revision: Annotated[Int64, Field(description="Expected Location revision.", ge=1)]
     mode: Annotated[
-        ForgeLocationRemoveModeListOnly
-        | ForgeLocationRemoveModeDeleteState
-        | ForgeLocationRemoveModePurgeMissing,
-        Field(description="Closed Location removal mode."),
+        ForgeLocationRemoveModeListOnly,
+        Field(description="List-only Location removal mode."),
     ]
 
 
@@ -147,12 +83,23 @@ class ForgeLocationRemoveRequest(ForgeCommandRequest[ForgeLocationRemovePayload]
     ]
 
 
+class ForgeRemovedLocation(ForgeLocationEntry):
+    """Full Location record that Forge returns only from location.remove."""
+
+    root_path_base64: Annotated[
+        str,
+        Field(description="URL-safe unpadded base64 encoding of the canonical Location root path."),
+    ]
+    created_at_ms: Annotated[Int64, Field(description="Location creation time in Unix ms.")]
+    updated_at_ms: Annotated[Int64, Field(description="Location update time in Unix ms.")]
+
+
 class ForgeLocationRemoveResult(StrictSchemaModel):
     """Result object returned by Forge location.remove."""
 
     location: Annotated[
-        ForgeLocationEntry,
-        Field(description="Updated or purged Location record."),
+        ForgeRemovedLocation,
+        Field(description="Updated Location record."),
     ]
     cleanup: Annotated[
         ForgeLocationRemovalCleanup,

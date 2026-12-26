@@ -88,7 +88,7 @@ async def launch_console_dag_run_route(
     cache_store: FromDishka[RedisCacheStore],
     alexandria_calling: FromDishka[AlexandriaCalling],
 ) -> ConsoleLaunchDagRunResponse:
-    """Verify scope, lease, DAG target, and CLI readiness, then launch or replay an autonomous DAG run.
+    """Verify scope and CLI readiness, then launch or replay an autonomous DAG run.
 
     Args:
         workspace_id: Target Workspace UUID from the URL path.

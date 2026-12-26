@@ -15,9 +15,6 @@ from app.orchestration.application.inner_dto.types.dag_run.dag_run_state_types i
     DagRunVerdictDict,
     DagRunVerificationPanelDict,
 )
-from app.orchestration.application.inner_dto.types.orchestration_execution_types import (
-    PrincipalIdentityResultDict,
-)
 from app.orchestration.schema.types.dag_run_types import DagRunUInt8
 from app.orchestration.schema.types.orchestration_types import UInt32, UInt64
 from app.shared.ingredient_element.orchestration.dag_run_enums import (
@@ -46,22 +43,6 @@ class CreateDagRunRequestDict(TypedDict, total=True, closed=True):
     staffingPolicy: NotRequired[str]
 
 
-class ForgeCreateDagRunRequestDict(TypedDict, total=True, closed=True):
-    """Complete camelCase command for creating a DAG run from Forge state."""
-
-    requestId: str
-    title: str
-    maxMembers: UInt32
-    maxSpawnDepth: DagRunUInt8
-    maxTotalTurns: UInt64
-    requiredVerifierQuorum: UInt32
-    scope: WorkspaceQueryScopeDict
-    forgeSessionId: str
-    baselineMemberId: str
-    excludedModels: NotRequired[list[str]]
-    staffingPolicy: NotRequired[str]
-
-
 class AddDagRunMemberRequestDict(TypedDict, total=True, closed=True):
     """Complete camelCase source command for adding a DAG-run member."""
 
@@ -82,13 +63,6 @@ class CreateDagRunResponseDict(TypedDict, total=True, closed=True):
     """Typed run creation result."""
 
     run: DagRunDict
-
-
-class ForgeCreateDagRunResponseDict(TypedDict, total=True, closed=True):
-    """Typed Forge-backed create result with its authenticated creator."""
-
-    run: DagRunDict
-    principal: PrincipalIdentityResultDict
 
 
 class DagRunListResponseDict(TypedDict, total=True, closed=True):

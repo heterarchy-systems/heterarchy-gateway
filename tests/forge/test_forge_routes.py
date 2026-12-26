@@ -5,312 +5,116 @@ import pytest
 from pydantic import JsonValue
 
 from app.shared.types.json_contract import decode_json
-from tests.shared.gateway_test_builder import GatewayTestClientBuilder, RouteResponseTable
+from tests.shared.gateway_test_builder import GatewayTestClientBuilder
 
 _REQUEST_ID = "11111111-1111-4111-8111-111111111111"
 _OTHER_REQUEST_ID = "22222222-2222-4222-8222-222222222222"
 _LOCATION_ID = "33333333-3333-4333-8333-333333333333"
-_OTHER_LOCATION_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 _WORKSPACE_ID = "44444444-4444-4444-8444-444444444444"
 _OTHER_WORKSPACE_ID = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
-_ACTIVITY_ID = "55555555-5555-4555-8555-555555555555"
-_SESSION_ID = "66666666-6666-4666-8666-666666666666"
-_GOAL_ID = "77777777-7777-4777-8777-777777777777"
-_OTHER_GOAL_ID = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
-_REVISION_ID = "88888888-8888-4888-8888-888888888888"
-_NODE_ID = "99999999-9999-4999-8999-999999999999"
-_SETTLEMENT_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
-_OTHER_SETTLEMENT_ID = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
-_LOCATOR = f"v1:{_LOCATION_ID}:2:cHJvamVjdA"
-_SCOPE: dict[str, JsonValue] = {
-    "workspace_id": _WORKSPACE_ID,
-    "workspace_revision": 4,
-    "locator": {
-        "location_id": _LOCATION_ID,
-        "expected_revision": 2,
-        "relative_root": "project",
-    },
-}
-_ACTOR_PUBLIC: dict[str, JsonValue] = {
-    "session_id": _SESSION_ID,
-    "principal": {"kind": "trusted_stdio"},
-    "workspace_id": _WORKSPACE_ID,
-}
-_ACTOR_SOURCE: dict[str, JsonValue] = {
-    "session_id": _SESSION_ID,
-    "principal": {"kind": "trusted_stdio"},
-    "workspace_id": _WORKSPACE_ID,
+
+_LOCATION_LIST_REQUEST: dict[str, JsonValue] = {
+    "forge_api": 1,
+    "request_id": _REQUEST_ID,
+    "op": "location.list",
+    "payload": {},
 }
 
-type ForgeRouteCase = tuple[
-    str,
-    str,
-    dict[str, JsonValue],
-    dict[str, JsonValue],
-    dict[str, JsonValue],
-]
 
-
-def test_forge_workspace_and_dag_routes_preserve_typed_envelopes() -> None:
-    route_cases: dict[str, ForgeRouteCase] = {
-        "location_list": (
-            "/forges/locations/list",
-            "location.list",
-            {
-                "forge_api": 1,
-                "request_id": _REQUEST_ID,
-                "op": "location.list",
-                "payload": {},
-            },
-            {
-                "forge_api": 1,
-                "request_id": _REQUEST_ID,
-                "op": "location.list",
-                "payload": {},
-            },
-            {
-                "forge_api": 1,
-                "request_id": _REQUEST_ID,
-                "ok": True,
-                "result": {
-                    "entries": [
-                        {
-                            "location_id": _LOCATION_ID,
-                            "display_name": "Project files",
-                            "revision": 2,
-                            "state": "enabled",
-                        },
-                    ],
-                },
-            },
-        ),
-        "workspace_list": (
-            "/forges/workspaces/list",
-            "workspace.list",
-            {
-                "forge_api": 1,
-                "request_id": _REQUEST_ID,
-                "op": "workspace.list",
-                "payload": {"location_id": _LOCATION_ID, "expected_revision": 2},
-            },
-            {
-                "forge_api": 1,
-                "request_id": _REQUEST_ID,
-                "op": "workspace.list",
-                "payload": {"location_id": _LOCATION_ID, "expected_revision": 2},
-            },
-            {
-                "forge_api": 1,
-                "request_id": _REQUEST_ID,
-                "ok": True,
-                "result": {
-                    "entries": [
-                        {
-                            "locator": _LOCATOR,
-                            "display_name": "Project",
-                            "workspace_id": _WORKSPACE_ID,
-                            "workspace_revision": 4,
-                        },
-                    ],
-                },
-            },
-        ),
-        "activity_list": (
-            "/forges/activities/list",
-            "activity.list",
-            {
-                "forge_api": 1,
-                "request_id": _REQUEST_ID,
-                "op": "activity.list",
-                "payload": {
-                    "locator": _LOCATOR,
-                    "workspace_id": _WORKSPACE_ID,
-                    "workspace_revision": 4,
-                    "limit": 20,
-                },
-            },
-            {
-                "forge_api": 1,
-                "request_id": _REQUEST_ID,
-                "op": "activity.list",
-                "payload": {
-                    "locator": _LOCATOR,
-                    "workspace_id": _WORKSPACE_ID,
-                    "workspace_revision": 4,
-                    "limit": 20,
-                },
-            },
-            {
-                "forge_api": 1,
-                "request_id": _REQUEST_ID,
-                "ok": True,
-                "result": {
-                    "scope": {
-                        "workspace_id": _WORKSPACE_ID,
-                        "workspace_revision": 4,
-                        "locator": _LOCATOR,
-                    },
-                    "activities": [
-                        {
-                            "activity_id": _ACTIVITY_ID,
-                            "workspace_id": _WORKSPACE_ID,
-                            "state": "open",
-                            "liveness": "available",
-                            "revision": 1,
-                            "created_at_ms": 100,
-                            "updated_at_ms": 100,
-                            "lease_owner_id": None,
-                            "lease_until_ms": None,
-                            "lease_revision": 0,
-                        },
-                    ],
-                },
-            },
-        ),
-        "dag_read_current": (
-            "/forges/dags/current",
-            "dag.read_current",
-            {
-                "forge_api": 1,
-                "request_id": _REQUEST_ID,
-                "op": "dag.read_current",
-                "payload": {"scope": _SCOPE, "goal_id": _GOAL_ID},
-            },
-            {
-                "forge_api": 1,
-                "request_id": _REQUEST_ID,
-                "op": "dag.read_current",
-                "payload": {"scope": _SCOPE, "goal_id": _GOAL_ID},
-            },
-            {
-                "forge_api": 1,
-                "request_id": _REQUEST_ID,
-                "ok": True,
-                "result": {
-                    "found": True,
-                    "goal_id": _GOAL_ID,
-                    "revision_id": _REVISION_ID,
-                    "base_goal_revision": 2,
-                    "dag_revision": 3,
-                    "parent_revision": None,
-                    "created_at_ms": 150,
-                    "head_revision": 3,
-                    "head_updated_at_ms": 150,
-                    "node_count": 1,
-                    "nodes": [
-                        {
-                            "node_id": _NODE_ID,
-                            "ordinal": 1,
-                            "title": "Build",
-                            "objective": "Build the service",
-                            "acceptance": ["Service starts"],
-                            "lifecycle": "pending",
-                            "lifecycle_reason": None,
-                            "status": "ready",
-                            "waiting_on": [],
-                            "revision": 1,
-                            "evidence_count": 0,
-                            "created_at_ms": 150,
-                            "updated_at_ms": 150,
-                        },
-                    ],
-                    "edges": [],
-                    "lineage": [],
-                },
-            },
-        ),
-        "dag_settle": (
-            "/forges/dags/settle",
-            "dag.settle",
-            {
-                "forge_api": 1,
-                "request_id": _REQUEST_ID,
-                "op": "dag.settle",
-                "payload": {
-                    "scope": _SCOPE,
-                    "activity_id": _ACTIVITY_ID,
-                    "actor": _ACTOR_PUBLIC,
-                    "goal_id": _GOAL_ID,
-                    "expected_goal_revision": 2,
-                    "expected_dag_revision": 3,
-                    "settlement_id": _SETTLEMENT_ID,
-                    "observed_at_ms": 200,
-                },
-            },
-            {
-                "forge_api": 1,
-                "request_id": _REQUEST_ID,
-                "op": "dag.settle",
-                "payload": {
-                    "scope": _SCOPE,
-                    "activity_id": _ACTIVITY_ID,
-                    "actor": _ACTOR_SOURCE,
-                    "goal_id": _GOAL_ID,
-                    "expected_goal_revision": 2,
-                    "expected_dag_revision": 3,
-                    "settlement_id": _SETTLEMENT_ID,
-                    "observed_at_ms": 200,
-                },
-            },
-            {
-                "forge_api": 1,
-                "request_id": _REQUEST_ID,
-                "ok": True,
-                "result": {
-                    "settlement_id": _SETTLEMENT_ID,
-                    "goal_id": _GOAL_ID,
-                    "dag_revision": 3,
-                    "state": "applied",
-                    "settled_at_ms": 200,
-                    "terminal_sink_node_ids": [_NODE_ID],
-                    "baseline_commit_oid": "a" * 40,
-                    "candidate_commit_oid": "b" * 40,
-                    "baseline_tree_blake3": "c" * 64,
-                    "settled_tree_blake3": "d" * 64,
-                    "settled_file_count": 1,
-                    "upserted_paths": ["README.md"],
-                    "deleted_paths": [],
-                },
-            },
-        ),
-    }
-    upstream_routes: RouteResponseTable = {
-        ("POST", f"/api/v1/commands/{operation}"): (200, reply)
-        for _path, operation, _request_body, _source_body, reply in route_cases.values()
-    }
-    forwarded_requests: list[tuple[str, str, JsonValue, str | None]] = []
-
-    def record_request(request: httpx.Request) -> None:
-        forwarded_requests.append(
-            (
-                request.method,
-                request.url.path,
-                decode_json(request.content),
-                request.headers.get("authorization"),
-            ),
-        )
-
+def _post_location_list(
+    *, status_code: int, reply: dict[str, JsonValue]
+) -> tuple[httpx.Response, list[httpx.Request]]:
+    """Send the canonical location.list request against one fixed Source reply."""
+    forwarded: list[httpx.Request] = []
     client = (
         GatewayTestClientBuilder()
-        .with_route_table(upstream_routes, on_match=record_request)
+        .with_route_table(
+            {("POST", "/api/v1/commands/location.list"): (status_code, reply)},
+            on_match=forwarded.append,
+        )
         .build_client()
     )
     client.headers["Authorization"] = "Bearer forge-contract-test"
-    observed_responses: dict[str, dict[str, JsonValue]] = {}
     with client:
-        for name, (path, _operation, request_body, _source_body, _reply) in route_cases.items():
-            response = client.post(path, json=request_body)
-            assert response.status_code == 200
-            observed_responses[name] = response.json()
+        response = client.post("/forges/locations/list", json=_LOCATION_LIST_REQUEST)
+    return (response, forwarded)
 
-    expected_forwarded = [
-        ("POST", f"/api/v1/commands/{operation}", source_body, "Bearer forge-contract-test")
-        for _path, operation, _request_body, source_body, _reply in route_cases.values()
-    ]
-    assert forwarded_requests == expected_forwarded
-    assert observed_responses == {
-        name: reply for name, (_path, _operation, _body, _source, reply) in route_cases.items()
+
+def _location_list_reply(*, entry: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    """Build a successful Source location.list envelope holding one entry."""
+    return {
+        "forge_api": 1,
+        "request_id": _REQUEST_ID,
+        "ok": True,
+        "result": {"entries": [entry]},
     }
+
+
+_LOCATION_ENTRY: dict[str, JsonValue] = {
+    "location_id": _LOCATION_ID,
+    "display_name": "Project files",
+    "revision": 2,
+    "state": "enabled",
+}
+
+
+def test_forge_location_list_preserves_typed_envelope() -> None:
+    reply = _location_list_reply(entry=_LOCATION_ENTRY)
+    response, forwarded = _post_location_list(status_code=200, reply=reply)
+
+    assert response.status_code == 200
+    assert response.json() == reply
+    assert len(forwarded) == 1
+    assert decode_json(forwarded[0].content) == _LOCATION_LIST_REQUEST
+    assert forwarded[0].headers["authorization"] == "Bearer forge-contract-test"
+
+
+def test_forge_unknown_outcome_keeps_202_and_foreign_readback_is_rejected() -> None:
+    error: dict[str, JsonValue] = {
+        "code": "UNKNOWN_OUTCOME",
+        "message": "the command outcome is unknown; the admitted effect may have committed",
+        "category": "unknown_outcome",
+        "retryable": False,
+        "recovery_action": "read_back",
+        "recovery_hint": "",
+        "readback": None,
+    }
+    envelope: dict[str, JsonValue] = {
+        "forge_api": 1,
+        "request_id": _REQUEST_ID,
+        "ok": False,
+        "error": error,
+    }
+    preserved, forwarded = _post_location_list(status_code=202, reply=envelope)
+    assert preserved.status_code == 202
+    assert preserved.json() == envelope
+    assert len(forwarded) == 1
+
+    foreign: dict[str, JsonValue] = {
+        **envelope,
+        "error": {**error, "readback": {"kind": "dag_run_settlement"}},
+    }
+    rejected, _ = _post_location_list(status_code=202, reply=foreign)
+    assert rejected.status_code == 502
+    assert rejected.json()["code"] == "forge_invalid_payload"
+
+
+def test_forge_corrupt_envelopes_and_results_map_to_sanitized_502() -> None:
+    valid = _location_list_reply(entry=_LOCATION_ENTRY)
+    cases: dict[str, dict[str, JsonValue]] = {
+        "mismatched_request_id": {**valid, "request_id": _OTHER_REQUEST_ID},
+        "numeric_success_flag": {**valid, "ok": 1},
+        "missing_location_identity": _location_list_reply(
+            entry={key: value for key, value in _LOCATION_ENTRY.items() if key != "location_id"}
+        ),
+        "location_revision_overflow": _location_list_reply(
+            entry={**_LOCATION_ENTRY, "revision": 2**65}
+        ),
+    }
+    for name, reply in cases.items():
+        response, _ = _post_location_list(status_code=200, reply=reply)
+        assert response.status_code == 502, name
+        assert response.json()["code"] == "forge_invalid_payload", name
 
 
 def test_forge_invalid_location_payload_is_rejected_before_upstream_call() -> None:
@@ -339,7 +143,7 @@ def test_forge_invalid_location_payload_is_rejected_before_upstream_call() -> No
         "operation_mismatch": {
             "forge_api": 1,
             "request_id": _REQUEST_ID,
-            "op": "workspace.list",
+            "op": "workspace.inventory",
             "payload": {},
         },
     }
@@ -351,97 +155,6 @@ def test_forge_invalid_location_payload_is_rejected_before_upstream_call() -> No
 
     assert all(response.status_code == 422 for response in responses.values())
     assert forwarded_paths == []
-
-
-def test_forge_workspace_list_requires_revision_payload_field() -> None:
-    client = (
-        GatewayTestClientBuilder()
-        .with_route_table({("POST", "/api/v1/commands/workspace.list"): (200, {})}, on_match=None)
-        .build_client()
-    )
-    with client:
-        response = client.post(
-            "/forges/workspaces/list",
-            json={
-                "forge_api": 1,
-                "request_id": _REQUEST_ID,
-                "op": "workspace.list",
-                "payload": {"location_id": _LOCATION_ID},
-            },
-        )
-
-    assert response.status_code == 422
-
-
-def test_dag_read_current_preserves_source_missing_result() -> None:
-    source_reply: dict[str, JsonValue] = {
-        "forge_api": 1,
-        "request_id": _REQUEST_ID,
-        "ok": True,
-        "result": {"found": False},
-    }
-    request_body: dict[str, JsonValue] = {
-        "forge_api": 1,
-        "request_id": _REQUEST_ID,
-        "op": "dag.read_current",
-        "payload": {"scope": _SCOPE, "goal_id": _GOAL_ID},
-    }
-    client = (
-        GatewayTestClientBuilder()
-        .with_route_table(
-            {("POST", "/api/v1/commands/dag.read_current"): (200, source_reply)}, on_match=None
-        )
-        .build_client()
-    )
-    with client:
-        response = client.post("/forges/dags/current", json=request_body)
-
-    assert response.status_code == 200
-    assert response.json() == source_reply
-
-
-def test_forge_conflict_envelope_preserves_source_status_and_error() -> None:
-    request_body: dict[str, JsonValue] = {
-        "forge_api": 1,
-        "request_id": _REQUEST_ID,
-        "op": "dag.settle",
-        "payload": {
-            "scope": _SCOPE,
-            "activity_id": _ACTIVITY_ID,
-            "actor": _ACTOR_PUBLIC,
-            "goal_id": _GOAL_ID,
-            "expected_goal_revision": 2,
-            "expected_dag_revision": 3,
-            "settlement_id": _SETTLEMENT_ID,
-            "observed_at_ms": 200,
-        },
-    }
-    error_envelope: dict[str, JsonValue] = {
-        "forge_api": 1,
-        "request_id": _REQUEST_ID,
-        "ok": False,
-        "error": {
-            "code": "PLANNING_CONFLICT",
-            "message": "DAG revision changed",
-            "category": "planning_conflict",
-            "retryable": False,
-            "recovery_action": "read_back",
-            "recovery_hint": "",
-            "readback": None,
-        },
-    }
-    client = (
-        GatewayTestClientBuilder()
-        .with_route_table(
-            {("POST", "/api/v1/commands/dag.settle"): (409, error_envelope)}, on_match=None
-        )
-        .build_client()
-    )
-    with client:
-        response = client.post("/forges/dags/settle", json=request_body)
-
-    assert response.status_code == 409
-    assert response.json() == error_envelope
 
 
 @pytest.mark.parametrize(
@@ -471,10 +184,14 @@ def test_forge_conflict_envelope_preserves_source_status_and_error() -> None:
             503,
             {
                 "code": "CAPACITY_EXCEEDED",
-                "message": "Forge is shutting down",
-                "category": "capacity_exceeded",
+                "message": "the requested boundary is at capacity",
+                "category": "capacity",
                 "retryable": True,
-                "recovery_action": "retry_when_available",
+                "recovery_action": "wait_for_capacity",
+                "recovery_hint": (
+                    "the admission boundary (shutting down) bound is saturated; "
+                    "retry after bounded backoff"
+                ),
             },
         ),
     ],
@@ -487,357 +204,12 @@ def test_forge_pre_envelope_rejection_preserves_nil_source_request_id(
         "forge_api": 1,
         "request_id": "00000000-0000-0000-0000-000000000000",
         "ok": False,
-        "error": {**error, "recovery_hint": "", "readback": None},
+        "error": {"recovery_hint": "", "readback": None, **error},
     }
-    client = (
-        GatewayTestClientBuilder()
-        .with_route_table(
-            {("POST", "/api/v1/commands/location.list"): (status_code, error_envelope)},
-            on_match=None,
-        )
-        .build_client()
-    )
-    with client:
-        response = client.post(
-            "/forges/locations/list",
-            json={
-                "forge_api": 1,
-                "request_id": _REQUEST_ID,
-                "op": "location.list",
-                "payload": {},
-            },
-        )
+    response, _ = _post_location_list(status_code=status_code, reply=error_envelope)
 
     assert response.status_code == status_code
     assert response.json() == error_envelope
-
-
-def test_forge_corrupt_envelopes_and_results_map_to_sanitized_502() -> None:
-    cases: dict[str, tuple[str, dict[str, JsonValue], dict[str, JsonValue]]] = {
-        "mismatched_request_id": (
-            "dag.settle",
-            {
-                "forge_api": 1,
-                "request_id": _REQUEST_ID,
-                "op": "dag.settle",
-                "payload": {
-                    "scope": _SCOPE,
-                    "activity_id": _ACTIVITY_ID,
-                    "actor": _ACTOR_PUBLIC,
-                    "goal_id": _GOAL_ID,
-                    "expected_goal_revision": 2,
-                    "expected_dag_revision": 3,
-                    "settlement_id": _SETTLEMENT_ID,
-                    "observed_at_ms": 200,
-                },
-            },
-            {
-                "forge_api": 1,
-                "request_id": _OTHER_REQUEST_ID,
-                "ok": True,
-                "result": {},
-            },
-        ),
-        "missing_workspace_identity": (
-            "workspace.list",
-            {
-                "forge_api": 1,
-                "request_id": _REQUEST_ID,
-                "op": "workspace.list",
-                "payload": {"location_id": _LOCATION_ID, "expected_revision": 2},
-            },
-            {
-                "forge_api": 1,
-                "request_id": _REQUEST_ID,
-                "ok": True,
-                "result": {
-                    "entries": [
-                        {
-                            "locator": _LOCATOR,
-                            "display_name": "Project",
-                            "workspace_revision": 4,
-                        },
-                    ],
-                },
-            },
-        ),
-        "numeric_success_flag": (
-            "activity.list",
-            {
-                "forge_api": 1,
-                "request_id": _REQUEST_ID,
-                "op": "activity.list",
-                "payload": {
-                    "locator": _LOCATOR,
-                    "workspace_id": _WORKSPACE_ID,
-                    "workspace_revision": 4,
-                    "limit": 20,
-                },
-            },
-            {
-                "forge_api": 1,
-                "request_id": _REQUEST_ID,
-                "ok": 1,
-                "result": {"entries": []},
-            },
-        ),
-        "numeric_dag_found_flag": (
-            "dag.read_current",
-            {
-                "forge_api": 1,
-                "request_id": _REQUEST_ID,
-                "op": "dag.read_current",
-                "payload": {"scope": _SCOPE, "goal_id": _GOAL_ID},
-            },
-            {
-                "forge_api": 1,
-                "request_id": _REQUEST_ID,
-                "ok": True,
-                "result": {"found": 0},
-            },
-        ),
-        "location_revision_overflow": (
-            "location.list",
-            {
-                "forge_api": 1,
-                "request_id": _REQUEST_ID,
-                "op": "location.list",
-                "payload": {},
-            },
-            {
-                "forge_api": 1,
-                "request_id": _REQUEST_ID,
-                "ok": True,
-                "result": {
-                    "entries": [
-                        {
-                            "location_id": _LOCATION_ID,
-                            "display_name": "Project files",
-                            "revision": 2**65,
-                            "state": "enabled",
-                        },
-                    ],
-                },
-            },
-        ),
-    }
-    upstream_routes: RouteResponseTable = {
-        ("POST", f"/api/v1/commands/{operation}"): (200, response_body)
-        for operation, _request_body, response_body in cases.values()
-    }
-    client = (
-        GatewayTestClientBuilder().with_route_table(upstream_routes, on_match=None).build_client()
-    )
-
-    with client:
-        responses = {
-            name: client.post(
-                {
-                    "location.list": "/forges/locations/list",
-                    "workspace.list": "/forges/workspaces/list",
-                    "activity.list": "/forges/activities/list",
-                    "dag.read_current": "/forges/dags/current",
-                    "dag.settle": "/forges/dags/settle",
-                }[operation],
-                json=request_body,
-            )
-            for name, (operation, request_body, _response_body) in cases.items()
-        }
-
-    for response in responses.values():
-        assert response.status_code == 502
-        assert response.json()["code"] == "forge_invalid_payload"
-
-
-def test_forge_activity_scope_is_bound_to_requested_workspace_locator() -> None:
-    request_body: dict[str, JsonValue] = {
-        "forge_api": 1,
-        "request_id": _REQUEST_ID,
-        "op": "activity.list",
-        "payload": {
-            "locator": _LOCATOR,
-            "workspace_id": _WORKSPACE_ID,
-            "workspace_revision": 4,
-            "limit": 20,
-        },
-    }
-    source_reply: dict[str, JsonValue] = {
-        "forge_api": 1,
-        "request_id": _REQUEST_ID,
-        "ok": True,
-        "result": {
-            "scope": {
-                "workspace_id": _OTHER_WORKSPACE_ID,
-                "workspace_revision": 4,
-                "locator": _LOCATOR,
-            },
-            "activities": [],
-        },
-    }
-    client = (
-        GatewayTestClientBuilder()
-        .with_route_table(
-            {("POST", "/api/v1/commands/activity.list"): (200, source_reply)}, on_match=None
-        )
-        .build_client()
-    )
-    with client:
-        response = client.post("/forges/activities/list", json=request_body)
-
-    assert response.status_code == 502
-    assert response.json()["code"] == "forge_invalid_payload"
-
-
-def test_forge_dag_read_current_echoes_requested_goal_identity() -> None:
-    request_body: dict[str, JsonValue] = {
-        "forge_api": 1,
-        "request_id": _REQUEST_ID,
-        "op": "dag.read_current",
-        "payload": {"scope": _SCOPE, "goal_id": _GOAL_ID},
-    }
-    source_reply: dict[str, JsonValue] = {
-        "forge_api": 1,
-        "request_id": _REQUEST_ID,
-        "ok": True,
-        "result": {
-            "found": True,
-            "goal_id": _OTHER_GOAL_ID,
-            "revision_id": _REVISION_ID,
-            "base_goal_revision": 2,
-            "dag_revision": 3,
-            "parent_revision": None,
-            "created_at_ms": 150,
-            "head_revision": 3,
-            "head_updated_at_ms": 150,
-            "node_count": 0,
-            "nodes": [],
-            "edges": [],
-            "lineage": [],
-        },
-    }
-    client = (
-        GatewayTestClientBuilder()
-        .with_route_table(
-            {("POST", "/api/v1/commands/dag.read_current"): (200, source_reply)}, on_match=None
-        )
-        .build_client()
-    )
-    with client:
-        response = client.post("/forges/dags/current", json=request_body)
-
-    assert response.status_code == 502
-    assert response.json()["code"] == "forge_invalid_payload"
-
-
-def test_forge_dag_settle_receipt_matches_requested_identity_and_revision() -> None:
-    request_body: dict[str, JsonValue] = {
-        "forge_api": 1,
-        "request_id": _REQUEST_ID,
-        "op": "dag.settle",
-        "payload": {
-            "scope": _SCOPE,
-            "activity_id": _ACTIVITY_ID,
-            "actor": _ACTOR_PUBLIC,
-            "goal_id": _GOAL_ID,
-            "expected_goal_revision": 2,
-            "expected_dag_revision": 3,
-            "settlement_id": _SETTLEMENT_ID,
-            "observed_at_ms": 200,
-        },
-    }
-    source_reply: dict[str, JsonValue] = {
-        "forge_api": 1,
-        "request_id": _REQUEST_ID,
-        "ok": True,
-        "result": {
-            "settlement_id": _OTHER_SETTLEMENT_ID,
-            "goal_id": _GOAL_ID,
-            "dag_revision": 3,
-            "state": "applied",
-            "settled_at_ms": 200,
-            "terminal_sink_node_ids": [_NODE_ID],
-            "baseline_commit_oid": "a" * 40,
-            "candidate_commit_oid": "b" * 40,
-            "baseline_tree_blake3": "c" * 64,
-            "settled_tree_blake3": "d" * 64,
-            "settled_file_count": 1,
-            "upserted_paths": ["README.md"],
-            "deleted_paths": [],
-        },
-    }
-    client = (
-        GatewayTestClientBuilder()
-        .with_route_table(
-            {("POST", "/api/v1/commands/dag.settle"): (200, source_reply)}, on_match=None
-        )
-        .build_client()
-    )
-    with client:
-        response = client.post("/forges/dags/settle", json=request_body)
-
-    assert response.status_code == 502
-    assert response.json()["code"] == "forge_invalid_payload"
-
-
-def test_forge_workspace_list_accepts_canonical_hf1_and_rejects_foreign_hf1_locator() -> None:
-    """Accept canonical hf1 locators for the requested location revision and reject foreign ones."""
-    request_body: dict[str, JsonValue] = {
-        "forge_api": 1,
-        "request_id": _REQUEST_ID,
-        "op": "workspace.list",
-        "payload": {"location_id": _LOCATION_ID, "expected_revision": 1},
-    }
-    valid_reply: dict[str, JsonValue] = {
-        "forge_api": 1,
-        "request_id": _REQUEST_ID,
-        "ok": True,
-        "result": {
-            "entries": [
-                {
-                    "locator": f"hf1:{_LOCATION_ID}:1:Lg",
-                    "display_name": "Forge canonical development",
-                    "workspace_id": _WORKSPACE_ID,
-                    "workspace_revision": 1,
-                },
-            ],
-        },
-    }
-    foreign_reply: dict[str, JsonValue] = {
-        "forge_api": 1,
-        "request_id": _REQUEST_ID,
-        "ok": True,
-        "result": {
-            "entries": [
-                {
-                    "locator": f"hf1:{_OTHER_LOCATION_ID}:1:Lg",
-                    "display_name": "Foreign hf1",
-                    "workspace_id": _WORKSPACE_ID,
-                    "workspace_revision": 1,
-                },
-            ],
-        },
-    }
-    with (
-        GatewayTestClientBuilder()
-        .with_route_table(
-            {("POST", "/api/v1/commands/workspace.list"): (200, valid_reply)}, on_match=None
-        )
-        .build_client()
-    ) as client:
-        ok_response = client.post("/forges/workspaces/list", json=request_body)
-        assert ok_response.status_code == 200
-        assert ok_response.json() == valid_reply
-
-    with (
-        GatewayTestClientBuilder()
-        .with_route_table(
-            {("POST", "/api/v1/commands/workspace.list"): (200, foreign_reply)}, on_match=None
-        )
-        .build_client()
-    ) as client:
-        bad_response = client.post("/forges/workspaces/list", json=request_body)
-        assert bad_response.status_code == 502
-        assert bad_response.json()["code"] == "forge_invalid_payload"
 
 
 def test_forge_workspace_scope_snapshot_projects_registered_entries_without_host_paths() -> None:
@@ -889,7 +261,7 @@ def test_forge_workspace_scope_snapshot_projects_registered_entries_without_host
                 {
                     "status": "unavailable",
                     "locator": f"hf1:{_LOCATION_ID}:2:bWlzc2luZw",
-                    "reason": "missing_on_disk",
+                    "reason": "CONTROL_WORKSPACE_STATE_UNAVAILABLE",
                     "known_workspace_id": None,
                 },
             ],
@@ -953,11 +325,11 @@ def test_forge_workspace_scope_snapshot_projects_registered_entries_without_host
         "ok": False,
         "error": {
             "code": "STALE_REVISION",
-            "message": "Location revision changed",
-            "category": "conflict",
+            "message": "the Location revision is stale",
+            "category": "revision_conflict",
             "retryable": False,
-            "recovery_action": "refresh_location",
-            "recovery_hint": "Reload locations",
+            "recovery_action": "refresh_workspace",
+            "recovery_hint": "",
             "readback": None,
         },
     }

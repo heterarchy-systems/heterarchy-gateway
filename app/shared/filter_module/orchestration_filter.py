@@ -108,31 +108,6 @@ class CreateDagRunOptionalFilter(BaseFilter):
     ]
 
 
-class ForgeCreateDagRunOptionalFilter(BaseFilter):
-    """Optional wire fields serialized without absent keys for Forge-backed DAG-run creation."""
-
-    model_config = ConfigDict(strict=False, validate_by_name=True, validate_by_alias=True)
-
-    excluded_models: Annotated[
-        list[str] | None,
-        Field(
-            alias="excludedModels",
-            description=(
-                "Excluded model identifiers; required, null leaves it out of the request."
-            ),
-        ),
-    ]
-    staffing_policy: Annotated[
-        StaffingPolicyKindEnum | None,
-        Field(
-            alias="staffingPolicy",
-            description=(
-                "Canonical staffing policy kind; required, null leaves it out of the request."
-            ),
-        ),
-    ]
-
-
 class PostDagRunEventOptionalFilter(BaseFilter):
     """Optional wire fields serialized without absent keys for DAG-run event posts."""
 
@@ -196,27 +171,6 @@ class ConvergeDagRunOptionalFilter(BaseFilter):
             description=(
                 "Explicit convergence target state; required, null leaves it out of the request."
             ),
-        ),
-    ]
-
-
-class ForgeSettleDagRunOutboxOptionalFilter(BaseFilter):
-    """Optional wire fields serialized without absent keys for Forge DAG-run outbox settlement."""
-
-    model_config = ConfigDict(strict=False, validate_by_name=True, validate_by_alias=True)
-
-    migration_id: Annotated[
-        WireUUID | None,
-        Field(
-            alias="outboxMigrationId",
-            description="Outbox migration UUID; required, null leaves it out of the request.",
-        ),
-    ]
-    after_sequence: Annotated[
-        UInt64 | None,
-        Field(
-            alias="outboxAfterSequence",
-            description=("Exclusive outbox sequence; required, null leaves it out of the request."),
         ),
     ]
 
@@ -381,22 +335,6 @@ class LaunchDagRunOptionalFilter(BaseFilter):
         JsonObject | None,
         Field(description="Workspace scope proof; required, null leaves it out of the request."),
     ]
-    scoped_source: Annotated[
-        JsonObject | None,
-        Field(
-            alias="scopedSource",
-            description=(
-                "Explicit Forge-scoped source input; required, null leaves it out of the request."
-            ),
-        ),
-    ]
-    forge_session_id: Annotated[
-        WireUUID | None,
-        Field(
-            alias="forgeSessionId",
-            description="Forge session UUID; required, null leaves it out of the request.",
-        ),
-    ]
     participant_id: Annotated[
         WireUUID | None,
         Field(
@@ -513,22 +451,6 @@ class LaunchDagRunOptionalFilter(BaseFilter):
     ]
 
 
-class LaunchDagRunScopedRepositoryOptionalFilter(BaseFilter):
-    """Optional untracked source paths omitted when the repository declares none."""
-
-    model_config = ConfigDict(strict=False, validate_by_name=True, validate_by_alias=True)
-
-    untracked_paths: Annotated[
-        list[str] | None,
-        Field(
-            alias="untrackedPaths",
-            description=(
-                "Explicit untracked source file paths; required, null leaves it out of the request."
-            ),
-        ),
-    ]
-
-
 class PauseDagRunOptionalFilter(BaseFilter):
     """Optional wire fields serialized without absent keys for autonomous DAG-run pause."""
 
@@ -572,13 +494,6 @@ class ResumeDagRunOptionalFilter(BaseFilter):
             description=(
                 "Excluded model identifiers; required, null leaves it out of the request."
             ),
-        ),
-    ]
-    forge_session_id: Annotated[
-        WireUUID | None,
-        Field(
-            alias="forgeSessionId",
-            description="Forge session UUID; required, null leaves it out of the request.",
         ),
     ]
 
@@ -652,16 +567,6 @@ class LaunchOrganizationCollabOptionalFilter(BaseFilter):
             description=(
                 "Workspace-scoped R2 MCP server definitions; required, null leaves it "
                 "out of the request."
-            ),
-        ),
-    ]
-    candidate_intents: Annotated[
-        list[JsonObject] | None,
-        Field(
-            alias="candidateIntents",
-            description=(
-                "Exact Forge-backed author scopes for selected Teams; required, null "
-                "leaves it out of the request."
             ),
         ),
     ]

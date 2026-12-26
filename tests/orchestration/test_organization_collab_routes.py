@@ -1,6 +1,5 @@
 """Contract tests for 2-tier Organization Collaboration BFF routes and R2 MCP injection."""
 
-from collections.abc import Sequence
 from pathlib import Path
 
 import httpx
@@ -20,13 +19,6 @@ _SESSION_ID = "00000000-0000-7000-8000-000000000204"
 _OTHER_SESSION_ID = "00000000-0000-7000-8000-000000000297"
 _TEAM_A_ID = "00000000-0000-7000-8000-000000000205"
 _TEAM_B_ID = "00000000-0000-7000-8000-000000000206"
-_TEAM_C_ID = "00000000-0000-7000-8000-00000000020d"
-_TEAM_D_ID = "00000000-0000-7000-8000-00000000020e"
-_CANDIDATE_PROFILE_ID = "00000000-0000-7000-8000-00000000020f"
-_CANDIDATE_ACTIVITY_ID = "00000000-0000-7000-8000-000000000210"
-_CANDIDATE_GOAL_ID = "00000000-0000-7000-8000-000000000211"
-_CANDIDATE_NODE_ID = "00000000-0000-7000-8000-000000000212"
-_CANDIDATE_LEASE_ID = "00000000-0000-7000-8000-000000000213"
 _DAG_RUN_A_ID = "00000000-0000-7000-8000-000000000207"
 _DAG_RUN_B_ID = "00000000-0000-7000-8000-000000000208"
 _PACKET_1_ID = "00000000-0000-7000-8000-000000000209"
@@ -170,38 +162,6 @@ def _inspection_payload(
                 "recordedAtMs": 1_700_000_004_000,
             }
         ],
-    }
-    return result
-
-
-def _candidate_intent_payload(
-    *,
-    team_id: str = _TEAM_A_ID,
-    allowed_paths: Sequence[JsonValue] = ("src/main.rs",),
-) -> dict[str, JsonValue]:
-    """Build a synthetic exact candidate scope for request-boundary tests."""
-    result: dict[str, JsonValue] = {
-        "teamId": team_id,
-        "memberProfileId": _CANDIDATE_PROFILE_ID,
-        "activityId": _CANDIDATE_ACTIVITY_ID,
-        "goalId": _CANDIDATE_GOAL_ID,
-        "expectedGoalRevision": 1,
-        "dagRevision": 2,
-        "nodeId": _CANDIDATE_NODE_ID,
-        "expectedNodeRevision": 3,
-        "writerLeaseId": _CANDIDATE_LEASE_ID,
-        "expectedWriterLeaseRevision": 4,
-        "expectedAgentRevision": 5,
-        "scopedSource": {
-            "repositories": [
-                {
-                    "root": ".",
-                    "expectedHeadCommitOid": "a" * 40,
-                    "untrackedPaths": [],
-                }
-            ]
-        },
-        "allowedPaths": list(allowed_paths),
     }
     return result
 
@@ -402,40 +362,6 @@ def test_organization_collab_launch_injects_r2_mcp_and_forwards_delegation(tmp_p
         assert launch_bodies[2]["ceoFullDelegation"] is False
         assert "mcpServers" not in launch_bodies[2]
 
-        next_status = status.HTTP_201_CREATED
-        candidate_intent = _candidate_intent_payload()
-        candidate_resp = client.post(
-            f"{_PUBLIC_BASE}/launch",
-            json={
-                "requestId": _REQUEST_ID,
-                "workspaceId": _WORKSPACE_ID,
-                "prompt": "Run one exact Forge-backed author candidate",
-                "teamIds": [_TEAM_A_ID],
-                "permissions": {
-                    "allowWorkspaceWrite": False,
-                    "allowLocalShell": False,
-                    "allowNetwork": False,
-                },
-                "mcpServers": [],
-                "candidateIntents": [candidate_intent],
-            },
-        )
-        assert candidate_resp.status_code == status.HTTP_201_CREATED, candidate_resp.text
-        assert launch_bodies[3] == {
-            "requestId": _REQUEST_ID,
-            "workspaceId": _WORKSPACE_ID,
-            "prompt": "Run one exact Forge-backed author candidate",
-            "teamIds": [_TEAM_A_ID],
-            "ceoFullDelegation": False,
-            "permissions": {
-                "allowWorkspaceWrite": False,
-                "allowLocalShell": False,
-                "allowNetwork": False,
-            },
-            "mcpServers": [],
-            "candidateIntents": [candidate_intent],
-        }
-
 
 def test_organization_collab_list_inspect_and_error_passthrough() -> None:
     list_reply: dict[str, JsonValue] = {
@@ -520,109 +446,6 @@ def test_organization_collab_rejects_invalid_inputs_and_upstream_scope_escapes()
                 "workspaceId": _WORKSPACE_ID,
                 "prompt": "Valid",
                 "teamIds": [_TEAM_A_ID, _TEAM_A_ID],
-            },
-        ),
-        "candidate_requires_explicit_team_selection": (
-            "POST",
-            f"{_PUBLIC_BASE}/launch",
-            {
-                "requestId": _REQUEST_ID,
-                "workspaceId": _WORKSPACE_ID,
-                "prompt": "Candidate without explicit teams",
-                "permissions": {
-                    "allowWorkspaceWrite": False,
-                    "allowLocalShell": False,
-                    "allowNetwork": False,
-                },
-                "mcpServers": [],
-                "candidateIntents": [_candidate_intent_payload()],
-            },
-        ),
-        "candidate_requires_positive_agent_instance_revision": (
-            "POST",
-            f"{_PUBLIC_BASE}/launch",
-            {
-                "requestId": _REQUEST_ID,
-                "workspaceId": _WORKSPACE_ID,
-                "prompt": "Candidate with invalid AgentInstance revision",
-                "teamIds": [_TEAM_A_ID],
-                "permissions": {
-                    "allowWorkspaceWrite": False,
-                    "allowLocalShell": False,
-                    "allowNetwork": False,
-                },
-                "mcpServers": [],
-                "candidateIntents": [_candidate_intent_payload() | {"expectedAgentRevision": 0}],
-            },
-        ),
-        "candidate_rejects_write_permission": (
-            "POST",
-            f"{_PUBLIC_BASE}/launch",
-            {
-                "requestId": _REQUEST_ID,
-                "workspaceId": _WORKSPACE_ID,
-                "prompt": "Candidate with broad permission",
-                "teamIds": [_TEAM_A_ID],
-                "permissions": {
-                    "allowWorkspaceWrite": True,
-                    "allowLocalShell": False,
-                    "allowNetwork": False,
-                },
-                "mcpServers": [],
-                "candidateIntents": [_candidate_intent_payload()],
-            },
-        ),
-        "candidate_requires_empty_mcp_override": (
-            "POST",
-            f"{_PUBLIC_BASE}/launch",
-            {
-                "requestId": _REQUEST_ID,
-                "workspaceId": _WORKSPACE_ID,
-                "prompt": "Candidate without explicit MCP policy",
-                "teamIds": [_TEAM_A_ID],
-                "permissions": {
-                    "allowWorkspaceWrite": False,
-                    "allowLocalShell": False,
-                    "allowNetwork": False,
-                },
-                "candidateIntents": [_candidate_intent_payload()],
-            },
-        ),
-        "candidate_paths_exceed_64_kib": (
-            "POST",
-            f"{_PUBLIC_BASE}/launch",
-            {
-                "requestId": _REQUEST_ID,
-                "workspaceId": _WORKSPACE_ID,
-                "prompt": "Candidate path budget",
-                "teamIds": [_TEAM_A_ID],
-                "permissions": {
-                    "allowWorkspaceWrite": False,
-                    "allowLocalShell": False,
-                    "allowNetwork": False,
-                },
-                "mcpServers": [],
-                "candidateIntents": [_candidate_intent_payload(allowed_paths=["p" * 1_025] * 64)],
-            },
-        ),
-        "candidate_request_exceeds_128_kib": (
-            "POST",
-            f"{_PUBLIC_BASE}/launch",
-            {
-                "requestId": _REQUEST_ID,
-                "workspaceId": _WORKSPACE_ID,
-                "prompt": "Candidate total request budget",
-                "teamIds": [_TEAM_A_ID, _TEAM_B_ID, _TEAM_C_ID, _TEAM_D_ID],
-                "permissions": {
-                    "allowWorkspaceWrite": False,
-                    "allowLocalShell": False,
-                    "allowNetwork": False,
-                },
-                "mcpServers": [],
-                "candidateIntents": [
-                    _candidate_intent_payload(team_id=team_id, allowed_paths=["p" * 2_000] * 21)
-                    for team_id in (_TEAM_A_ID, _TEAM_B_ID, _TEAM_C_ID, _TEAM_D_ID)
-                ],
             },
         ),
         "rejection_rounds_above_4": (

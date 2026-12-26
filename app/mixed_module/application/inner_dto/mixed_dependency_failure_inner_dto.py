@@ -13,12 +13,6 @@ from app.mixed_module.application.inner_dto.types.mixed_dependency_failure_types
     MixedDependencyFailureResponseDict,
     MixedGatewayErrorDict,
     MixedGatewayTimeoutFailureDict,
-    OrchestrationGatewayErrorDict,
-    OrchestrationGatewayFailureDict,
-    OrchestrationSourceFailureDict,
-)
-from app.orchestration.application.inner_dto.orchestration_outcome_dto import (
-    OrchestrationBackendErrorDto,
 )
 from app.shared.ingredient_element.gateway.mixed_enums import (
     MixedBackendEnum,
@@ -26,11 +20,7 @@ from app.shared.ingredient_element.gateway.mixed_enums import (
 )
 
 type MixedDependencyFailureDto = (
-    ForgeSourceFailureDto
-    | OrchestrationSourceFailureDto
-    | ForgeGatewayFailureDto
-    | OrchestrationGatewayFailureDto
-    | MixedGatewayTimeoutFailureDto
+    ForgeSourceFailureDto | ForgeGatewayFailureDto | MixedGatewayTimeoutFailureDto
 )
 
 
@@ -50,28 +40,6 @@ class ForgeSourceFailureDto:
         result = ForgeSourceFailureDict(
             backend=MixedBackendEnum.FORGE,
             kind=MixedDependencyFailureTagEnum.FORGE_SOURCE,
-            status_code=self.status_code,
-            response=self.response.to_dict(),
-        )
-        return result
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class OrchestrationSourceFailureDto:
-    status_code: int
-    response: OrchestrationBackendErrorDto
-
-    def to_dict(self) -> OrchestrationSourceFailureDict:
-        """Serialize the original Orchestration status and failure body.
-
-        Args:
-            None.
-        Return:
-            Typed Orchestration source failure.
-        """
-        result = OrchestrationSourceFailureDict(
-            backend=MixedBackendEnum.ORCHESTRATION,
-            kind=MixedDependencyFailureTagEnum.ORCHESTRATION_SOURCE,
             status_code=self.status_code,
             response=self.response.to_dict(),
         )
@@ -103,37 +71,6 @@ class ForgeGatewayFailureDto:
         result = ForgeGatewayFailureDict(
             backend=MixedBackendEnum.FORGE,
             kind=MixedDependencyFailureTagEnum.FORGE_GATEWAY,
-            status_code=self.status_code,
-            response=response,
-        )
-        return result
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class OrchestrationGatewayFailureDto:
-    status_code: int
-    code: str
-    message: str
-    retryable: bool
-    workspace_id: UUID | None
-
-    def to_dict(self) -> OrchestrationGatewayFailureDict:
-        """Serialize an Orchestration Gateway error and Workspace identity.
-
-        Args:
-            None.
-        Return:
-            Typed Orchestration Gateway failure.
-        """
-        response = OrchestrationGatewayErrorDict(
-            code=self.code,
-            message=self.message,
-            retryable=self.retryable,
-            workspace_id=self.workspace_id,
-        )
-        result = OrchestrationGatewayFailureDict(
-            backend=MixedBackendEnum.ORCHESTRATION,
-            kind=MixedDependencyFailureTagEnum.ORCHESTRATION_GATEWAY,
             status_code=self.status_code,
             response=response,
         )
@@ -175,7 +112,7 @@ class MixedDependencyFailureSetDto:
     failures: tuple[MixedDependencyFailureDto, ...]
 
     def to_dict(self) -> MixedDependencyFailureResponseDict:
-        """Serialize every typed failure captured by the owned fanout.
+        """Serialize every typed dependency failure.
 
         Args:
             None.
