@@ -12,6 +12,10 @@ from app.console.application.runtime.console_runtime_settings_app import (
     ConsoleRuntimeSettingsMutationApplication,
     ConsoleRuntimeSettingsReadApplication,
 )
+from app.console.application.runtime.console_turn_limits_app import (
+    read_turn_limits,
+    update_turn_limits,
+)
 from app.console.exceptions.console_exceptions import CONSOLE_ERROR_RESPONSES
 from app.console.schema.cli.console_cli_schema import (
     CliQuotasResponse,
@@ -21,7 +25,9 @@ from app.console.schema.cli.console_cli_schema import (
 )
 from app.console.schema.runtime.console_runtime_schema import (
     ConsoleRuntimeSettingsResponse,
+    ConsoleTurnLimitsResponse,
     UpdateConsoleRuntimeSettingsRequest,
+    UpdateConsoleTurnLimitsRequest,
 )
 from app.console.utils.cli_utils import ensure_local_cli_chat_request
 from app.console.utils.oauth_http_utils import resolve_public_origin
@@ -174,5 +180,41 @@ async def update_runtime_settings_route(
     ).update_settings(
         payload=payload,
         gateway_origin=resolve_public_origin(request=request),
+    )
+    return result
+
+
+@router.get(
+    "/turn-limits",
+    response_model=ConsoleTurnLimitsResponse,
+    status_code=status.HTTP_200_OK,
+    responses=CONSOLE_ERROR_RESPONSES,
+)
+async def read_turn_limits_route(
+    request: Request,
+    orchestration_calling: FromDishka[OrchestrationCalling],
+) -> ConsoleTurnLimitsResponse:
+    """Read the operator turn limits in force from Orchestration."""
+    ensure_local_cli_chat_request(request=request)
+    result = await read_turn_limits(orchestration_calling=orchestration_calling)
+    return result
+
+
+@router.put(
+    "/turn-limits",
+    response_model=ConsoleTurnLimitsResponse,
+    status_code=status.HTTP_200_OK,
+    responses=CONSOLE_ERROR_RESPONSES,
+)
+async def update_turn_limits_route(
+    payload: UpdateConsoleTurnLimitsRequest,
+    request: Request,
+    orchestration_calling: FromDishka[OrchestrationCalling],
+) -> ConsoleTurnLimitsResponse:
+    """Change the operator turn limits in Orchestration."""
+    ensure_local_cli_chat_request(request=request)
+    result = await update_turn_limits(
+        payload=payload,
+        orchestration_calling=orchestration_calling,
     )
     return result

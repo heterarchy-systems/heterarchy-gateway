@@ -58,3 +58,42 @@ class UpdateConsoleRuntimeSettingsRequest(ConsoleInputModel):
             max_length=4096,
         ),
     ]
+
+
+class ConsoleTurnLimitsResponse(StrictSchemaModel):
+    """Turn limits in force, with the default and bounds Orchestration applies."""
+
+    verdict_turn_minutes: Annotated[
+        int,
+        Field(
+            alias="verdictTurnMinutes",
+            description="Minutes allowed for a turn that must end in a verdict.",
+        ),
+    ]
+    default_verdict_turn_minutes: Annotated[
+        int,
+        Field(
+            alias="defaultVerdictTurnMinutes",
+            description="Minutes that apply until the operator saves a limit.",
+        ),
+    ]
+    min_minutes: Annotated[
+        int,
+        Field(alias="minMinutes", description="Smallest limit Orchestration accepts."),
+    ]
+    max_minutes: Annotated[
+        int,
+        Field(alias="maxMinutes", description="Largest limit Orchestration accepts."),
+    ]
+
+
+class UpdateConsoleTurnLimitsRequest(StrictSchemaModel):
+    """Change the turn limits; Orchestration checks the bounds."""
+
+    verdict_turn_minutes: Annotated[
+        int,
+        Field(
+            alias="verdictTurnMinutes",
+            description="Minutes allowed for a turn that must end in a verdict.",
+        ),
+    ]

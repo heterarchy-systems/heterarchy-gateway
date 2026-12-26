@@ -605,7 +605,7 @@ def test_local_console_routes_reject_untrusted_origin_or_forwarded_peer(
     def handler(request: httpx.Request) -> httpx.Response:
         pytest.fail(f"untrusted request reached Runner upstream: {request.url}")
 
-    cases: dict[str, tuple[str, str, dict[str, str] | None, dict[str, str]]] = {
+    cases: dict[str, tuple[str, str, dict[str, str | int] | None, dict[str, str]]] = {
         "chat_remote_origin": (
             "POST",
             "/diagnostics/console/chat",
@@ -634,6 +634,18 @@ def test_local_console_routes_reject_untrusted_origin_or_forwarded_peer(
             "POST",
             "/diagnostics/console/cli/path",
             {"tool": "codex", "path": str(tmp_path / "untrusted-cli")},
+            {"Origin": "https://attacker.example"},
+        ),
+        "turn_limits_read_remote_origin": (
+            "GET",
+            "/diagnostics/console/turn-limits",
+            None,
+            {"Origin": "https://attacker.example"},
+        ),
+        "turn_limits_update_remote_origin": (
+            "PUT",
+            "/diagnostics/console/turn-limits",
+            {"verdictTurnMinutes": 90},
             {"Origin": "https://attacker.example"},
         ),
     }
