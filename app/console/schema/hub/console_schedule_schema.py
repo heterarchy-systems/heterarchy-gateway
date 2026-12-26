@@ -303,7 +303,12 @@ class ScheduledOccurrenceItem(StrictSchemaModel):
     error: Annotated[str | None, Field(description="Bounded failure or uncertainty detail.")]
     result_summary: Annotated[
         str | None,
-        Field(description="Bounded conclusion summary captured upon completion."),
+        Field(
+            description=(
+                "Preview: the first characters of the final text captured upon completion."
+                " The whole text is in the source run."
+            )
+        ),
     ]
 
 
@@ -846,8 +851,7 @@ class ReportScheduleOccurrenceRequest(ConsoleInputModel):
         str | None,
         Field(
             description=(
-                "Bounded conclusion summary captured on completion; required, null when"
-                " there is none."
+                "Whole final text captured on completion; required, null when there is none."
             ),
             max_length=int(ScheduleBudgetEnum.RESULT_SUMMARY_MAX_CHARS),
         ),

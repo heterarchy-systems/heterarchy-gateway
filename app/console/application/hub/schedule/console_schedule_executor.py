@@ -193,7 +193,7 @@ async def _execute_claimed_chat(
     )
     status_val = str(response.execution_status)
     code_val = str(response.error_code) if response.error_code is not None else None
-    max_chars = int(ScheduleBudgetEnum.CHAT_RESULT_SUMMARY_MAX_CHARS)
+    max_chars = int(ScheduleBudgetEnum.RESULT_SUMMARY_MAX_CHARS)
     if (
         status_val == ConsoleChatExecutionStatusEnum.UNAVAILABLE.value
         or code_val in _UNCERTAIN_CHAT_CODES

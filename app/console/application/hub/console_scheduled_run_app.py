@@ -37,6 +37,7 @@ from app.console.schema.hub.console_schedule_schema import (
 from app.console.utils.schedule_time_utils import next_cron_run_at_ms
 from app.shared.ingredient_element.gateway.console_hub_enums import (
     ScheduleApprovalStateEnum,
+    ScheduleBudgetEnum,
     ScheduleExecutionKindEnum,
     ScheduleOccurrenceStatusEnum,
     ScheduleOnParkedPolicyEnum,
@@ -79,7 +80,7 @@ def _occurrence_item(*, row: ScheduledOccurrenceORM) -> ScheduledOccurrenceItem:
     Args:
         row: Persisted ScheduledOccurrenceORM row.
     Return:
-        ScheduledOccurrenceItem representation.
+        ScheduledOccurrenceItem representation; the summary is cut to a preview.
     """
     result = ScheduledOccurrenceItem(
         occurrence_id=row.occurrence_id,
@@ -92,7 +93,11 @@ def _occurrence_item(*, row: ScheduledOccurrenceORM) -> ScheduledOccurrenceItem:
         execution_kind=ScheduleExecutionKindEnum(row.execution_kind),
         execution_id=row.execution_id,
         error=row.error,
-        result_summary=row.result_summary,
+        result_summary=(
+            row.result_summary[: int(ScheduleBudgetEnum.RESULT_SUMMARY_PREVIEW_MAX_CHARS)]
+            if row.result_summary is not None
+            else None
+        ),
     )
     return result
 

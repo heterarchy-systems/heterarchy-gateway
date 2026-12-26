@@ -35,6 +35,7 @@ from app.orchestration.schema.organization.orchestration_situation_board_schema 
 )
 from app.shared.ingredient_element.gateway.console_hub_enums import (
     ScheduleApprovalStateEnum,
+    ScheduleBudgetEnum,
     ScheduleOccurrenceStatusEnum,
 )
 from app.shared.ingredient_element.orchestration.situation_board_enums import (
@@ -201,7 +202,13 @@ async def _load_occurrences_by_schedule(
                 updated_at_ms=occ_row.updated_at_ms,
                 execution_id=occ_row.execution_id,
                 error=occ_row.error,
-                result_summary=occ_row.result_summary,
+                result_summary=(
+                    occ_row.result_summary[
+                        : int(ScheduleBudgetEnum.RESULT_SUMMARY_PREVIEW_MAX_CHARS)
+                    ]
+                    if occ_row.result_summary is not None
+                    else None
+                ),
             )
         )
     return occurrences_by_schedule

@@ -260,12 +260,12 @@ def extract_discussion_result_summary(
     *,
     session_snapshot: DiscussionSessionResponse,
 ) -> str | None:
-    """Extract the final Moderator synthesis turn text or completion headline (<= 2500 chars).
+    """Extract the whole final Moderator synthesis turn text, or the completion headline.
 
     Args:
         session_snapshot: Completed DiscussionSessionResponse read from Orchestration.
     Return:
-        Trimmed bounded summary string or None if empty.
+        Trimmed text bounded by RESULT_SUMMARY_MAX_CHARS, or None if empty.
     """
     max_chars = int(ScheduleBudgetEnum.RESULT_SUMMARY_MAX_CHARS)
     completion = session_snapshot.latest_completion

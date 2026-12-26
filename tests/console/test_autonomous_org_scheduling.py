@@ -636,6 +636,8 @@ def test_team_roster_resolution_prior_summary_continuity_and_fail_closed_blockin
     disc_created_ms: dict[str, int] = {}
     dag_created_ms = [0]
     chat_runs: list[JsonObject] = []
+    # Longer than the list preview, so that a cut hand-over to the next run would be noticed.
+    chat_reply_tail = ": green across all nodes." + " node ok." * 400
     dag_launches: list[JsonObject] = []
     runner_config_fail = [False]
 
@@ -814,7 +816,7 @@ def test_team_roster_resolution_prior_summary_continuity_and_fail_closed_blockin
                 json={
                     "run_id": body["run_id"],
                     "execution_status": "completed",
-                    "reply": f"Leader chat summary #{len(chat_runs)}: green across all nodes.",
+                    "reply": f"Leader chat summary #{len(chat_runs)}{chat_reply_tail}",
                     "latency_ms": 5,
                 },
             )
@@ -1078,7 +1080,8 @@ def test_team_roster_resolution_prior_summary_continuity_and_fail_closed_blockin
             expected_occurrence_id=chat_occ1.occurrence_id,
         )
         assert str(chat_done1.status) == "completed"
-        assert chat_done1.result_summary == "Leader chat summary #1: green across all nodes."
+        first_reply = f"Leader chat summary #1{chat_reply_tail}"
+        assert chat_done1.result_summary == first_reply[:2_500]
         assert chat_runs[0]["model_id"] == "gpt-6.2-astra"
         assert chat_runs[0]["provider"] == "codex"
 
@@ -1091,7 +1094,7 @@ def test_team_roster_resolution_prior_summary_continuity_and_fail_closed_blockin
             expected_occurrence_id=chat_occ2.occurrence_id,
         )
         assert str(chat_done2.status) == "completed"
-        assert "Leader chat summary #1: green across all nodes." in str(chat_runs[1]["prompt"])
+        assert f"결론 요약]\n{first_reply}\n\n[이번 회차 목표]" in str(chat_runs[1]["prompt"])
 
         runs_before_sync_failure = len(chat_runs)
         runner_config_fail[0] = True
