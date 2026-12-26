@@ -3,7 +3,7 @@
 from uuid import UUID, uuid4
 
 from pydantic import TypeAdapter
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.hub.console_project_alias_lock_app import resolve_project_lock_keys
@@ -107,10 +107,10 @@ async def create_schedule_entry(
             organizer_profile_id=requested_organizer_id,
         )
     now_ms = now_epoch_ms()
-    existing = await load_schedules(session=session)
+    newest_created_at_ms = await session.scalar(select(func.max(ScheduleORM.created_at_ms)))
     created_at_ms = next_monotonic_epoch_ms(
         base_ms=now_ms,
-        existing_timestamps=[item.created_at_ms for item in existing],
+        existing_timestamps=[newest_created_at_ms] if newest_created_at_ms is not None else [],
     )
     _, cron_expression, _, _, default_frequency_label = _trigger_values(trigger=payload.trigger)
     validate_max_tick_duration(

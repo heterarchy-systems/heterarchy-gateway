@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from uuid import UUID, uuid4
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.hub.console_schedule_app import (
@@ -404,7 +405,7 @@ async def create_schedule_mcp_tool(
     max_tick_duration = optional_strict_int(value=arguments.get("max_tick_duration_seconds"))
     max_failures_arg = optional_strict_int(value=arguments.get("max_consecutive_failures"))
     forced_audit_arg = optional_strict_int(value=arguments.get("forced_full_audit_every_k"))
-    known_ids = {item.schedule_id for item in await load_schedules(session=session)}
+    known_ids = set(await session.scalars(select(ScheduleORM.schedule_id)))
     response = await create_schedule_entry(
         session=session,
         orchestration_calling=orchestration_calling,

@@ -7,6 +7,7 @@ import logging
 from pydantic import TypeAdapter
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from app.console.application.hub.console_scheduled_run_app import (
     _UNRESOLVED_STATUSES,
@@ -33,6 +34,19 @@ from app.shared.ingredient_element.gateway.console_hub_enums import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+# The columns `_occurrence_item` reads; the stored action, prompt and skills stay in the database.
+_PROJECTED_OCCURRENCE_COLUMNS = (
+    ScheduledOccurrenceORM.schedule_id,
+    ScheduledOccurrenceORM.trigger_key,
+    ScheduledOccurrenceORM.due_at_ms,
+    ScheduledOccurrenceORM.created_at_ms,
+    ScheduledOccurrenceORM.updated_at_ms,
+    ScheduledOccurrenceORM.status,
+    ScheduledOccurrenceORM.execution_kind,
+    ScheduledOccurrenceORM.execution_id,
+    ScheduledOccurrenceORM.error,
+    ScheduledOccurrenceORM.result_summary,
+)
 
 
 def _schedule_item(
@@ -172,6 +186,7 @@ async def load_schedules(*, session: AsyncSession) -> list[ScheduledJobItem]:
                 (ranked_occurrences.c.priority_rank == 1)
                 | (ranked_occurrences.c.recency_rank <= recent_limit)
             )
+            .options(load_only(*_PROJECTED_OCCURRENCE_COLUMNS, raiseload=True))
             .order_by(
                 ScheduledOccurrenceORM.schedule_id.asc(),
                 ranked_occurrences.c.recency_rank.asc(),

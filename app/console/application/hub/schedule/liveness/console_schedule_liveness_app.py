@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import itertools
 import logging
 import re
@@ -33,6 +34,7 @@ _HTTP_STATUS_PATTERN = re.compile(
 )
 
 
+@functools.lru_cache(maxsize=256)
 def compute_min_cron_interval_seconds(
     *,
     expression: str,

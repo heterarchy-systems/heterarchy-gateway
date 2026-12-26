@@ -1,5 +1,6 @@
 """Console chat orchestration backed by heterarchy-runner HTTP turns and thread persistence."""
 
+import asyncio
 import time
 from pathlib import Path
 from uuid import uuid4
@@ -71,19 +72,6 @@ from app.shared.ingredient_element.gateway.console_chat_enums import (
 )
 from app.shared.types.http_types import is_http_2xx_success
 from app.shared.types.json_contract import validate_json_object
-
-__all__ = [
-    "ConsoleChatHistoryApplication",
-    "ConsoleChatTurnApplication",
-    "build_runner_turn_dispatch_context",
-    "delete_chat_history",
-    "load_chat_history",
-    "persist_chat_failure",
-    "persist_chat_result",
-    "persist_runner_outcome",
-    "reconcile_runner_mcp_config_if_needed",
-    "run_chat_turn_with_database",
-]
 
 
 async def load_chat_history(*, session: AsyncSession, thread_id: str) -> list[ConsoleChatMessage]:
@@ -352,7 +340,8 @@ async def build_runner_turn_dispatch_context(
     binary_override = configured.get(request.provider.value)
     prior = await load_chat_history(session=session, thread_id=request.thread_id)
     base_prompt = build_cli_prompt(prior=prior, request=request)
-    skill_prompt = prepend_skill_context(
+    skill_prompt = await asyncio.to_thread(
+        prepend_skill_context,
         prompt=base_prompt,
         attached_skills=request.attached_skills,
         workspace_root=workspace_cwd,
