@@ -37,6 +37,7 @@ from app.shared.ingredient_element.gateway.console_chat_enums import (
 from app.shared.types.base_types import JsonObject
 from tests.console.test_discussion_v02_contracts import _minimal_session_response
 from tests.orchestration.test_dag_run_routes import member_payload, run_payload
+from tests.shared.console_test_helpers import forge_failure_reply
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
 from tests.shared.scheduled_test_builder import ScheduledTestBuilder, build_dag_action_json
 
@@ -812,25 +813,6 @@ def test_daemon_executes_readonly_and_write_dags_with_scope_checks_only(
                         },
                     },
                 )
-        if request.method == "GET" and path == f"/internal/v1/workspaces/{workspace_id}/scopes":
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json={
-                    "workspaceId": workspace_id,
-                    "scope": {
-                        "workspaceId": workspace_id,
-                        "locationId": location_id,
-                        "locationRevision": 1,
-                        "workspaceRevision": 1,
-                        "locator": locator,
-                        "active": True,
-                        "revision": 1,
-                        "generation": 1,
-                        "updatedAtMs": now_ms,
-                        "replayed": False,
-                    },
-                },
-            )
         if request.method == "POST" and path == f"/v1/workspaces/{workspace_id}/dag-runs/launch":
             body: JsonObject = json.loads(request.content.decode("utf-8"))
             launch_bodies.append(body)
@@ -1126,25 +1108,6 @@ def test_thin_scheduled_dag_executor_maps_styles_slots_and_terminal_states(
                         },
                     },
                 )
-        if request.method == "GET" and path == f"/internal/v1/workspaces/{workspace_id}/scopes":
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json={
-                    "workspaceId": workspace_id,
-                    "scope": {
-                        "workspaceId": workspace_id,
-                        "locationId": location_id,
-                        "locationRevision": 1,
-                        "workspaceRevision": 1,
-                        "locator": locator,
-                        "active": True,
-                        "revision": 1,
-                        "generation": 1,
-                        "updatedAtMs": now_ms,
-                        "replayed": False,
-                    },
-                },
-            )
         if request.method == "POST" and path == f"/v1/workspaces/{workspace_id}/dag-runs/launch":
             body: JsonObject = json.loads(request.content.decode("utf-8"))
             captured_launches.append(body)
@@ -1413,16 +1376,39 @@ def test_invalid_stored_schedule_is_omitted_without_breaking_the_schedule_list(
     assert not asyncio.run(_is_stored())
 
 
-def test_transport_error_before_dag_launch_blocks_without_skipping_the_next_tick(
+@pytest.mark.parametrize(
+    ("find_failure", "expected_error"),
+    [
+        (None, "Upstream forge"),
+        ((409, "WORKSPACE_NOT_REGISTERED"), "stale_scope: "),
+        ((503, "FORGE_UNAVAILABLE"), "FORGE_UNAVAILABLE by Forge"),
+    ],
+)
+def test_forge_refusal_before_dag_launch_blocks_without_skipping_the_next_tick(
     tmp_path: Path,
+    find_failure: tuple[int, str] | None,
+    expected_error: str,
 ) -> None:
-    """Forge being down launches nothing, so the write DAG schedule keeps ticking."""
+    """Forge down, or a stale scope Forge cannot renew, launches nothing and keeps ticking."""
     workspace_id = str(uuid4())
     launches: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path.startswith("/api/v1/commands/"):
-            raise httpx.ConnectError("Forge is restarting", request=request)
+            if find_failure is None:
+                raise httpx.ConnectError("Forge is restarting", request=request)
+            request_id = json.loads(request.content)["request_id"]
+            if request.url.path.endswith("/workspace.find"):
+                return forge_failure_reply(failure=find_failure, request_id=request_id)
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={
+                    "forge_api": 1,
+                    "request_id": request_id,
+                    "ok": True,
+                    "result": {"entries": []},
+                },
+            )
         if request.url.path.endswith("/dag-runs/launch"):
             launches.append(request.url.path)
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "unhandled"})
@@ -1447,6 +1433,7 @@ def test_transport_error_before_dag_launch_blocks_without_skipping_the_next_tick
         )
         first = _wait_for_terminal_occurrence(client=client)
         assert str(first.status) == "blocked", first.error
+        assert first.error is not None and first.error.startswith(expected_error), first.error
         assert schedule.next_run_at_ms is not None
         assert asyncio.run(builder.admit(now_ms=schedule.next_run_at_ms)) == 1
         after = SchedulesResponse.model_validate_json(client.get(_SCHEDULES).content).schedules[0]

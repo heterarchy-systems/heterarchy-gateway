@@ -49,6 +49,7 @@ from app.shared.settings_modules.database_settings import DatabaseSettings
 from app.shared.types.base_types import JsonObject, JsonValue
 from tests.console.test_discussion_v02_contracts import _minimal_session_response
 from tests.orchestration.test_dag_run_routes import member_payload, run_payload
+from tests.shared.console_test_helpers import forge_failure_reply
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
 from tests.shared.scheduled_test_builder import ScheduledTestBuilder
 
@@ -868,25 +869,6 @@ def test_team_roster_resolution_prior_summary_continuity_and_fail_closed_blockin
                         },
                     },
                 )
-        if request.method == "GET" and path == f"/internal/v1/workspaces/{ws_id}/scopes":
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json={
-                    "workspaceId": ws_id,
-                    "scope": {
-                        "workspaceId": ws_id,
-                        "locationId": loc_id,
-                        "locationRevision": 1,
-                        "workspaceRevision": 1,
-                        "locator": locator,
-                        "active": True,
-                        "revision": 1,
-                        "generation": 1,
-                        "updatedAtMs": now_ms,
-                        "replayed": False,
-                    },
-                },
-            )
         if request.method == "POST" and path == f"/v1/workspaces/{ws_id}/dag-runs/launch":
             body = json.loads(request.content.decode("utf-8"))
             dag_launches.append(body)
@@ -1463,25 +1445,6 @@ def test_native_organization_team_schedules_resolve_from_ledger_without_fallback
                     "request_id": cmd["request_id"],
                     "ok": True,
                     "result": result,
-                },
-            )
-        if request.method == "GET" and path == f"/internal/v1/workspaces/{ws_id}/scopes":
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json={
-                    "workspaceId": ws_id,
-                    "scope": {
-                        "workspaceId": ws_id,
-                        "locationId": loc_id,
-                        "locationRevision": 1,
-                        "workspaceRevision": 1,
-                        "locator": locator,
-                        "active": True,
-                        "revision": 1,
-                        "generation": 1,
-                        "updatedAtMs": now_ms,
-                        "replayed": False,
-                    },
                 },
             )
         if request.method == "POST" and path == f"/v1/workspaces/{ws_id}/dag-runs/launch":
@@ -2244,6 +2207,7 @@ def test_discussion_schedule_handoff_route_and_mcp_schedule_tools(tmp_path: Path
     }
     locator = expected_forge_locator(scope=ForgeWorkspaceScope.model_validate(scope_dict))
     handoff_calls: list[JsonObject] = []
+    find_failures: list[tuple[int, str]] = []
     mcp_profiles = {
         ceo_profile_id: ("Team-Orchestrator", "claude", "claude-fable-5-2"),
         member_profile_id: ("Alpha Architect", "agy", "gemini-4-neon"),
@@ -2310,22 +2274,35 @@ def test_discussion_schedule_handoff_route_and_mcp_schedule_tools(tmp_path: Path
                     "generatedAtMs": now_ms,
                 },
             )
-        if request.method == "GET" and path == f"/internal/v1/workspaces/{ws_id}/scopes":
+        if path == "/api/v1/commands/workspace.find":
+            request_id = json.loads(request.content)["request_id"]
+            if find_failures:
+                return forge_failure_reply(failure=find_failures[0], request_id=request_id)
             return httpx.Response(
                 status.HTTP_200_OK,
                 json={
-                    "workspaceId": ws_id,
-                    "scope": {
-                        "workspaceId": ws_id,
-                        "locationId": loc_id,
-                        "locationRevision": 1,
-                        "workspaceRevision": 1,
-                        "locator": locator,
-                        "active": True,
-                        "revision": 1,
-                        "generation": 1,
-                        "updatedAtMs": now_ms,
-                        "replayed": False,
+                    "forge_api": 1,
+                    "request_id": request_id,
+                    "ok": True,
+                    "result": {
+                        "location_id": loc_id,
+                        "location_revision": 1,
+                        "entries": [
+                            {
+                                "status": "registered",
+                                "locator": locator,
+                                "display_name": "repo",
+                                "workspace": {
+                                    "workspace_id": ws_id,
+                                    "workspace_revision": 1,
+                                    "location_id": loc_id,
+                                    "root_path_base64": "L3RtcC9yZXBv",
+                                    "root_fingerprint": "a" * 32,
+                                    "created_at_ms": now_ms - 10_000,
+                                    "updated_at_ms": now_ms,
+                                },
+                            }
+                        ],
                     },
                 },
             )
@@ -2453,23 +2430,39 @@ def test_discussion_schedule_handoff_route_and_mcp_schedule_tools(tmp_path: Path
         assert mcp_disc.enabled is True
         assert mcp_disc.team_id == team_id
 
+        dag_args: JsonObject = {
+            "title": "MCP Hourly Write DAG",
+            "action_kind": "dag",
+            "prompt": "Run automated formatting check",
+            "trigger_kind": "cron",
+            "cron_expression": "0 * * * *",
+            "workspace_id": ws_id,
+            "workspace_path": str(tmp_path),
+            "dag_write_access": True,
+            "provider": "claude",
+            "model_id": "claude-sonnet-5-5",
+            "effect": "high",
+        }
+        # Only Forge's own "not registered" reads as a missing scope.
+        for failure, expected in (
+            ((409, "WORKSPACE_NOT_REGISTERED"), "Could not resolve registered Forge scope"),
+            ((503, "FORGE_UNAVAILABLE"), "rejected (503 FORGE_UNAVAILABLE)"),
+        ):
+            find_failures[:] = [failure]
+            refused, refusal = _call_mcp_tool(
+                client=client,
+                headers=mcp_headers,
+                name="heterarchy_create_schedule",
+                arguments=dag_args,
+            )
+            assert refused and expected in refusal, (failure, refusal)
+        find_failures.clear()
+
         is_err_dag, dag_json = _call_mcp_tool(
             client=client,
             headers=mcp_headers,
             name="heterarchy_create_schedule",
-            arguments={
-                "title": "MCP Hourly Write DAG",
-                "action_kind": "dag",
-                "prompt": "Run automated formatting check",
-                "trigger_kind": "cron",
-                "cron_expression": "0 * * * *",
-                "workspace_id": ws_id,
-                "workspace_path": str(tmp_path),
-                "dag_write_access": True,
-                "provider": "claude",
-                "model_id": "claude-sonnet-5-5",
-                "effect": "high",
-            },
+            arguments=dag_args,
         )
         assert not is_err_dag, dag_json
         mcp_dag = ScheduledJobItem.model_validate_json(dag_json)

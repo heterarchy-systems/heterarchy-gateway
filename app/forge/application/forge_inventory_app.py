@@ -1,4 +1,4 @@
-"""Typed command application for Forge workspace.inventory lookups."""
+"""Typed command application for Forge workspace.inventory and workspace.find lookups."""
 
 from functools import partial
 
@@ -10,10 +10,13 @@ from app.forge.application.inner_dto.forge_envelope_dto import (
     ForgeCommandSuccessEnvelopeDto,
 )
 from app.forge.application.inner_dto.forge_workspace_inventory_dto import (
+    ForgeRegisteredInventoryEntryDto,
     ForgeWorkspaceInventoryCommandDto,
     ForgeWorkspaceInventoryResultDto,
 )
 from app.forge.application.inner_dto.types.forge_workspace_inventory_types import (
+    ForgeWorkspaceFindPayloadDict,
+    ForgeWorkspaceFindResultDict,
     ForgeWorkspaceInventoryResultDict,
 )
 from app.forge.application.inner_dto.types.forge_workspace_types import (
@@ -22,6 +25,9 @@ from app.forge.application.inner_dto.types.forge_workspace_types import (
 )
 from app.forge.schema.workspace.forge_workspace_inventory_schema import (
     ForgeRegisteredInventoryEntry,
+    ForgeWorkspaceFindPayload,
+    ForgeWorkspaceFindRequest,
+    ForgeWorkspaceFindResult,
     ForgeWorkspaceInventoryPayload,
     ForgeWorkspaceInventoryRequest,
     ForgeWorkspaceInventoryResult,
@@ -64,6 +70,32 @@ def _parse_workspace_inventory_result(
     return result
 
 
+def _parse_workspace_find_result(
+    request: ForgeWorkspaceFindPayload,
+    payload: JsonValue,
+) -> ForgeWorkspaceFindResultDict:
+    """Validate the workspace.find result and its Workspace and Location correlation.
+
+    Args:
+        request: Validated workspace.find request identity.
+        payload: Source result JSON value.
+    Return:
+        Closed workspace find result TypedDict.
+    """
+    response = ForgeWorkspaceFindResult.model_validate(payload)
+    [entry] = response.entries
+    if entry.workspace.workspace_id != request.workspace_id:
+        raise ValueError("Forge workspace find returned another Workspace")
+    if entry.workspace.location_id != response.location_id:
+        raise ValueError("Forge workspace find entry escaped its Location")
+    result = ForgeWorkspaceFindResultDict(
+        location_id=response.location_id,
+        location_revision=response.location_revision,
+        entries=[ForgeRegisteredInventoryEntryDto.from_schema(entry=entry).to_dict()],
+    )
+    return result
+
+
 def _project_registered_scope_snapshot(
     *,
     inventory_result: ForgeWorkspaceInventoryResultDict,
@@ -93,7 +125,7 @@ def _project_registered_scope_snapshot(
 
 
 class ForgeInventoryApplication:
-    """Execute Forge workspace.inventory commands without inventing workspace paths."""
+    """Execute Forge workspace.inventory and workspace.find commands without inventing workspace paths."""
 
     def __init__(self, forge_calling: ForgeCalling) -> None:
         """Initialize the Forge inventory application.
@@ -123,6 +155,26 @@ class ForgeInventoryApplication:
             operation=ForgeCommandOpEnum.WORKSPACE_INVENTORY,
             payload=command.to_dict(),
             parse_result=partial(_parse_workspace_inventory_result, request.payload),
+        )
+        return result
+
+    async def find_workspace(
+        self,
+        request: ForgeWorkspaceFindRequest,
+    ) -> ForgeCommandOutcomeDto[ForgeWorkspaceFindResultDict]:
+        """Find one registered workspace by identity across all enabled Locations.
+
+        Args:
+            request: Validated workspace.find command envelope.
+        Return:
+            Typed Source response and preserved HTTP status.
+        """
+        result = await execute_forge_operation(
+            calling=self._forge_calling,
+            request=request,
+            operation=ForgeCommandOpEnum.WORKSPACE_FIND,
+            payload=ForgeWorkspaceFindPayloadDict(workspace_id=str(request.payload.workspace_id)),
+            parse_result=partial(_parse_workspace_find_result, request.payload),
         )
         return result
 

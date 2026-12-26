@@ -1,4 +1,4 @@
-"""Closed wire dictionaries owned by Forge workspace.inventory DTOs."""
+"""Closed wire dictionaries owned by Forge workspace.inventory and workspace.find."""
 
 from typing import Literal
 from uuid import UUID
@@ -57,3 +57,17 @@ class ForgeWorkspaceInventoryResultDict(TypedDict, total=True, closed=True):
     location_id: UUID
     location_revision: Int64
     entries: list[ForgeWorkspaceInventoryEntryDict]
+
+
+class ForgeWorkspaceFindPayloadDict(TypedDict, total=True, closed=True):
+    """Source payload for finding one workspace by identity."""
+
+    workspace_id: str
+
+
+class ForgeWorkspaceFindResultDict(TypedDict, total=True, closed=True):
+    """Complete workspace.find result dictionary holding exactly one entry."""
+
+    location_id: UUID
+    location_revision: Int64
+    entries: list[ForgeRegisteredInventoryEntryDict]

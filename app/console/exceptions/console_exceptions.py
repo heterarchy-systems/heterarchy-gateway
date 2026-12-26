@@ -58,7 +58,7 @@ CONSOLE_ERROR_RESPONSES: ResponseModels = build_response_models(
 
 
 class ConsoleDagRunPreflightError(Exception):
-    """Structured preflight rejection raised during shared Forge/Orchestration verification."""
+    """Structured preflight rejection raised during shared Forge scope verification."""
 
     def __init__(
         self,

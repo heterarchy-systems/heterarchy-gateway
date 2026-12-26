@@ -257,7 +257,7 @@ def _build_launch_request(
     Args:
         title: Schedule title.
         request: Validated ScheduledDagRequest snapshot.
-        ctx: Verified Forge/Orchestration DAG scope and permissions context.
+        ctx: Forge-verified DAG scope and permissions context.
         skill_ids: Ordered skill identifiers attached to the schedule.
         organization_id: Native Organization UUID owning team_id, or None for a legacy team.
         effective_prompt: Continuity-prefixed prompt to launch.
@@ -359,7 +359,6 @@ async def execute_scheduled_dag_on_backend(
         try:
             ctx = await resolve_scheduled_dag_context(
                 forge_calling=forge_calling,
-                orchestration_calling=orchestration_calling,
                 request=request,
                 resolved_worktree_path=worktree_path,
             )

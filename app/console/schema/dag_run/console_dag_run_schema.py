@@ -430,7 +430,7 @@ class ConsoleLaunchDagRunResponse(StrictSchemaModel):
         WorkspaceQueryScopeSchema,
         Field(
             alias="registeredScope",
-            description="Verified active Workspace query scope registered in Orchestration.",
+            description="Workspace query scope that Forge verified for this launch.",
         ),
     ]
     turn_context_pack: Annotated[

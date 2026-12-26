@@ -1,4 +1,4 @@
-"""Strict Forge workspace.inventory schema contracts."""
+"""Strict Forge workspace.inventory and workspace.find schema contracts."""
 
 from typing import Annotated, Literal
 
@@ -98,3 +98,29 @@ class ForgeWorkspaceInventoryRequest(ForgeCommandRequest[ForgeWorkspaceInventory
 
 class ForgeWorkspaceInventoryResponse(ForgeSuccessEnvelope[ForgeWorkspaceInventoryResult]):
     """Successful workspace.inventory response envelope."""
+
+
+class ForgeWorkspaceFindPayload(StrictSchemaModel):
+    """Strict payload for finding one registered workspace across all enabled Locations."""
+
+    workspace_id: Annotated[ForgeUUID, Field(description="Workspace identity to find.")]
+
+
+class ForgeWorkspaceFindRequest(ForgeCommandRequest[ForgeWorkspaceFindPayload]):
+    """Versioned workspace.find command request."""
+
+    op: Annotated[
+        Literal[ForgeCommandOpEnum.WORKSPACE_FIND],
+        Field(description="This command executes workspace.find."),
+    ]
+
+
+class ForgeWorkspaceFindResult(StrictSchemaModel):
+    """Owning Location and the single registered entry returned by workspace.find."""
+
+    location_id: Annotated[ForgeUUID, Field(description="Location holding the Workspace.")]
+    location_revision: Annotated[Int64, Field(description="Observed Location revision.")]
+    entries: Annotated[
+        list[ForgeRegisteredInventoryEntry],
+        Field(description="Exactly one registered entry.", min_length=1, max_length=1),
+    ]

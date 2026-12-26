@@ -186,27 +186,6 @@ class _IntegratedMockBackend:
                     },
                 )
 
-        if request.method == "GET" and path == f"/internal/v1/workspaces/{_WORKSPACE_ID}/scopes":
-            scope = ForgeWorkspaceScope.model_validate(_forge_scope_dict())
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json={
-                    "workspaceId": _WORKSPACE_ID,
-                    "scope": {
-                        "workspaceId": _WORKSPACE_ID,
-                        "locationId": _LOCATION_ID,
-                        "locationRevision": 1,
-                        "workspaceRevision": 2,
-                        "locator": expected_forge_locator(scope=scope),
-                        "active": True,
-                        "revision": 3,
-                        "generation": 1,
-                        "updatedAtMs": now_ms,
-                        "replayed": False,
-                    },
-                },
-            )
-
         if request.method == "POST" and path == f"/v1/workspaces/{_WORKSPACE_ID}/dag-runs/launch":
             self.launch_bodies.append(body)
             raw_run = run_payload(

@@ -13,7 +13,6 @@ from app.console.application.dag_run.console_dag_context_pack_app import (
 )
 from app.console.application.dag_run.console_dag_run_context_app import (
     verify_forge_workspace_scope,
-    verify_or_register_orchestration_scope,
 )
 from app.console.application.dag_run.console_dag_run_target_app import (
     ResolvedDagRunRosterPlan,
@@ -69,15 +68,13 @@ from app.shared.utils.model_policy import normalize_model_identity
 async def _verify_launch_scope(
     *,
     forge_calling: ForgeCalling,
-    orchestration_calling: OrchestrationCalling,
     workspace_id: UUID,
     request: ConsoleLaunchDagRunRequest,
 ) -> tuple[WorkspaceQueryScopeSchema, UUID, str | None]:
-    """Check the scope path and verify the Forge and Orchestration workspace scopes.
+    """Check the scope path and verify the workspace scope with Forge.
 
     Args:
         forge_calling: Request-scoped Forge caller.
-        orchestration_calling: Request-scoped Orchestration caller.
         workspace_id: Workspace UUID from the HTTP path.
         request: Validated Console DAG-run launch request.
     Return:
@@ -91,7 +88,7 @@ async def _verify_launch_scope(
             retryable=False,
         )
     try:
-        locator, verified_root_path = await verify_forge_workspace_scope(
+        query_scope, verified_root_path = await verify_forge_workspace_scope(
             forge_calling=forge_calling,
             scope=request.scope,
             location_request_id=deterministic_sub_request_id(
@@ -100,15 +97,6 @@ async def _verify_launch_scope(
             ),
             workspace_request_id=deterministic_sub_request_id(
                 namespace_label="console-dag-run-workspace",
-                request_id=request.request_id,
-            ),
-        )
-        query_scope = await verify_or_register_orchestration_scope(
-            orchestration_calling=orchestration_calling,
-            scope=request.scope,
-            locator=locator,
-            register_request_id=deterministic_sub_request_id(
-                namespace_label="console-dag-run-scope",
                 request_id=request.request_id,
             ),
         )
@@ -245,7 +233,7 @@ def _build_orchestration_launch_request(
     Args:
         request: Validated Console DAG-run launch request.
         roster: Mapped slots and coordinator configuration.
-        query_scope: Verified active WorkspaceQueryScopeSchema.
+        query_scope: WorkspaceQueryScopeSchema verified by Forge.
         participant_id: Deterministic Workspace participant UUID.
         verified_root_path: Authoritative filesystem root decoded from Forge workspace.inventory.
         excluded_models: Effective excluded model IDs including disabled CLI catalog models.
@@ -386,7 +374,6 @@ class ConsoleDagRunLaunchApplication:
         roster = resolve_roster_plan(request=request)
         query_scope, participant_id, verified_root_path = await _verify_launch_scope(
             forge_calling=self._forge_calling,
-            orchestration_calling=self._orchestration_calling,
             workspace_id=workspace_id,
             request=request,
         )

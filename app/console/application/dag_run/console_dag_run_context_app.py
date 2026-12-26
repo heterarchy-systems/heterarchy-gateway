@@ -1,37 +1,40 @@
-"""Shared Forge scope and Orchestration scope verification for Console DAG runs."""
+"""Shared Forge workspace scope lookup and verification for Console DAG runs."""
 
 from __future__ import annotations
 
 import base64
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import status
 
 from app.console.exceptions.console_exceptions import ConsoleDagRunPreflightError
 from app.forge.application.forge_inventory_app import ForgeInventoryApplication
 from app.forge.application.forge_workspace_app import ForgeWorkspaceApplication
-from app.forge.application.inner_dto.forge_envelope_dto import ForgeCommandSuccessEnvelopeDto
+from app.forge.application.inner_dto.forge_envelope_dto import (
+    ForgeCommandFailureEnvelopeDto,
+    ForgeCommandSuccessEnvelopeDto,
+)
 from app.forge.application.inner_dto.types.forge_workspace_inventory_types import (
     ForgeRegisteredInventoryEntryDict,
 )
-from app.forge.schema.envelope.forge_envelope_schema import ForgeWorkspaceScope
+from app.forge.schema.envelope.forge_envelope_schema import ForgeLocator, ForgeWorkspaceScope
 from app.forge.schema.location.forge_location_schema import ForgeLocationListRequest
 from app.forge.schema.workspace.forge_workspace_inventory_schema import (
+    ForgeWorkspaceFindPayload,
+    ForgeWorkspaceFindRequest,
     ForgeWorkspaceInventoryPayload,
     ForgeWorkspaceInventoryRequest,
 )
-from app.orchestration.application.autonomy.autonomy_scope_app import AutonomyScopeApplication
 from app.orchestration.schema.autonomy.orchestration_autonomy_scope_schema import (
     WorkspaceQueryScopeSchema,
-    WorkspaceScopeRegisterRequest,
 )
 from app.shared.api_calling_box.forge_calling import ForgeCalling
-from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
+from app.shared.exception import ForgeExcept
 from app.shared.ingredient_element.forge.forge_enums import (
     ForgeCommandOpEnum,
+    ForgeErrorCodeEnum,
     WorkspaceInventoryEntryStatusEnum,
 )
-from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
 from app.shared.utils.file_safety import decode_forge_root_path as _decode_forge_root_path_strict
 
 
@@ -73,7 +76,7 @@ async def verify_forge_workspace_scope(
     scope: ForgeWorkspaceScope,
     location_request_id: UUID,
     workspace_request_id: UUID,
-) -> tuple[str, str | None]:
+) -> tuple[WorkspaceQueryScopeSchema, str | None]:
     """Verify that the target Forge location and workspace revisions remain current.
 
     Args:
@@ -82,7 +85,7 @@ async def verify_forge_workspace_scope(
         location_request_id: Request UUID for ``location.list``.
         workspace_request_id: Request UUID for ``workspace.inventory``.
     Return:
-        Tuple ``(expected_locator, decoded_root_path)`` verified against Forge inventory.
+        Tuple ``(query_scope, decoded_root_path)`` verified against Forge inventory.
     """
     app = ForgeWorkspaceApplication(forge_calling=forge_calling)
     inventory_app = ForgeInventoryApplication(forge_calling=forge_calling)
@@ -156,78 +159,69 @@ async def verify_forge_workspace_scope(
     decoded_root_path = decode_forge_root_path(
         encoded=matched_entry["workspace"]["root_path_base64"]
     )
-    return (expected_locator, decoded_root_path)
-
-
-async def verify_or_register_orchestration_scope(
-    *,
-    orchestration_calling: OrchestrationCalling,
-    scope: ForgeWorkspaceScope,
-    locator: str,
-    register_request_id: UUID,
-) -> WorkspaceQueryScopeSchema:
-    """Verify or register the matching active WorkspaceScope on Orchestration.
-
-    Args:
-        orchestration_calling: Authenticated Orchestration caller.
-        scope: Verified Forge workspace scope.
-        locator: Verified canonical Forge locator string.
-        register_request_id: Idempotent request UUID used when registering a missing scope.
-    Return:
-        Validated WorkspaceQueryScopeSchema ready for DAG-run launch.
-    """
-    scope_app = AutonomyScopeApplication(orchestration_calling=orchestration_calling)
-    query_outcome = await scope_app.fetch_workspace_scope(workspace_id=scope.workspace_id)
-    query_response = query_outcome.response
-    if (
-        query_outcome.status_code != status.HTTP_200_OK
-        or query_outcome.body_kind is not UpstreamReplyKind.RESULT
-        or "scope" not in query_response
-    ):
-        raise ConsoleDagRunPreflightError(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            code="SCOPE_UNAVAILABLE",
-            message="Orchestration workspace scope readback failed.",
-            schedule_prefix="blocked_authority",
-        )
-    existing = query_response["scope"]
     query_scope = WorkspaceQueryScopeSchema(
         workspaceId=scope.workspace_id,
         locationId=scope.locator.location_id,
         locationRevision=scope.locator.expected_revision,
         workspaceRevision=scope.workspace_revision,
-        locator=locator,
+        locator=expected_locator,
     )
-    if existing is None:
-        reg = await scope_app.register_scope(
-            request=WorkspaceScopeRegisterRequest(
-                requestId=register_request_id,
-                expectedRevision=0,
-                scope=query_scope,
-            )
+    return (query_scope, decoded_root_path)
+
+
+async def find_current_forge_scope(
+    *,
+    forge_calling: ForgeCalling,
+    workspace_id: UUID,
+) -> ForgeWorkspaceScope | None:
+    """Ask Forge once for the current scope of a registered workspace.
+
+    Args:
+        forge_calling: Authenticated Forge command caller.
+        workspace_id: Target workspace UUID.
+    Return:
+        Current ForgeWorkspaceScope, or None only when Forge states it is not registered.
+    Raises:
+        ForgeExcept: Forge could not answer.
+    """
+    outcome = await ForgeInventoryApplication(forge_calling=forge_calling).find_workspace(
+        request=ForgeWorkspaceFindRequest(
+            forge_api=1,
+            request_id=uuid4(),
+            op=ForgeCommandOpEnum.WORKSPACE_FIND,
+            payload=ForgeWorkspaceFindPayload(workspace_id=workspace_id),
         )
-        if reg.status_code != status.HTTP_200_OK or reg.body_kind is not UpstreamReplyKind.RESULT:
-            is_conflict = reg.status_code == status.HTTP_409_CONFLICT
-            raise ConsoleDagRunPreflightError(
-                status_code=(
-                    status.HTTP_409_CONFLICT if is_conflict else status.HTTP_503_SERVICE_UNAVAILABLE
-                ),
-                code="SCOPE_STALE" if is_conflict else "SCOPE_UNAVAILABLE",
-                message="Workspace is not registered with Orchestration.",
-                schedule_prefix="blocked_authority",
-            )
-        return query_scope
-    if (
-        not existing["active"]
-        or existing["locationId"] != str(scope.locator.location_id)
-        or existing["locationRevision"] != scope.locator.expected_revision
-        or existing["workspaceRevision"] != scope.workspace_revision
-        or existing["locator"] != locator
-    ):
-        raise ConsoleDagRunPreflightError(
-            status_code=status.HTTP_409_CONFLICT,
-            code="SCOPE_STALE",
-            message="Registered Orchestration workspace scope is stale; refresh workspace scope.",
-            schedule_prefix="stale_scope",
+    )
+    response = outcome.response
+    if isinstance(response, ForgeCommandFailureEnvelopeDto):
+        if response.error.code is ForgeErrorCodeEnum.WORKSPACE_NOT_REGISTERED:
+            return None
+        raise ForgeExcept(
+            status_code=outcome.status_code,
+            code=response.error.code.value,
+            message=response.error.message,
+            retryable=response.error.retryable,
+            request_id=response.request_id,
         )
-    return query_scope
+    [entry] = response.result["entries"]
+    encoded_root = entry["locator"].rsplit(":", 1)[-1]
+    padding = "=" * (-len(encoded_root) % 4)
+    try:
+        relative_root = base64.urlsafe_b64decode(encoded_root + padding).decode("utf-8")
+    except ValueError as error:
+        raise ForgeExcept(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            code="forge_invalid_payload",
+            message="Forge workspace.find returned an invalid locator",
+            retryable=False,
+            request_id=response.request_id,
+        ) from error
+    return ForgeWorkspaceScope(
+        workspace_id=workspace_id,
+        workspace_revision=entry["workspace"]["workspace_revision"],
+        locator=ForgeLocator(
+            location_id=response.result["location_id"],
+            expected_revision=response.result["location_revision"],
+            relative_root=relative_root,
+        ),
+    )

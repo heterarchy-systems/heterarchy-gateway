@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
@@ -30,6 +31,28 @@ def call_mcp_tool(
     is_error, text = body["isError"], body["content"][0]["text"]
     assert isinstance(text, str) and isinstance(is_error, bool)
     return is_error, text
+
+
+def forge_failure_reply(*, failure: tuple[int, str], request_id: str) -> httpx.Response:
+    """Build the failure envelope Forge sends for one ``(HTTP status, code)`` pair."""
+    status_code, code = failure
+    return httpx.Response(
+        status_code,
+        json={
+            "forge_api": 1,
+            "request_id": request_id,
+            "ok": False,
+            "error": {
+                "code": code,
+                "message": f"{code} by Forge",
+                "category": "workspace_state",
+                "retryable": False,
+                "recovery_action": "inspect_workspace",
+                "recovery_hint": "",
+                "readback": None,
+            },
+        },
+    )
 
 
 def register_console_project(

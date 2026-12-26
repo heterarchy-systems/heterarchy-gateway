@@ -239,7 +239,6 @@ async def _build_mcp_scheduled_action(
     seat_a_spec: tuple[str, str, str],
     seat_b_spec: tuple[str, str, str],
     disabled_model_ids: tuple[str, ...],
-    orchestration_calling: OrchestrationCalling,
     forge_calling: ForgeCalling,
 ) -> tuple[ScheduledAction, str | None]:
     """Construct the typed ScheduledAction payload and return any resolved Forge workspace ID."""
@@ -295,8 +294,6 @@ async def _build_mcp_scheduled_action(
     if normalized_kind == "dag":
         forge_scope = await resolve_dag_forge_scope(
             workspace_id=ws_id,
-            workspace_path=ws_path,
-            orchestration_calling=orchestration_calling,
             forge_calling=forge_calling,
         )
         resolved_ws_id = str(forge_scope.workspace_id)
@@ -398,7 +395,6 @@ async def create_schedule_mcp_tool(
         seat_a_spec=seat_a_spec,
         seat_b_spec=seat_b_spec,
         disabled_model_ids=disabled_model_ids,
-        orchestration_calling=orchestration_calling,
         forge_calling=forge_calling,
     )
     on_parked_policy = parse_mcp_on_parked_policy(

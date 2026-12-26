@@ -80,9 +80,6 @@ class _DagRunLaunchMockState:
     """Mutable upstream state shared by the mock transport builder."""
 
     forge_workspace_revision: int = 2
-    orchestration_scope_registered: bool = True
-    orchestration_scope_active: bool = True
-    orchestration_scope_revision: int = 3
     codex_valid: bool = True
     codex_login: str = "logged_in"
     claude_valid: bool = True
@@ -96,7 +93,6 @@ class _DagRunLaunchMockState:
     run_execution_plan: str = "GRAPH"
     run_staffing_policy: str = "AUTO"
     launch_error: tuple[int, JsonObject] | None = None
-    registered_scope_bodies: list[JsonObject] = field(default_factory=list)
     launch_bodies: list[JsonObject] = field(default_factory=list)
     forge_ops: list[str] = field(default_factory=list)
 
@@ -161,48 +157,6 @@ def _build_launch_client(*, state: _DagRunLaunchMockState) -> TestClient:
                         },
                     },
                 )
-
-        if request.method == "GET" and path == f"/internal/v1/workspaces/{_WORKSPACE_ID}/scopes":
-            scope_entry: JsonValue = (
-                {
-                    "workspaceId": _WORKSPACE_ID,
-                    "locationId": _LOCATION_ID,
-                    "locationRevision": 1,
-                    "workspaceRevision": state.forge_workspace_revision,
-                    "locator": locator,
-                    "active": state.orchestration_scope_active,
-                    "revision": state.orchestration_scope_revision,
-                    "generation": 1,
-                    "updatedAtMs": now_ms,
-                    "replayed": False,
-                }
-                if state.orchestration_scope_registered
-                else None
-            )
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json={"workspaceId": _WORKSPACE_ID, "scope": scope_entry},
-            )
-
-        if request.method == "POST" and path == "/internal/v1/workspaces/scopes":
-            reg_body: JsonObject = json.loads(request.content.decode("utf-8"))
-            state.registered_scope_bodies.append(reg_body)
-            state.orchestration_scope_registered = True
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json={
-                    "workspaceId": _WORKSPACE_ID,
-                    "locationId": _LOCATION_ID,
-                    "locationRevision": 1,
-                    "workspaceRevision": state.forge_workspace_revision,
-                    "locator": locator,
-                    "active": True,
-                    "revision": 1,
-                    "generation": 1,
-                    "updatedAtMs": now_ms,
-                    "replayed": False,
-                },
-            )
 
         if request.method == "PUT" and path == "/v1/cli/config":
             runner_config: JsonObject = json.loads(request.content.decode("utf-8"))
@@ -297,14 +251,9 @@ def _base_launch_payload() -> JsonObject:
     }
 
 
-def test_console_dag_run_launch_happy_path_auto_registers_scope_maps_slots_and_replays_200() -> (
-    None
-):
+def test_console_dag_run_launch_happy_path_maps_slots_and_replays_200() -> None:
     """Verify 201/202 launch, deterministic UUIDv5 sub-IDs, slot role mapping, and 200 replay."""
-    state = _DagRunLaunchMockState(
-        orchestration_scope_registered=False,
-        run_staffing_policy="MANUAL",
-    )
+    state = _DagRunLaunchMockState(run_staffing_policy="MANUAL")
     payload: JsonObject = {
         **_base_launch_payload(),
         "approvalMode": "approve_for_me",
@@ -349,15 +298,9 @@ def test_console_dag_run_launch_happy_path_auto_registers_scope_maps_slots_and_r
             "locator": _locator_for(workspace_revision=2),
         }
 
-        expected_scope_req_id = str(
-            uuid5(NAMESPACE_URL, f"console-dag-run-scope:{UUID(_REQUEST_ID)}")
-        )
         expected_participant_id = str(
             uuid5(NAMESPACE_URL, f"console-dag-run-participant:{UUID(_REQUEST_ID)}")
         )
-        assert len(state.registered_scope_bodies) == 1
-        assert state.registered_scope_bodies[0]["requestId"] == expected_scope_req_id
-
         assert set(state.forge_ops) == {"location.list", "workspace.inventory"}
         assert len(state.launch_bodies) == 1
         forwarded = state.launch_bodies[0]
