@@ -1,5 +1,6 @@
 """Source-preserving application for native Organization contracts (frozen slice 1)."""
 
+from collections.abc import Mapping
 from functools import partial
 from uuid import UUID, uuid4
 
@@ -20,7 +21,6 @@ from app.orchestration.application.inner_dto.organization.organization_native_in
     OrganizationListResponseDto,
     OrganizationOrchestratorDto,
     OrganizationTeamDto,
-    OrganizationTeamLeadershipDto,
     OrganizationTeamMutationResponseDto,
     WorkspaceOrganizationDto,
     WorkspaceOrganizationEntryDto,
@@ -40,6 +40,7 @@ from app.orchestration.application.inner_dto.types.organization.organization_nat
 from app.orchestration.application.orchestration_command_utils import (
     execute_orchestration_operation,
 )
+from app.orchestration.application.organization.organization_mission_app import to_leadership_dto
 from app.orchestration.application.organization.organization_team_app import (
     to_member_record_dto,
     to_team_record_dto,
@@ -53,6 +54,7 @@ from app.orchestration.schema.organization.orchestration_native_organization_req
     OrganizationTeamRetireRequest,
 )
 from app.orchestration.schema.organization.orchestration_native_organization_schema import (
+    OrganizationActivitySchema,
     OrganizationArchiveResponse,
     OrganizationCapacitySchema,
     OrganizationCreateResponse,
@@ -68,8 +70,6 @@ from app.orchestration.schema.organization.orchestration_native_organization_sch
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.ingredient_element.orchestration.organization_enums import (
     OrganizationStateEnum,
-    OrganizationTeamLeadershipBasisEnum,
-    OrganizationTeamLeadershipStateEnum,
     TeamMembershipStateEnum,
 )
 
@@ -148,18 +148,10 @@ def _to_team_dto(
         raise ValueError("Organization Team mutation answered a different Team")
     if any(member.state != TeamMembershipStateEnum.JOINED for member in team.members):
         raise ValueError("Organization Team members must all be JOINED")
-    leadership = OrganizationTeamLeadershipDto(
-        state=OrganizationTeamLeadershipStateEnum(team.leadership.state),
-        leader_participation_id=team.leadership.leader_participation_id,
-        leader_profile_id=team.leadership.leader_profile_id,
-        revision=team.leadership.revision,
-        basis=OrganizationTeamLeadershipBasisEnum(team.leadership.basis),
-        updated_at_ms=team.leadership.updated_at_ms,
-    )
     result = OrganizationTeamDto(
         team=to_team_record_dto(team=record),
         max_members=team.max_members,
-        leadership=leadership,
+        leadership=to_leadership_dto(leadership=team.leadership),
         members=tuple(
             to_member_record_dto(
                 member=member,
@@ -221,6 +213,17 @@ def _parse_organization_create(
     return result
 
 
+def _to_activity_dto(activity: OrganizationActivitySchema) -> OrganizationActivityDto:
+    """Convert validated Organization activity counters into their immutable DTO."""
+    result = OrganizationActivityDto(
+        running_runs=activity.running_runs,
+        open_missions=activity.open_missions,
+        open_governance=activity.open_governance,
+        dispatched_turns=activity.dispatched_turns,
+    )
+    return result
+
+
 def _parse_workspace_read(
     payload: JsonValue,
     *,
@@ -245,16 +248,7 @@ def _parse_workspace_read(
             if schema.organization is not None
             else None
         ),
-        activity=(
-            OrganizationActivityDto(
-                running_runs=activity.running_runs,
-                open_missions=activity.open_missions,
-                open_governance=activity.open_governance,
-                dispatched_turns=activity.dispatched_turns,
-            )
-            if activity is not None
-            else None
-        ),
+        activity=(_to_activity_dto(activity=activity) if activity is not None else None),
     ).to_dict()
     return result
 
@@ -278,12 +272,7 @@ def _parse_workspace_organizations(
     entries = tuple(
         WorkspaceOrganizationEntryDto(
             organization=to_organization_dto(organization=entry.organization),
-            activity=OrganizationActivityDto(
-                running_runs=entry.activity.running_runs,
-                open_missions=entry.activity.open_missions,
-                open_governance=entry.activity.open_governance,
-                dispatched_turns=entry.activity.dispatched_turns,
-            ),
+            activity=_to_activity_dto(activity=entry.activity),
             latest_work_title=entry.latest_work_title,
             has_active_work=entry.has_active_work,
             active_team_count=entry.active_team_count,
@@ -424,6 +413,10 @@ class OrganizationNativeApplication:
             path=_ORGANIZATIONS_PATH,
             parse_result=_parse_organization_list,
             result_statuses=(status.HTTP_200_OK,),
+            body=None,
+            params=None,
+            validate_result_status=None,
+            workspace_id=None,
         )
         return result
 
@@ -449,6 +442,9 @@ class OrganizationNativeApplication:
             parse_result=partial(_parse_organization_create, command=command),
             body=command.to_dict(),
             result_statuses=_MUTATION_RESULT_STATUSES,
+            params=None,
+            validate_result_status=None,
+            workspace_id=None,
         )
         return result
 
@@ -470,6 +466,10 @@ class OrganizationNativeApplication:
             path=f"{_WORKSPACES_PATH}/{workspace_id}/organization",
             parse_result=partial(_parse_workspace_read, workspace_id=workspace_id),
             result_statuses=(status.HTTP_200_OK,),
+            body=None,
+            params=None,
+            validate_result_status=None,
+            workspace_id=None,
         )
         return result
 
@@ -491,6 +491,10 @@ class OrganizationNativeApplication:
             path=f"{_WORKSPACES_PATH}/{workspace_id}/organizations",
             parse_result=partial(_parse_workspace_organizations, workspace_id=workspace_id),
             result_statuses=(status.HTTP_200_OK,),
+            body=None,
+            params=None,
+            validate_result_status=None,
+            workspace_id=None,
         )
         return result
 
@@ -512,6 +516,10 @@ class OrganizationNativeApplication:
             path=f"{_ORGANIZATIONS_PATH}/{organization_id}",
             parse_result=partial(_parse_organization_delete, organization_id=organization_id),
             result_statuses=(status.HTTP_200_OK,),
+            body=None,
+            params=None,
+            validate_result_status=None,
+            workspace_id=None,
         )
         return result
 
@@ -534,6 +542,9 @@ class OrganizationNativeApplication:
             parse_result=partial(_parse_organization_archive, organization_id=organization_id),
             body=OrganizationArchiveRequestDict(requestId=str(uuid4())),
             result_statuses=(status.HTTP_200_OK,),
+            params=None,
+            validate_result_status=None,
+            workspace_id=None,
         )
         return result
 
@@ -555,6 +566,43 @@ class OrganizationNativeApplication:
             path=f"{_ORGANIZATIONS_PATH}/{organization_id}/ledger",
             parse_result=partial(_parse_organization_ledger, organization_id=organization_id),
             result_statuses=(status.HTTP_200_OK,),
+            body=None,
+            params=None,
+            validate_result_status=None,
+            workspace_id=None,
+        )
+        return result
+
+    async def _team_command[BodyValueT](
+        self,
+        *,
+        organization_id: UUID,
+        team_id: UUID,
+        suffix: str,
+        body: Mapping[str, BodyValueT],
+    ) -> OrchestrationOutcomeDto[OrganizationTeamMutationResponseDict]:
+        """Forward one Team command and fence the answered Team identity.
+
+        Args:
+            organization_id: Canonical Organization UUID from the public route.
+            team_id: Team identity the answer must carry.
+            suffix: Command path below the Organization Teams collection.
+            body: Complete camelCase command body.
+        Return:
+            Original source HTTP status and typed Team mutation result or backend error.
+        """
+        result = await execute_orchestration_operation(
+            calling=self._calling,
+            method="POST",
+            path=f"{_ORGANIZATIONS_PATH}/{organization_id}/teams/{suffix}",
+            parse_result=partial(
+                _parse_team_mutation, organization_id=organization_id, team_id=team_id
+            ),
+            body=body,
+            result_statuses=_MUTATION_RESULT_STATUSES,
+            params=None,
+            validate_result_status=None,
+            workspace_id=None,
         )
         return result
 
@@ -572,17 +620,11 @@ class OrganizationNativeApplication:
         Return:
             Original source HTTP status and typed Team mutation result or backend error.
         """
-        result = await execute_orchestration_operation(
-            calling=self._calling,
-            method="POST",
-            path=f"{_ORGANIZATIONS_PATH}/{organization_id}/teams/create",
-            parse_result=partial(
-                _parse_team_mutation,
-                organization_id=organization_id,
-                team_id=request.team_id,
-            ),
+        result = await self._team_command(
+            organization_id=organization_id,
+            team_id=request.team_id,
+            suffix="create",
             body=request.to_inner_dto().to_dict(),
-            result_statuses=_MUTATION_RESULT_STATUSES,
         )
         return result
 
@@ -602,15 +644,11 @@ class OrganizationNativeApplication:
         Return:
             Original source HTTP status and typed Team mutation result or backend error.
         """
-        result = await execute_orchestration_operation(
-            calling=self._calling,
-            method="POST",
-            path=f"{_ORGANIZATIONS_PATH}/{organization_id}/teams/{team_id}/members/add",
-            parse_result=partial(
-                _parse_team_mutation, organization_id=organization_id, team_id=team_id
-            ),
+        result = await self._team_command(
+            organization_id=organization_id,
+            team_id=team_id,
+            suffix=f"{team_id}/members/add",
             body=request.to_inner_dto().to_dict(),
-            result_statuses=_MUTATION_RESULT_STATUSES,
         )
         return result
 
@@ -630,15 +668,11 @@ class OrganizationNativeApplication:
         Return:
             Original source HTTP status and typed Team mutation result or backend error.
         """
-        result = await execute_orchestration_operation(
-            calling=self._calling,
-            method="POST",
-            path=f"{_ORGANIZATIONS_PATH}/{organization_id}/teams/{team_id}/members/remove",
-            parse_result=partial(
-                _parse_team_mutation, organization_id=organization_id, team_id=team_id
-            ),
+        result = await self._team_command(
+            organization_id=organization_id,
+            team_id=team_id,
+            suffix=f"{team_id}/members/remove",
             body=request.to_inner_dto().to_dict(),
-            result_statuses=_MUTATION_RESULT_STATUSES,
         )
         return result
 
@@ -658,15 +692,11 @@ class OrganizationNativeApplication:
         Return:
             Original source HTTP status and typed Team mutation result or backend error.
         """
-        result = await execute_orchestration_operation(
-            calling=self._calling,
-            method="POST",
-            path=f"{_ORGANIZATIONS_PATH}/{organization_id}/teams/{team_id}/retire",
-            parse_result=partial(
-                _parse_team_mutation, organization_id=organization_id, team_id=team_id
-            ),
+        result = await self._team_command(
+            organization_id=organization_id,
+            team_id=team_id,
+            suffix=f"{team_id}/retire",
             body=request.to_inner_dto().to_dict(),
-            result_statuses=_MUTATION_RESULT_STATUSES,
         )
         return result
 
@@ -686,14 +716,10 @@ class OrganizationNativeApplication:
         Return:
             Original source HTTP status and typed Team mutation result or backend error.
         """
-        result = await execute_orchestration_operation(
-            calling=self._calling,
-            method="POST",
-            path=f"{_ORGANIZATIONS_PATH}/{organization_id}/teams/{team_id}/delete",
-            parse_result=partial(
-                _parse_team_mutation, organization_id=organization_id, team_id=team_id
-            ),
+        result = await self._team_command(
+            organization_id=organization_id,
+            team_id=team_id,
+            suffix=f"{team_id}/delete",
             body=request.to_inner_dto().to_dict(),
-            result_statuses=_MUTATION_RESULT_STATUSES,
         )
         return result

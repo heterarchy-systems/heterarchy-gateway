@@ -123,7 +123,6 @@ class ForgeInventoryApplication:
             operation=ForgeCommandOpEnum.WORKSPACE_INVENTORY,
             payload=command.to_dict(),
             parse_result=partial(_parse_workspace_inventory_result, request.payload),
-            mismatch_message="Forge command operation does not match workspace.inventory",
         )
         return result
 

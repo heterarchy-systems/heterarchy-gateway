@@ -132,7 +132,6 @@ class MixedDagRunDispatchApplication:
         dag_run_id: UUID,
         member_id: UUID,
         request: ForgeDispatchDagRunTurnRequest,
-        timeout_floor_seconds: float,
     ) -> OrchestrationOutcomeDto[DispatchDagRunTurnResponseDict]:
         """Read the exact Forge lease, then submit one Orchestration mutation.
 
@@ -141,7 +140,6 @@ class MixedDagRunDispatchApplication:
             dag_run_id: Run selected for dispatch.
             member_id: Member with a pending wakeup.
             request: Scope, lease fence and snapshot identity.
-            timeout_floor_seconds: Configured upstream timeout floor.
         Return:
             Source dispatch receipt or typed source error.
         """
@@ -151,6 +149,7 @@ class MixedDagRunDispatchApplication:
                 code="forge_scope_mismatch",
                 message="Forge lease scope must match the route workspace",
                 request_id=request.snapshot_request_id,
+                retryable=False,
             )
 
         lookup = ForgeWriterLeaseGetRequest.model_validate(
@@ -173,7 +172,6 @@ class MixedDagRunDispatchApplication:
             dag_run_id=dag_run_id,
             member_id=member_id,
             request=dispatch,
-            timeout_floor_seconds=timeout_floor_seconds,
         )
         return result
 
@@ -189,6 +187,7 @@ def _dispatch_request(
             code="forge_writer_lease_not_found",
             message="Forge Writer Lease was not found in the selected workspace",
             request_id=request.snapshot_request_id,
+            retryable=False,
         )
 
     latest_ms = max(time_ns() // 1_000_000, lease["observed_at_ms"])
@@ -203,6 +202,7 @@ def _dispatch_request(
             code="forge_writer_lease_inactive",
             message="Dispatch requires an active Forge Writer Lease with its expected owner session and time remaining",
             request_id=request.snapshot_request_id,
+            retryable=False,
         )
 
     dispatch = DispatchDagRunTurnWithSubagentsRequest.model_validate(

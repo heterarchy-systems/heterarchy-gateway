@@ -59,6 +59,7 @@ async def fetch_organization_governance_route(
         outcome=outcome,
         response=response,
         response_model=OrchestratorGovernanceReadResponse,
+        workspace_id=None,
     )
     return result
 
@@ -84,6 +85,7 @@ async def fetch_organization_orchestrator_motion_route(
         outcome=outcome,
         response=response,
         response_model=OrchestratorMotionReadResponse,
+        workspace_id=None,
     )
     return result
 
@@ -109,6 +111,7 @@ async def fetch_organization_orchestrator_selection_route(
         outcome=outcome,
         response=response,
         response_model=OrchestratorSelectionReadResponse,
+        workspace_id=None,
     )
     return result
 
@@ -134,6 +137,7 @@ async def open_organization_orchestrator_recall_route(
         outcome=outcome,
         response=response,
         response_model=OrchestratorRecallOpenResponse,
+        workspace_id=None,
     )
     return result
 
@@ -159,6 +163,7 @@ async def advance_organization_governance_route(
         outcome=outcome,
         response=response,
         response_model=OrchestratorAdvanceResponse,
+        workspace_id=None,
     )
     return result
 
@@ -186,5 +191,6 @@ async def resolve_organization_owner_decision_route(
         outcome=outcome,
         response=response,
         response_model=OrchestratorDecisionResolveResponse,
+        workspace_id=None,
     )
     return result

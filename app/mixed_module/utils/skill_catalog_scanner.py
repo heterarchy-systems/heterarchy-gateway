@@ -124,19 +124,6 @@ def _safe_relative_id(
     return result
 
 
-def _resolve_safe_scan_root(*, root_path: Path, parent_bound: Path | None) -> Path | None:
-    """Verify a scan root directory exists, is not a symlink, and stays confined.
-
-    Args:
-        root_path: Candidate skill directory root.
-        parent_bound: Optional parent workspace root that must confine ``root_path``.
-    Return:
-        Canonical resolved scan root path, or None if missing or unsafe.
-    """
-    result = resolve_safe_skill_root_dir(root_path=root_path, parent_bound=parent_bound)
-    return result
-
-
 def _workspace_scan_roots(*, workspace_root: Path) -> tuple[SkillScanRootDto, ...]:
     """Resolve safe ``.agents/skills`` and ``.codex/skills`` roots inside a workspace.
 
@@ -145,7 +132,7 @@ def _workspace_scan_roots(*, workspace_root: Path) -> tuple[SkillScanRootDto, ..
     Return:
         Existing non-symlink workspace skill scan roots.
     """
-    resolved_ws = _resolve_safe_scan_root(root_path=workspace_root, parent_bound=None)
+    resolved_ws = resolve_safe_skill_root_dir(root_path=workspace_root, parent_bound=None)
     if resolved_ws is None:
         empty: tuple[SkillScanRootDto, ...] = ()
         return empty
@@ -155,7 +142,9 @@ def _workspace_scan_roots(*, workspace_root: Path) -> tuple[SkillScanRootDto, ..
         if parent_dir.is_symlink():
             continue
         skills_dir = parent_dir / "skills"
-        resolved_skills = _resolve_safe_scan_root(root_path=skills_dir, parent_bound=resolved_ws)
+        resolved_skills = resolve_safe_skill_root_dir(
+            root_path=skills_dir, parent_bound=resolved_ws
+        )
         if resolved_skills is not None:
             roots.append(
                 SkillScanRootDto(

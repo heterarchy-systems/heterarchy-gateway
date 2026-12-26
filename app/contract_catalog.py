@@ -160,8 +160,6 @@ from app.shared.ingredient_element.gateway.request_trace_enums import ContractNa
 def create_contract_catalog() -> dict[ContractName, type[BaseModel]]:
     """Bind operation identities to their concrete public response schemas.
 
-    Args:
-        None.
     Return:
         The current response-contract catalog for diagnostics.
     """

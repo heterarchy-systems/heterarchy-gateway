@@ -46,15 +46,15 @@ def _validate_stdio_mcp_server(
         command: Executable binary path.
         args: Ordered stdio command arguments.
         url: Must be None for stdio transport.
-    Return:
-        None.
     """
     if url is not None:
         raise ValueError("stdio DAG-run MCP server must not specify url")
     if command is None:
         raise ValueError("stdio DAG-run MCP server requires an absolute command path")
     cleaned_cmd = require_clean_absolute_path(value=command, label="mcpServer.command")
-    if ".." in Path(cleaned_cmd).parts or is_under_forbidden_build_root(path=Path(cleaned_cmd)):
+    if ".." in Path(cleaned_cmd).parts or is_under_forbidden_build_root(
+        path=Path(cleaned_cmd), extra_root=None
+    ):
         raise ValueError("stdio DAG-run MCP server command must not target forbidden build roots")
     for idx, arg in enumerate(args):
         reject_control_chars(value=arg, allow_newlines=False, label=f"mcpServer.args[{idx}]")
@@ -72,8 +72,6 @@ def _validate_http_mcp_server(
         command: Must be None for streamable_http transport.
         args: Must be empty for streamable_http transport.
         url: Upstream Streamable HTTP endpoint URL.
-    Return:
-        None.
     """
     if command is not None or args:
         raise ValueError("streamable_http DAG-run MCP server must not specify command or args")
@@ -112,8 +110,6 @@ def _validate_launch_mcp_server(
         command: Optional stdio executable path.
         args: Ordered stdio arguments.
         url: Optional HTTP(S) URL.
-    Return:
-        None.
     """
     if transport == McpRegistryTransportEnum.STDIO:
         _validate_stdio_mcp_server(command=command, args=args, url=url)

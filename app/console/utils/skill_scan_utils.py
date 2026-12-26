@@ -20,8 +20,6 @@ _SKILL_MD_MAX_BYTES = 1_048_576
 def codex_skills_root() -> Path:
     """Resolve the user's Codex skills directory.
 
-    Args:
-        None.
     Return:
         Path to ~/.codex/skills.
     """
@@ -32,8 +30,6 @@ def codex_skills_root() -> Path:
 def antigravity_skills_roots() -> list[Path]:
     """Resolve the user's Antigravity skill directories including installed plugins.
 
-    Args:
-        None.
     Return:
         Ordered list of Antigravity skill root paths.
     """
@@ -148,8 +144,6 @@ def scan_skills_in_dir(
 def read_codex_skills() -> list[ClientSkillItem]:
     """Discover all skills installed under ~/.codex/skills.
 
-    Args:
-        None.
     Return:
         List of Codex ClientSkillItem entries.
     """
@@ -164,8 +158,6 @@ def read_codex_skills() -> list[ClientSkillItem]:
 def read_antigravity_skills() -> list[ClientSkillItem]:
     """Discover all skills installed in Antigravity config, builtin, and plugin directories.
 
-    Args:
-        None.
     Return:
         List of Antigravity ClientSkillItem entries deduplicated by skill ID.
     """

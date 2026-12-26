@@ -36,6 +36,10 @@ class ForgeDagRunWorkspaceReceiptResult(StrictSchemaModel):
         Field(description="Number of files in the initial tree."),
     ]
     input_commit_oid: Annotated[str, Field(description="Input commit used for provisioning.")]
+    source_scope_digest: Annotated[
+        str | None,
+        Field(description="Member source scope digest, omitted by Forge without a scoped source."),
+    ]
     completed: Annotated[
         ForgeDagRunMemberOutputResult | None,
         Field(description="Completed member output, omitted by Forge while incomplete."),

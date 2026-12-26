@@ -109,17 +109,13 @@ def _parse_local_auth_config(
 
 
 class GatewayRuntimeSettings(GatewayBaseSettings):
-    """Gateway HTTP pool, diagnostics, and simulation policy from gateway_settings.env."""
+    """Gateway HTTP pool, and diagnostics policy from gateway_settings.env."""
 
     model_config = settings_model_config(
         env_prefix="GATEWAY_",
         module_name=SettingsModule.GATEWAY,
     )
 
-    failure_simulation_enabled: Annotated[
-        bool,
-        Field(description="Allow X-BFF-Failure simulation headers when explicitly enabled."),
-    ]
     schedule_daemon_execution_enabled: Annotated[
         bool,
         Field(
@@ -453,7 +449,7 @@ class GatewaySettings(StrictSchemaModel):
     ]
     runtime: Annotated[
         GatewayRuntimeSettings,
-        Field(description="Gateway HTTP pool, diagnostics, and simulation policy."),
+        Field(description="Gateway HTTP pool, and diagnostics policy."),
     ]
     database: Annotated[
         DatabaseSettings,

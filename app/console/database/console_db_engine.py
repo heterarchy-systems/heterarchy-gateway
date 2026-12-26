@@ -281,8 +281,6 @@ def _migrate_console_projects_and_schedules_sync(
         connection: Active synchronous SQLAlchemy connection.
         inspector: SQLAlchemy inspector bound to connection.
         existing_tables: Table names observed prior to cleanup.
-    Return:
-        None.
     """
     existing_meta_cols = {col["name"] for col in inspector.get_columns("console_item_metadata")}
     for column_name, pg_ddl in _CONSOLE_ITEM_METADATA_COLUMN_MIGRATIONS:
@@ -411,8 +409,6 @@ def _ensure_console_schema_sync(connection: Connection) -> None:
 
     Args:
         connection: Synchronous SQLAlchemy connection bridged from AsyncEngine.
-    Return:
-        None.
     """
     inspector = inspect(connection)
     existing_tables = set(inspector.get_table_names())

@@ -23,8 +23,6 @@ async def hard_delete_console_items(
     Args:
         session: Open async console database session.
         items: Sequence of ``(item_kind, item_id)`` primary-key pairs to delete.
-    Return:
-        None.
     """
     unique_pairs = list(dict.fromkeys(items))
     if not unique_pairs:
@@ -49,8 +47,6 @@ async def hard_delete_console_dag_run_rows(
     Args:
         session: Open async console database session.
         dag_run_ids: Deleted DAG-run UUIDs or canonical UUID strings.
-    Return:
-        None.
     """
     run_id_strs = list(
         dict.fromkeys(str(item).strip() for item in dag_run_ids if str(item).strip())
@@ -81,8 +77,6 @@ async def hard_delete_console_discussion_rows(
     Args:
         session: Open async console database session.
         session_ids: Deleted Discussion session identifiers.
-    Return:
-        None.
     """
     cleaned = list(dict.fromkeys(item.strip() for item in session_ids if item.strip()))
     if not cleaned:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import AbstractAsyncContextManager
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -15,6 +16,8 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.console.application.hub.console_schedule_receipt_app as schedule_receipt_app
+from app.console.application.hub import console_project_lock_registry, console_schedule_runner
+from app.console.application.hub.console_project_lock_registry import KeyedProjectLockRegistry
 from app.console.application.hub.console_schedule_receipt_app import report_schedule_occurrence
 from app.console.application.hub.console_scheduled_run_app import admit_due_schedule_occurrences
 from app.console.application.hub.schedule.console_schedule_approval_app import (
@@ -23,10 +26,17 @@ from app.console.application.hub.schedule.console_schedule_approval_app import (
 from app.console.application.hub.schedule.console_schedule_continuity_app import (
     report_occurrence_transition,
 )
+from app.console.application.hub.schedule.console_schedule_dag_launch_app import (
+    _maybe_hold_ephemeral_write_lock,
+)
 from app.console.application.hub.schedule.console_schedule_dag_monitor_app import (
     monitor_scheduled_dag_until_terminal,
 )
+from app.console.application.hub.schedule.console_schedule_dag_scope_app import (
+    ScheduleBlockedPreflightError,
+)
 from app.console.application.hub.schedule.console_schedule_reconciler_app import (
+    OccurrenceTaskTracker,
     reattach_orphaned_running_schedule_occurrences,
 )
 from app.console.application.hub.schedule.liveness.console_schedule_liveness_app import (
@@ -70,6 +80,7 @@ from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamR
 from app.shared.ingredient_element.orchestration.dag_run_enums import SettlementQualityEnum
 from app.shared.types.base_types import JsonObject
 from tests.orchestration.test_dag_run_routes import member_payload, run_payload
+from tests.shared.gateway_test_builder import GatewaySettingsBuilder
 from tests.shared.postgres_test_schema import ensure_test_schema
 from tests.shared.scheduled_test_builder import (
     ScheduledTestBuilder,
@@ -221,6 +232,8 @@ def test_circuit_breaker_failure_degraded_and_provider_exemption(tmp_path: Path)
                     client=http_client,
                     base_url="https://orchestration.test",
                     authorization=None,
+                    trace=None,
+                    session_id=None,
                 )
                 schedule_id = "sched-cb-1"
                 session.add(
@@ -268,7 +281,7 @@ def test_circuit_breaker_failure_degraded_and_provider_exemption(tmp_path: Path)
                     due_ms: int,
                     target: ScheduleReportStatusEnum,
                     err: str | None,
-                    quality: SettlementQualityEnum | None = None,
+                    quality: SettlementQualityEnum | None,
                 ) -> None:
                     token = str(uuid4())
                     session.add(
@@ -320,6 +333,7 @@ def test_circuit_breaker_failure_degraded_and_provider_exemption(tmp_path: Path)
                     due_ms=_BASE_NOW_MS + 1,
                     target=ScheduleReportStatusEnum.FAILED,
                     err="HTTP 503 provider unavailable",
+                    quality=None,
                 )
                 sched = await session.get(ScheduleORM, schedule_id)
                 assert sched is not None
@@ -377,6 +391,7 @@ def test_circuit_breaker_failure_degraded_and_provider_exemption(tmp_path: Path)
                         due_ms=_BASE_NOW_MS + 30 + idx,
                         target=ScheduleReportStatusEnum.FAILED,
                         err="DAG run aborted",
+                        quality=None,
                     )
                 sched = await session.get(ScheduleORM, schedule_id, populate_existing=True)
                 assert sched is not None
@@ -603,6 +618,14 @@ def test_internal_schedule_completion_converges_after_overlapping_source_readbac
         readback_started = asyncio.Event()
         release_readback = asyncio.Event()
         verification_count = 0
+        calling_client = httpx.AsyncClient()
+        calling = OrchestrationCalling(
+            client=calling_client,
+            base_url="https://orchestration.test",
+            authorization=None,
+            trace=None,
+            session_id=None,
+        )
 
         async def _verify_source_execution(
             *,
@@ -611,7 +634,7 @@ def test_internal_schedule_completion_converges_after_overlapping_source_readbac
             action: ScheduledAction,
             execution_id: str | None,
             requested_status: str,
-            orchestration_calling: OrchestrationCalling | None,
+            orchestration_calling: OrchestrationCalling,
         ) -> None:
             nonlocal verification_count
             del session, action, orchestration_calling
@@ -661,13 +684,14 @@ def test_internal_schedule_completion_converges_after_overlapping_source_readbac
             async def _report_completion() -> None:
                 await report_occurrence_transition(
                     database=database,
-                    orchestration_calling=None,
+                    orchestration_calling=calling,
                     occurrence_id=occurrence_id,
                     claim_token=claim_id,
                     report_status=ScheduleReportStatusEnum.COMPLETED,
                     execution_id=_DAG_RUN_ID,
                     error=None,
                     result_summary="The run settled",
+                    settlement_quality=None,
                 )
 
             reconciler_report = asyncio.create_task(_report_completion())
@@ -681,25 +705,28 @@ def test_internal_schedule_completion_converges_after_overlapping_source_readbac
             with pytest.raises(HTTPException) as conflicting_report:
                 await report_occurrence_transition(
                     database=database,
-                    orchestration_calling=None,
+                    orchestration_calling=calling,
                     occurrence_id=occurrence_id,
                     claim_token=claim_id,
                     report_status=ScheduleReportStatusEnum.FAILED,
                     execution_id=_DAG_RUN_ID,
                     error="DAG run aborted",
+                    result_summary=None,
+                    settlement_quality=None,
                 )
             assert conflicting_report.value.status_code == status.HTTP_409_CONFLICT
 
             with pytest.raises(HTTPException) as stale_claim:
                 await report_occurrence_transition(
                     database=database,
-                    orchestration_calling=None,
+                    orchestration_calling=calling,
                     occurrence_id=occurrence_id,
                     claim_token=str(uuid4()),
                     report_status=ScheduleReportStatusEnum.COMPLETED,
                     execution_id=_DAG_RUN_ID,
                     error=None,
                     result_summary="The run settled",
+                    settlement_quality=None,
                 )
             assert stale_claim.value.status_code == status.HTTP_403_FORBIDDEN
 
@@ -713,6 +740,7 @@ def test_internal_schedule_completion_converges_after_overlapping_source_readbac
             assert verification_count == 2
         finally:
             release_readback.set()
+            await calling_client.aclose()
             await database.dispose()
 
     asyncio.run(_exercise())
@@ -749,7 +777,7 @@ def test_orphan_recovery_continues_after_one_occurrence_conflict(
             workspace_id: UUID,
             dag_run_id: UUID,
             retry_base_seconds: float = 0.5,
-            deadline: float | None = None,
+            deadline: float | None,
         ) -> OrchestrationOutcomeDto[DagRunInspectionResponseDict]:
             del run_app, retry_base_seconds, deadline
             payload: JsonObject = {
@@ -784,14 +812,14 @@ def test_orphan_recovery_continues_after_one_occurrence_conflict(
         async def _report_occurrence(
             *,
             database: ConsoleDatabase,
-            orchestration_calling: OrchestrationCalling | None,
+            orchestration_calling: OrchestrationCalling,
             occurrence_id: str,
             claim_token: str,
             report_status: ScheduleReportStatusEnum,
             execution_id: str | None,
             error: str | None,
-            result_summary: str | None = None,
-            settlement_quality: SettlementQualityEnum | None = None,
+            result_summary: str | None,
+            settlement_quality: SettlementQualityEnum | None,
         ) -> None:
             del database, orchestration_calling, claim_token, report_status
             del execution_id, error, result_summary, settlement_quality
@@ -815,6 +843,8 @@ def test_orphan_recovery_continues_after_one_occurrence_conflict(
             client=calling_client,
             base_url="https://orchestration.test",
             authorization=None,
+            trace=None,
+            session_id=None,
         )
         try:
             async with database.create_session() as session:
@@ -848,10 +878,13 @@ def test_orphan_recovery_continues_after_one_occurrence_conflict(
                     )
                 await session.commit()
 
-            reattached = await reattach_orphaned_running_schedule_occurrences(
+            reattached: dict[str, asyncio.Task[None]] = {}
+            await reattach_orphaned_running_schedule_occurrences(
                 database=database,
                 orchestration_caller_factory=lambda: calling,
                 active_occurrence_ids=set(),
+                timeout_floor_seconds=10.0,
+                track_task=reattached.__setitem__,
             )
             assert reattached == {}
             assert reported_occurrences == ["occ-orphan-next"]
@@ -932,7 +965,11 @@ def test_monitor_scheduled_dag_retries_transient_polls_and_aborts_on_timeout(
 
             async with httpx.AsyncClient(transport=httpx.MockTransport(_retry_handler)) as cli_a:
                 calling_a = OrchestrationCalling(
-                    client=cli_a, base_url="https://orch.test", authorization=None
+                    client=cli_a,
+                    base_url="https://orch.test",
+                    authorization=None,
+                    trace=None,
+                    session_id=None,
                 )
                 await monitor_scheduled_dag_until_terminal(
                     database=database,
@@ -948,7 +985,6 @@ def test_monitor_scheduled_dag_retries_transient_polls_and_aborts_on_timeout(
                     initially_reported_running=True,
                     timeout_floor_seconds=10.0,
                     max_tick_duration_seconds=10,
-                    poll_retry_base_seconds=0.001,
                 )
             assert inspect_attempts == 4
             async with database.create_session() as session:
@@ -963,7 +999,11 @@ def test_monitor_scheduled_dag_retries_transient_polls_and_aborts_on_timeout(
                 )
             ) as cli_b:
                 calling_b = OrchestrationCalling(
-                    client=cli_b, base_url="https://orch.test", authorization=None
+                    client=cli_b,
+                    base_url="https://orch.test",
+                    authorization=None,
+                    trace=None,
+                    session_id=None,
                 )
                 with pytest.raises(RuntimeError, match="transient"):
                     await monitor_scheduled_dag_until_terminal(
@@ -980,7 +1020,6 @@ def test_monitor_scheduled_dag_retries_transient_polls_and_aborts_on_timeout(
                         initially_reported_running=True,
                         timeout_floor_seconds=10.0,
                         max_tick_duration_seconds=10,
-                        poll_retry_base_seconds=0.001,
                     )
 
             # Case C: Timebox timeout calls explicit abort and settles occurrence as FAILED
@@ -1046,7 +1085,11 @@ def test_monitor_scheduled_dag_retries_transient_polls_and_aborts_on_timeout(
 
             async with httpx.AsyncClient(transport=httpx.MockTransport(_timeout_handler)) as cli_c:
                 calling_c = OrchestrationCalling(
-                    client=cli_c, base_url="https://orch.test", authorization=None
+                    client=cli_c,
+                    base_url="https://orch.test",
+                    authorization=None,
+                    trace=None,
+                    session_id=None,
                 )
                 await monitor_scheduled_dag_until_terminal(
                     database=database,
@@ -1062,7 +1105,6 @@ def test_monitor_scheduled_dag_retries_transient_polls_and_aborts_on_timeout(
                     initially_reported_running=True,
                     timeout_floor_seconds=10.0,
                     max_tick_duration_seconds=0,
-                    poll_retry_base_seconds=0.001,
                 )
             assert aborted_called
             async with database.create_session() as session:
@@ -1200,7 +1242,11 @@ def test_tier0_multi_window_skip_forced_audit_and_scout_miss(tmp_path: Path) -> 
                     transport=httpx.MockTransport(_settled_handler), base_url="https://orch.test"
                 ) as cli:
                     calling = OrchestrationCalling(
-                        client=cli, base_url="https://orch.test", authorization=None
+                        client=cli,
+                        base_url="https://orch.test",
+                        authorization=None,
+                        trace=None,
+                        session_id=None,
                     )
                     await report_schedule_occurrence(
                         session=session,
@@ -1248,7 +1294,6 @@ def test_indeterminate_settlement_parks_occurrence_and_deadman_shows_in_circuits
     from app.console.application.hub.console_project_organization_app import (
         load_open_schedule_circuits,
     )
-    from app.console.application.hub.console_schedule_runner import ConsoleScheduleRunner
     from app.console.application.hub.console_scheduled_run_app import create_manual_occurrence
     from app.console.application.hub.schedule.console_schedule_dag_launch_app import (
         INDETERMINATE_PARKED_ERROR,
@@ -1370,15 +1415,20 @@ def test_indeterminate_settlement_parks_occurrence_and_deadman_shows_in_circuits
                 from tests.shared.gateway_test_builder import GatewaySettingsBuilder
 
                 calling = OrchestrationCalling(
-                    client=cli, base_url="https://orch.test", authorization=None
+                    client=cli,
+                    base_url="https://orch.test",
+                    authorization=None,
+                    trace=None,
+                    session_id=None,
                 )
                 forge_calling = ForgeCalling(
                     client=cli,
                     base_url="https://forge.test/api/v1",
                     authorization=None,
+                    trace=None,
                 )
                 runner_calling = RunnerCalling(client=cli, base_url="http://127.0.0.1:8800")
-                runner = ConsoleScheduleRunner(
+                runner = console_schedule_runner.ConsoleScheduleRunner(
                     database=database,
                     runtime_settings=GatewaySettingsBuilder().build_runtime(),
                     runner_calling=runner_calling,
@@ -1408,5 +1458,73 @@ def test_indeterminate_settlement_parks_occurrence_and_deadman_shows_in_circuits
                 assert manual_row.safe_mode_tick is True
         finally:
             await database.dispose()
+
+    asyncio.run(_exercise())
+
+
+def test_schedule_daemon_survives_a_failed_tick_and_still_owns_its_spawned_task(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A tick that raises after spawning keeps the daemon polling and the task cancellable."""
+
+    async def _exercise() -> None:
+        polled_again = asyncio.Event()
+        spawned: list[asyncio.Task[None]] = []
+
+        class _Database:
+            async def ensure_schema(self) -> None:
+                if spawned:
+                    polled_again.set()
+
+        async def _spawn_then_fail(
+            *, track_task: OccurrenceTaskTracker, **_rest: JsonValue
+        ) -> None:
+            if not spawned:
+                spawned.append(asyncio.create_task(asyncio.Event().wait()))
+                track_task("occ-1", spawned[0])
+                runner.wake()
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="schedule deleted")
+
+        monkeypatch.setattr(
+            console_schedule_runner, "reconcile_interrupted_schedule_occurrences", _spawn_then_fail
+        )
+        runner = console_schedule_runner.ConsoleScheduleRunner(
+            database=_Database(),
+            runtime_settings=GatewaySettingsBuilder().build_runtime(),
+            runner_calling=None,
+            lock_registry=KeyedProjectLockRegistry(),
+            forge_caller_factory=lambda: None,
+            orchestration_caller_factory=lambda: None,
+        )
+        runner.start()
+        await asyncio.wait_for(polled_again.wait(), timeout=5.0)
+        assert not spawned[0].done()
+        await runner.aclose()
+        assert spawned[0].cancelled()
+
+    asyncio.run(_exercise())
+
+
+def test_schedule_write_lock_reports_only_contention_as_blocked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A busy workspace is BLOCKED before launch; a launch failure keeps its own error."""
+    monkeypatch.setattr(console_project_lock_registry, "_LOCK_WAIT_TIMEOUT_SECONDS", 0.02)
+    registry = KeyedProjectLockRegistry()
+
+    def hold() -> AbstractAsyncContextManager[None]:
+        return _maybe_hold_ephemeral_write_lock(
+            lock_registry=registry, workspace_id="ws", write_enabled=True
+        )
+
+    async def _exercise() -> None:
+        launch_error = HTTPException(status_code=status.HTTP_504_GATEWAY_TIMEOUT)
+        with pytest.raises(HTTPException) as launch_failure:
+            async with hold():
+                with pytest.raises(ScheduleBlockedPreflightError, match="blocked_authority"):
+                    async with hold():
+                        pass
+                raise launch_error
+        assert launch_failure.value is launch_error
 
     asyncio.run(_exercise())

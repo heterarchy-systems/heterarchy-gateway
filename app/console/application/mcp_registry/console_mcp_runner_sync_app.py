@@ -69,8 +69,6 @@ class RunnerMcpConfigPendingError(BaseExcept):
 def _augmented_executable_search_path() -> str:
     """Build deterministic PATH search string including ~/.local/bin and standard system bins.
 
-    Args:
-        None.
     Return:
         Colon-delimited PATH string preserving existing PATH precedence.
     """
@@ -85,7 +83,7 @@ def _augmented_executable_search_path() -> str:
 def is_runner_sync_eligible_stdio_command(
     *,
     command: str,
-    extra_excluded_root: str | None = None,
+    extra_excluded_root: str | None,
 ) -> bool:
     """Return True when a stdio command is a clean, runnable executable outside excluded roots.
 
@@ -120,7 +118,7 @@ def is_runner_sync_eligible_stdio_command(
 def resolve_stdio_command_path(
     *,
     command: str,
-    extra_excluded_root: str | None = None,
+    extra_excluded_root: str | None,
 ) -> str:
     """Resolve bare stdio binary names to an allowed absolute path when present on host.
 
@@ -245,7 +243,7 @@ def is_forbidden_gateway_admin_mcp_url(*, url: str) -> bool:
 def is_runner_sync_eligible_server(
     *,
     server: ConsoleMcpServerItem,
-    excluded_build_root: str | None = None,
+    excluded_build_root: str | None,
 ) -> bool:
     """Report whether an MCP catalog entry satisfies Runner PUT /v1/cli/config validation.
 
@@ -269,7 +267,7 @@ def is_runner_sync_eligible_server(
 def build_runner_mcp_servers_payload(
     *,
     servers: list[ConsoleMcpServerItem],
-    excluded_build_root: str | None = None,
+    excluded_build_root: str | None,
 ) -> list[RunnerMcpServerWireDict]:
     """Serialize Runner-eligible catalog servers into Runner McpServerRegistration dicts.
 
@@ -343,7 +341,7 @@ def build_runner_mcp_servers_payload(
 async def load_runner_sync_mcp_servers(
     *,
     session: AsyncSession,
-    excluded_build_root: str | None = None,
+    excluded_build_root: str | None,
 ) -> list[RunnerMcpServerWireDict]:
     """Load persisted catalog servers formatted for Runner PUT /v1/cli/config sync.
 

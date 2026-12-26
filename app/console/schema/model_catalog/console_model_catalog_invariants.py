@@ -36,8 +36,6 @@ def validate_fallback_chain_entries(*, ids: list[str] | None, label: str) -> Non
     Args:
         ids: Optional fallback model identifier list.
         label: Field label used in validation errors.
-    Return:
-        None.
     """
     if ids is None:
         return
@@ -76,8 +74,6 @@ def validate_model_effect_references(
         effects: Supported reasoning effect slugs declared by the model.
         default_effect: Default reasoning effect slug for the model.
         role_pairs: Ordered ``(ROLE, optional_effect)`` recommended pairs.
-    Return:
-        None.
     """
     if default_effect not in effects:
         raise ValueError(f"model '{model_id}' defaultEffect '{default_effect}' is not in effects")
@@ -105,8 +101,6 @@ def validate_multi_effect_model_id(
         model_id: Canonical catalog model identifier.
         provider: Resolved CLI execution engine for the model.
         effect_count: Number of reasoning effects supported by the model.
-    Return:
-        None.
     """
     if (
         provider in _MULTI_EFFECT_BASE_PROVIDERS
@@ -148,8 +142,6 @@ def validate_catalog_model_references(
         default_assistant_id: Default Discussion assistant model identifier.
         assistant_ids: Ordered Discussion assistant pool model identifiers.
         seat_pairs: Ordered ``(label, model_id)`` pairs for Discussion seats.
-    Return:
-        None.
     """
     required_refs: tuple[tuple[str, str], ...] = (
         ("defaultModelId", default_model_id),
@@ -169,8 +161,6 @@ def validate_assistant_pool(*, default_assistant_id: str, assistant_ids: list[st
     Args:
         default_assistant_id: Default Discussion assistant model identifier.
         assistant_ids: Ordered Discussion assistant pool model identifiers.
-    Return:
-        None.
     """
     if len(set(assistant_ids)) != len(assistant_ids):
         raise ValueError("discussionAssistantModelIds must not contain duplicate model IDs")
@@ -190,8 +180,6 @@ def validate_effect_titles(
     Args:
         models_effects_by_id: Mapping from model identifier to its declared effect slugs.
         effect_titles: Mapping from reasoning effect slug to display title.
-    Return:
-        None.
     """
     if any(
         not is_valid_effect_key(effect=key) or not title.strip()
@@ -223,8 +211,6 @@ def validate_effect_runner_efforts(
     Args:
         effect_titles: Mapping from catalog effect slug to display title.
         effect_runner_efforts: Mapping from catalog effect slug to native CLI runner effort.
-    Return:
-        None.
     """
     if set(effect_runner_efforts.keys()) != set(effect_titles.keys()):
         raise ValueError("effectRunnerEfforts keys must match effectTitles keys exactly")
@@ -256,8 +242,6 @@ def _validate_fallback_list(
         self_error_message: Error raised if the chain references ``self_id``.
         fallback_ids: Ordered fallback model identifiers.
         valid_model_ids: Complete set of declared catalog model identifiers.
-    Return:
-        None.
     """
     seen: set[str] = set()
     lower_source = self_id.lower()
@@ -286,8 +270,6 @@ def _detect_fallback_cycle(
         adjacency: Directed mapping from model identifier to ordered fallback identifiers.
         visit_state: Per-model traversal state (0=unvisited, 1=visiting, 2=visited).
         path: Active recursion path for diagnostic cycle reporting.
-    Return:
-        None.
     """
     visit_state[node] = 1
     path.append(node)
@@ -318,8 +300,6 @@ def validate_model_fallback_graphs(
     Args:
         model_fallbacks: Tuple of ``(model_id, optional_fallback_chain)`` pairs from catalog models.
         model_ids: Set of valid catalog model identifiers.
-    Return:
-        None.
     """
     adjacency: dict[str, list[str]] = {}
     for model_id, chain in model_fallbacks:
@@ -356,8 +336,6 @@ def validate_catalog_failover_policy(
         default_cooldown: Optional baseline failover cooldown in seconds.
         max_cooldown: Optional maximum failover backoff cooldown in seconds.
         max_switches: Optional per-turn automatic switch cap.
-    Return:
-        None.
     """
     if default_cooldown is not None and not (
         1 <= default_cooldown <= MAX_ALLOWED_SWITCH_COOLDOWN_SECONDS
@@ -394,8 +372,6 @@ def _validate_lane_role_overrides(
         spec: Immutable LaneValidationInput instance.
         default_effects: Declared effect slugs for the lane's default model.
         models_effects_by_id: Mapping from canonical catalog model ID to its declared effects.
-    Return:
-        None.
     """
     role_models_map = dict(spec.role_models)
     for role_name, override_model in spec.role_models:
@@ -430,8 +406,6 @@ def validate_catalog_lanes(
     Args:
         lanes: Optional mapping of task-lane slug to LaneValidationInput.
         models_effects_by_id: Mapping from canonical catalog model ID to its declared effects.
-    Return:
-        None.
     """
     if lanes is None:
         return

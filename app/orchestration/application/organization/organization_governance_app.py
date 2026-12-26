@@ -619,6 +619,10 @@ class OrganizationGovernanceApplication:
             path=_governance_path(organization_id=organization_id, team_id=team_id),
             parse_result=partial(_parse_governance_read, team_id=team_id),
             result_statuses=(status.HTTP_200_OK,),
+            body=None,
+            params=None,
+            validate_result_status=None,
+            workspace_id=None,
         )
         return result
 
@@ -650,6 +654,10 @@ class OrganizationGovernanceApplication:
                 motion_id=motion_id,
             ),
             result_statuses=(status.HTTP_200_OK,),
+            body=None,
+            params=None,
+            validate_result_status=None,
+            workspace_id=None,
         )
         return result
 
@@ -682,6 +690,9 @@ class OrganizationGovernanceApplication:
             ),
             body=request.to_inner_dto().to_dict(),
             result_statuses=_MUTATION_RESULT_STATUSES,
+            params=None,
+            validate_result_status=None,
+            workspace_id=None,
         )
         return result
 
@@ -713,6 +724,10 @@ class OrganizationGovernanceApplication:
                 selection_id=selection_id,
             ),
             result_statuses=(status.HTTP_200_OK,),
+            body=None,
+            params=None,
+            validate_result_status=None,
+            workspace_id=None,
         )
         return result
 
@@ -740,6 +755,9 @@ class OrganizationGovernanceApplication:
             parse_result=partial(_parse_advance, team_id=team_id, request_id=request.request_id),
             body=request.to_inner_dto().to_dict(),
             result_statuses=(status.HTTP_200_OK,),
+            params=None,
+            validate_result_status=None,
+            workspace_id=None,
         )
         return result
 
@@ -769,5 +787,8 @@ class OrganizationGovernanceApplication:
             parse_result=partial(_parse_owner_decision_resolve, decision_id=decision_id),
             body=request.to_inner_dto().to_dict(),
             result_statuses=(status.HTTP_200_OK,),
+            params=None,
+            validate_result_status=None,
+            workspace_id=None,
         )
         return result

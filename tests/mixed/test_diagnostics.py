@@ -7,7 +7,7 @@ from dishka.integrations.fastapi import FastapiProvider
 from fastapi import status
 from fastapi.testclient import TestClient
 
-from app.bootstrap import create_app
+from app.bootstrap import build_gateway_app
 from app.bootstrap_providers import SharedProvider
 from app.diagnostics.application.diagnostics_app import (
     ContractCatalog,
@@ -100,7 +100,7 @@ def test_diagnostics_unbound_contract_and_missing_trace_return_404_detail_contra
         _EmptyCatalogProvider(),
         FastapiProvider(),
     )
-    with TestClient(create_app(settings, container=container)) as client:
+    with TestClient(build_gateway_app(settings=settings, container=container)) as client:
         unbound = client.post(
             "/diagnostics/contracts/forge.location_list/validate",
             json={"value": {}},
@@ -159,7 +159,7 @@ def test_diagnostics_daemon_logs_reads_bounded_tails_rejects_symlinks_and_valida
         ),
         FastapiProvider(),
     )
-    with TestClient(create_app(settings, container=container)) as client:
+    with TestClient(build_gateway_app(settings=settings, container=container)) as client:
         ok_resp = client.get("/diagnostics/daemon-logs", params={"tailLines": 2})
         assert ok_resp.status_code == status.HTTP_200_OK
         body = decode_json(ok_resp.content)
@@ -274,7 +274,7 @@ def test_diagnostics_daemon_logs_falls_back_to_managed_orchestration_logs(
             ),
             FastapiProvider(),
         )
-        with TestClient(create_app(settings, container=container)) as client:
+        with TestClient(build_gateway_app(settings=settings, container=container)) as client:
             resp = client.get("/diagnostics/daemon-logs", params={"tailLines": 10})
             assert resp.status_code == status.HTTP_200_OK, case_name
             payload = decode_json(resp.content)

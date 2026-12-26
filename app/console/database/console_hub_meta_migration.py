@@ -19,8 +19,6 @@ def promote_legacy_hub_meta_rows_sync(*, connection: Connection) -> None:
 
     Args:
         connection: Active synchronous SQLAlchemy connection.
-    Return:
-        None.
     """
     legacy_rows = connection.execute(
         text(

@@ -65,16 +65,14 @@ from app.shared.utils.model_policy import is_retired_model
 
 def _build_alexandria_upsert_body(
     *,
-    session_id: str,
     request: CommitDiscussionAdrRequest,
 ) -> dict[str, JsonValue]:
     """Validate approved ADR inputs and construct the Alexandria upsert JSON body.
 
     Args:
-        session_id: Validated raw Discussion session identifier.
         request: Human-approved ADR commit request payload.
     Return:
-        JSON payload dictionary matching Alexandria POST /obsidian/notes/upsert.
+        JSON payload dictionary matching Alexandria POST /obsidian/notes/update.
     """
     if not request.human_approved or not request.approval_token.strip():
         raise console_bad_request_error(
@@ -89,7 +87,6 @@ def _build_alexandria_upsert_body(
         request.project.strip() if request.project is not None and request.project.strip() else None
     )
     clean_tags: list[JsonValue] = [tag.strip() for tag in request.tags if tag.strip()]
-    clean_token = request.approval_token.strip()
     return {
         "title": clean_title,
         "body": clean_body,
@@ -100,7 +97,7 @@ def _build_alexandria_upsert_body(
         "tags": clean_tags,
         "status": "active",
         "source": "agent",
-        "idempotency_key": f"discussion-adr:{session_id}:{clean_token}",
+        "upsert": True,
     }
 
 
@@ -274,6 +271,7 @@ class ConsoleDiscussionHandoffApplication:
             providers=collect_discussion_providers(
                 models=request.models,
                 participant_model_swaps=request.participant_model_swaps,
+                participants=None,
             ),
         )
         body = _build_resume_discussion_body(request=request)
@@ -285,6 +283,7 @@ class ConsoleDiscussionHandoffApplication:
             expected_statuses=(status.HTTP_200_OK,),
             body=body,
             normalizer=lambda payload: normalize_discussion_session_payload(payload=payload),
+            params=None,
         )
         return result
 
@@ -294,8 +293,8 @@ class ConsoleDiscussionHandoffApplication:
         session_id: str,
         request: ForkDiscussionRequest,
         session: AsyncSession,
-        global_skill_roots: tuple[str, ...] = (),
-        plugin_skill_roots: tuple[str, ...] = (),
+        global_skill_roots: tuple[str, ...],
+        plugin_skill_roots: tuple[str, ...],
     ) -> DiscussionSessionResponse:
         """Fork an existing Discussion session up to an inclusive turn into a branch.
 
@@ -325,6 +324,7 @@ class ConsoleDiscussionHandoffApplication:
             expected_statuses=(status.HTTP_201_CREATED, status.HTTP_200_OK),
             body=body,
             normalizer=lambda payload: normalize_discussion_session_payload(payload=payload),
+            params=None,
         )
         return result
 
@@ -354,6 +354,8 @@ class ConsoleDiscussionHandoffApplication:
             expected_statuses=(status.HTTP_200_OK,),
             policy=DISCUSSION_SYNTHESIS_EXCHANGE_POLICY,
             body=body,
+            params=None,
+            normalizer=None,
         )
         return result
 
@@ -383,6 +385,8 @@ class ConsoleDiscussionHandoffApplication:
             expected_statuses=(status.HTTP_200_OK,),
             policy=DISCUSSION_SYNTHESIS_EXCHANGE_POLICY,
             body=body,
+            params=None,
+            normalizer=None,
         )
         return result
 
@@ -403,10 +407,7 @@ class ConsoleDiscussionHandoffApplication:
             CommitDiscussionAdrResponse containing the persisted Alexandria note receipt.
         """
         segment = validate_discussion_path_segment(raw_id=session_id, label="session")
-        alexandria_body = _build_alexandria_upsert_body(
-            session_id=session_id.strip(),
-            request=request,
-        )
+        alexandria_body = _build_alexandria_upsert_body(request=request)
         receipt = await upsert_verified_alexandria_note(
             alexandria_calling=alexandria_calling,
             body=alexandria_body,
@@ -421,6 +422,7 @@ class ConsoleDiscussionHandoffApplication:
             expected_statuses=(status.HTTP_200_OK,),
             body={"adrReceipt": receipt.model_dump(mode="json", by_alias=True)},
             normalizer=lambda payload: normalize_discussion_session_payload(payload=payload),
+            params=None,
         )
         result = CommitDiscussionAdrResponse(
             sessionId=persisted.session_id,
@@ -455,6 +457,7 @@ class ConsoleDiscussionHandoffApplication:
             policy=DISCUSSION_SYNTHESIS_EXCHANGE_POLICY,
             body=body,
             normalizer=lambda payload: normalize_discussion_session_payload(payload=payload),
+            params=None,
         )
         return result
 
@@ -486,6 +489,7 @@ async def submit_discussion_extension_decision(
         expected_statuses=(status.HTTP_200_OK,),
         body=body,
         normalizer=lambda payload: normalize_discussion_session_payload(payload=payload),
+        params=None,
     )
     return result
 
@@ -514,4 +518,6 @@ async def submit_discussion_schedule_handoff(
         expected_statuses=(status.HTTP_200_OK,),
         policy=DISCUSSION_SYNTHESIS_EXCHANGE_POLICY,
         body=body,
+        params=None,
+        normalizer=None,
     )

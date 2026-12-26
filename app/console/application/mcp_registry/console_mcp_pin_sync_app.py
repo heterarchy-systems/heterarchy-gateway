@@ -300,6 +300,8 @@ async def auto_probe_and_persist_mcp_pins(
             timeout_seconds=_PROBE_TIMEOUT_SECONDS,
             unbounded_read_timeout=False,
         ),
+        params=None,
+        body=None,
     )
     if not is_http_2xx_success(status_code=exchange.status_code):
         return False
@@ -401,8 +403,6 @@ async def require_scannable_bridged_mcp_server(
     Args:
         session: Open async console database session.
         server_id: Validated canonical MCP server slug.
-    Return:
-        None.
     """
     row = await session.get(ConsoleMcpServerORM, server_id)
     rejection = require_scannable_bridged_mcp_row(server_id=server_id, row=row)
@@ -424,8 +424,6 @@ async def require_auto_pin_persisted(
         runner_calling: Pooled heterarchy-runner caller.
         server_id: Validated canonical MCP server slug.
         sync_applied: True when Runner confirmed the pre-scan catalog snapshot.
-    Return:
-        None.
     """
     if not sync_applied:
         raise console_service_unavailable_error(

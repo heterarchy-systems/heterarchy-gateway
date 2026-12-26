@@ -35,7 +35,6 @@ from app.shared.filter_module.mixed_module_filter import (
     MixedDagRunOverviewFilter,
     MixedWorkspaceSkillsFilter,
 )
-from app.shared.ingredient_element.gateway.request_trace_enums import FailureScenario
 from app.shared.redis.redis_store import RedisCacheStore
 from app.shared.settings_modules.gateway_settings import GatewayRuntimeSettings
 from app.shared.tracing.request_trace import TraceStore
@@ -58,7 +57,6 @@ async def mixed_forge_dispatch_dag_run_route(
     response: Response,
     forge_calling: FromDishka[ForgeCalling],
     orchestration_calling: FromDishka[OrchestrationCalling],
-    runtime_settings: FromDishka[GatewayRuntimeSettings],
 ) -> (
     DispatchDagRunTurnResponse | OrchestrationBackendErrorResponse | MixedDependencyFailureResponse
 ):
@@ -66,7 +64,6 @@ async def mixed_forge_dispatch_dag_run_route(
     result = await execute_forge_dispatch(
         forge_calling=forge_calling,
         orchestration_calling=orchestration_calling,
-        runtime_settings=runtime_settings,
         response=response,
         workspace_id=workspace_id,
         dag_run_id=dag_run_id,
@@ -100,10 +97,6 @@ async def mixed_dag_run_overview_route(
     orchestration_calling: FromDishka[OrchestrationCalling],
     runtime_settings: FromDishka[GatewayRuntimeSettings],
     trace_store: FromDishka[TraceStore],
-    failure_scenario: Annotated[
-        FailureScenario | None,
-        Header(alias="X-BFF-Failure"),
-    ] = None,
 ) -> MixedDagRunOverviewResponse | MixedDependencyFailureResponse:
     """Return the exact Forge and Orchestration observations for one DAG run."""
     result = await MixedRouteExecutor(
@@ -117,7 +110,6 @@ async def mixed_dag_run_overview_route(
         workspace_id=workspace_id,
         dag_run_id=dag_run_id,
         filters=filters,
-        failure_scenario=failure_scenario,
     )
     return result
 
@@ -137,10 +129,6 @@ async def mixed_workspace_skills_route(
     trace_store: FromDishka[TraceStore],
     session: FromDishka[AsyncSession],
     cache_store: FromDishka[RedisCacheStore],
-    failure_scenario: Annotated[
-        FailureScenario | None,
-        Header(alias="X-BFF-Failure"),
-    ] = None,
 ) -> MixedWorkspaceSkillsResponse | MixedDependencyFailureResponse:
     """Return read-only SKILL.md frontmatter metadata for workspace and global skills.
 
@@ -153,7 +141,6 @@ async def mixed_workspace_skills_route(
         trace_store: Bounded request trace storage.
         session: Open async console database session for local Console project lookup.
         cache_store: Shared RedisCacheStore for mtime-keyed skill catalog caching.
-        failure_scenario: Optional development failure injection scenario.
     Return:
         Validated skills catalog or preserved dependency failure response.
     """
@@ -167,6 +154,5 @@ async def mixed_workspace_skills_route(
         request=request,
         response=response,
         filters=filters,
-        failure_scenario=failure_scenario,
     )
     return result

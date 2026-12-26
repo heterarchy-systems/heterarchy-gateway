@@ -213,7 +213,9 @@ def test_workspace_confinement_blocks_sensitive_dirs_root_and_chat_skill_symlink
     outside_secret = tmp_path / "outside.md"
     outside_secret.write_text("---\nname: linked-skill\n---\nSECRET BODY\n", encoding="utf-8")
     (codex_skills / "SKILL.md").symlink_to(outside_secret)
-    loaded, unresolved = resolve_attached_skill_instructions(raw_skills=("linked-skill",))
+    loaded, unresolved = resolve_attached_skill_instructions(
+        raw_skills=("linked-skill",), workspace_root=None
+    )
     assert loaded == []
     assert unresolved == ["linked-skill"]
 
@@ -499,7 +501,7 @@ async def test_oauth_hardening_escalation_open_redirect_binding_rate_limit_and_t
         raise RuntimeError("secret-pg-password-leak-internal-sql")
 
     monkeypatch.setattr(
-        "app.console.application.oauth_mcp.console_mcp_tools_app.read_skill_package_items",
+        "app.console.application.oauth_mcp.console_mcp_tools_app.load_skill_packages",
         _exploding_read,
     )
 
@@ -508,11 +510,14 @@ async def test_oauth_hardening_escalation_open_redirect_binding_rate_limit_and_t
             client=http_client,
             base_url="http://127.0.0.1:8798",
             authorization=None,
+            trace=None,
+            session_id=None,
         )
         forge_calling = ForgeCalling(
             client=http_client,
             base_url="http://127.0.0.1:8797/api/v1",
             authorization=None,
+            trace=None,
         )
         runner_calling = RunnerCalling(client=http_client, base_url="http://127.0.0.1:8800")
         runtime_settings = GatewaySettingsBuilder().build_runtime()
@@ -529,7 +534,9 @@ async def test_oauth_hardening_escalation_open_redirect_binding_rate_limit_and_t
         redis_pool = RedisConnectionPool(
             redis_url="redis://127.0.0.1:1/0",
             key_prefix="test:sec:",
-            enabled=False,
+            max_size=4,
+            connect_timeout_seconds=1.0,
+            command_timeout_seconds=1.0,
         )
         cache_store = RedisCacheStore(pool=redis_pool)
         try:
@@ -543,6 +550,7 @@ async def test_oauth_hardening_escalation_open_redirect_binding_rate_limit_and_t
                 database=database,
                 lock_registry=lock_registry,
                 cache_store=cache_store,
+                broker_probe_loopback_host=None,
             )
         finally:
             await redis_pool.aclose()

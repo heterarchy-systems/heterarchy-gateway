@@ -89,7 +89,7 @@ def read_bounded_bytes(
     *,
     path: Path,
     max_bytes: int,
-    allow_symlinks: bool = False,
+    allow_symlinks: bool,
 ) -> bytes | None:
     """Read a regular file completely only if its byte length does not exceed ``max_bytes``.
 
@@ -125,7 +125,7 @@ def read_bounded_utf8_text(
     *,
     path: Path,
     max_bytes: int,
-    allow_symlinks: bool = False,
+    allow_symlinks: bool,
     replace_errors: bool = False,
 ) -> str | None:
     """Read and decode a regular UTF-8 text file within ``max_bytes``.
@@ -158,8 +158,8 @@ def read_bounded_utf8_prefix(
     *,
     path: Path,
     max_bytes: int,
-    allow_symlinks: bool = False,
-    replace_errors: bool = False,
+    allow_symlinks: bool,
+    replace_errors: bool,
 ) -> str | None:
     """Read and decode up to the first ``max_bytes`` of a regular UTF-8 file.
 

@@ -28,13 +28,12 @@ _CALLER_HEADERS = {"Authorization": "Bearer bridge-caller"}
 
 def _run_wire(
     *,
-    workspace_id: str = _WORKSPACE_ID,
     dag_run_id: str = _DAG_RUN_ID,
     state: str = "CANDIDATE_READY",
 ) -> JsonValue:
     result: JsonValue = {
         "dagRunId": dag_run_id,
-        "workspaceId": workspace_id,
+        "workspaceId": _WORKSPACE_ID,
         "title": "East-West contract test",
         "state": state,
         "executionPlan": "GRAPH",

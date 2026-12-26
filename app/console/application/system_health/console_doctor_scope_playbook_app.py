@@ -294,7 +294,6 @@ async def run_verify_workspace_scope(
 async def run_reconcile_notifications(
     *,
     receipt_id: str,
-    redis_url: str,
     redis_pool: RedisConnectionPool,
     reconciler: ConsoleNotificationReconciler,
     recipient_id: str,
@@ -304,7 +303,6 @@ async def run_reconcile_notifications(
 
     Args:
         receipt_id: Derived execution receipt identifier.
-        redis_url: Configured Redis TCP endpoint URL.
         redis_pool: Shared Redis connection pool.
         reconciler: Application-scoped screenless notification reconciler.
         recipient_id: Local OS account recipient identifier.
@@ -313,14 +311,12 @@ async def run_reconcile_notifications(
         Structured ConsoleDoctorReceiptResponse reporting before/after aux_notifications state.
     """
     before_entry = await probe_aux_notifications(
-        redis_url=redis_url,
         redis_pool=redis_pool,
         reconciler=reconciler,
     )
     reconciler.register_recipient(recipient_id=recipient_id, authorization=authorization)
     resolved_count = await reconciler.run_once()
     after_entry = await probe_aux_notifications(
-        redis_url=redis_url,
         redis_pool=redis_pool,
         reconciler=reconciler,
     )

@@ -33,7 +33,6 @@ def _event_payload(
     seq: int | bool = 1,
     author_member_id: str | None = None,
     author_epoch: int | None = None,
-    body: str = "Structured event update",
 ) -> JsonObject:
     """Build a fresh canonical source event with legal skip fields omitted."""
     result: JsonObject = {
@@ -43,7 +42,7 @@ def _event_payload(
         "seq": seq,
         "authorKind": "SYSTEM" if author_member_id is None else "MEMBER",
         "authorName": "SYSTEM" if author_member_id is None else "worker",
-        "body": body,
+        "body": "Structured event update",
         "createdAtMs": 20,
     }
     if author_member_id is not None:
@@ -55,18 +54,15 @@ def _event_payload(
 
 def _run_payload(
     *,
-    workspace_id: str = _WORKSPACE_ID,
     dag_run_id: str = _RUN_ID,
-    title: str = "Event Run",
-    revision: int = 1,
     created_at_ms: int = 10,
     updated_at_ms: int = 11,
 ) -> JsonObject:
     """Build one fresh source DAG run while omitting skipped nullable keys."""
     result: JsonObject = {
         "dagRunId": dag_run_id,
-        "workspaceId": workspace_id,
-        "title": title,
+        "workspaceId": _WORKSPACE_ID,
+        "title": "Event Run",
         "state": "ACTIVE",
         "executionPlan": "GRAPH",
         "staffingPolicy": "AUTO",
@@ -77,7 +73,7 @@ def _run_payload(
         "requiredVerifierQuorum": 1,
         "baselineCommitOid": "a" * 40,
         "baselineTreeBlake3Hex": _DIGEST,
-        "revision": revision,
+        "revision": 1,
         "createdAtMs": created_at_ms,
         "updatedAtMs": updated_at_ms,
         "replayed": False,
@@ -87,22 +83,14 @@ def _run_payload(
 
 def _post_event_response(
     *,
-    event: JsonObject | None = None,
+    event: JsonObject,
     replayed: bool = False,
-    woken_member_ids: list[str] | None = None,
-    coalesced_member_ids: list[str] | None = None,
 ) -> JsonObject:
     """Build one fresh source post-event response."""
-    woken: list[JsonValue] = []
-    coalesced: list[JsonValue] = []
-    if woken_member_ids is not None:
-        woken.extend(woken_member_ids)
-    if coalesced_member_ids is not None:
-        coalesced.extend(coalesced_member_ids)
     result: JsonObject = {
-        "event": _event_payload() if event is None else event,
-        "wokenMemberIds": woken,
-        "coalescedWakeMemberIds": coalesced,
+        "event": event,
+        "wokenMemberIds": [],
+        "coalescedWakeMemberIds": [],
         "replayed": replayed,
     }
     return result
@@ -138,7 +126,6 @@ def _verdict_payload(
     dag_run_id: str = _RUN_ID,
     verifier_member_id: str = _VERIFIER_ID,
     outcome: str = "ACCEPTED",
-    reviewed_digest: str = _DIGEST,
     replayed: bool = False,
 ) -> JsonObject:
     """Build one fresh source canonical verdict record."""
@@ -149,7 +136,7 @@ def _verdict_payload(
         "dagRunId": dag_run_id,
         "verifierMemberId": verifier_member_id,
         "outcome": outcome,
-        "reviewedDiffDigestHex": reviewed_digest,
+        "reviewedDiffDigestHex": _DIGEST,
         "rationale": "Reviewed the candidate.",
         "recordedAtMs": 20,
         "replayed": replayed,
@@ -171,13 +158,13 @@ def _gate_payload() -> JsonObject:
 
 def _convergence_payload(
     *,
-    run: JsonObject | None = None,
+    run: JsonObject,
     settled: bool = False,
     gate: JsonObject | None = None,
 ) -> JsonObject:
     """Build one fresh source convergence or settlement response."""
     result: JsonObject = {
-        "run": _run_payload() if run is None else run,
+        "run": run,
         "settled": settled,
     }
     if gate is not None:
@@ -213,7 +200,7 @@ def _client(
     return result
 
 
-def _post_event_request(*, author_member_id: str | None = None) -> JsonObject:
+def _post_event_request(*, author_member_id: str | None) -> JsonObject:
     """Build a Gateway post request with required nullable optionals."""
     result: JsonObject = {
         "eventId": _EVENT_ID,
@@ -616,7 +603,7 @@ def test_converge_omits_null_target_and_normalizes_source_alias() -> None:
             "POST",
             f"/v1/workspaces/{_WORKSPACE_ID}/dag-runs/{_RUN_ID}/converge",
             200,
-            _convergence_payload(settled=False),
+            _convergence_payload(run=_run_payload()),
             captured,
         )
         request_body = _converge_request(target_state=target_state)
@@ -641,7 +628,7 @@ def test_converge_omits_null_target_and_normalizes_source_alias() -> None:
 
 
 def test_converge_rejects_foreign_or_invalid_source_run() -> None:
-    numeric_boolean_run = _convergence_payload()
+    numeric_boolean_run = _convergence_payload(run=_run_payload())
     numeric_run = numeric_boolean_run["run"]
     assert isinstance(numeric_run, dict)
     numeric_run["replayed"] = 1
@@ -702,7 +689,7 @@ def test_settle_requires_settled_run_and_abort_sends_empty_json_body() -> None:
         "settle": (
             "POST",
             200,
-            _convergence_payload(settled=True, gate=_gate_payload()),
+            _convergence_payload(run=_run_payload(), settled=True, gate=_gate_payload()),
             dict(requestId=_REQUEST_ID),
         ),
         "abort": (
@@ -735,7 +722,7 @@ def test_settle_requires_settled_run_and_abort_sends_empty_json_body() -> None:
         "POST",
         f"/v1/workspaces/{_WORKSPACE_ID}/dag-runs/{_RUN_ID}/settle",
         200,
-        _convergence_payload(settled=False),
+        _convergence_payload(run=_run_payload()),
         captured,
     )
     with client:

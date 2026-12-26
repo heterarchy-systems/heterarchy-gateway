@@ -386,7 +386,9 @@ def test_dag_run_routes_preserve_unknown_conflict_and_corrupt_result_semantics()
             ),
         ),
     }
-    with GatewayTestClientBuilder().with_route_table(routes).build_client() as client:
+    with (
+        GatewayTestClientBuilder().with_route_table(routes, on_match=None).build_client() as client
+    ):
         unknown = client.post(
             "/forges/dag-runs/workspaces/provision",
             json=_command_body(
@@ -591,7 +593,11 @@ def test_dag_run_routes_reject_source_identity_mismatches_per_operation_fixture(
         routes: RouteResponseTable = {
             ("POST", upstream_path): (200, _success(request_id, result)),
         }
-        with GatewayTestClientBuilder().with_route_table(routes).build_client() as client:
+        with (
+            GatewayTestClientBuilder()
+            .with_route_table(routes, on_match=None)
+            .build_client() as client
+        ):
             response = client.post(
                 route,
                 json=_command_body(request_id, operation, request_payloads[case_name]),
@@ -635,7 +641,9 @@ def test_settlement_get_accepts_matching_receipt_and_outbox_identity() -> None:
     routes: RouteResponseTable = {
         ("POST", "/api/v1/commands/dag_run.settlement_get"): (200, _success(request_id, result)),
     }
-    with GatewayTestClientBuilder().with_route_table(routes).build_client() as client:
+    with (
+        GatewayTestClientBuilder().with_route_table(routes, on_match=None).build_client() as client
+    ):
         response = client.post(
             "/forges/dag-runs/settlements/inspect",
             json=_command_body(
@@ -673,7 +681,9 @@ def test_unknown_outcome_rejects_readback_for_another_dag_run_workspace() -> Non
             ),
         ),
     }
-    with GatewayTestClientBuilder().with_route_table(routes).build_client() as client:
+    with (
+        GatewayTestClientBuilder().with_route_table(routes, on_match=None).build_client() as client
+    ):
         response = client.post(
             "/forges/dag-runs/workspaces/provision",
             json=_command_body(

@@ -26,6 +26,7 @@ from app.orchestration.schema.types.dag_run_types import (
 )
 from app.orchestration.schema.types.orchestration_types import Int64, UInt32, UInt64
 from app.shared.base_schema import StrictSchemaModel
+from app.shared.types.wire_scalar_types import fill_optional_wire_keys
 
 _RUN_OPTIONAL_NULLABLE_KEYS: tuple[str, ...] = (
     "convergedCommitOid",
@@ -151,14 +152,13 @@ class DagRunSchema(StrictSchemaModel):
         Return:
             Normalized payload ready for strict validation.
         """
-        if not isinstance(value, dict):
-            result: JsonValue = value
-            return result
-        normalized = dict(value)
-        for key in _RUN_OPTIONAL_NULLABLE_KEYS:
-            normalized.setdefault(key, None)
-        normalized.setdefault("excludedModels", [])
-        result = normalized
+        result = fill_optional_wire_keys(
+            value=value,
+            defaults=(
+                *((key, None) for key in _RUN_OPTIONAL_NULLABLE_KEYS),
+                ("excludedModels", []),
+            ),
+        )
         return result
 
 
@@ -271,13 +271,10 @@ class DagRunMemberSchema(StrictSchemaModel):
         Return:
             Normalized payload ready for strict validation.
         """
-        if not isinstance(value, dict):
-            result: JsonValue = value
-            return result
-        normalized = dict(value)
-        for key in _MEMBER_OPTIONAL_NULLABLE_KEYS:
-            normalized.setdefault(key, None)
-        result = normalized
+        result = fill_optional_wire_keys(
+            value=value,
+            defaults=(*((key, None) for key in _MEMBER_OPTIONAL_NULLABLE_KEYS),),
+        )
         return result
 
 
@@ -320,13 +317,10 @@ class DagRunEventSchema(StrictSchemaModel):
         Return:
             Normalized payload ready for strict validation.
         """
-        if not isinstance(value, dict):
-            result: JsonValue = value
-            return result
-        normalized = dict(value)
-        for key in _EVENT_OPTIONAL_NULLABLE_KEYS:
-            normalized.setdefault(key, None)
-        result = normalized
+        result = fill_optional_wire_keys(
+            value=value,
+            defaults=(*((key, None) for key in _EVENT_OPTIONAL_NULLABLE_KEYS),),
+        )
         return result
 
 

@@ -81,7 +81,6 @@ class _ResolvedForgeWorkspace:
     workspace_id: UUID
     workspace_revision: int
     locator: str
-    root_fingerprint: str
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -171,7 +170,6 @@ async def _read_db_fence_snapshot(
     *,
     session: AsyncSession,
     project_id: str,
-    workspace_id: str | None,
     attempt_id: str | None,
 ) -> ScopeFenceSnapshotDto:
     """Read one point-in-time DB fence snapshot using column-projection selects only."""
@@ -181,13 +179,9 @@ async def _read_db_fence_snapshot(
                 ConsoleProjectORM.project_id,
                 ConsoleProjectORM.display_name,
                 ConsoleProjectORM.host_path,
-                ConsoleProjectORM.adopted_workspace_id,
             ).where(ConsoleProjectORM.project_id == project_id)
         )
     ).one_or_none()
-
-    adopted_workspace_id = project_row[3] if project_row is not None else None
-    _ = workspace_id
 
     delete_requested = False
     if attempt_id is not None:
@@ -214,12 +208,10 @@ async def _read_db_fence_snapshot(
                 delete_requested = True
 
     return ScopeFenceSnapshotDto(
-        project_id=project_id,
         project_exists=project_row is not None,
         display_name=project_row[1] if project_row is not None else None,
         host_path=project_row[2] if project_row is not None else None,
         delete_requested=delete_requested,
-        adopted_workspace_id=adopted_workspace_id,
     )
 
 
@@ -301,7 +293,6 @@ async def _run_t0_fence_and_validate_project(
         snapshot = await _read_db_fence_snapshot(
             session=session,
             project_id=project_id,
-            workspace_id=None,
             attempt_id=None,
         )
         if (
@@ -364,7 +355,6 @@ async def _commit_in_flight_intent(
         snapshot = await _read_db_fence_snapshot(
             session=session,
             project_id=project_id,
-            workspace_id=None,
             attempt_id=None,
         )
         if not snapshot.project_exists or snapshot.host_path != host_path:
@@ -403,14 +393,13 @@ async def _persist_intent_update(
     *,
     database: ConsoleDatabase,
     intent: ScopeProvisionIntentDto,
-    preserve_delete_requested: bool = True,
 ) -> ScopeProvisionIntentDto:
     """Persist an updated intent record in a short independent session, preserving delete flags."""
     session = database.create_session()
     try:
         existing = await session.get(ConsoleScopeIntentORM, (intent.project_id, intent.attempt_id))
         effective_delete = intent.delete_requested
-        if preserve_delete_requested and existing is not None:
+        if existing is not None:
             parsed, issue = _validate_stored_intent_row(
                 project_id=intent.project_id,
                 attempt_id=intent.attempt_id,
@@ -538,7 +527,6 @@ async def _mark_intent_uncertain_safe(
         persisted = await _persist_intent_update(
             database=database,
             intent=updated,
-            preserve_delete_requested=True,
         )
     except SQLAlchemyError, ValueError:
         logger.warning(
@@ -576,7 +564,9 @@ def _read_expected_operator_token(*, local_auth: LocalAuthConfig) -> str | None:
     if not is_non_symlink_directory(path=fallback_dir):
         return None
     token_path = fallback_dir / "operator.token"
-    raw_text = read_bounded_utf8_text(path=token_path, max_bytes=_OPERATOR_TOKEN_MAX_BYTES)
+    raw_text = read_bounded_utf8_text(
+        path=token_path, max_bytes=_OPERATOR_TOKEN_MAX_BYTES, allow_symlinks=False
+    )
     if raw_text is None:
         return None
     cleaned = raw_text.strip()

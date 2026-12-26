@@ -4,6 +4,9 @@ from typing import Annotated
 
 from pydantic import Field
 
+from app.orchestration.application.inner_dto.autonomy.autonomy_scope_inner_dto import (
+    WorkspaceQueryScopeDto,
+)
 from app.orchestration.schema.types.autonomy_types import (
     PositiveInt64,
     UnixTimestampMs,
@@ -36,6 +39,23 @@ class WorkspaceQueryScopeSchema(StrictSchemaModel):
         str,
         Field(description="Forge locator identifying this Workspace revision."),
     ]
+
+    def to_inner_dto(self) -> WorkspaceQueryScopeDto:
+        """Convert the validated scope into its immutable DTO.
+
+        Args:
+            None.
+        Return:
+            Immutable Workspace query scope.
+        """
+        result = WorkspaceQueryScopeDto(
+            workspace_id=self.workspace_id,
+            location_id=self.location_id,
+            location_revision=self.location_revision,
+            workspace_revision=self.workspace_revision,
+            locator=self.locator,
+        )
+        return result
 
 
 class WorkspaceScopeRegisterRequest(StrictSchemaModel):

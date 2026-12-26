@@ -33,6 +33,10 @@ from app.shared.api_calling_box.runner_stream_calling import RunnerStreamCalling
 from app.shared.ingredient_element.gateway.console_system_health_enums import (
     HealthCheckStatusEnum,
 )
+from app.shared.ingredient_element.gateway.redis_cache_enums import (
+    RedisKeyPrefixEnum,
+    RedisPoolBudgetEnum,
+)
 from app.shared.ingredient_element.orchestration.realtime_enums import RealtimeHeaderNameEnum
 from app.shared.redis.redis_coordination import RedisCoordinationStore
 from app.shared.redis.redis_pool import RedisConnectionPool
@@ -214,7 +218,13 @@ class SharedProvider(Provider):
         Return:
             Async iterator yielding and cleanly closing the shared RedisConnectionPool.
         """
-        pool = RedisConnectionPool(redis_url=runtime_settings.redis_url)
+        pool = RedisConnectionPool(
+            redis_url=runtime_settings.redis_url,
+            max_size=int(RedisPoolBudgetEnum.DEFAULT_MAX_SIZE),
+            connect_timeout_seconds=float(RedisPoolBudgetEnum.DEFAULT_CONNECT_TIMEOUT_MS) / 1000.0,
+            command_timeout_seconds=float(RedisPoolBudgetEnum.DEFAULT_COMMAND_TIMEOUT_MS) / 1000.0,
+            key_prefix=RedisKeyPrefixEnum.PRODUCTION_ROOT.value,
+        )
         try:
             yield pool
         finally:
@@ -340,7 +350,6 @@ class SharedProvider(Provider):
             Async iterator yielding and cleanly stopping the ConsoleNotificationReconciler.
         """
         reconciler = ConsoleNotificationReconciler(
-            redis_url=runtime_settings.redis_url,
             orchestration_base_url=orchestration_settings.orchestration_base_url,
             client=client,
             redis_pool=redis_pool,
@@ -391,6 +400,7 @@ class SharedProvider(Provider):
                     local_auth=runtime_settings.local_auth,
                     token_filename=_DEFAULT_FORGE_CREDENTIAL_FILE,
                 ),
+                trace=None,
             ),
             orchestration_caller_factory=lambda: OrchestrationCalling(
                 client=client,
@@ -399,6 +409,8 @@ class SharedProvider(Provider):
                     local_auth=runtime_settings.local_auth,
                     token_filename=_DEFAULT_OPERATOR_CREDENTIAL_FILE,
                 ),
+                trace=None,
+                session_id=None,
             ),
         )
         runner.start()
@@ -446,6 +458,7 @@ class SharedProvider(Provider):
             client=client,
             base_url=forge_settings.forge_base_url,
             authorization=authorization,
+            trace=None,
         )
         return caller
 
@@ -479,6 +492,7 @@ class SharedProvider(Provider):
             base_url=orchestration_settings.orchestration_base_url,
             authorization=authorization,
             session_id=session_id,
+            trace=None,
         )
         return caller
 
@@ -597,6 +611,7 @@ def _read_local_fallback_bearer(
     raw_text = read_bounded_utf8_text(
         path=token_path,
         max_bytes=_LOCAL_FALLBACK_BEARER_MAX_BYTES,
+        allow_symlinks=False,
     )
     raw = "" if raw_text is None else raw_text.strip()
     if not raw:

@@ -8,6 +8,7 @@ from uuid import UUID
 
 from fastapi import HTTPException
 from pydantic import ValidationError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.console_model_catalog_app import ConsoleModelCatalogApplication
 from app.console.application.hub.schedule.console_schedule_continuity_app import (
@@ -21,6 +22,7 @@ from app.console.application.hub.schedule.console_schedule_team_app import (
     fetch_profiles_by_id,
     rebuild_discussion_request,
 )
+from app.console.application.runtime.console_runtime_settings_app import load_cli_enabled_map
 from app.console.exceptions.console_exceptions import console_conflict_error, console_invalid_error
 from app.console.schema.chat.console_chat_schema import ConsoleChatRequest
 from app.console.schema.discussion.console_discussion_request_schema import (
@@ -284,7 +286,7 @@ async def resolve_organization_schedule_organizer(
     organization_id: UUID,
     team_id: UUID,
     requested_organizer_profile_id: str | None,
-    enabled_map: dict[str, bool] | None,
+    enabled_map: dict[str, bool],
     for_preflight: bool,
 ) -> ResolvedScheduleOrganizer:
     """Resolve and verify the exact Organization party hosting a schedule with zero model fallbacks.
@@ -294,7 +296,7 @@ async def resolve_organization_schedule_organizer(
         organization_id: Canonical native Organization UUID.
         team_id: Canonical target Team UUID within the Organization.
         requested_organizer_profile_id: Optional explicit organizer Agent Profile UUID string.
-        enabled_map: Optional per-CLI enabled map rejecting disabled providers.
+        enabled_map: Per-CLI enabled map rejecting disabled providers.
         for_preflight: When True, raise ScheduleBlockedPreflightError on failure.
     Return:
         Verified ResolvedScheduleOrganizer with active model and enabled CLI provider.
@@ -365,7 +367,7 @@ async def resolve_organization_schedule_organizer(
             ),
             for_preflight=for_preflight,
         )
-    if enabled_map is not None and not enabled_map.get(resolved_model.provider, True):
+    if not enabled_map.get(resolved_model.provider, True):
         raise _raise_organizer_failure(
             code="blocked_organizer_cli_disabled",
             detail=(
@@ -396,7 +398,7 @@ async def resolve_standalone_schedule_organizer(
     explicit_provider: str | None,
     explicit_model_id: str | None,
     explicit_effect: str | None,
-    enabled_map: dict[str, bool] | None,
+    enabled_map: dict[str, bool],
 ) -> tuple[tuple[str, str, str], ResolvedScheduleOrganizer | None]:
     """Validate an explicit profile or explicit model spec for non-organization schedules.
 
@@ -408,7 +410,7 @@ async def resolve_standalone_schedule_organizer(
         explicit_provider: Optional explicit CLI provider ('codex', 'agy', 'claude').
         explicit_model_id: Optional explicit active model identifier.
         explicit_effect: Optional explicit reasoning effect slug.
-        enabled_map: Optional per-CLI enabled map rejecting disabled providers.
+        enabled_map: Per-CLI enabled map rejecting disabled providers.
     Return:
         Tuple of ((provider, model_id, effect), optional ResolvedScheduleOrganizer).
     """
@@ -427,7 +429,7 @@ async def resolve_standalone_schedule_organizer(
                     f"'{profile_uuid}' was not found or has no active model configured"
                 )
             )
-        if enabled_map is not None and not enabled_map.get(resolved_model.provider, True):
+        if not enabled_map.get(resolved_model.provider, True):
             raise console_conflict_error(
                 message=(
                     f"blocked_organizer_cli_disabled: CLI provider '{resolved_model.provider}' for "
@@ -459,7 +461,7 @@ async def resolve_standalone_schedule_organizer(
         )
     if is_retired_model(model=cleaned_model):
         raise console_invalid_error(message=f"Model '{cleaned_model}' is retired and unavailable")
-    if enabled_map is not None and not enabled_map.get(cleaned_provider, True):
+    if not enabled_map.get(cleaned_provider, True):
         raise console_conflict_error(
             message=f"CLI provider '{cleaned_provider}' is currently disabled"
         )
@@ -567,3 +569,41 @@ def bind_organizer_model_onto_action(
             ),
         )
     return action
+
+
+async def bind_requested_schedule_organizer(
+    *,
+    session: AsyncSession,
+    calling: OrchestrationCalling,
+    action: ScheduledAction,
+    organization_id: str | None,
+    team_id: str | None,
+    organizer_profile_id: str,
+) -> tuple[ScheduledAction, ResolvedScheduleOrganizer | None]:
+    """Resolve the operator-chosen organizer and put its model on the schedule action.
+
+    An organization team resolves the organizer from its roster; otherwise the profile stands alone.
+    """
+    enabled_map = await load_cli_enabled_map(session=session)
+    organizer: ResolvedScheduleOrganizer | None
+    if organization_id is not None and team_id is not None:
+        organizer = await resolve_organization_schedule_organizer(
+            calling=calling,
+            organization_id=UUID(organization_id),
+            team_id=UUID(team_id),
+            requested_organizer_profile_id=organizer_profile_id,
+            enabled_map=enabled_map,
+            for_preflight=False,
+        )
+    else:
+        _, organizer = await resolve_standalone_schedule_organizer(
+            calling=calling,
+            requested_organizer_profile_id=organizer_profile_id,
+            explicit_provider=None,
+            explicit_model_id=None,
+            explicit_effect=None,
+            enabled_map=enabled_map,
+        )
+    if organizer is None:
+        return action, None
+    return bind_organizer_model_onto_action(action=action, organizer=organizer), organizer

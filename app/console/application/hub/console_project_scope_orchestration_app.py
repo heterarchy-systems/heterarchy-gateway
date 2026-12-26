@@ -147,7 +147,6 @@ async def _run_t1_fence_and_update_intent(
         snapshot = await _read_db_fence_snapshot(
             session=session,
             project_id=project_id,
-            workspace_id=str(forge_ws.workspace_id),
             attempt_id=intent.attempt_id,
         )
     finally:
@@ -221,7 +220,6 @@ async def _run_t2_fence_and_confirm_intent(
         snapshot = await _read_db_fence_snapshot(
             session=session,
             project_id=project_id,
-            workspace_id=str(forge_ws.workspace_id),
             attempt_id=intent.attempt_id,
         )
         if (

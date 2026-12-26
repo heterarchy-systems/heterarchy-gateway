@@ -46,15 +46,6 @@ class RealtimeSseEventNameEnum(StrEnum):
     RESYNC_REQUIRED = "resync_required"
 
 
-class RealtimeSseFrameKindEnum(StrEnum):
-    """Internal frame categories for bounded SSE relay ownership."""
-
-    EVENT = "event"
-    RESYNC = "resync"
-    COMMENT = "comment"
-    END = "end"
-
-
 class RealtimeEventDispositionEnum(StrEnum):
     """Source event ordering decisions owned by the bounded relay."""
 
@@ -94,18 +85,6 @@ class RealtimeCacheControlEnum(StrEnum):
     """Cache behavior for downstream realtime stream responses."""
 
     NO_CACHE = "no-cache"
-
-
-class RealtimeQueueEventCapacityEnum(IntEnum):
-    """Maximum complete frames retained for one Gateway subscriber."""
-
-    MAX_EVENTS = 64
-
-
-class RealtimeQueueByteCapacityEnum(IntEnum):
-    """Maximum serialized bytes retained in one Gateway frame queue."""
-
-    MAX_BYTES = 1_048_576
 
 
 class RealtimeFrameByteLimitEnum(IntEnum):

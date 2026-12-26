@@ -43,7 +43,7 @@ async def test_workspace_skill_is_injected_into_runner_payload(tmp_path: Path) -
                         ),
                         run_id="run-local-skill",
                         workspace_cwd=tmp_path,
-                        timeout_seconds=10.0,
+                        runner_effect="high",
                     )
                 ).run_payload
             assert "Require evidence from the exact scheduled workspace." in payload["prompt"]

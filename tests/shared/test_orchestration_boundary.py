@@ -102,13 +102,19 @@ def _run_operation(
     handler: Callable[[httpx.Request], httpx.Response],
     *,
     result_statuses: tuple[int, ...] = (status.HTTP_200_OK,),
-    workspace_id: UUID | None = None,
+    workspace_id: UUID | None,
 ) -> OrchestrationOutcomeDto[_ProbeResultDict]:
     """Exercise one real caller against a fresh in-memory HTTP transport."""
 
     async def exercise() -> OrchestrationOutcomeDto[_ProbeResultDict]:
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            calling = OrchestrationCalling(client, "https://orchestration.test", authorization=None)
+            calling = OrchestrationCalling(
+                client,
+                "https://orchestration.test",
+                authorization=None,
+                trace=None,
+                session_id=None,
+            )
             result = await execute_orchestration_operation(
                 calling,
                 "GET",
@@ -116,6 +122,9 @@ def _run_operation(
                 _parse_probe_result,
                 result_statuses=result_statuses,
                 workspace_id=workspace_id,
+                body=None,
+                params=None,
+                validate_result_status=None,
             )
             return result
 
@@ -134,6 +143,7 @@ def test_orchestration_operation_preserves_source_result_status_and_typed_body()
         outcome = _run_operation(
             _json_response_handler(status_code, success_payload),
             result_statuses=(status.HTTP_200_OK, status.HTTP_201_CREATED),
+            workspace_id=None,
         )
         assert outcome.status_code == status_code
         assert outcome.body_kind is UpstreamReplyKind.RESULT
@@ -172,6 +182,7 @@ def test_orchestration_conflict_can_be_a_domain_result_or_backend_error_fallback
         outcome = _run_operation(
             _json_response_handler(status.HTTP_409_CONFLICT, payload),
             result_statuses=(status.HTTP_200_OK, status.HTTP_409_CONFLICT),
+            workspace_id=None,
         )
         assert outcome.status_code == status.HTTP_409_CONFLICT
         assert outcome.body_kind is expected_kind
@@ -191,7 +202,7 @@ def test_orchestration_backend_error_statuses_pass_through() -> None:
             "message": "The backend rejected the request.",
             "retryable": status_code == status.HTTP_503_SERVICE_UNAVAILABLE,
         }
-        outcome = _run_operation(_json_response_handler(status_code, payload))
+        outcome = _run_operation(_json_response_handler(status_code, payload), workspace_id=None)
         assert outcome.status_code == status_code
         assert outcome.body_kind is UpstreamReplyKind.ERROR
         assert outcome.response == payload

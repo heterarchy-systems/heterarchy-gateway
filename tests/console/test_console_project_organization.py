@@ -119,22 +119,11 @@ def _guarded_delete_payload(
     return result
 
 
-def _workspace_read(workspace_id: str, organization_id: str) -> dict[str, JsonValue]:
-    result: dict[str, JsonValue] = {
-        "workspaceId": workspace_id,
-        "organization": _organization(
-            state="ACTIVE", workspace_id=workspace_id, organization_id=organization_id
-        ),
-        "activity": _IDLE,
-    }
-    return result
-
-
 def _workspace_org_entry(
     workspace_id: str,
     organization_id: str,
     *,
-    activity: dict[str, JsonValue] | None = None,
+    activity: dict[str, JsonValue] = _IDLE,
     latest_work_title: str = "Project Org",
     has_active_work: bool = False,
 ) -> dict[str, JsonValue]:
@@ -142,7 +131,7 @@ def _workspace_org_entry(
         "organization": _organization(
             state="ACTIVE", workspace_id=workspace_id, organization_id=organization_id
         ),
-        "activity": activity if activity is not None else _IDLE,
+        "activity": activity,
         "latestWorkTitle": latest_work_title,
         "hasActiveWork": has_active_work,
         "activeTeamCount": 1,
@@ -708,7 +697,9 @@ def test_project_delete_follows_the_archive_rejection(
             {"code": archive_code, "message": "archive refused", "retryable": False},
         ),
     }
-    with GatewayTestClientBuilder().with_route_table(routes).build_client() as client:
+    with (
+        GatewayTestClientBuilder().with_route_table(routes, on_match=None).build_client() as client
+    ):
         _register_project(client, tmp_path / "repo")
         deleted = client.delete(f"{_PROJECTS}/{_PROJECT_ID}")
         assert deleted.status_code == expected_status, deleted.text

@@ -15,11 +15,6 @@ from app.console.application.notifications.console_notification_reconciler impor
 )
 from app.console.schema.system_health.console_system_health_schema import SubsystemHealthEntry
 from app.console.utils.json_field_utils import as_json_object, optional_non_empty_str
-from app.console.utils.redis_resp_client import (
-    RedisRespError,
-    execute_redis_pipeline,
-    parse_redis_endpoint,
-)
 from app.shared.api_calling_box.alexandria_calling import AlexandriaCalling
 from app.shared.api_calling_box.runner_calling import RunnerCalling
 from app.shared.exception import BaseExcept
@@ -32,6 +27,7 @@ from app.shared.ingredient_element.gateway.console_system_health_enums import (
     SystemHealthBudgetEnum,
 )
 from app.shared.redis.redis_pool import RedisConnectionPool
+from app.shared.redis.resp_wire import RedisRespError
 from app.shared.types.base_types import JsonValue
 from app.shared.types.upstream_exchange import UpstreamExchangePolicy
 from app.shared.utils.file_safety import is_non_symlink_directory
@@ -52,8 +48,6 @@ class AlexandriaReadinessDetail:
 def probe_timeout_seconds() -> float:
     """Return bounded S5 probe timeout duration in seconds.
 
-    Args:
-        None.
     Return:
         Positive probe timeout in seconds.
     """
@@ -92,7 +86,7 @@ def build_subsystem_health_entry(
     reason_code: SubsystemDiagnosticReasonEnum,
     summary: str,
     impact: str | None,
-    latency_ms: int | None,
+    latency_ms: int,
     recommended_action: DoctorActionKindEnum | None,
 ) -> SubsystemHealthEntry:
     """Construct a strict SubsystemHealthEntry with bounded detail text.
@@ -104,7 +98,7 @@ def build_subsystem_health_entry(
         reason_code: Machine-readable diagnostic reason code.
         summary: Human-readable status summary.
         impact: Non-intrusive impact label when impaired, else None.
-        latency_ms: Observed probe latency in milliseconds or None.
+        latency_ms: Observed probe latency in milliseconds.
         recommended_action: Optional 1-click Doctor action suggestion.
     Return:
         Validated SubsystemHealthEntry model.
@@ -126,14 +120,12 @@ def build_subsystem_health_entry(
 
 async def probe_aux_notifications(
     *,
-    redis_url: str,
     redis_pool: RedisConnectionPool,
     reconciler: ConsoleNotificationReconciler,
 ) -> SubsystemHealthEntry:
     """Probe Redis Pub/Sub connectivity and pending notification retry backlog safely.
 
     Args:
-        redis_url: Configured Redis TCP endpoint string.
         redis_pool: Shared RedisConnectionPool.
         reconciler: Application-scoped notification reconciler tracking failed writes.
     Return:
@@ -142,12 +134,9 @@ async def probe_aux_notifications(
     started = perf_counter()
     pending_retries = reconciler.pending_retry_count()
     try:
-        endpoint = parse_redis_endpoint(redis_url=redis_url)
-        await execute_redis_pipeline(
-            endpoint=endpoint,
+        await redis_pool.execute_pipeline(
             commands=(("PING",),),
             timeout_seconds=probe_timeout_seconds(),
-            redis_pool=redis_pool,
         )
     except RedisRespError, OSError, TimeoutError, ValueError:
         return build_subsystem_health_entry(
@@ -428,6 +417,8 @@ async def probe_aux_runner(*, runner_calling: RunnerCalling) -> SubsystemHealthE
                 timeout_seconds=probe_timeout_seconds(),
                 unbounded_read_timeout=False,
             ),
+            params=None,
+            body=None,
         )
     except BaseExcept as error:
         return build_subsystem_health_entry(

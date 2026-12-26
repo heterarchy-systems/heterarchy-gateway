@@ -132,7 +132,9 @@ def test_writer_lease_get_preserves_explicit_source_miss() -> None:
     }
     client = (
         GatewayTestClientBuilder()
-        .with_route_table({("POST", "/api/v1/commands/writer_lease.get"): (200, source_reply)})
+        .with_route_table(
+            {("POST", "/api/v1/commands/writer_lease.get"): (200, source_reply)}, on_match=None
+        )
         .build_client()
     )
     with client:
@@ -202,7 +204,9 @@ def test_writer_lease_get_rejects_source_identity_mismatches() -> None:
         }
         client = (
             GatewayTestClientBuilder()
-            .with_route_table({("POST", "/api/v1/commands/writer_lease.get"): (200, source_reply)})
+            .with_route_table(
+                {("POST", "/api/v1/commands/writer_lease.get"): (200, source_reply)}, on_match=None
+            )
             .build_client()
         )
         with client:

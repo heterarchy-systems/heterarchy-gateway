@@ -65,14 +65,12 @@ def _organization_wire(
     *,
     organization_id: str,
     workspace_id: str | None,
-    state: str = "ACTIVE",
-    display_name: str = "Inbox Org",
 ) -> dict[str, JsonValue]:
     result: dict[str, JsonValue] = {
         "organizationId": organization_id,
-        "displayName": display_name,
+        "displayName": "Inbox Org",
         "purpose": "Coordinate delivery",
-        "state": state,
+        "state": "ACTIVE",
         "revision": 1,
         "orchestrator": {
             "profileId": _ORCHESTRATOR_PROFILE,
@@ -95,12 +93,9 @@ def _named_leader_wire() -> dict[str, JsonValue]:
     return result
 
 
-def _verifier_unavailable_decision_wire(
-    *,
-    decision_id: str = _VERIFIER_DECISION_ID,
-) -> dict[str, JsonValue]:
+def _verifier_unavailable_decision_wire() -> dict[str, JsonValue]:
     result: dict[str, JsonValue] = {
-        "decisionId": decision_id,
+        "decisionId": _VERIFIER_DECISION_ID,
         "kind": "VERIFIER_UNAVAILABLE",
         "state": "OPEN",
         "leadershipRevisionAtOpen": 3,
@@ -142,7 +137,6 @@ def _b6_orchestrator_item(
     *,
     organization_id: str,
     workspace_id: str | None,
-    kind: str = "ORCHESTRATOR_REVIEW",
     decision_id: str = _ORCH_DECISION_ID,
 ) -> dict[str, JsonValue]:
     result: dict[str, JsonValue] = {
@@ -156,7 +150,7 @@ def _b6_orchestrator_item(
         "review": None,
         "leader": None,
         "orchestratorDecision": orchestrator_decision_wire(
-            kind=kind,
+            kind="ORCHESTRATOR_REVIEW",
             decision_id=decision_id,
         ),
     }
@@ -294,7 +288,8 @@ def test_adopted_project_maps_b6_decisions_and_mcp_rejects_foreign_allowed_resol
                 {
                     ("GET", _B6_PATH): (status.HTTP_200_OK, b6_payload),
                     ("GET", _ESC_PATH): (status.HTTP_200_OK, {"escalations": []}),
-                }
+                },
+                on_match=None,
             )
         )
         with builder.build_client() as client:
@@ -367,7 +362,8 @@ def test_orphan_and_shared_workspace_projects_satisfy_partition_invariant(tmp_pa
                 {
                     ("GET", _B6_PATH): (status.HTTP_200_OK, b6_payload),
                     ("GET", _ESC_PATH): (status.HTTP_200_OK, {"escalations": []}),
-                }
+                },
+                on_match=None,
             )
         )
         with builder.build_client() as client:
@@ -452,7 +448,8 @@ def test_schedule_attention_count_follows_project_schedules_rule_without_touchin
                 {
                     ("GET", _B6_PATH): (status.HTTP_200_OK, {"decisions": []}),
                     ("GET", _ESC_PATH): (status.HTTP_200_OK, {"escalations": []}),
-                }
+                },
+                on_match=None,
             )
         )
         with builder.build_client() as client:
@@ -666,7 +663,8 @@ def test_inbox_includes_dag_run_escalations_and_open_schedule_circuits_and_fails
                 {
                     ("GET", _B6_PATH): (status.HTTP_200_OK, {"decisions": []}),
                     ("GET", _ESC_PATH): (status.HTTP_200_OK, escalations_payload),
-                }
+                },
+                on_match=None,
             )
         )
         with builder.build_client() as client:
@@ -745,7 +743,8 @@ def test_inbox_includes_dag_run_escalations_and_open_schedule_circuits_and_fails
                             "retryable": True,
                         },
                     ),
-                }
+                },
+                on_match=None,
             )
         )
         with failing_builder.build_client() as fail_client:
@@ -813,7 +812,8 @@ def test_resume_and_abort_dag_run_clear_linked_parked_occurrences_and_reset_circ
                 {
                     ("POST", resume_source_path): (status.HTTP_200_OK, resume_control),
                     ("POST", abort_source_path): (status.HTTP_200_OK, abort_run_wire),
-                }
+                },
+                on_match=None,
             )
         )
         with builder.build_client() as client:

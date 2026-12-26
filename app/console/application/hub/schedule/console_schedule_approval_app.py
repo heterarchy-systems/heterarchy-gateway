@@ -21,7 +21,7 @@ from app.console.application.hub.schedule.console_schedule_intent_app import (
     resolve_schedule_team_target,
 )
 from app.console.application.hub.schedule.console_schedule_projection_app import (
-    load_schedules_for_response,
+    load_schedules,
 )
 from app.console.application.hub.schedule.liveness.console_schedule_liveness_app import (
     validate_max_tick_duration,
@@ -31,11 +31,8 @@ from app.console.application.hub.schedule.liveness.console_schedule_tier0_triage
 )
 from app.console.application.hub.schedule.organizer.console_schedule_organizer_app import (
     ResolvedScheduleOrganizer,
-    bind_organizer_model_onto_action,
-    resolve_organization_schedule_organizer,
-    resolve_standalone_schedule_organizer,
+    bind_requested_schedule_organizer,
 )
-from app.console.application.runtime.console_runtime_settings_app import load_cli_enabled_map
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.database.console_hub_orm import ScheduledOccurrenceORM, ScheduleORM
 from app.console.exceptions.console_exceptions import (
@@ -52,6 +49,7 @@ from app.console.schema.hub.console_schedule_schema import (
     ScheduleTrigger,
     UpdateScheduleRequest,
 )
+from app.console.utils.json_field_utils import optional_non_empty_str
 from app.console.utils.schedule_time_utils import next_cron_run_at_ms
 from app.console.utils.time_utils import now_epoch_ms
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
@@ -145,7 +143,7 @@ def _is_sub_hourly_write_dag(
     return (next2 - next1) < min_interval_ms
 
 
-def _evaluate_approval_policy(
+def evaluate_schedule_approval(
     *,
     created_by_kind: ScheduleCreatorKindEnum,
     trigger: ScheduleTrigger,
@@ -214,42 +212,6 @@ def _evaluate_approval_policy(
     )
 
 
-class ScheduleApprovalPolicy:
-    """Evaluate differential autonomy vs CEO escalation gates for schedule mutations."""
-
-    @staticmethod
-    def evaluate(
-        *,
-        created_by_kind: ScheduleCreatorKindEnum,
-        trigger: ScheduleTrigger,
-        action: ScheduledAction,
-        requires_ceo_approval: bool,
-        escalation_reason: str | None,
-        now_ms: int,
-    ) -> ScheduleApprovalOutcome:
-        """Compute approval state, enabled flag, and Korean escalation reason.
-
-        Args:
-            created_by_kind: Origin category of the schedule creator.
-            trigger: Validated one-shot or cron ScheduleTrigger.
-            action: Validated chat, discussion, or DAG ScheduledAction.
-            requires_ceo_approval: Explicit escalation flag.
-            escalation_reason: Optional caller-supplied reason string.
-            now_ms: Current Unix epoch milliseconds.
-        Return:
-            ScheduleApprovalOutcome for persistence on ScheduleORM.
-        """
-        result = _evaluate_approval_policy(
-            created_by_kind=created_by_kind,
-            trigger=trigger,
-            action=action,
-            requires_ceo_approval=requires_ceo_approval,
-            escalation_reason=escalation_reason,
-            now_ms=now_ms,
-        )
-        return result
-
-
 def _approved_next_run_at_ms(*, trigger: ScheduleTrigger, now_ms: int) -> int:
     """Compute next_run_at_ms when approving a pending or edited schedule.
 
@@ -300,38 +262,18 @@ async def update_schedule_entry(
         workspace_id=payload.workspace_id,
         organization_id=team_target.organization_id,
     )
-    enabled_map = await load_cli_enabled_map(session=session)
     resolved_organizer: ResolvedScheduleOrganizer | None = None
     effective_action = payload.action
-    cleaned_org_pid = (
-        payload.organizer_profile_id.strip()
-        if payload.organizer_profile_id is not None and payload.organizer_profile_id.strip()
-        else None
-    )
-    if cleaned_org_pid is not None:
-        if team_target.organization_id is not None and team_target.team_id is not None:
-            resolved_organizer = await resolve_organization_schedule_organizer(
-                calling=orchestration_calling,
-                organization_id=UUID(team_target.organization_id),
-                team_id=UUID(team_target.team_id),
-                requested_organizer_profile_id=cleaned_org_pid,
-                enabled_map=enabled_map,
-                for_preflight=False,
-            )
-        else:
-            _, resolved_organizer = await resolve_standalone_schedule_organizer(
-                calling=orchestration_calling,
-                requested_organizer_profile_id=cleaned_org_pid,
-                explicit_provider=None,
-                explicit_model_id=None,
-                explicit_effect=None,
-                enabled_map=enabled_map,
-            )
-        if resolved_organizer is not None:
-            effective_action = bind_organizer_model_onto_action(
-                action=effective_action,
-                organizer=resolved_organizer,
-            )
+    requested_organizer_id = optional_non_empty_str(value=payload.organizer_profile_id)
+    if requested_organizer_id is not None:
+        effective_action, resolved_organizer = await bind_requested_schedule_organizer(
+            session=session,
+            calling=orchestration_calling,
+            action=payload.action,
+            organization_id=team_target.organization_id,
+            team_id=team_target.team_id,
+            organizer_profile_id=requested_organizer_id,
+        )
     _, cron_expression, _, _, default_label = _trigger_values(trigger=payload.trigger)
     effective_max_tick = (
         payload.max_tick_duration_seconds
@@ -426,7 +368,7 @@ async def update_schedule_entry(
         .execution_options(synchronize_session=False)
     )
     await session.commit()
-    schedules = await load_schedules_for_response(session=session)
+    schedules = await load_schedules(session=session)
     return SchedulesResponse(schedules=schedules)
 
 
@@ -496,7 +438,7 @@ async def decide_schedule_approval_entry(
             .execution_options(synchronize_session=False)
         )
     await session.commit()
-    schedules = await load_schedules_for_response(session=session)
+    schedules = await load_schedules(session=session)
     return SchedulesResponse(schedules=schedules)
 
 
@@ -588,7 +530,7 @@ async def resolve_schedule_occurrence_entry(
             .execution_options(synchronize_session=False)
         )
     await session.commit()
-    schedules = await load_schedules_for_response(session=session)
+    schedules = await load_schedules(session=session)
     return SchedulesResponse(schedules=schedules)
 
 

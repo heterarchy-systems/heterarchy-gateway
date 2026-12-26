@@ -156,16 +156,22 @@ def allocate_test_schema_name() -> str:
 
 def build_test_database_url(
     *,
-    schema_name: str | None = None,
-    base_url: str | None = None,
+    schema_name: str,
+    base_url: str,
 ) -> tuple[str, str]:
     """Attach an isolated ephemeral ``search_path`` query parameter to the test PostgreSQL URL."""
-    resolved_schema = schema_name if schema_name is not None else allocate_test_schema_name()
-    if not _TEST_SCHEMA_PATTERN.fullmatch(resolved_schema):
-        raise ValueError(f"Unsupported ephemeral test schema name: {resolved_schema!r}")
-    parsed = make_url(base_url if base_url is not None else default_test_database_url())
-    scoped = parsed.update_query_dict({"search_path": resolved_schema})
-    return scoped.render_as_string(hide_password=False), resolved_schema
+    if not _TEST_SCHEMA_PATTERN.fullmatch(schema_name):
+        raise ValueError(f"Unsupported ephemeral test schema name: {schema_name!r}")
+    parsed = make_url(base_url)
+    scoped = parsed.update_query_dict({"search_path": schema_name})
+    return scoped.render_as_string(hide_password=False), schema_name
+
+
+def allocate_test_database_url() -> tuple[str, str]:
+    """Return a fresh ``(database_url, schema_name)`` on the default test PostgreSQL server."""
+    return build_test_database_url(
+        schema_name=allocate_test_schema_name(), base_url=default_test_database_url()
+    )
 
 
 def _extract_test_schema_target(*, database_url: str) -> tuple[str, str] | None:
@@ -252,10 +258,9 @@ async def drop_test_schema(*, database_url: str) -> None:
         _ACTIVE_TEST_SCHEMAS.pop(target, None)
 
 
-async def acquire_pooled_test_schema(*, base_url: str | None = None) -> str:
+async def acquire_pooled_test_schema(*, base_url: str) -> str:
     """Check out an isolated warm ephemeral PostgreSQL schema URL for one test builder."""
-    raw_base = base_url if base_url is not None else default_test_database_url()
-    parsed = make_url(raw_base).difference_update_query(["search_path"])
+    parsed = make_url(base_url).difference_update_query(["search_path"])
     clean_base = parsed.render_as_string(hide_password=False)
     dsn = parsed.set(drivername="postgresql").render_as_string(hide_password=False)
     reused_schema: str | None = None
@@ -266,7 +271,9 @@ async def acquire_pooled_test_schema(*, base_url: str | None = None) -> str:
     if reused_schema is not None:
         scoped_url, _ = build_test_database_url(schema_name=reused_schema, base_url=clean_base)
         return scoped_url
-    fresh_url, _ = build_test_database_url(base_url=clean_base)
+    fresh_url, _ = build_test_database_url(
+        schema_name=allocate_test_schema_name(), base_url=clean_base
+    )
     await ensure_test_schema(database_url=fresh_url)
     return fresh_url
 
@@ -351,8 +358,8 @@ async def fetch_rows_in_test_schema(
 class IsolatedPostgresSchema:
     """Sync and async context manager owning one disposable PostgreSQL test schema."""
 
-    def __init__(self, *, base_url: str | None = None) -> None:
-        self.database_url, self.schema_name = build_test_database_url(base_url=base_url)
+    def __init__(self) -> None:
+        self.database_url, self.schema_name = allocate_test_database_url()
 
     def create_sync(self) -> None:
         """Create the owned ephemeral PostgreSQL schema synchronously."""

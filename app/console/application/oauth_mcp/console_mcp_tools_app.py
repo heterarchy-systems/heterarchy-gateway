@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.console.application.console_broker_app import ConsoleBrokerApplication
 from app.console.application.hub.console_hub_app import (
     build_console_live_status,
-    read_skill_package_items,
+    load_skill_packages,
 )
 from app.console.application.hub.console_project_lock_registry import KeyedProjectLockRegistry
 from app.console.application.hub.console_schedule_runner import ConsoleScheduleRunner
@@ -100,8 +100,6 @@ _LOGGER = logging.getLogger(__name__)
 def _workspace_schema() -> McpToolInputSchema:
     """Input schema with an optional workspace_id argument.
 
-    Args:
-        None.
     Return:
         McpToolInputSchema.
     """
@@ -122,8 +120,6 @@ def _workspace_schema() -> McpToolInputSchema:
 def _empty_schema() -> McpToolInputSchema:
     """Input schema without arguments.
 
-    Args:
-        None.
     Return:
         McpToolInputSchema.
     """
@@ -198,14 +194,10 @@ async def _status_tool(
         JSON text.
     """
     workspace_id = _workspace_arg(arguments=arguments)
-    live = await build_console_live_status(session=session, workspace_id=workspace_id)
+    live = await build_console_live_status(session=session)
     result = _dump(
         value=McpStatusSummaryWireDict(
             workspace_id=workspace_id,
-            teams_count=live.teams_count,
-            leaders=list(live.leader_names),
-            open_elections_count=live.open_elections_count,
-            open_proposals_count=live.open_proposals_count,
             schedules_count=live.schedules_count,
             enabled_schedules_count=live.enabled_schedules_count,
             skill_packages=list(live.skill_package_ids),
@@ -260,7 +252,7 @@ async def _skill_packages_tool(
     Return:
         JSON text.
     """
-    packages = await read_skill_package_items(session=session)
+    packages = await load_skill_packages(session=session)
     result = _dump(value=list(packages))
     return result
 
@@ -288,7 +280,7 @@ async def _broker_tool(
     session: AsyncSession,
     orchestration_calling: OrchestrationCalling,
     cache_store: RedisCacheStore,
-    broker_probe_loopback_host: str | None = None,
+    broker_probe_loopback_host: str | None,
 ) -> str:
     """Probe and report Broker connection status using the shared Redis cache.
 
@@ -338,8 +330,7 @@ _TOOL_SCHEMAS: dict[HeterarchyMcpToolNameEnum, McpToolInputSchema] = {
 _TOOLS: tuple[tuple[HeterarchyMcpToolNameEnum, str, ToolRunner | None], ...] = (
     (
         HeterarchyMcpToolNameEnum.STATUS,
-        "Live Heterarchy overview: teams, leaders, open elections/proposals, schedules, "
-        "Skill Packages and Broker topology.",
+        "Live Heterarchy overview: schedules, Skill Packages and Broker topology.",
         _status_tool,
     ),
     (
@@ -434,8 +425,6 @@ MCP_TOOL_NAMES: tuple[str, ...] = tuple(name.value for name, _desc, _run in _TOO
 def list_mcp_tools() -> list[McpToolDefinition]:
     """Describe every Heterarchy MCP tool.
 
-    Args:
-        None.
     Return:
         Tool definitions.
     """
@@ -473,7 +462,7 @@ async def call_mcp_tool(
     database: ConsoleDatabase,
     lock_registry: KeyedProjectLockRegistry,
     cache_store: RedisCacheStore,
-    broker_probe_loopback_host: str | None = None,
+    broker_probe_loopback_host: str | None,
 ) -> McpToolCallResult:
     """Execute one Heterarchy MCP tool.
 

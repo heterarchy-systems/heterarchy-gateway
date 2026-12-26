@@ -10,6 +10,7 @@ import httpx
 import pytest
 from fastapi import status
 
+from app.console.application.notifications import console_notification_relay
 from app.console.application.notifications.console_notification_app import (
     ConsoleNotificationMutationApplication,
     ConsoleNotificationReadApplication,
@@ -32,16 +33,7 @@ from app.console.utils.notification_key_utils import (
     local_notification_recipient_id,
 )
 from app.console.utils.notification_mutation_utils import persist_notification_atomically
-from app.console.utils.redis_resp_client import (
-    RedisRespError,
-    _open_authenticated_socket,
-    close_stream_writer,
-    encode_resp_command,
-    iter_pubsub_messages,
-    open_pubsub_subscription,
-    parse_redis_endpoint,
-    read_resp_frame,
-)
+from app.console.utils.redis_resp_client import iter_pubsub_messages, open_pubsub_subscription
 from app.console.utils.time_utils import now_epoch_ms
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.exception import BaseExcept
@@ -51,6 +43,15 @@ from app.shared.ingredient_element.gateway.console_notification_enums import (
     ConsoleNotificationToneEnum,
 )
 from app.shared.redis.redis_pool import RedisConnectionPool
+from app.shared.redis.resp_wire import (
+    WRITER_CLOSE_TIMEOUT_SECONDS,
+    RedisRespError,
+    close_stream_writer,
+    encode_resp_command,
+    open_authenticated_socket,
+    parse_redis_endpoint,
+    read_resp_frame,
+)
 from app.shared.types.base_types import JsonObject
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
 from tests.shared.resp_test_server import (
@@ -60,6 +61,12 @@ from tests.shared.resp_test_server import (
     running_resp_server as _running_resp_server,
 )
 from tests.support.asgi_stream_driver import drive_asgi_stream_request
+
+
+@pytest.fixture(autouse=True)
+def _short_sse_keepalive(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Poll the durable revision often enough to observe gap recovery within a test."""
+    monkeypatch.setattr(console_notification_relay, "_KEEPALIVE_SECONDS", 0.1)
 
 
 def _noop_orchestration_calling() -> OrchestrationCalling:
@@ -72,6 +79,8 @@ def _noop_orchestration_calling() -> OrchestrationCalling:
         client=client,
         base_url="http://127.0.0.1:7700",
         authorization=None,
+        trace=None,
+        session_id=None,
     )
 
 
@@ -82,6 +91,7 @@ def _test_pool(redis_url: str) -> RedisConnectionPool:
         max_size=4,
         connect_timeout_seconds=1.5,
         command_timeout_seconds=1.5,
+        key_prefix="test:",
     )
 
 
@@ -92,9 +102,9 @@ class ConsoleNotificationApplication:
         self,
         *,
         redis_url: str,
-        orchestration_calling: OrchestrationCalling | None = None,
-        recipient_id: str | None = None,
-        redis_pool: RedisConnectionPool | None = None,
+        orchestration_calling: OrchestrationCalling | None,
+        recipient_id: str,
+        redis_pool: RedisConnectionPool | None,
     ) -> None:
         self.pool = redis_pool if redis_pool is not None else _test_pool(redis_url)
         self._calling = (
@@ -103,13 +113,11 @@ class ConsoleNotificationApplication:
             else _noop_orchestration_calling()
         )
         self._read = ConsoleNotificationReadApplication(
-            redis_url=redis_url,
             orchestration_calling=self._calling,
             redis_pool=self.pool,
             recipient_id=recipient_id,
         )
         self._mutate = ConsoleNotificationMutationApplication(
-            redis_url=redis_url,
             redis_pool=self.pool,
             recipient_id=recipient_id,
         )
@@ -174,8 +182,15 @@ def _parse_sse_notification_data(frame_bytes: bytes) -> JsonObject:
 async def test_redis_notification_lifecycle_ttl_and_live_pubsub() -> None:
     """Verify 3-day TTL (`EX 259200`), Pub/Sub broadcast, read/delete/clear, and offline fallback."""
     async with _running_resp_server() as (redis_url, server_state):
-        app = ConsoleNotificationApplication(redis_url=redis_url)
-        local_namespace = build_recipient_namespace()
+        app = ConsoleNotificationApplication(
+            redis_url=redis_url,
+            orchestration_calling=None,
+            redis_pool=None,
+            recipient_id=local_notification_recipient_id(),
+        )
+        local_namespace = build_recipient_namespace(
+            recipient_id=local_notification_recipient_id(),
+        )
         endpoint = parse_redis_endpoint(redis_url=redis_url)
 
         received_pubsub: list[str] = []
@@ -189,16 +204,16 @@ async def test_redis_notification_lifecycle_ttl_and_live_pubsub() -> None:
             try:
                 async for payload in iter_pubsub_messages(
                     reader=reader,
-                    writer=writer,
                     channel=local_namespace.pubsub_channel,
                     poll_timeout_seconds=2.0,
-                    close_on_exit=False,
                 ):
                     if payload is not None:
                         received_pubsub.append(payload)
                         return
             finally:
-                await close_stream_writer(writer=writer)
+                await close_stream_writer(
+                    writer=writer, timeout_seconds=WRITER_CLOSE_TIMEOUT_SECONDS
+                )
 
         subscriber_task = asyncio.create_task(_consume_one())
         await asyncio.sleep(0.05)
@@ -230,7 +245,12 @@ async def test_redis_notification_lifecycle_ttl_and_live_pubsub() -> None:
         assert len(listed.items) == 1
         assert listed.items[0].read is False
 
-        restarted_app = ConsoleNotificationApplication(redis_url=redis_url)
+        restarted_app = ConsoleNotificationApplication(
+            redis_url=redis_url,
+            orchestration_calling=None,
+            redis_pool=None,
+            recipient_id=local_notification_recipient_id(),
+        )
         assert [
             entry.id for entry in (await restarted_app.list_notifications_with_revision())[0].items
         ] == [published.id]
@@ -243,7 +263,12 @@ async def test_redis_notification_lifecycle_ttl_and_live_pubsub() -> None:
         assert cleared.ok is True
         assert (await app.list_notifications_with_revision())[0].items == []
 
-    offline_app = ConsoleNotificationApplication(redis_url="redis://127.0.0.1:1/0")
+    offline_app = ConsoleNotificationApplication(
+        redis_url="redis://127.0.0.1:1/0",
+        orchestration_calling=None,
+        redis_pool=None,
+        recipient_id=local_notification_recipient_id(),
+    )
     offline_list, _ = await offline_app.list_notifications_with_revision()
     assert offline_list.redis_connected is False
     assert offline_list.items == []
@@ -256,13 +281,20 @@ async def test_notification_dedupe_tombstones_missed_completions_and_sse_order()
     async with _running_resp_server() as (redis_url, server_state):
         base_now = now_epoch_ms()
         dedupe_a = "disc-epoch:s-tomb:1"
-        base_namespace = build_recipient_namespace()
+        base_namespace = build_recipient_namespace(
+            recipient_id=local_notification_recipient_id(),
+        )
         expected_id_a = deterministic_notification_id(
             dedupe_key=dedupe_a,
             recipient_id=base_namespace.recipient_id,
         )
 
-        base_app = ConsoleNotificationApplication(redis_url=redis_url)
+        base_app = ConsoleNotificationApplication(
+            redis_url=redis_url,
+            orchestration_calling=None,
+            redis_pool=None,
+            recipient_id=local_notification_recipient_id(),
+        )
         first = await base_app.publish_notification(
             request=PublishConsoleNotificationRequest(
                 title="토론 완료: Auth",
@@ -412,10 +444,14 @@ async def test_notification_dedupe_tombstones_missed_completions_and_sse_order()
                 client=mock_http,
                 base_url="http://127.0.0.1:7700",
                 authorization=None,
+                trace=None,
+                session_id=None,
             )
             recovered_app = ConsoleNotificationApplication(
                 redis_url=redis_url,
                 orchestration_calling=orch_calling,
+                redis_pool=None,
+                recipient_id=local_notification_recipient_id(),
             )
             listed, _ = await recovered_app.list_notifications_with_revision()
             by_session = {item.target_session_id: item for item in listed.items}
@@ -439,9 +475,9 @@ async def test_notification_dedupe_tombstones_missed_completions_and_sse_order()
             assert [item.target_session_id for item in listed_after_delete.items] == ["s-miss-max"]
 
             sse_stream = _iter_notification_pubsub_sse(
-                redis_url=redis_url,
                 orchestration_calling=orch_calling,
                 redis_pool=recovered_app.pool,
+                recipient_id=local_notification_recipient_id(),
             )
             first_frame_bytes = await asyncio.wait_for(anext(sse_stream), timeout=2.0)
             first_frame_text = first_frame_bytes.decode("utf-8")
@@ -555,17 +591,16 @@ async def test_screenless_reconciliation_after_summary_update_epoch_resume_and_u
             base_url="http://127.0.0.1:7700",
         ) as mock_http:
             reconciler = ConsoleNotificationReconciler(
-                redis_url=redis_url,
                 orchestration_base_url="http://127.0.0.1:7700",
                 client=mock_http,
                 redis_pool=reconcile_pool,
-                fallback_authorization_loader=lambda: None,
+                fallback_authorization_loader=lambda: "Bearer alice-ok",
             )
-            reconciler.register_recipient(recipient_id=alice_id, authorization="Bearer alice-ok")
+            reconciler.register_recipient(recipient_id=alice_id, authorization=None)
             reconciler.register_recipient(
                 recipient_id=revoked_id, authorization="Bearer revoked-token"
             )
-            synced = await reconciler.run_once(now_ms=now_ms)
+            synced = await reconciler.run_once()
             assert called_authorizations == [
                 "Bearer alice-ok",
                 "Bearer alice-ok",
@@ -573,9 +608,23 @@ async def test_screenless_reconciliation_after_summary_update_epoch_resume_and_u
             ]
             assert synced == 1
             assert unauthorized_called is True
+
+            # A retry queued by a local caller without a header keeps the operator token.
+            reconciler.enqueue_session_retry(
+                session_id="s-resumed",
+                recipient_id=alice_id,
+                authorization=None,
+                is_missed_recovery=True,
+            )
+            called_authorizations.clear()
+            await reconciler.run_once()
+            assert None not in called_authorizations
+            assert called_authorizations[0] == "Bearer alice-ok"
         await reconcile_pool.aclose()
 
-        alice_app = ConsoleNotificationApplication(redis_url=redis_url, recipient_id=alice_id)
+        alice_app = ConsoleNotificationApplication(
+            redis_url=redis_url, recipient_id=alice_id, orchestration_calling=None, redis_pool=None
+        )
         alice_items = (await alice_app.list_notifications_with_revision())[0].items
         by_key = {(item.target_session_id, item.epoch_number): item for item in alice_items}
         assert set(by_key.keys()) == {
@@ -589,7 +638,12 @@ async def test_screenless_reconciliation_after_summary_update_epoch_resume_and_u
         assert by_key[("s-two-epochs", 1)].created_at_ms == epoch1_ended + 1
         assert by_key[("s-two-epochs", 2)].created_at_ms == epoch2_ended
 
-        revoked_app = ConsoleNotificationApplication(redis_url=redis_url, recipient_id=revoked_id)
+        revoked_app = ConsoleNotificationApplication(
+            redis_url=redis_url,
+            recipient_id=revoked_id,
+            orchestration_calling=None,
+            redis_pool=None,
+        )
         assert (await revoked_app.list_notifications_with_revision())[0].items == []
 
 
@@ -686,7 +740,9 @@ async def test_discussion_stream_done_trigger_verifies_completion_and_retries_on
             assert res_bad.status_code == status.HTTP_200_OK
             assert "event: done" in res_bad.text
 
-        alice_app = ConsoleNotificationApplication(redis_url=redis_url, recipient_id=alice_id)
+        alice_app = ConsoleNotificationApplication(
+            redis_url=redis_url, recipient_id=alice_id, orchestration_calling=None, redis_pool=None
+        )
         items = (await alice_app.list_notifications_with_revision())[0].items
         assert len(items) == 1
         assert items[0].target_session_id == "disc-ok"
@@ -697,7 +753,12 @@ async def test_discussion_stream_done_trigger_verifies_completion_and_retries_on
         server_state.fail_before_exec_count = 1
         retry_ended_at = now_ms - 10_000
 
+        rotated_auth = "Bearer alice-rotated-token"
+        revoked_auths: set[str] = set()
+
         def handle_retry(request: httpx.Request) -> httpx.Response:
+            if request.headers.get("authorization") in revoked_auths:
+                return httpx.Response(status.HTTP_401_UNAUTHORIZED, json={"code": "UNAUTHORIZED"})
             if request.url.path == "/v1/discussions/disc-retry":
                 return httpx.Response(
                     status.HTTP_200_OK,
@@ -719,7 +780,6 @@ async def test_discussion_stream_done_trigger_verifies_completion_and_retries_on
             base_url="http://127.0.0.1:7700",
         ) as mock_http:
             reconciler = ConsoleNotificationReconciler(
-                redis_url=redis_url,
                 orchestration_base_url="http://127.0.0.1:7700",
                 client=mock_http,
                 redis_pool=retry_pool,
@@ -729,18 +789,27 @@ async def test_discussion_stream_done_trigger_verifies_completion_and_retries_on
                 client=mock_http,
                 base_url="http://127.0.0.1:7700",
                 authorization=alice_auth,
+                trace=None,
+                session_id=None,
             )
             wrote = await reconciler.reconcile_session_now(
                 session_id="disc-retry",
                 orchestration_calling=orch_calling,
                 recipient_id=alice_id,
                 authorization=alice_auth,
+                is_missed_recovery=False,
             )
             assert wrote is False
             assert reconciler.pending_retry_count() == 1
 
-            # Screenless retry succeeds once Redis recovers
-            resolved = await reconciler.run_once(now_ms=now_ms)
+            # A refused credential keeps the retry until the recipient presents a new one
+            revoked_auths.add(alice_auth)
+            await reconciler.run_once()
+            assert reconciler.pending_retry_count() == 1
+            reconciler.register_recipient(recipient_id=alice_id, authorization=rotated_auth)
+
+            # Screenless retry succeeds once Redis and the credential recover
+            resolved = await reconciler.run_once()
             assert resolved >= 1
             assert reconciler.pending_retry_count() == 0
         await retry_pool.aclose()
@@ -756,7 +825,12 @@ async def test_discussion_stream_done_trigger_verifies_completion_and_retries_on
 async def test_redis_fault_injection_before_store_response_loss_and_publish_failure() -> None:
     """Verify before-store 503, response-loss idempotent retry, and post-commit PUBLISH recovery."""
     async with _running_resp_server() as (redis_url, server_state):
-        app = ConsoleNotificationApplication(redis_url=redis_url)
+        app = ConsoleNotificationApplication(
+            redis_url=redis_url,
+            orchestration_calling=None,
+            redis_pool=None,
+            recipient_id=local_notification_recipient_id(),
+        )
         now_ms = now_epoch_ms()
         ended_at = now_ms - 8_000
 
@@ -809,10 +883,9 @@ async def test_redis_fault_injection_before_store_response_loss_and_publish_fail
 
         # 3. A missing event followed by B's later revision must recover both records on the open stream.
         sse_stream = _iter_notification_pubsub_sse(
-            redis_url=redis_url,
             orchestration_calling=_noop_orchestration_calling(),
             redis_pool=app.pool,
-            poll_timeout_seconds=0.08,
+            recipient_id=local_notification_recipient_id(),
         )
         initial_bytes = await asyncio.wait_for(anext(sse_stream), timeout=2.0)
         assert _parse_sse_notification_data(initial_bytes)["kind"] == "snapshot"
@@ -820,7 +893,6 @@ async def test_redis_fault_injection_before_store_response_loss_and_publish_fail
         # Fail both PUBLISH attempts (initial + 1 retry)
         server_state.fail_publish_count = 2
         outcome = await persist_notification_atomically(
-            endpoint=parse_redis_endpoint(redis_url=redis_url),
             request=PublishConsoleNotificationRequest(
                 title="토론 완료: PubFail",
                 body="발행 실패 후 스냅샷 수렴 테스트",
@@ -835,6 +907,8 @@ async def test_redis_fault_injection_before_store_response_loss_and_publish_fail
             now_ms=now_ms,
             timeout_seconds=2.0,
             redis_pool=app.pool,
+            namespace=build_recipient_namespace(recipient_id=local_notification_recipient_id()),
+            publish_pubsub=True,
         )
         assert outcome.persisted is True
         assert outcome.pubsub_published is False
@@ -868,7 +942,6 @@ async def test_redis_fault_injection_before_store_response_loss_and_publish_fail
         # A final missing event has no later Pub/Sub signal; the open stream's revision poll recovers it.
         server_state.fail_publish_count = 2
         final_missing = await persist_notification_atomically(
-            endpoint=parse_redis_endpoint(redis_url=redis_url),
             request=PublishConsoleNotificationRequest(
                 title="토론 완료: Final Missing",
                 body="후속 이벤트 없이 keepalive가 복구",
@@ -883,6 +956,8 @@ async def test_redis_fault_injection_before_store_response_loss_and_publish_fail
             now_ms=now_ms,
             timeout_seconds=2.0,
             redis_pool=app.pool,
+            namespace=build_recipient_namespace(recipient_id=local_notification_recipient_id()),
+            publish_pubsub=True,
         )
         assert final_missing.persisted is True
         assert final_missing.pubsub_published is False
@@ -897,7 +972,12 @@ async def test_redis_fault_injection_before_store_response_loss_and_publish_fail
 async def test_concurrent_barrier_races_read_delete_clear_and_retention_cap() -> None:
     """Use deterministic barriers to verify CAS races, clear-all watermark, and 100-item bound."""
     async with _running_resp_server() as (redis_url, server_state):
-        app = ConsoleNotificationApplication(redis_url=redis_url)
+        app = ConsoleNotificationApplication(
+            redis_url=redis_url,
+            orchestration_calling=None,
+            redis_pool=None,
+            recipient_id=local_notification_recipient_id(),
+        )
         now_ms = now_epoch_ms()
 
         # Race A: Window 1 pauses after WATCH+MGET during publish; Window 2 deletes -> NEVER resurrects!
@@ -1029,7 +1109,6 @@ async def test_concurrent_barrier_races_read_delete_clear_and_retention_cap() ->
         await app.clear_all()
         cleared_at = now_epoch_ms()
         late_before_clear = await persist_notification_atomically(
-            endpoint=parse_redis_endpoint(redis_url=redis_url),
             request=PublishConsoleNotificationRequest(
                 title="Late Before Clear",
                 body="전체 삭제 이전 완료 재시도",
@@ -1044,12 +1123,13 @@ async def test_concurrent_barrier_races_read_delete_clear_and_retention_cap() ->
             now_ms=cleared_at,
             timeout_seconds=2.0,
             redis_pool=app.pool,
+            namespace=build_recipient_namespace(recipient_id=local_notification_recipient_id()),
+            publish_pubsub=True,
         )
         assert late_before_clear.suppressed is True
         assert (await app.list_notifications_with_revision())[0].items == []
 
         newer_after_clear = await persist_notification_atomically(
-            endpoint=parse_redis_endpoint(redis_url=redis_url),
             request=PublishConsoleNotificationRequest(
                 title="Newer After Clear",
                 body="전체 삭제 이후 완료",
@@ -1064,6 +1144,8 @@ async def test_concurrent_barrier_races_read_delete_clear_and_retention_cap() ->
             now_ms=cleared_at + 2_000,
             timeout_seconds=2.0,
             redis_pool=app.pool,
+            namespace=build_recipient_namespace(recipient_id=local_notification_recipient_id()),
+            publish_pubsub=True,
         )
         assert newer_after_clear.persisted is True
         assert [
@@ -1179,13 +1261,13 @@ async def test_sse_overlap_create_delete_convergence_and_local_user_scope() -> N
                 assert "bob-secret-credential" not in key
 
         # 2. A second window in the same OS account receives the shared live SSE frame.
-        alice_app = ConsoleNotificationApplication(redis_url=redis_url, recipient_id=alice_id)
+        alice_app = ConsoleNotificationApplication(
+            redis_url=redis_url, recipient_id=alice_id, orchestration_calling=None, redis_pool=None
+        )
         bob_stream = _iter_notification_pubsub_sse(
-            redis_url=redis_url,
             orchestration_calling=_noop_orchestration_calling(),
             redis_pool=alice_app.pool,
             recipient_id=bob_id,
-            poll_timeout_seconds=0.1,
         )
         bob_snap = _parse_sse_notification_data(
             await asyncio.wait_for(anext(bob_stream), timeout=2.0)
@@ -1219,11 +1301,9 @@ async def test_sse_overlap_create_delete_convergence_and_local_user_scope() -> N
         server_state.mget_barrier = overlap_barrier
 
         alice_stream = _iter_notification_pubsub_sse(
-            redis_url=redis_url,
             orchestration_calling=_noop_orchestration_calling(),
             redis_pool=alice_app.pool,
             recipient_id=alice_id,
-            poll_timeout_seconds=0.2,
         )
         first_snap_task = asyncio.create_task(anext(alice_stream))
         # alice_stream has already completed SUBSCRIBE and is now paused inside SNAPSHOT's MGET!
@@ -1270,7 +1350,7 @@ class _TrackedStreamWriter(asyncio.StreamWriter):
         reader: asyncio.StreamReader,
         loop: asyncio.AbstractEventLoop,
         wait_closed_delay_seconds: float = 0.0,
-        allow_wait_closed: asyncio.Event | None = None,
+        allow_wait_closed: asyncio.Event | None,
         hang_wait_closed: bool = False,
     ) -> None:
         super().__init__(transport, protocol, reader, loop)
@@ -1316,7 +1396,7 @@ async def _open_tracked_tcp_connection(
     port: int,
     recorded_writers: list[_TrackedStreamWriter],
     wait_closed_delay_seconds: float = 0.0,
-    allow_wait_closed: asyncio.Event | None = None,
+    allow_wait_closed: asyncio.Event | None,
     hang_wait_closed: bool = False,
     only_delay_pubsub: bool = False,
 ) -> tuple[asyncio.StreamReader, _TrackedStreamWriter]:
@@ -1421,6 +1501,7 @@ async def test_redis_auth_select_subscribe_cancel_closes_writer_and_repropagates
                 host=host,
                 port=port,
                 recorded_writers=bucket,
+                allow_wait_closed=None,
             )
 
         monkeypatch.setattr(asyncio, "open_connection", _fake_open_connection)
@@ -1443,7 +1524,7 @@ async def test_redis_auth_select_subscribe_cancel_closes_writer_and_repropagates
                 )
             else:
                 task = asyncio.create_task(
-                    _open_authenticated_socket(
+                    open_authenticated_socket(
                         endpoint=endpoint,
                         timeout_seconds=2.0,
                     ),
@@ -1538,6 +1619,7 @@ async def test_redis_wait_closed_recancel_and_timeout_closes_writer_and_repropag
             port=port,
             recorded_writers=writers_hang,
             hang_wait_closed=True,
+            allow_wait_closed=None,
         )
 
     monkeypatch.setattr(asyncio, "open_connection", _open_hang)
@@ -1579,7 +1661,12 @@ async def test_notification_pubsub_cancel_during_snapshot_and_disconnect_after_f
     """Cancel during snapshot wait or ASGI disconnect after first body closes Pub/Sub writer cleanly."""
     # Part A: Cancel during snapshot wait (after SUBSCRIBE returned writer to relay), plus re-cancel in wait_closed.
     async with _running_resp_server() as (redis_url, server_state):
-        app = ConsoleNotificationApplication(redis_url=redis_url)
+        app = ConsoleNotificationApplication(
+            redis_url=redis_url,
+            orchestration_calling=None,
+            redis_pool=None,
+            recipient_id=local_notification_recipient_id(),
+        )
         await app.publish_notification(
             request=PublishConsoleNotificationRequest(
                 title="Snapshot Seed",
@@ -1616,10 +1703,9 @@ async def test_notification_pubsub_cancel_during_snapshot_and_disconnect_after_f
 
         async def _consume_snapshot() -> None:
             stream = _iter_notification_pubsub_sse(
-                redis_url=redis_url,
                 orchestration_calling=_noop_orchestration_calling(),
                 redis_pool=app.pool,
-                poll_timeout_seconds=0.5,
+                recipient_id=local_notification_recipient_id(),
             )
             try:
                 await anext(stream)
@@ -1679,6 +1765,7 @@ async def test_notification_pubsub_cancel_during_snapshot_and_disconnect_after_f
                 recorded_writers=writers_asgi,
                 wait_closed_delay_seconds=0.02,
                 only_delay_pubsub=True,
+                allow_wait_closed=None,
             )
 
         monkeypatch.setattr(asyncio, "open_connection", _open_asgi)
@@ -1689,12 +1776,14 @@ async def test_notification_pubsub_cancel_during_snapshot_and_disconnect_after_f
                 # Warm the lifespan-owned RedisConnectionPool so its persistent pooled socket
                 # (and fake server handler task) exists before the request task baseline.
                 app_pool = await gateway_app.state.dishka_container.get(RedisConnectionPool)
-                await app_pool.execute_command(parts=("PING",))
+                await app_pool.execute_command(parts=("PING",), timeout_seconds=None)
                 result = await drive_asgi_stream_request(
                     app=gateway_app,
                     method="GET",
                     path="/diagnostics/console/notifications/stream",
                     disconnect_after_body_chunks=1,
+                    json_body=None,
+                    disconnect_event=None,
                 )
 
             assert result.status_code == status.HTTP_200_OK

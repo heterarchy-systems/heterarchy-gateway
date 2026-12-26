@@ -1,6 +1,8 @@
 """1-click discovery scanner orchestrating built-in, global CLI, and workspace MCP configs."""
 
 import asyncio
+from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -56,8 +58,8 @@ _LOOPBACK_HOSTS: tuple[str, ...] = ("127.0.0.1", "::1", "localhost")
 def _rebuild_candidate(
     *,
     base: DiscoveredMcpCandidateItem,
-    suggested_workspace_ids: list[str] | None = None,
-    description: str | None = None,
+    suggested_workspace_ids: list[str] | None,
+    description: str | None,
 ) -> DiscoveredMcpCandidateItem:
     """Create a strictly validated DiscoveredMcpCandidateItem copy with updated metadata.
 
@@ -103,8 +105,6 @@ def _merge_candidate(
     Args:
         by_id: Mutable candidate map indexed by canonical ``serverId``.
         candidate: Newly discovered candidate entry.
-    Return:
-        None.
     """
     existing = by_id.get(candidate.server_id)
     if existing is None:
@@ -120,6 +120,7 @@ def _merge_candidate(
         by_id[candidate.server_id] = _rebuild_candidate(
             base=existing,
             suggested_workspace_ids=merged_ws,
+            description=None,
         )
         return
     if existing.source != McpDiscoverySourceEnum.HETERARCHY_BUILTIN.value and (
@@ -131,6 +132,7 @@ def _merge_candidate(
         by_id[candidate.server_id] = _rebuild_candidate(
             base=existing,
             description=candidate.description,
+            suggested_workspace_ids=None,
         )
 
 
@@ -160,8 +162,6 @@ def _collect_from_table(
         explicit_workspace_id: Optional workspace UUID for workspace-local configs.
         plugin_dir: Optional Antigravity plugin directory.
         manifest_name: Optional plugin manifest display name.
-    Return:
-        None.
     """
     if table is None:
         return
@@ -277,8 +277,6 @@ def _apply_local_alexandria_wrapper_preference(
         by_id: Mutable candidate map indexed by canonical ``serverId``.
         registered_ids: Already-registered server IDs.
         excluded_build_root: Optional active excluded build root path.
-    Return:
-        None.
     """
     local_cmd = _resolve_local_alexandria_wrapper(excluded_build_root=excluded_build_root)
     if local_cmd is None:
@@ -300,6 +298,101 @@ def _apply_local_alexandria_wrapper_preference(
             description=existing_alexandria.description or default_desc,
             local_cmd=local_cmd,
             registered_ids=registered_ids,
+        )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _McpTableSource:
+    """One MCP server table together with the config file and workspace it came from."""
+
+    table: JsonObject | None
+    source: McpDiscoverySourceEnum
+    path: Path
+    workspace_id: str | None
+    plugin_dir: Path | None
+    manifest_name: str | None
+
+
+def _config_table_source(
+    *,
+    table: JsonObject | None,
+    source: McpDiscoverySourceEnum,
+    path: Path,
+    workspace_id: str | None,
+) -> _McpTableSource:
+    """Describe a table read from a plain config file, not from a plugin."""
+    return _McpTableSource(
+        table=table,
+        source=source,
+        path=path,
+        workspace_id=workspace_id,
+        plugin_dir=None,
+        manifest_name=None,
+    )
+
+
+def _iter_mcp_table_sources(*, projects: list[ProjectScanRoot]) -> Iterator[_McpTableSource]:
+    """Yield workspace tables first, then the global CLI and plugin tables."""
+    claude_cfg = claude_code_config_path()
+    claude_project_tables = read_claude_project_mcp_tables(cfg_path=claude_cfg)
+    for project in projects:
+        project_dir = Path(project.host_path)
+        if not is_non_symlink_directory(path=project_dir):
+            continue
+        resolved_dir = project_dir.resolve(strict=False)
+        if is_forbidden_workspace_directory(resolved_dir=resolved_dir):
+            continue
+        codex_cfg = project_dir / ".codex" / "config.toml"
+        claude_table = claude_project_tables.get(str(project_dir)) or claude_project_tables.get(
+            str(resolved_dir)
+        )
+        json_paths = (
+            project_dir / ".mcp.json",
+            project_dir / ".cursor" / "mcp.json",
+            project_dir / ".gemini" / "settings.json",
+        )
+        for path, table in (
+            *((path, read_json_mcp_table(cfg_path=path)) for path in json_paths),
+            (codex_cfg, read_toml_mcp_table(cfg_path=codex_cfg)),
+            (claude_cfg, claude_table),
+        ):
+            yield _config_table_source(
+                table=table,
+                source=McpDiscoverySourceEnum.WORKSPACE_CONFIG,
+                path=path,
+                workspace_id=project.workspace_id,
+            )
+    codex_global_cfg = codex_config_path()
+    yield _config_table_source(
+        table=read_toml_mcp_table(cfg_path=codex_global_cfg),
+        source=McpDiscoverySourceEnum.CODEX_GLOBAL,
+        path=codex_global_cfg,
+        workspace_id=None,
+    )
+    for source, path in (
+        (McpDiscoverySourceEnum.CLAUDE_GLOBAL, claude_cfg),
+        (McpDiscoverySourceEnum.CLAUDE_GLOBAL, claude_desktop_config_path()),
+        (McpDiscoverySourceEnum.ANTIGRAVITY_GLOBAL, antigravity_config_path()),
+        (McpDiscoverySourceEnum.ANTIGRAVITY_GLOBAL, gemini_cli_settings_path()),
+    ):
+        yield _config_table_source(
+            table=read_json_mcp_table(cfg_path=path), source=source, path=path, workspace_id=None
+        )
+    plugins_root = antigravity_plugins_root()
+    if not is_non_symlink_directory(path=plugins_root):
+        return
+    for child in sorted(plugins_root.iterdir(), key=lambda item: item.name.lower()):
+        if not is_non_symlink_directory(path=child):
+            continue
+        plugin_cfg = child / "mcp_config.json"
+        manifest_name, _ = read_plugin_manifest_meta(plugin_dir=child)
+        yield _McpTableSource(
+            table=read_json_mcp_table(cfg_path=plugin_cfg),
+            source=McpDiscoverySourceEnum.ANTIGRAVITY_GLOBAL,
+            path=plugin_cfg,
+            workspace_id=None,
+            plugin_dir=child,
+            manifest_name=manifest_name,
         )
 
 
@@ -340,122 +433,19 @@ def _scan_all_candidates_sync(
         unimportableReason=None,
     )
 
-    claude_cfg = claude_code_config_path()
-    claude_proj_tables = read_claude_project_mcp_tables(cfg_path=claude_cfg)
-
-    for project in projects:
-        project_dir = Path(project.host_path)
-        if not is_non_symlink_directory(path=project_dir):
-            continue
-        resolved_dir = project_dir.resolve(strict=False)
-        if is_forbidden_workspace_directory(resolved_dir=resolved_dir):
-            continue
-        for json_cfg in (
-            project_dir / ".mcp.json",
-            project_dir / ".cursor" / "mcp.json",
-            project_dir / ".gemini" / "settings.json",
-        ):
-            _collect_from_table(
-                table=read_json_mcp_table(cfg_path=json_cfg),
-                by_id=by_id,
-                source=McpDiscoverySourceEnum.WORKSPACE_CONFIG,
-                source_path=json_cfg,
-                registered_ids=registered_ids,
-                excluded_build_root=excluded_build_root,
-                affinity_targets=affinity_targets,
-                explicit_workspace_id=project.workspace_id,
-                plugin_dir=None,
-                manifest_name=None,
-            )
-        ws_codex_cfg = project_dir / ".codex" / "config.toml"
+    for found in _iter_mcp_table_sources(projects=projects):
         _collect_from_table(
-            table=read_toml_mcp_table(cfg_path=ws_codex_cfg),
+            table=found.table,
             by_id=by_id,
-            source=McpDiscoverySourceEnum.WORKSPACE_CONFIG,
-            source_path=ws_codex_cfg,
+            source=found.source,
+            source_path=found.path,
             registered_ids=registered_ids,
             excluded_build_root=excluded_build_root,
             affinity_targets=affinity_targets,
-            explicit_workspace_id=project.workspace_id,
-            plugin_dir=None,
-            manifest_name=None,
+            explicit_workspace_id=found.workspace_id,
+            plugin_dir=found.plugin_dir,
+            manifest_name=found.manifest_name,
         )
-        claude_ws_table = claude_proj_tables.get(str(project_dir)) or claude_proj_tables.get(
-            str(resolved_dir)
-        )
-        _collect_from_table(
-            table=claude_ws_table,
-            by_id=by_id,
-            source=McpDiscoverySourceEnum.WORKSPACE_CONFIG,
-            source_path=claude_cfg,
-            registered_ids=registered_ids,
-            excluded_build_root=excluded_build_root,
-            affinity_targets=affinity_targets,
-            explicit_workspace_id=project.workspace_id,
-            plugin_dir=None,
-            manifest_name=None,
-        )
-
-    codex_cfg = codex_config_path()
-    _collect_from_table(
-        table=read_toml_mcp_table(cfg_path=codex_cfg),
-        by_id=by_id,
-        source=McpDiscoverySourceEnum.CODEX_GLOBAL,
-        source_path=codex_cfg,
-        registered_ids=registered_ids,
-        excluded_build_root=excluded_build_root,
-        affinity_targets=affinity_targets,
-        explicit_workspace_id=None,
-        plugin_dir=None,
-        manifest_name=None,
-    )
-
-    for claude_global_cfg in (claude_cfg, claude_desktop_config_path()):
-        _collect_from_table(
-            table=read_json_mcp_table(cfg_path=claude_global_cfg),
-            by_id=by_id,
-            source=McpDiscoverySourceEnum.CLAUDE_GLOBAL,
-            source_path=claude_global_cfg,
-            registered_ids=registered_ids,
-            excluded_build_root=excluded_build_root,
-            affinity_targets=affinity_targets,
-            explicit_workspace_id=None,
-            plugin_dir=None,
-            manifest_name=None,
-        )
-
-    for agy_json_cfg in (antigravity_config_path(), gemini_cli_settings_path()):
-        _collect_from_table(
-            table=read_json_mcp_table(cfg_path=agy_json_cfg),
-            by_id=by_id,
-            source=McpDiscoverySourceEnum.ANTIGRAVITY_GLOBAL,
-            source_path=agy_json_cfg,
-            registered_ids=registered_ids,
-            excluded_build_root=excluded_build_root,
-            affinity_targets=affinity_targets,
-            explicit_workspace_id=None,
-            plugin_dir=None,
-            manifest_name=None,
-        )
-    plugins_root = antigravity_plugins_root()
-    if is_non_symlink_directory(path=plugins_root):
-        for child in sorted(plugins_root.iterdir(), key=lambda item: item.name.lower()):
-            if not is_non_symlink_directory(path=child):
-                continue
-            plugin_mcp = child / "mcp_config.json"
-            manifest_name, _ = read_plugin_manifest_meta(plugin_dir=child)
-            _collect_from_table(
-                table=read_json_mcp_table(cfg_path=plugin_mcp),
-                by_id=by_id,
-                source=McpDiscoverySourceEnum.ANTIGRAVITY_GLOBAL,
-                source_path=plugin_mcp,
-                registered_ids=registered_ids,
-                excluded_build_root=excluded_build_root,
-                affinity_targets=affinity_targets,
-                explicit_workspace_id=None,
-                plugin_dir=child,
-                manifest_name=manifest_name,
-            )
 
     _apply_local_alexandria_wrapper_preference(
         by_id=by_id,

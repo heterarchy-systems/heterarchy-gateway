@@ -12,7 +12,7 @@ class BaseExcept(Exception):
         code: str,
         message: str,
         *,
-        retryable: bool = False,
+        retryable: bool,
     ) -> None:
         """Initialize a structured gateway exception.
 

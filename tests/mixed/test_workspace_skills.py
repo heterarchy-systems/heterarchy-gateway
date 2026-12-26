@@ -46,10 +46,10 @@ def _write_skill(
 def _build_forge_handler(
     *,
     workspace_root: Path | None,
-    observed_requests: list[httpx.Request] | None = None,
+    observed_requests: list[httpx.Request] | None,
     include_registered_workspace: bool = True,
     unavailable_workspace: bool = False,
-    location_error: tuple[int, str, str] | None = None,
+    location_error: tuple[int, str, str] | None,
 ) -> RequestHandler:
     def handler(request: httpx.Request) -> httpx.Response:
         if observed_requests is not None:
@@ -188,7 +188,11 @@ def test_workspace_skills_global_and_plugin_mode_omits_auth_and_bodies(
         GatewayTestClientBuilder()
         .with_global_skill_roots((str(global_root),))
         .with_plugin_skill_roots((str(plugin_root),))
-        .with_handler(_build_forge_handler(workspace_root=None, observed_requests=observed))
+        .with_handler(
+            _build_forge_handler(
+                workspace_root=None, observed_requests=observed, location_error=None
+            )
+        )
         .build_client()
     )
 
@@ -247,7 +251,9 @@ def test_workspace_skills_resolves_root_via_forge_and_rejects_raw_paths_or_missi
         .with_global_skill_roots((str(global_root),))
         .with_plugin_skill_roots(())
         .with_handler(
-            _build_forge_handler(workspace_root=workspace_root, observed_requests=observed)
+            _build_forge_handler(
+                workspace_root=workspace_root, observed_requests=observed, location_error=None
+            )
         )
         .build_client()
     )
@@ -334,6 +340,8 @@ def test_workspace_skills_handles_missing_workspace_404_and_forge_error_propagat
             _build_forge_handler(
                 workspace_root=tmp_path,
                 include_registered_workspace=False,
+                observed_requests=None,
+                location_error=None,
             )
         )
         .build_client()
@@ -346,6 +354,8 @@ def test_workspace_skills_handles_missing_workspace_404_and_forge_error_propagat
             _build_forge_handler(
                 workspace_root=tmp_path,
                 unavailable_workspace=True,
+                observed_requests=None,
+                location_error=None,
             )
         )
         .build_client()
@@ -358,6 +368,7 @@ def test_workspace_skills_handles_missing_workspace_404_and_forge_error_propagat
             _build_forge_handler(
                 workspace_root=tmp_path,
                 location_error=(400, "AUTH_FAILED", "Invalid Forge token"),
+                observed_requests=None,
             )
         )
         .build_client()
@@ -431,7 +442,11 @@ def test_workspace_skills_rejects_symlinks_caps_file_bytes_and_caps_count(tmp_pa
         GatewayTestClientBuilder()
         .with_global_skill_roots(())
         .with_plugin_skill_roots(())
-        .with_handler(_build_forge_handler(workspace_root=symlink_ws))
+        .with_handler(
+            _build_forge_handler(
+                workspace_root=symlink_ws, observed_requests=None, location_error=None
+            )
+        )
         .build_client()
     )
     with symlink_ws_client:
@@ -522,6 +537,8 @@ def test_workspace_skills_falls_back_to_console_project_when_absent_from_forge_i
             _build_forge_handler(
                 workspace_root=tmp_path / "other_forge_ws",
                 include_registered_workspace=False,
+                observed_requests=None,
+                location_error=None,
             )
         )
         .build_client()

@@ -75,8 +75,6 @@ async def enforce_mcp_auth(
         session: Open async console database session.
         context: Transport-free MCP request context.
         mcp_require_oauth: Explicit GatewayRuntimeSettings flag requiring OAuth on local requests.
-    Return:
-        None.
     Raises:
         HTTPException: 401 with a WWW-Authenticate challenge.
     """
@@ -128,7 +126,7 @@ async def _tools_call(
     database: ConsoleDatabase,
     lock_registry: KeyedProjectLockRegistry,
     cache_store: RedisCacheStore,
-    broker_probe_loopback_host: str | None = None,
+    broker_probe_loopback_host: str | None,
 ) -> McpJsonRpcResponse:
     """Execute tools/call over async ORM state and upstream callers.
 
@@ -181,7 +179,7 @@ async def _dispatch_rpc(
     database: ConsoleDatabase,
     lock_registry: KeyedProjectLockRegistry,
     cache_store: RedisCacheStore,
-    broker_probe_loopback_host: str | None = None,
+    broker_probe_loopback_host: str | None,
 ) -> McpJsonRpcResponse:
     """Dispatch one JSON-RPC request to its MCP method handler.
 
@@ -245,7 +243,7 @@ async def handle_mcp_rpc(
     lock_registry: KeyedProjectLockRegistry,
     cache_store: RedisCacheStore,
     mcp_require_oauth: bool,
-    broker_probe_loopback_host: str | None = None,
+    broker_probe_loopback_host: str | None,
 ) -> McpRpcOutcome:
     """Verify OAuth when required and execute one Streamable HTTP MCP JSON-RPC request.
 
@@ -336,7 +334,7 @@ class ConsoleMcpRpcApplication:
         lock_registry: KeyedProjectLockRegistry,
         cache_store: RedisCacheStore,
         mcp_require_oauth: bool,
-        broker_probe_loopback_host: str | None = None,
+        broker_probe_loopback_host: str | None,
     ) -> None:
         """Bind required request-scoped session, upstream callers, cache, and auth policy.
 

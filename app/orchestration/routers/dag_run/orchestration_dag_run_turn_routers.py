@@ -17,7 +17,6 @@ from app.orchestration.schema.dag_run.orchestration_dag_run_turn_schema import (
 from app.orchestration.schema.types.dag_run_types import NonNilDagRunUUID
 from app.orchestration.utils.orchestration_route_utils import orchestration_http_response
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
-from app.shared.settings_modules.gateway_settings import GatewayRuntimeSettings
 
 router = APIRouter(
     prefix="/workspaces",
@@ -39,9 +38,8 @@ async def dispatch_dag_run_turn_route(
     payload: DispatchDagRunTurnRequest,
     response: Response,
     calling: FromDishka[OrchestrationCalling],
-    runtime_settings: FromDishka[GatewayRuntimeSettings],
 ) -> DispatchDagRunTurnResponse | OrchestrationBackendErrorResponse:
-    """Dispatch one member turn with the configured timeout floor.
+    """Dispatch one member turn.
 
     Args:
         workspace_id: Workspace identity selected by the URL path.
@@ -50,7 +48,6 @@ async def dispatch_dag_run_turn_route(
         payload: Strict dispatch request and phase timeouts.
         response: FastAPI response whose status follows the source.
         calling: Request-scoped Orchestration caller.
-        runtime_settings: Runtime timeout floor and shared-client bounds.
     Return:
         Typed dispatch receipt or backend error response.
     """
@@ -59,7 +56,6 @@ async def dispatch_dag_run_turn_route(
         dag_run_id=dag_run_id,
         member_id=member_id,
         request=payload,
-        timeout_floor_seconds=runtime_settings.http_timeout_seconds,
     )
     result = orchestration_http_response(
         outcome=outcome,

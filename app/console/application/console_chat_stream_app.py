@@ -8,10 +8,8 @@ from uuid import uuid4
 
 import httpx
 from fastapi.responses import StreamingResponse
-from pydantic import ValidationError
 
 from app.console.application.console_chat_app import (
-    active_chat_timeout_seconds,
     build_runner_turn_dispatch_context,
     persist_chat_failure,
     persist_runner_outcome,
@@ -19,7 +17,7 @@ from app.console.application.console_chat_app import (
 )
 from app.console.application.console_chat_stream_cancel_app import (
     _cleanup_stream_resources,
-    _run_owned_close_step,
+    read_and_close_runner_rejection,
 )
 from app.console.application.console_model_catalog_app import resolve_runner_effect
 from app.console.application.inner_dto.console_chat_dto import RunnerTurnDispatchContext
@@ -37,7 +35,6 @@ from app.console.application.runtime.console_runtime_settings_app import (
 )
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.schema.chat.console_chat_schema import (
-    ConsoleChatLiveEvent,
     ConsoleChatRequest,
     ConsoleChatStreamStartedEvent,
 )
@@ -46,12 +43,12 @@ from app.console.utils.chat_context_utils import resolve_chat_working_directory
 from app.console.utils.chat_stream_utils import (
     UpstreamSseBuffer,
     UpstreamSseFrame,
+    decode_live_event_frame,
     encode_chat_sse_frame,
 )
 from app.console.utils.json_field_utils import as_json_object, optional_non_empty_str
 from app.console.utils.runner_proxy_utils import (
     parse_mounted_mcp_receipt_items,
-    parse_runner_error_envelope,
     parse_runner_run_response,
     runner_http_error_outcome,
     runner_transport_error_outcome,
@@ -86,8 +83,8 @@ async def _persist_failure_frame(
     error_code: ConsoleChatErrorCodeEnum,
     execution_status: ConsoleChatExecutionStatusEnum,
     started: float,
-    raw_error_code: str | None = None,
-    runner_unreachable_url: str | None = None,
+    raw_error_code: str | None,
+    runner_unreachable_url: str | None,
 ) -> bytes:
     """Persist an actionable CLI failure in a fresh session and encode the terminal SSE frame.
 
@@ -126,8 +123,7 @@ async def _prepare_stream_payload(
     request: ConsoleChatRequest,
     run_id: str,
     workspace_cwd: Path | None,
-    timeout_seconds: float | None,
-    runner_effect: str | None = None,
+    runner_effect: str,
 ) -> RunnerTurnDispatchContext:
     """Prepare one RunRequest payload and optional MCP sync body using a short-lived DB session.
 
@@ -136,8 +132,7 @@ async def _prepare_stream_payload(
         request: Validated console chat request.
         run_id: Gateway-generated run identifier.
         workspace_cwd: Verified working directory path or None.
-        timeout_seconds: Optional configured turn timeout in seconds.
-        runner_effect: Optional translated native CLI runner effort token.
+        runner_effect: Native CLI effort token resolved from the request effect.
     Return:
         RunnerTurnDispatchContext ready for Runner reconciliation and POST /v1/runs/stream.
     """
@@ -148,7 +143,6 @@ async def _prepare_stream_payload(
             request=request,
             run_id=run_id,
             workspace_cwd=workspace_cwd,
-            timeout_seconds=timeout_seconds,
             runner_effect=runner_effect,
         )
     return result
@@ -205,33 +199,6 @@ def _parse_started_event(
     return started_event
 
 
-def _decode_started_frame(
-    *,
-    raw_data: str,
-    request: ConsoleChatRequest,
-    workspace_bound: bool,
-) -> bytes:
-    """Project an upstream Runner `started` SSE event onto ConsoleChatStreamStartedEvent.
-
-    Args:
-        raw_data: JSON text carried in the upstream `started` event.
-        request: Original ConsoleChatRequest owning thread_id.
-        workspace_bound: Gateway-verified workspace binding state.
-    Return:
-        Encoded Gateway `started` SSE frame bytes.
-    """
-    started_event = _parse_started_event(
-        raw_data=raw_data,
-        request=request,
-        workspace_bound=workspace_bound,
-    )
-    result = encode_chat_sse_frame(
-        event=ConsoleChatSseEventEnum.STARTED,
-        payload_json=started_event.model_dump_json(),
-    )
-    return result
-
-
 async def _decode_and_enrich_started_frame(
     *,
     raw_data: str,
@@ -274,32 +241,12 @@ async def _decode_and_enrich_started_frame(
     return result
 
 
-def _decode_live_event_frame(*, raw_data: str) -> bytes | None:
-    """Validate and re-encode one upstream Runner `cli_event` SSE frame.
-
-    Args:
-        raw_data: JSON payload carried in upstream `cli_event`.
-    Return:
-        Encoded Gateway `cli_event` SSE frame bytes, or None when invalid.
-    """
-    try:
-        event = ConsoleChatLiveEvent.model_validate_json(raw_data)
-    except ValidationError:
-        return None
-    result = encode_chat_sse_frame(
-        event=ConsoleChatSseEventEnum.CLI_EVENT,
-        payload_json=event.model_dump_json(),
-    )
-    return result
-
-
 async def _decode_and_persist_final_frame(
     *,
     raw_data: str,
     database: ConsoleDatabase,
     request: ConsoleChatRequest,
     run_id: str,
-    timeout_seconds: float | None,
     started: float,
     runner_sync_body: RunnerCliConfigWireDict | None,
 ) -> bytes:
@@ -310,7 +257,6 @@ async def _decode_and_persist_final_frame(
         database: Application-scoped ConsoleDatabase owner.
         request: Validated console chat request.
         run_id: Fallback run identifier.
-        timeout_seconds: Active per-turn CLI timeout.
         started: perf_counter start timestamp.
         runner_sync_body: Prepared Runner sync snapshot supplying registered HTTPS URLs.
     Return:
@@ -322,7 +268,6 @@ async def _decode_and_persist_final_frame(
         decoded = None
     runner_result = parse_runner_run_response(
         payload=decoded,
-        fallback_run_id=run_id,
         fallback_latency_ms=int((time.perf_counter() - started) * 1000),
     )
     runner_result = await enrich_runner_chat_result_mcp_receipt(
@@ -335,7 +280,7 @@ async def _decode_and_persist_final_frame(
             session=session,
             request=request,
             runner_result=runner_result,
-            timeout_seconds=timeout_seconds,
+            runner_unreachable_url=None,
         )
     result = encode_chat_sse_frame(
         event=ConsoleChatSseEventEnum.FINAL,
@@ -351,7 +296,6 @@ async def _translate_upstream_frame(
     request: ConsoleChatRequest,
     run_id: str,
     workspace_bound: bool,
-    timeout_seconds: float | None,
     started: float,
     runner_sync_body: RunnerCliConfigWireDict | None,
 ) -> tuple[bytes | None, bool]:
@@ -363,7 +307,6 @@ async def _translate_upstream_frame(
         request: Original ConsoleChatRequest.
         run_id: Gateway-generated run identifier.
         workspace_bound: True when local project directory was bound.
-        timeout_seconds: Active CLI turn timeout.
         started: perf_counter start timestamp.
         runner_sync_body: Prepared Runner sync snapshot supplying registered HTTPS URLs.
     Return:
@@ -379,7 +322,7 @@ async def _translate_upstream_frame(
         started_pair = (started_bytes, False)
         return started_pair
     if frame.event_name == ConsoleChatSseEventEnum.CLI_EVENT.value:
-        live_pair = (_decode_live_event_frame(raw_data=frame.data), False)
+        live_pair = (decode_live_event_frame(raw_data=frame.data), False)
         return live_pair
     if frame.event_name == ConsoleChatSseEventEnum.FINAL.value:
         final_bytes = await _decode_and_persist_final_frame(
@@ -387,7 +330,6 @@ async def _translate_upstream_frame(
             database=database,
             request=request,
             run_id=run_id,
-            timeout_seconds=timeout_seconds,
             started=started,
             runner_sync_body=runner_sync_body,
         )
@@ -434,6 +376,7 @@ async def _open_runner_stream_or_failure(
             execution_status=execution_status,
             started=started,
             runner_unreachable_url=unreachable_url,
+            raw_error_code=None,
         )
         may_have_started = not isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout))
         transport_triple = (None, failure_frame, may_have_started)
@@ -441,21 +384,7 @@ async def _open_runner_stream_or_failure(
 
     if not is_http_2xx_success(status_code=response.status_code):
         status_code = response.status_code
-        raw_error_code: str | None = None
-        try:
-            error_body = await response.aread()
-            if error_body:
-                decoded_err = decode_json(payload=error_body[:8192])
-                raw_error_code, _ = parse_runner_error_envelope(payload=decoded_err)
-        except httpx.HTTPError, ValueError:
-            raw_error_code = None
-        pending_cancel = await _run_owned_close_step(
-            coro=response.aclose(),
-            timeout_seconds=_CHAT_CLEANUP_GRACE_SECONDS,
-            step_label="non_2xx_response_aclose",
-        )
-        if pending_cancel is not None:
-            raise pending_cancel
+        raw_error_code, _ = await read_and_close_runner_rejection(response=response)
         error_code, execution_status = runner_http_error_outcome(status_code=status_code)
         http_frame = await _persist_failure_frame(
             database=database,
@@ -464,6 +393,7 @@ async def _open_runner_stream_or_failure(
             execution_status=execution_status,
             started=started,
             raw_error_code=raw_error_code,
+            runner_unreachable_url=None,
         )
         http_triple = (None, http_frame, False)
         return http_triple
@@ -479,7 +409,6 @@ async def _consume_upstream_sse_lines(
     request: ConsoleChatRequest,
     run_id: str,
     workspace_bound: bool,
-    timeout_seconds: float | None,
     started: float,
     runner_sync_body: RunnerCliConfigWireDict | None,
 ) -> AsyncIterator[tuple[bytes, bool]]:
@@ -491,7 +420,6 @@ async def _consume_upstream_sse_lines(
         request: Original ConsoleChatRequest.
         run_id: Gateway-generated run identifier.
         workspace_bound: True when workspace_path was bound.
-        timeout_seconds: Active per-turn CLI timeout.
         started: perf_counter start timestamp.
         runner_sync_body: Prepared Runner sync snapshot supplying registered HTTPS URLs.
     Return:
@@ -509,7 +437,6 @@ async def _consume_upstream_sse_lines(
                 request=request,
                 run_id=run_id,
                 workspace_bound=workspace_bound,
-                timeout_seconds=timeout_seconds,
                 started=started,
                 runner_sync_body=runner_sync_body,
             )
@@ -523,7 +450,6 @@ async def _consume_upstream_sse_lines(
             request=request,
             run_id=run_id,
             workspace_bound=workspace_bound,
-            timeout_seconds=timeout_seconds,
             started=started,
             runner_sync_body=runner_sync_body,
         )
@@ -538,9 +464,8 @@ async def stream_chat_turn_sse(
     runner_calling: RunnerCalling,
     runner_stream_calling: RunnerStreamCalling,
     runner_url: str,
-    orchestration_calling: OrchestrationCalling,
-    workspace_cwd: Path | None = None,
-    runner_effect: str | None = None,
+    workspace_cwd: Path | None,
+    runner_effect: str,
 ) -> AsyncIterator[bytes]:
     """Proxy live CLI activity from Runner /v1/runs/stream and persist final turn results.
 
@@ -550,35 +475,19 @@ async def stream_chat_turn_sse(
         runner_calling: Pooled Runner caller used for disconnect cancellation.
         runner_stream_calling: Pooled Runner SSE caller.
         runner_url: Configured Runner loopback origin for error messages.
-        orchestration_calling: Orchestration caller for custom effect resolution.
         workspace_cwd: Pre-resolved local directory or None.
-        runner_effect: Optional pre-resolved native CLI runner effort token.
+        runner_effect: Native CLI effort token resolved from the request effect.
     Return:
         Async iterator yielding UTF-8 SSE frames (`started`, `cli_event`, keepalive, `final`).
     """
     started = time.perf_counter()
-    resolved_cwd = (
-        workspace_cwd
-        if workspace_cwd is not None
-        else resolve_chat_working_directory(workspace_path=request.workspace_path)
-    )
-    resolved_effect = (
-        runner_effect
-        if runner_effect is not None
-        else await resolve_runner_effect(
-            effect=request.effect,
-            orchestration_calling=orchestration_calling,
-        )
-    )
     run_id = f"run-{uuid4().hex}"
-    timeout_seconds = active_chat_timeout_seconds()
     dispatch_context = await _prepare_stream_payload(
         database=database,
         request=request,
         run_id=run_id,
-        workspace_cwd=resolved_cwd,
-        timeout_seconds=timeout_seconds,
-        runner_effect=resolved_effect,
+        workspace_cwd=workspace_cwd,
+        runner_effect=runner_effect,
     )
 
     response: httpx.Response | None = None
@@ -597,6 +506,7 @@ async def stream_chat_turn_sse(
                 execution_status=ConsoleChatExecutionStatusEnum.FAILED,
                 started=started,
                 raw_error_code="MCP_CONFIG_SYNC_PENDING",
+                runner_unreachable_url=None,
             )
             return
         should_cancel_remote = True
@@ -620,8 +530,7 @@ async def stream_chat_turn_sse(
                 database=database,
                 request=request,
                 run_id=run_id,
-                workspace_bound=resolved_cwd is not None,
-                timeout_seconds=timeout_seconds,
+                workspace_bound=workspace_cwd is not None,
                 started=started,
                 runner_sync_body=dispatch_context.runner_sync_body,
             ):
@@ -641,6 +550,7 @@ async def stream_chat_turn_sse(
                 execution_status=execution_status,
                 started=started,
                 runner_unreachable_url=unreachable_url,
+                raw_error_code=None,
             )
             return
         if not reached_final:
@@ -650,6 +560,8 @@ async def stream_chat_turn_sse(
                 error_code=ConsoleChatErrorCodeEnum.CLI_FAILED,
                 execution_status=ConsoleChatExecutionStatusEnum.FAILED,
                 started=started,
+                raw_error_code=None,
+                runner_unreachable_url=None,
             )
     finally:
         await _cleanup_stream_resources(
@@ -732,10 +644,10 @@ class ConsoleChatStreamApplication:
                 runner_calling=self._runner_calling,
                 runner_stream_calling=self._runner_stream_calling,
                 runner_url=self._runner_url,
-                orchestration_calling=self._orchestration_calling,
                 workspace_cwd=workspace_cwd,
                 runner_effect=runner_effect,
             ),
             send_timeout_seconds=float(ConsoleChatBudgetEnum.STREAM_HEARTBEAT_SECONDS * 2),
+            on_close=None,
         )
         return result

@@ -106,8 +106,6 @@ _REQUEST_ID_PROPERTY = McpToolPropertySchema(
 def create_organization_input_schema() -> McpToolInputSchema:
     """Build input schema for heterarchy_create_organization.
 
-    Args:
-        None.
     Return:
         McpToolInputSchema for project-backed Native Organization creation.
     """
@@ -148,8 +146,6 @@ def create_organization_input_schema() -> McpToolInputSchema:
 def create_organization_team_input_schema() -> McpToolInputSchema:
     """Build input schema for heterarchy_create_organization_team.
 
-    Args:
-        None.
     Return:
         McpToolInputSchema for Native Organization Team creation.
     """
@@ -202,8 +198,6 @@ def create_organization_team_input_schema() -> McpToolInputSchema:
 def add_organization_team_member_input_schema() -> McpToolInputSchema:
     """Build input schema for heterarchy_add_organization_team_member.
 
-    Args:
-        None.
     Return:
         McpToolInputSchema for adding one member to a Native Organization Team.
     """
@@ -230,8 +224,6 @@ def add_organization_team_member_input_schema() -> McpToolInputSchema:
 def delete_organization_input_schema() -> McpToolInputSchema:
     """Build input schema for heterarchy_delete_organization.
 
-    Args:
-        None.
     Return:
         McpToolInputSchema for authoritative Native Organization hard-deletion.
     """
@@ -249,8 +241,6 @@ def delete_organization_input_schema() -> McpToolInputSchema:
 def delete_organization_team_input_schema() -> McpToolInputSchema:
     """Build input schema for heterarchy_delete_organization_team.
 
-    Args:
-        None.
     Return:
         McpToolInputSchema for deleting a Native Organization Team.
     """

@@ -58,15 +58,8 @@ from app.shared.ingredient_element.orchestration.situation_board_enums import (
 _WORKSPACES_PATH = "/internal/v1/workspaces"
 
 
-def _require_drill_down_uuid(*, value: UUID | None, label: str) -> UUID:
-    """Require a non-null UUID on a validated drill-down variant."""
-    if value is None:
-        raise ValueError(f"{label} is required for this Situation Board drill-down target")
-    return value
-
-
-def _require_drill_down_str(*, value: str | None, label: str) -> str:
-    """Require a non-null identifier string on a validated drill-down variant."""
+def _require_drill_down[ValueT](*, value: ValueT | None, label: str) -> ValueT:
+    """Require a non-null identifier on a validated drill-down variant."""
     if value is None:
         raise ValueError(f"{label} is required for this Situation Board drill-down target")
     return value
@@ -77,7 +70,7 @@ def _to_drill_down_dto(*, drill_down: SituationBoardDrillDownSchema) -> Situatio
     match SituationBoardDrillDownTargetEnum(drill_down.target):
         case SituationBoardDrillDownTargetEnum.DAG_RUN:
             result: SituationBoardDrillDownDto = DagRunDrillDownDto(
-                dag_run_id=_require_drill_down_uuid(
+                dag_run_id=_require_drill_down(
                     value=drill_down.dag_run_id, label="drillDown.dagRunId"
                 ),
                 organization_id=drill_down.organization_id,
@@ -85,7 +78,7 @@ def _to_drill_down_dto(*, drill_down: SituationBoardDrillDownSchema) -> Situatio
             )
         case SituationBoardDrillDownTargetEnum.GOVERNANCE:
             result = GovernanceDrillDownDto(
-                organization_id=_require_drill_down_uuid(
+                organization_id=_require_drill_down(
                     value=drill_down.organization_id, label="drillDown.organizationId"
                 ),
                 team_id=drill_down.team_id,
@@ -93,29 +86,27 @@ def _to_drill_down_dto(*, drill_down: SituationBoardDrillDownSchema) -> Situatio
             )
         case SituationBoardDrillDownTargetEnum.DECISION_INBOX:
             result = DecisionInboxDrillDownDto(
-                organization_id=_require_drill_down_uuid(
+                organization_id=_require_drill_down(
                     value=drill_down.organization_id, label="drillDown.organizationId"
                 ),
-                decision_id=_require_drill_down_uuid(
+                decision_id=_require_drill_down(
                     value=drill_down.decision_id, label="drillDown.decisionId"
                 ),
                 team_id=drill_down.team_id,
             )
         case SituationBoardDrillDownTargetEnum.MISSION:
             result = MissionDrillDownDto(
-                organization_id=_require_drill_down_uuid(
+                organization_id=_require_drill_down(
                     value=drill_down.organization_id, label="drillDown.organizationId"
                 ),
-                team_id=_require_drill_down_uuid(
-                    value=drill_down.team_id, label="drillDown.teamId"
-                ),
-                mission_id=_require_drill_down_uuid(
+                team_id=_require_drill_down(value=drill_down.team_id, label="drillDown.teamId"),
+                mission_id=_require_drill_down(
                     value=drill_down.mission_id, label="drillDown.missionId"
                 ),
             )
         case SituationBoardDrillDownTargetEnum.DISCUSSION:
             result = DiscussionDrillDownDto(
-                discussion_session_id=_require_drill_down_str(
+                discussion_session_id=_require_drill_down(
                     value=drill_down.discussion_session_id, label="drillDown.discussionSessionId"
                 ),
                 organization_id=drill_down.organization_id,
@@ -123,7 +114,7 @@ def _to_drill_down_dto(*, drill_down: SituationBoardDrillDownSchema) -> Situatio
             )
         case SituationBoardDrillDownTargetEnum.SCHEDULE:
             result = ScheduleDrillDownDto(
-                schedule_id=_require_drill_down_str(
+                schedule_id=_require_drill_down(
                     value=drill_down.schedule_id, label="drillDown.scheduleId"
                 ),
                 organization_id=drill_down.organization_id,
@@ -230,6 +221,9 @@ class OrganizationSituationBoardApplication:
             parse_result=partial(_parse_workspace_situation_board, workspace_id=workspace_id),
             result_statuses=(status.HTTP_200_OK,),
             workspace_id=workspace_id,
+            body=None,
+            params=None,
+            validate_result_status=None,
         )
         return result
 

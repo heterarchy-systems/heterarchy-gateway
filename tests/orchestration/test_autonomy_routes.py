@@ -18,17 +18,13 @@ _GOAL_ID = "00000000-0000-7000-8000-000000000002"
 _NODE_ID = "00000000-0000-7000-8000-000000000003"
 _ASSIGNMENT_ID = "00000000-0000-7000-8000-000000000004"
 _PROFILE_ID = "00000000-0000-7000-8000-000000000005"
-_PARTICIPANT_ID = "00000000-0000-7000-8000-000000000006"
-_PARTICIPATION_ID = "00000000-0000-7000-8000-000000000007"
-_AGENT_ID = "00000000-0000-7000-8000-000000000008"
-_SESSION_ID = "00000000-0000-7000-8000-000000000009"
 _REQUEST_ID = "00000000-0000-7000-8000-000000000010"
 
 
 def _build_client(
     routes: RouteResponseTable,
     *,
-    on_match: Callable[[httpx.Request], None] | None = None,
+    on_match: Callable[[httpx.Request], None] | None,
 ) -> TestClient:
     return (
         GatewayTestClientBuilder()
@@ -58,7 +54,7 @@ def test_scope_list_returns_source_root_array() -> None:
             ],
         ),
     }
-    client = _build_client(routes)
+    client = _build_client(routes, on_match=None)
 
     with client:
         response = client.get(
@@ -98,7 +94,7 @@ def test_scope_list_rejects_duplicate_inactive_and_over_limit_projections() -> N
     }
 
     for payload in cases.values():
-        client = _build_client({("GET", source_path): (200, payload)})
+        client = _build_client({("GET", source_path): (200, payload)}, on_match=None)
         with client:
             response = client.get("/orchestrations/workspaces/scopes")
         assert response.status_code == 502
@@ -124,7 +120,7 @@ def test_scope_registration_returns_matching_source_scope() -> None:
         "replayed": False,
     }
     routes: RouteResponseTable = {("POST", source_path): (200, source_result)}
-    client = _build_client(routes)
+    client = _build_client(routes, on_match=None)
 
     with client:
         response = client.post(
@@ -155,7 +151,7 @@ def test_scope_registration_rejects_nonadvancing_source_revision() -> None:
         "updatedAtMs": 1700,
         "replayed": False,
     }
-    client = _build_client({("POST", source_path): (200, source_result)})
+    client = _build_client({("POST", source_path): (200, source_result)}, on_match=None)
 
     with client:
         response = client.post(
@@ -182,7 +178,7 @@ def test_missing_scope_query_normalizes_source_omission_to_null() -> None:
     routes: RouteResponseTable = {
         ("GET", source_path): (200, {"workspaceId": _WORKSPACE_ID}),
     }
-    client = _build_client(routes)
+    client = _build_client(routes, on_match=None)
 
     with client:
         response = client.get(f"/orchestrations/workspaces/{_WORKSPACE_ID}/scopes")
@@ -199,7 +195,7 @@ def test_scope_query_rejects_workspace_id_outside_the_route_path() -> None:
             {"workspaceId": "00000000-0000-7000-8000-000000000021"},
         ),
     }
-    client = _build_client(routes)
+    client = _build_client(routes, on_match=None)
 
     with client:
         response = client.get(f"/orchestrations/workspaces/{_WORKSPACE_ID}/scopes")
@@ -333,7 +329,7 @@ def test_snapshot_readback_validates_exact_attempt_and_record_fields() -> None:
 
     for name, (payload, expected_status) in cases.items():
         routes: RouteResponseTable = {("GET", source_path): (200, payload)}
-        with _build_client(routes) as client:
+        with _build_client(routes, on_match=None) as client:
             response = client.get(
                 f"/orchestrations/workspaces/{_WORKSPACE_ID}/execution-snapshots",
                 params=params,
@@ -345,7 +341,7 @@ def test_snapshot_readback_validates_exact_attempt_and_record_fields() -> None:
             assert response.json()["code"] == "orchestration_invalid_payload", name
             assert response.json()["workspace_id"] == _WORKSPACE_ID, name
 
-    with _build_client({}) as client:
+    with _build_client({}, on_match=None) as client:
         for name in ("nil_snapshot", "zero_revision"):
             payload = cases[name][0]
             diagnostic = client.post(
@@ -372,7 +368,7 @@ def test_snapshot_query_rejects_missing_duplicate_and_unknown_keys() -> None:
     }
 
     for params in cases.values():
-        client = _build_client({})
+        client = _build_client({}, on_match=None)
         with client:
             response = client.get(path, params=params)
         assert response.status_code == 422
@@ -387,7 +383,7 @@ def test_snapshot_validation_conflict_preserves_typed_source_body() -> None:
         "record": None,
     }
     routes: RouteResponseTable = {("POST", source_path): (409, rejection)}
-    client = _build_client(routes)
+    client = _build_client(routes, on_match=None)
     request_body = {
         "requestId": _REQUEST_ID,
         "snapshotId": "00000000-0000-7000-8000-000000000012",
@@ -461,7 +457,7 @@ def test_snapshot_prepare_returns_committed_record() -> None:
     routes: RouteResponseTable = {
         ("POST", f"{workspace_path}/execution-snapshots"): (200, source_result),
     }
-    client = _build_client(routes)
+    client = _build_client(routes, on_match=None)
     request_body = {
         "requestId": _REQUEST_ID,
         "snapshotId": snapshot_id,
@@ -607,7 +603,9 @@ def test_snapshot_prepare_rejects_invalid_status_and_result_pairs() -> None:
 
     for response_case in cases.values():
         status_code, source_payload = response_case
-        client = _build_client({("POST", source_path): (status_code, source_payload)})
+        client = _build_client(
+            {("POST", source_path): (status_code, source_payload)}, on_match=None
+        )
         with client:
             response = client.post(
                 f"/orchestrations/workspaces/{_WORKSPACE_ID}/execution-snapshots",
@@ -624,7 +622,7 @@ def test_malformed_scope_result_is_rejected_as_invalid_upstream_payload() -> Non
             [{"workspaceId": "not-a-uuid"}],
         ),
     }
-    client = _build_client(routes)
+    client = _build_client(routes, on_match=None)
 
     with client:
         response = client.get("/orchestrations/workspaces/scopes")
@@ -684,14 +682,14 @@ def test_snapshot_purge_forwards_by_ids_dag_run_and_combined_payloads() -> None:
         ("boolean_count", {"purgedCount": True}),
         ("extra_field", {"purgedCount": 1, "extra": "nope"}),
     ):
-        client = _build_client({("POST", source_path): (200, bad_reply)})
+        client = _build_client({("POST", source_path): (200, bad_reply)}, on_match=None)
         with client:
             response = client.post(public_path, json={"dagRunId": dag_run_id})
         assert response.status_code == 502, bad_reply_name
         assert response.json()["code"] == "orchestration_invalid_payload", bad_reply_name
         assert response.json()["workspace_id"] == _WORKSPACE_ID, bad_reply_name
 
-    with _build_client({}) as client:
+    with _build_client({}, on_match=None) as client:
         valid_diag = client.post(
             "/diagnostics/contracts/orchestration.execution_snapshot_purge/validate",
             json={"value": {"purgedCount": 3}},
@@ -815,7 +813,8 @@ def test_snapshot_prepare_rejects_retired_models_and_allows_active_models() -> N
     ):
         captured: list[httpx.Request] = []
         client = _build_client(
-            {("POST", source_path): (200, source_result)}, on_match=captured.append
+            {("POST", source_path): (200, source_result)},
+            on_match=captured.append,
         )
         with client:
             response = client.post(public_path, json={**base_body, "resolvedModel": active_model})

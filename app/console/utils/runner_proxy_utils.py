@@ -251,10 +251,9 @@ def build_runner_run_payload(
     binary_override: str | None,
     prompt: str,
     workspace_path: str | None,
-    timeout_seconds: float | None,
     mcp_mount_policy: RunnerMcpMountPolicyWireDict,
-    runner_effect: str | None = None,
-    mcp_profile_hash: str | None = None,
+    runner_effect: str,
+    mcp_profile_hash: str | None,
 ) -> RunnerRunRequestWireDict:
     """Build a strict heterarchy-runner RunRequest payload from a validated chat turn.
 
@@ -264,29 +263,25 @@ def build_runner_run_payload(
         binary_override: Optional user-registered binary path stored in HubMetaORM.
         prompt: Skill-enriched and budget-bounded prompt string.
         workspace_path: Verified local directory path or None.
-        timeout_seconds: Optional turn timeout in seconds.
         mcp_mount_policy: Explicit per-run MCP mount server_ids and read-only enforcement.
-        runner_effect: Optional translated native CLI runner effort token overriding
-            ``request.effect`` when a custom catalog effect key is selected.
+        runner_effect: Native CLI effort token resolved from the request effect.
         mcp_profile_hash: Optional workspace/role MCP profile hash isolating warm sessions.
     Return:
         Closed RunnerRunRequestWireDict matching Runner POST /v1/runs schema.
     """
-    timeout_ms = max(1, int(timeout_seconds * 1000)) if timeout_seconds is not None else None
     image_paths_wire: list[JsonValue] = list(request.image_paths)
-    effective_runner_effect = runner_effect if runner_effect is not None else request.effect
     canonical_workspace_id = parse_optional_workspace_uuid_str(workspace_id=request.workspace_id)
     result = RunnerRunRequestWireDict(
         run_id=run_id,
         provider=request.provider.value,
         binary_override=binary_override,
         model_id=request.model_id,
-        effect=effective_runner_effect,
+        effect=runner_effect,
         workspace_path=workspace_path,
         approval_mode=request.approval_mode.value,
         enable_web_search=request.enable_web_search,
         prompt=prompt,
-        timeout_ms=timeout_ms,
+        timeout_ms=None,
         image_paths=image_paths_wire,
         mcp_mount_policy=mcp_mount_policy,
     )
@@ -299,20 +294,15 @@ def build_runner_run_payload(
 
 def runner_http_timeout_seconds(
     *,
-    turn_timeout_seconds: float | None,
     default_http_timeout_seconds: float,
 ) -> float:
     """Compute the HTTP exchange timeout for a blocking POST /v1/runs call.
 
     Args:
-        turn_timeout_seconds: Optional per-turn CLI deadline in seconds.
         default_http_timeout_seconds: Configured baseline Gateway HTTP timeout.
     Return:
         Bounded HTTP client timeout covering the Runner turn plus IPC headroom.
     """
-    if turn_timeout_seconds is not None:
-        result = max(turn_timeout_seconds + 5.0, default_http_timeout_seconds)
-        return result
     result = max(_DEFAULT_BLOCKING_HTTP_TIMEOUT_SECONDS, default_http_timeout_seconds)
     return result
 
@@ -387,14 +377,12 @@ def map_runner_error_code(
 def parse_runner_run_response(
     *,
     payload: JsonValue,
-    fallback_run_id: str,
     fallback_latency_ms: int,
 ) -> RunnerChatResult:
     """Parse and validate a Runner CliRunResponse JSON object.
 
     Args:
         payload: Decoded JSON payload from POST /v1/runs or SSE final frame.
-        fallback_run_id: Request run_id used if payload omits it.
         fallback_latency_ms: Measured gateway elapsed time fallback.
     Return:
         Structured RunnerChatResult ready for persistence.
@@ -402,7 +390,6 @@ def parse_runner_run_response(
     obj: JsonObject | None = as_json_object(value=payload)
     if obj is None:
         fallback_result = RunnerChatResult(
-            run_id=fallback_run_id,
             execution_status=ConsoleChatExecutionStatusEnum.FAILED,
             error_code=ConsoleChatErrorCodeEnum.CLI_FAILED,
             raw_error_code="CLI_FAILED",
@@ -423,9 +410,7 @@ def parse_runner_run_response(
     error_code, raw_error_code = map_runner_error_code(raw_error_code=obj.get("error_code"))
     raw_latency = optional_strict_int(value=obj.get("latency_ms"))
     latency_ms = max(0, raw_latency) if raw_latency is not None else max(0, fallback_latency_ms)
-    run_id = optional_non_empty_str(value=obj.get("run_id")) or fallback_run_id
     result = RunnerChatResult(
-        run_id=run_id,
         execution_status=execution_status,
         error_code=error_code,
         raw_error_code=raw_error_code,
@@ -471,14 +456,12 @@ def runner_http_error_outcome(
 
 def runner_http_failure_result(
     *,
-    run_id: str,
     status_code: int,
     latency_ms: int,
 ) -> RunnerChatResult:
     """Build a failed RunnerChatResult for a non-2xx Runner HTTP status code.
 
     Args:
-        run_id: Gateway-generated run identifier.
         status_code: Non-2xx HTTP status code returned by Runner.
         latency_ms: Elapsed milliseconds before failure.
     Return:
@@ -486,7 +469,6 @@ def runner_http_failure_result(
     """
     error_code, execution_status = runner_http_error_outcome(status_code=status_code)
     result = RunnerChatResult(
-        run_id=run_id,
         execution_status=execution_status,
         error_code=error_code,
         raw_error_code=error_code.name,
@@ -533,7 +515,6 @@ def runner_transport_error_outcome(
 
 def runner_transport_failure_result(
     *,
-    run_id: str,
     error: BaseExcept,
     runner_url: str,
     latency_ms: int,
@@ -541,7 +522,6 @@ def runner_transport_failure_result(
     """Build a failed RunnerChatResult and optional unreachable URL from a BaseExcept failure.
 
     Args:
-        run_id: Gateway-generated run identifier.
         error: Raised BaseExcept from RunnerCalling.
         runner_url: Configured Runner daemon origin.
         latency_ms: Elapsed milliseconds before failure.
@@ -554,7 +534,6 @@ def runner_transport_failure_result(
     )
     result = (
         RunnerChatResult(
-            run_id=run_id,
             execution_status=execution_status,
             error_code=error_code,
             raw_error_code=error_code.name,
@@ -574,16 +553,14 @@ def build_chat_error_reply(
     *,
     request: ConsoleChatRequest,
     error_code: ConsoleChatErrorCodeEnum,
-    timeout_seconds: float | None,
-    raw_error_code: str | None = None,
-    runner_unreachable_url: str | None = None,
+    raw_error_code: str | None,
+    runner_unreachable_url: str | None,
 ) -> str:
     """Build an honest actionable failure message without leaking raw CLI stderr secrets.
 
     Args:
         request: Current validated console chat request.
         error_code: Mapped Gateway error code.
-        timeout_seconds: Optional configured CLI timeout in seconds.
         raw_error_code: Optional Runner uppercase error code for specialized messages.
         runner_unreachable_url: Configured Runner origin when Runner could not be reached.
     Return:
@@ -609,11 +586,6 @@ def build_chat_error_reply(
     if raw_error_code is not None and raw_error_code in specialized:
         result = specialized[raw_error_code]
         return result
-    timeout_detail = (
-        f"{cli_name} did not finish within {timeout_seconds:g} seconds. "
-        if timeout_seconds is not None
-        else f"{cli_name} timed out before finishing. "
-    )
     messages_by_code: dict[ConsoleChatErrorCodeEnum, str] = {
         ConsoleChatErrorCodeEnum.CLI_NOT_FOUND: (
             f"{cli_name} was not found or its registered path is not executable. "
@@ -628,7 +600,7 @@ def build_chat_error_reply(
             f"model access, CLI login, and the executable path under {guidance}."
         ),
         ConsoleChatErrorCodeEnum.CLI_TIMEOUT: (
-            f"{timeout_detail}Check model route, network, and CLI login under {guidance}, then retry."
+            f"{cli_name} timed out before finishing. Check model route, network, and CLI login under {guidance}, then retry."
         ),
         ConsoleChatErrorCodeEnum.CLI_OUTPUT_LIMIT: (
             f"{cli_name} exceeded the bounded output limit and was stopped. Shorten the prompt "

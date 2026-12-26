@@ -391,7 +391,10 @@ def test_mission_replies_violating_the_strict_schema_or_identity_are_bad_gateway
     for label, (method, suffix, reply) in broken.items():
         captured: Captured = []
         body = _evaluate_body(revalidated=None) if method == "POST" else None
-        with _build_client({(method, f"{_INTERNAL}{suffix}"): (200, reply)}, captured) as client:
+        with _build_client(
+            {(method, f"{_INTERNAL}{suffix}"): (200, reply)},
+            captured,
+        ) as client:
             response = client.request(method, f"{_PUBLIC}{suffix}", json=body)
         assert response.status_code == status.HTTP_502_BAD_GATEWAY, (label, response.text)
         assert response.json()["code"] == "orchestration_invalid_payload", label

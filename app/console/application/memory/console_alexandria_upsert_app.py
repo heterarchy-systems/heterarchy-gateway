@@ -23,10 +23,12 @@ def alexandria_error_from_exchange(*, exchange: UpstreamJsonExchange) -> BaseExc
         Structured BaseExcept preserving Alexandria status and diagnostic message.
     """
     obj = as_json_object(value=exchange.payload) or {}
+    detail = as_json_object(value=obj.get("detail")) or {}
     code = optional_non_empty_str(value=obj.get("code")) or "ALEXANDRIA_REQUEST_FAILED"
     message = (
         optional_non_empty_str(value=obj.get("message"))
         or optional_non_empty_str(value=obj.get("detail"))
+        or optional_non_empty_str(value=detail.get("error_code"))
         or f"Alexandria ADR upsert failed with HTTP {exchange.status_code}"
     )
     retryable = exchange.status_code >= status.HTTP_500_INTERNAL_SERVER_ERROR
@@ -43,7 +45,7 @@ def extract_alexandria_note_receipt(*, payload: JsonValue) -> DiscussionAdrRecei
     """Extract and validate receipt fields from Alexandria ObsidianNoteWriteResponse.
 
     Args:
-        payload: Decoded JSON response from POST /obsidian/notes/upsert.
+        payload: Decoded JSON response from POST /obsidian/notes/update.
     Return:
         Validated DiscussionAdrReceiptSchema recording persisted note metadata.
     """
@@ -88,7 +90,7 @@ async def upsert_verified_alexandria_note(
 
     Args:
         alexandria_calling: Pooled caller targeting Alexandria HTTP API.
-        body: Validated ``ObsidianWriteNoteRequest`` JSON body with ``idempotency_key``.
+        body: Validated ``ObsidianWriteNoteRequest`` JSON body with ``upsert`` set to true.
         timeout_seconds: Upstream request deadline in seconds.
         max_response_bytes: Maximum accepted response body size in bytes.
     Return:

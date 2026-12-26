@@ -30,6 +30,10 @@ from app.console.schema.discussion.console_discussion_request_schema import (
     DiscussionSeatSpecInputSchema,
 )
 from app.console.schema.hub.console_schedule_schema import ScheduledDagRequest
+from app.orchestration.application.inner_dto.types.organization.organization_native_types import (
+    OrganizationLedgerResponseDict,
+    OrganizationTeamDict,
+)
 from app.orchestration.application.organization.organization_native_app import (
     OrganizationNativeApplication,
 )
@@ -115,11 +119,72 @@ def _parse_profile_id(*, raw_value: str | None, team_name: str) -> UUID:
     return result
 
 
+def _orchestrator_seat(*, ledger: OrganizationLedgerResponseDict, role: str) -> NativeTeamSeat:
+    """Build the seat of the Organization's CEO orchestrator."""
+    orchestrator = ledger["organization"]["orchestrator"]
+    return NativeTeamSeat(
+        profile_id=UUID(orchestrator["profileId"]),
+        display_name=orchestrator["displayName"],
+        role=role,
+    )
+
+
+def _bound_organizer_seat(
+    *,
+    ledger: OrganizationLedgerResponseDict,
+    members: tuple[NativeTeamSeat, ...],
+    organizer_profile_id: str,
+) -> NativeTeamSeat:
+    """Find the bound organizer as the CEO, a member of this team, or of another active team."""
+    organizer_id = parse_canonical_non_nil_uuid(raw_value=organizer_profile_id)
+    if organizer_id is None:
+        raise ScheduleBlockedPreflightError(
+            "blocked_organizer_invalid: bound organizer_profile_id is not a canonical UUID"
+        )
+    ceo = _orchestrator_seat(ledger=ledger, role="CEO · 오케스트레이터")
+    for seat in (ceo, *members):
+        if seat.profile_id == organizer_id:
+            return seat
+    for team in ledger["teams"]:
+        if team["team"]["state"] != TeamStateEnum.ACTIVE.value:
+            continue
+        for member in team["members"]:
+            if member["profileId"] == str(organizer_id):
+                return NativeTeamSeat(
+                    profile_id=organizer_id,
+                    display_name=member["displayName"],
+                    role=member["role"] or team["team"]["name"],
+                )
+    raise ScheduleBlockedPreflightError(
+        f"blocked_organizer_not_in_org: scheduled organizer '{organizer_id}' is no longer in "
+        f"Organization '{ledger['organization']['displayName']}'"
+    )
+
+
+def _default_coordinator_seat(
+    *,
+    ledger: OrganizationLedgerResponseDict,
+    team: OrganizationTeamDict,
+    members: tuple[NativeTeamSeat, ...],
+) -> NativeTeamSeat:
+    """Return the ACTIVE team leader, or the CEO while the team has no active leader."""
+    leadership = team["leadership"]
+    if leadership["state"] != OrganizationTeamLeadershipStateEnum.ACTIVE.value:
+        return _orchestrator_seat(ledger=ledger, role="Orchestrator")
+    for seat in members:
+        if str(seat.profile_id) == leadership["leaderProfileId"]:
+            return seat
+    raise ScheduleBlockedPreflightError(
+        f"blocked_team_leader_unresolved: native team '{team['team']['name']}' "
+        "leader is not a joined member"
+    )
+
+
 async def resolve_native_team_roster(
     *,
     calling: OrchestrationCalling,
     target: NativeTeamTarget,
-    organizer_profile_id: str | None = None,
+    organizer_profile_id: str | None,
 ) -> NativeTeamRoster:
     """Read the Organization ledger and resolve one active native Team's roster and organizer.
 
@@ -171,81 +236,17 @@ async def resolve_native_team_roster(
         raise ScheduleBlockedPreflightError(
             f"blocked_team_empty: native team '{team_name}' has 0 joined members"
         )
-    orchestrator = ledger["organization"]["orchestrator"]
-    orch_uuid = UUID(orchestrator["profileId"])
     if organizer_profile_id is not None and organizer_profile_id.strip():
-        req_uuid = parse_canonical_non_nil_uuid(raw_value=organizer_profile_id)
-        if req_uuid is None:
-            raise ScheduleBlockedPreflightError(
-                "blocked_organizer_invalid: bound organizer_profile_id is not a canonical UUID"
-            )
-        if req_uuid == orch_uuid:
-            return NativeTeamRoster(
-                team_name=team_name,
-                coordinator=NativeTeamSeat(
-                    profile_id=orch_uuid,
-                    display_name=orchestrator["displayName"],
-                    role="CEO · 오케스트레이터",
-                ),
-                members=members,
-            )
-        in_target = next((seat for seat in members if seat.profile_id == req_uuid), None)
-        if in_target is not None:
-            return NativeTeamRoster(
-                team_name=team_name,
-                coordinator=in_target,
-                members=tuple(seat for seat in members if seat.profile_id != req_uuid),
-            )
-        for other_team in ledger["teams"]:
-            if other_team["team"]["state"] != TeamStateEnum.ACTIVE.value:
-                continue
-            for member in other_team["members"]:
-                if member["profileId"] == str(req_uuid):
-                    return NativeTeamRoster(
-                        team_name=team_name,
-                        coordinator=NativeTeamSeat(
-                            profile_id=req_uuid,
-                            display_name=member["displayName"],
-                            role=member["role"] or other_team["team"]["name"],
-                        ),
-                        members=members,
-                    )
-        raise ScheduleBlockedPreflightError(
-            f"blocked_organizer_not_in_org: scheduled organizer '{req_uuid}' is no longer in "
-            f"Organization '{ledger['organization']['displayName']}'"
+        coordinator = _bound_organizer_seat(
+            ledger=ledger, members=members, organizer_profile_id=organizer_profile_id
         )
-
-    leadership = team["leadership"]
-    if leadership["state"] != OrganizationTeamLeadershipStateEnum.ACTIVE.value:
-        result = NativeTeamRoster(
-            team_name=team_name,
-            coordinator=NativeTeamSeat(
-                profile_id=orch_uuid,
-                display_name=orchestrator["displayName"],
-                role="Orchestrator",
-            ),
-            members=members,
-        )
-        return result
-    leader_profile = leadership["leaderProfileId"]
-    leader = next(
-        (
-            seat
-            for seat in members
-            if leader_profile is not None and str(seat.profile_id) == leader_profile
-        ),
-        None,
-    )
-    if leader is None:
-        raise ScheduleBlockedPreflightError(
-            f"blocked_team_leader_unresolved: native team '{team_name}' leader is not a joined member"
-        )
-    result = NativeTeamRoster(
+    else:
+        coordinator = _default_coordinator_seat(ledger=ledger, team=team, members=members)
+    return NativeTeamRoster(
         team_name=team_name,
-        coordinator=leader,
-        members=tuple(seat for seat in members if seat is not leader),
+        coordinator=coordinator,
+        members=tuple(seat for seat in members if seat is not coordinator),
     )
-    return result
 
 
 def _seat_label(*, seat: NativeTeamSeat, profile_label: str) -> str:
@@ -269,7 +270,7 @@ async def apply_native_team_roster_to_discussion_request(
     target: NativeTeamTarget,
     orchestration_calling: OrchestrationCalling,
     database: ConsoleDatabase,
-    organizer_profile_id: str | None = None,
+    organizer_profile_id: str | None,
 ) -> CreateDiscussionRequest:
     """Seat the bound schedule organizer (or team leader/CEO) as Moderator and members as debaters.
 
@@ -398,8 +399,8 @@ async def resolve_scheduled_dag_launch_model_config(
     orchestration_calling: OrchestrationCalling,
     request: ScheduledDagRequest,
     organization_id: UUID | None,
-    team_id: UUID | None = None,
-    organizer_profile_id: str | None = None,
+    team_id: UUID | None,
+    organizer_profile_id: str | None,
 ) -> ResolvedScheduledDagLaunchModelConfig:
     """Resolve the bound organizer's live coordinator model for a scheduled DAG without fallbacks.
 

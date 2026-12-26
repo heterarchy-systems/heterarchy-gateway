@@ -217,7 +217,6 @@ async def _dispatch_doctor_action(
     orchestration_calling: OrchestrationCalling,
     alexandria_calling: AlexandriaCalling,
     reconciler: ConsoleNotificationReconciler,
-    redis_url: str,
     redis_pool: RedisConnectionPool,
     recipient_id: str,
     authorization: str | None,
@@ -235,7 +234,6 @@ async def _dispatch_doctor_action(
         orchestration_calling: Request-scoped Orchestration caller.
         alexandria_calling: Pooled Alexandria caller.
         reconciler: Application-scoped notification reconciler.
-        redis_url: Configured Redis TCP endpoint URL.
         redis_pool: Shared Redis connection pool.
         recipient_id: Local OS account recipient identifier.
         authorization: Optional forwarded Orchestration bearer token.
@@ -255,7 +253,6 @@ async def _dispatch_doctor_action(
     if action == DoctorActionKindEnum.RECONCILE_NOTIFICATIONS:
         return await run_reconcile_notifications(
             receipt_id=receipt_id,
-            redis_url=redis_url,
             redis_pool=redis_pool,
             reconciler=reconciler,
             recipient_id=recipient_id,
@@ -286,7 +283,6 @@ class ConsoleDoctorPlaybookApplication:
         orchestration_calling: OrchestrationCalling,
         alexandria_calling: AlexandriaCalling,
         reconciler: ConsoleNotificationReconciler,
-        redis_url: str,
         redis_pool: RedisConnectionPool,
     ) -> None:
         """Bind Console storage, lock registry, callers, and notification reconciler.
@@ -299,7 +295,6 @@ class ConsoleDoctorPlaybookApplication:
             orchestration_calling: Request-scoped Orchestration caller.
             alexandria_calling: Pooled Alexandria API caller.
             reconciler: Application-scoped notification reconciler.
-            redis_url: Configured Redis TCP endpoint URL.
             redis_pool: Shared Redis connection pool.
         Return:
             None.
@@ -311,7 +306,6 @@ class ConsoleDoctorPlaybookApplication:
         self._orchestration_calling = orchestration_calling
         self._alexandria_calling = alexandria_calling
         self._reconciler = reconciler
-        self._redis_url = redis_url
         self._redis_pool = redis_pool
 
     async def execute_action(
@@ -343,7 +337,6 @@ class ConsoleDoctorPlaybookApplication:
             orchestration_calling=self._orchestration_calling,
             alexandria_calling=self._alexandria_calling,
             reconciler=self._reconciler,
-            redis_url=self._redis_url,
             redis_pool=self._redis_pool,
             recipient_id=recipient_id,
             authorization=authorization,

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+from dataclasses import dataclass
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
@@ -41,6 +43,7 @@ from app.shared.ingredient_element.gateway.console_hub_enums import (
     ScheduleTier0PromptTagEnum,
 )
 
+_LOGGER = logging.getLogger(__name__)
 _UNRESOLVED_STATUSES = (
     ScheduleOccurrenceStatusEnum.WAITING_EXECUTOR.value,
     ScheduleOccurrenceStatusEnum.DISPATCHING.value,
@@ -74,16 +77,56 @@ def _occurrence_item(*, row: ScheduledOccurrenceORM) -> ScheduledOccurrenceItem:
     return result
 
 
+async def block_waiting_occurrence(
+    *,
+    session: AsyncSession,
+    row: ScheduledOccurrenceORM,
+    error: str,
+    now_ms: int,
+) -> None:
+    """Record a proven pre-effect validation failure on a still-waiting row; no commit.
+
+    Args:
+        session: Open async console database session.
+        row: Waiting ScheduledOccurrenceORM row that cannot be executed.
+        error: Sanitized pre-effect block reason.
+        now_ms: Current Unix epoch timestamp in milliseconds.
+    """
+    changed_id = await session.scalar(
+        update(ScheduledOccurrenceORM)
+        .where(
+            ScheduledOccurrenceORM.occurrence_id == row.occurrence_id,
+            ScheduledOccurrenceORM.status == ScheduleOccurrenceStatusEnum.WAITING_EXECUTOR.value,
+            ScheduledOccurrenceORM.revision == row.revision,
+        )
+        .values(
+            status=ScheduleOccurrenceStatusEnum.BLOCKED.value,
+            error=error[:1_000],
+            updated_at_ms=now_ms,
+            revision=ScheduledOccurrenceORM.revision + 1,
+        )
+        .returning(ScheduledOccurrenceORM.occurrence_id)
+        .execution_options(synchronize_session=False)
+    )
+    schedule = await session.get(ScheduleORM, row.schedule_id) if changed_id is not None else None
+    if schedule is not None:
+        schedule.last_run_at_ms = now_ms
+        schedule.last_run_status = ScheduleOccurrenceStatusEnum.BLOCKED.value
+        schedule.updated_at_ms = now_ms
+
+
 async def load_pending_occurrences(
     *,
     session: AsyncSession,
     limit: int,
+    now_ms: int,
 ) -> PendingScheduleRunsResponse:
-    """Return a bounded ordered page of admitted, unclaimed occurrences.
+    """Return a bounded ordered page of unclaimed occurrences, blocking unreadable ones.
 
     Args:
         session: Open async console database session.
         limit: Maximum number of waiting occurrences to fetch.
+        now_ms: Current Unix epoch timestamp in milliseconds.
     Return:
         PendingScheduleRunsResponse containing waiting runs.
     """
@@ -107,19 +150,115 @@ async def load_pending_occurrences(
     )
     pending: list[PendingScheduleRun] = []
     for row in rows:
-        action = TypeAdapter(ScheduledAction).validate_json(row.action_json)
-        pending.append(
-            PendingScheduleRun(
+        try:
+            run = PendingScheduleRun(
                 occurrence=_occurrence_item(row=row),
-                action=action,
+                action=TypeAdapter(ScheduledAction).validate_json(row.action_json),
                 workspace_id=row.workspace_id,
                 workspace_name=row.workspace_name,
                 prompt_text=row.prompt_text,
                 skill_ids=list(row.skill_ids_json),
             )
-        )
+        except ValidationError:
+            _LOGGER.warning("Blocking invalid pending schedule occurrence %s", row.occurrence_id)
+            await block_waiting_occurrence(
+                session=session,
+                row=row,
+                error="Stored schedule occurrence failed validation",
+                now_ms=now_ms,
+            )
+            continue
+        pending.append(run)
+    await session.commit()
     result = PendingScheduleRunsResponse(runs=pending)
     return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _OccurrencePlan:
+    """Status and content the next occurrence of a due schedule is admitted with."""
+
+    status: ScheduleOccurrenceStatusEnum
+    error: str | None
+    prompt_text: str
+    result_summary: str | None
+    safe_mode_tick: bool
+    tier0_tick_count: int
+
+
+def _refused_occurrence(
+    *, schedule: ScheduleORM, status: ScheduleOccurrenceStatusEnum, error: str
+) -> _OccurrencePlan:
+    """Plan an occurrence that is recorded but never executed."""
+    return _OccurrencePlan(
+        status=status,
+        error=error,
+        prompt_text=schedule.prompt_text,
+        result_summary=None,
+        safe_mode_tick=False,
+        tier0_tick_count=schedule.tier0_tick_count,
+    )
+
+
+def _plan_occurrence(
+    *,
+    schedule: ScheduleORM,
+    has_unresolved: bool,
+    has_parked: bool,
+    skill_error: str | None,
+) -> _OccurrencePlan:
+    """Decide whether a due tick is skipped, blocked, settled at zero cost, or executed."""
+    skipped = ScheduleOccurrenceStatusEnum.SKIPPED
+    if schedule.circuit_open_at_ms is not None:
+        return _refused_occurrence(
+            schedule=schedule,
+            status=skipped,
+            error="Schedule circuit breaker is open; resolve an occurrence to resume",
+        )
+    if has_unresolved:
+        return _refused_occurrence(
+            schedule=schedule, status=skipped, error="Previous occurrence is still unresolved"
+        )
+    if has_parked and schedule.on_parked == ScheduleOnParkedPolicyEnum.SKIP.value:
+        return _refused_occurrence(
+            schedule=schedule,
+            status=skipped,
+            error="Previous occurrence is parked awaiting review",
+        )
+    if skill_error is not None:
+        return _refused_occurrence(
+            schedule=schedule, status=ScheduleOccurrenceStatusEnum.BLOCKED, error=skill_error
+        )
+    tick_count = schedule.tier0_tick_count + 1
+    decision = evaluate_tier0_tick(
+        schedule=schedule, next_tick_count=tick_count, has_active_escalation=has_parked
+    )
+    if decision.skip_zero_cost:
+        return _OccurrencePlan(
+            status=ScheduleOccurrenceStatusEnum.COMPLETED,
+            error=None,
+            prompt_text=schedule.prompt_text,
+            result_summary=(
+                f"{ScheduleTier0PromptTagEnum.ZERO_COST_SKIP.value} "
+                "All 1h/24h/7d deltas below threshold; 0 LLM cost"
+            ),
+            safe_mode_tick=False,
+            tier0_tick_count=tick_count,
+        )
+    return _OccurrencePlan(
+        status=ScheduleOccurrenceStatusEnum.WAITING_EXECUTOR,
+        error=None,
+        prompt_text=(
+            build_forced_full_audit_prompt(base_text=schedule.prompt_text)
+            if decision.forced_full_audit
+            else schedule.prompt_text
+        ),
+        result_summary=None,
+        safe_mode_tick=(
+            has_parked and schedule.on_parked == ScheduleOnParkedPolicyEnum.SAFE_MODE_TICK.value
+        ),
+        tier0_tick_count=tick_count,
+    )
 
 
 async def admit_due_schedule_occurrences(
@@ -212,46 +351,12 @@ async def admit_due_schedule_occurrences(
             )
             .limit(1)
         )
-        safe_mode_tick = False
-        occurrence_prompt = schedule.prompt_text
-        result_summary: str | None = None
-        next_tier0_tick = schedule.tier0_tick_count
-        reset_healthy = False
-        if schedule.circuit_open_at_ms is not None:
-            status_value = ScheduleOccurrenceStatusEnum.SKIPPED.value
-            error: str | None = "Schedule circuit breaker is open; resolve an occurrence to resume"
-        elif unresolved_id is not None:
-            status_value = ScheduleOccurrenceStatusEnum.SKIPPED.value
-            error = "Previous occurrence is still unresolved"
-        elif parked_id is not None and schedule.on_parked == ScheduleOnParkedPolicyEnum.SKIP.value:
-            status_value = ScheduleOccurrenceStatusEnum.SKIPPED.value
-            error = "Previous occurrence is parked awaiting review"
-        elif skill_error is not None:
-            status_value = ScheduleOccurrenceStatusEnum.BLOCKED.value
-            error = skill_error
-        else:
-            next_tier0_tick = schedule.tier0_tick_count + 1
-            decision = evaluate_tier0_tick(
-                schedule=schedule,
-                next_tick_count=next_tier0_tick,
-                has_active_escalation=(parked_id is not None),
-            )
-            if decision.skip_zero_cost:
-                status_value = ScheduleOccurrenceStatusEnum.COMPLETED.value
-                error = None
-                result_summary = f"{ScheduleTier0PromptTagEnum.ZERO_COST_SKIP.value} All 1h/24h/7d deltas below threshold; 0 LLM cost"
-                reset_healthy = True
-            else:
-                status_value = ScheduleOccurrenceStatusEnum.WAITING_EXECUTOR.value
-                error = None
-                safe_mode_tick = (
-                    parked_id is not None
-                    and schedule.on_parked == ScheduleOnParkedPolicyEnum.SAFE_MODE_TICK.value
-                )
-                if decision.forced_full_audit:
-                    occurrence_prompt = build_forced_full_audit_prompt(
-                        base_text=schedule.prompt_text
-                    )
+        plan = _plan_occurrence(
+            schedule=schedule,
+            has_unresolved=unresolved_id is not None,
+            has_parked=parked_id is not None,
+            skill_error=skill_error,
+        )
         occurrence = ScheduledOccurrenceORM(
             occurrence_id=f"occ-{uuid4().hex}",
             schedule_id=schedule.schedule_id,
@@ -259,10 +364,10 @@ async def admit_due_schedule_occurrences(
             action_json=schedule.action_json,
             workspace_id=schedule.workspace_id,
             workspace_name=schedule.workspace_name,
-            prompt_text=occurrence_prompt,
+            prompt_text=plan.prompt_text,
             skill_ids_json=skill_ids,
             execution_kind=action.kind,
-            status=status_value,
+            status=plan.status.value,
             due_at_ms=due_at_ms,
             created_at_ms=now_ms,
             updated_at_ms=now_ms,
@@ -271,39 +376,30 @@ async def admit_due_schedule_occurrences(
             claim_token=None,
             dispatch_started_at_ms=None,
             execution_id=None,
-            error=error,
-            result_summary=result_summary,
-            safe_mode_tick=safe_mode_tick,
+            error=plan.error,
+            result_summary=plan.result_summary,
+            safe_mode_tick=plan.safe_mode_tick,
         )
         session.add(occurrence)
-        if reset_healthy:
-            await session.execute(
-                update(ScheduleORM)
-                .where(ScheduleORM.schedule_id == schedule.schedule_id)
-                .values(
-                    last_run_at_ms=now_ms,
-                    last_run_status=status_value,
-                    updated_at_ms=now_ms,
-                    tier0_tick_count=next_tier0_tick,
-                    last_healthy_at_ms=now_ms,
-                    deadman_alerted_at_ms=None,
-                    consecutive_failures=0,
-                    consecutive_degraded_count=0,
-                )
-                .execution_options(synchronize_session=False)
-            )
-        else:
-            await session.execute(
-                update(ScheduleORM)
-                .where(ScheduleORM.schedule_id == schedule.schedule_id)
-                .values(
-                    last_run_at_ms=now_ms,
-                    last_run_status=status_value,
-                    updated_at_ms=now_ms,
-                    tier0_tick_count=next_tier0_tick,
-                )
-                .execution_options(synchronize_session=False)
-            )
+        schedule_values: dict[str, int | str | None] = {
+            "last_run_at_ms": now_ms,
+            "last_run_status": plan.status.value,
+            "updated_at_ms": now_ms,
+            "tier0_tick_count": plan.tier0_tick_count,
+        }
+        if plan.status is ScheduleOccurrenceStatusEnum.COMPLETED:
+            schedule_values |= {
+                "last_healthy_at_ms": now_ms,
+                "deadman_alerted_at_ms": None,
+                "consecutive_failures": 0,
+                "consecutive_degraded_count": 0,
+            }
+        await session.execute(
+            update(ScheduleORM)
+            .where(ScheduleORM.schedule_id == schedule.schedule_id)
+            .values(schedule_values)
+            .execution_options(synchronize_session=False)
+        )
         admitted += 1
     await session.commit()
     return admitted
@@ -325,8 +421,6 @@ async def _disable_invalid_schedule(
         due_at_ms: Observed next_run_at_ms value guarded by CAS.
         now_ms: Current Unix epoch timestamp in milliseconds.
         detail: Sanitized diagnostic reason recorded in last_run_status.
-    Return:
-        None.
     """
     await session.scalar(
         update(ScheduleORM)

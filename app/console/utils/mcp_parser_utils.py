@@ -26,8 +26,6 @@ _MCP_FILE_MAX_BYTES = 1_048_576
 def codex_config_path() -> Path:
     """Resolve the user's Codex config.toml path.
 
-    Args:
-        None.
     Return:
         Path to ~/.codex/config.toml.
     """
@@ -38,8 +36,6 @@ def codex_config_path() -> Path:
 def claude_code_config_path() -> Path:
     """Resolve the user's Claude Code CLI ~/.claude.json path.
 
-    Args:
-        None.
     Return:
         Path to ~/.claude.json.
     """
@@ -50,8 +46,6 @@ def claude_code_config_path() -> Path:
 def claude_desktop_config_path() -> Path:
     """Resolve the user's platform-specific Claude Desktop claude_desktop_config.json path.
 
-    Args:
-        None.
     Return:
         Path to Claude Desktop's MCP configuration file for macOS, Windows, or Linux.
     """
@@ -75,8 +69,6 @@ def claude_desktop_config_path() -> Path:
 def gemini_cli_settings_path() -> Path:
     """Resolve the user's Gemini CLI ~/.gemini/settings.json path.
 
-    Args:
-        None.
     Return:
         Path to ~/.gemini/settings.json.
     """
@@ -87,8 +79,6 @@ def gemini_cli_settings_path() -> Path:
 def antigravity_config_path() -> Path:
     """Resolve the user's Antigravity mcp_config.json path.
 
-    Args:
-        None.
     Return:
         Path to ~/.gemini/antigravity/mcp_config.json.
     """
@@ -99,8 +89,6 @@ def antigravity_config_path() -> Path:
 def antigravity_plugins_root() -> Path:
     """Resolve the user's Antigravity installed plugins directory.
 
-    Args:
-        None.
     Return:
         Path to ~/.gemini/config/plugins.
     """
@@ -111,8 +99,6 @@ def antigravity_plugins_root() -> Path:
 def antigravity_mcp_schemas_root() -> Path:
     """Resolve the user's Antigravity MCP tool schema directory.
 
-    Args:
-        None.
     Return:
         Path to ~/.gemini/antigravity/mcp.
     """
@@ -266,10 +252,9 @@ def extract_mcp_description(
     *,
     server_id: str,
     entry: JsonObject,
-    plugin_dir: Path | None = None,
-    schema_dir: Path | None = None,
-    transport: str = "",
-    endpoint: str = "",
+    plugin_dir: Path | None,
+    transport: str,
+    endpoint: str,
 ) -> str:
     """Resolve an MCP server description dynamically from config, plugin manifest, or tool schemas.
 
@@ -277,7 +262,6 @@ def extract_mcp_description(
         server_id: MCP server key.
         entry: Parsed configuration dictionary for this server.
         plugin_dir: Optional plugin directory containing plugin.json.
-        schema_dir: Optional schema directory under ~/.gemini/antigravity/mcp.
         transport: Transport type string.
         endpoint: Endpoint URL or command string.
     Return:
@@ -298,9 +282,9 @@ def extract_mcp_description(
         if plugin_desc:
             return plugin_desc
 
-    resolved_schema_dir = schema_dir or find_matching_schema_dir(server_id=server_id)
-    if resolved_schema_dir is not None:
-        schema_desc = read_schema_dir_description(schema_dir=resolved_schema_dir)
+    schema_dir = find_matching_schema_dir(server_id=server_id)
+    if schema_dir is not None:
+        schema_desc = read_schema_dir_description(schema_dir=schema_dir)
         if schema_desc:
             return schema_desc
 

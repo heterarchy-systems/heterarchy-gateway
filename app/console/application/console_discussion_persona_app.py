@@ -54,6 +54,8 @@ class ConsoleDiscussionPersonaApplication:
             model=DiscussionPersonaListResponse,
             expected_statuses=(status.HTTP_200_OK,),
             normalizer=lambda payload: normalize_discussion_persona_list_payload(payload=payload),
+            body=None,
+            params=None,
         )
         return result
 
@@ -80,6 +82,7 @@ class ConsoleDiscussionPersonaApplication:
             expected_statuses=(status.HTTP_201_CREATED, status.HTTP_200_OK),
             body=body,
             normalizer=lambda payload: normalize_discussion_persona_item_payload(payload=payload),
+            params=None,
         )
         return result
 
@@ -98,6 +101,9 @@ class ConsoleDiscussionPersonaApplication:
             path=f"/v1/discussion-personas/{segment}",
             model=DiscussionPersonaDeleteResponse,
             expected_statuses=(status.HTTP_200_OK,),
+            body=None,
+            params=None,
+            normalizer=None,
         )
         return result
 
@@ -115,6 +121,9 @@ class ConsoleDiscussionPersonaApplication:
             path="/v1/discussion-moderator-prompts",
             model=ModeratorSystemPromptListResponse,
             expected_statuses=(status.HTTP_200_OK,),
+            body=None,
+            params=None,
+            normalizer=None,
         )
         return result
 
@@ -138,6 +147,8 @@ class ConsoleDiscussionPersonaApplication:
             model=ModeratorSystemPromptItem,
             expected_statuses=(status.HTTP_201_CREATED, status.HTTP_200_OK),
             body=body,
+            params=None,
+            normalizer=None,
         )
         return result
 
@@ -161,5 +172,8 @@ class ConsoleDiscussionPersonaApplication:
             path=f"/v1/discussion-moderator-prompts/{segment}",
             model=ModeratorSystemPromptDeleteResponse,
             expected_statuses=(status.HTTP_200_OK,),
+            body=None,
+            params=None,
+            normalizer=None,
         )
         return result

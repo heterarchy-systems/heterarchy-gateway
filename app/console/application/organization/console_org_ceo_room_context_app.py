@@ -49,6 +49,8 @@ from app.orchestration.schema.organization.orchestration_native_organization_sch
 from app.orchestration.schema.organization_collab.orchestration_organization_collab_schema import (
     OrganizationCollabInspectionResponse,
     OrganizationCollabListResponse,
+    OrganizationCollabPacketSchema,
+    OrganizationCollabSessionSchema,
 )
 from app.orchestration.schema.profile.orchestration_profile_schema import ProfileResponse
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
@@ -126,6 +128,80 @@ async def _resolve_ceo_orchestrator_summary(
     )
 
 
+def _packet_report(
+    *,
+    packet: OrganizationCollabPacketSchema,
+    session: OrganizationCollabSessionSchema,
+    team_name_by_id: dict[str, str],
+) -> CeoExecutiveReportItem:
+    """Project one collaboration packet onto an executive report."""
+    team_uuid = packet.from_team_id or packet.to_team_id
+    team_id = str(team_uuid) if team_uuid is not None else None
+    team_name = packet.from_display_name
+    if team_id is not None:
+        team_name = team_name_by_id.get(team_id, packet.from_display_name)
+    body_parts = [packet.body_markdown.strip()]
+    if packet.risk_and_status and packet.risk_and_status.strip():
+        body_parts.append(f"### 리스크 및 상태\n{packet.risk_and_status.strip()}")
+    if packet.decision_request and packet.decision_request.strip():
+        body_parts.append(f"### 의사결정 요청\n{packet.decision_request.strip()}")
+    return CeoExecutiveReportItem(
+        report_id=f"packet-{packet.packet_id}",
+        kind=CeoExecutiveReportKindEnum(str(packet.packet_kind)),
+        team_id=team_id,
+        team_name=team_name or "Team",
+        dag_run_id=(
+            str(packet.source_dag_run_id) if packet.source_dag_run_id is not None else None
+        ),
+        title=session.title,
+        summary=packet.summary.strip() or session.title,
+        body_markdown="\n\n".join(part for part in body_parts if part),
+        status=str(session.state),
+        created_at_ms=packet.created_at_ms,
+    )
+
+
+async def _read_terminal_summary(
+    *, run_app: DagRunApplication, workspace_id: UUID, dag_run_id: UUID
+) -> str | None:
+    """Return the run's terminal summary, or None when it is blank or unreadable."""
+    try:
+        outcome = await run_app.inspect_dag_run(workspace_id=workspace_id, dag_run_id=dag_run_id)
+    except BaseExcept, OrchestrationExcept:
+        return None
+    if (
+        outcome.body_kind is not UpstreamReplyKind.RESULT
+        or "terminalSummary" not in outcome.response
+    ):
+        return None
+    summary = outcome.response["terminalSummary"]
+    return (summary.strip() or None) if isinstance(summary, str) else None
+
+
+def _dag_run_report(
+    *, run: DagRunSchema, team_name: str, terminal_summary: str | None
+) -> CeoExecutiveReportItem:
+    """Project one DAG run onto a report, falling back to its state and turn usage."""
+    turns = f"{run.total_turns_used}/{run.max_total_turns}"
+    summary = f"상태: {run.state} · 턴 {turns}"
+    body = f"**{run.title}**\n\n- 상태: `{run.state}`\n- 턴 사용량: `{turns}`"
+    if terminal_summary is not None:
+        summary, body = terminal_summary[:280], terminal_summary
+    run_id = str(run.dag_run_id)
+    return CeoExecutiveReportItem(
+        report_id=f"dag-{run_id}",
+        kind=CeoExecutiveReportKindEnum.DAG_SUMMARY,
+        team_id=str(run.team_id) if run.team_id is not None else None,
+        team_name=team_name,
+        dag_run_id=run_id,
+        title=run.title,
+        summary=summary,
+        body_markdown=body,
+        status=str(run.state),
+        created_at_ms=run.updated_at_ms or run.created_at_ms,
+    )
+
+
 async def _collect_ceo_reports(
     *,
     orchestration_calling: OrchestrationCalling,
@@ -166,40 +242,15 @@ async def _collect_ceo_reports(
                     inspect_outcome.response
                 )
                 for packet in inspected.packets:
-                    kind_str = str(packet.packet_kind)
-                    if kind_str not in _REPORT_PACKET_KINDS:
+                    if str(packet.packet_kind) not in _REPORT_PACKET_KINDS:
                         continue
-                    source_run = (
-                        str(packet.source_dag_run_id)
-                        if packet.source_dag_run_id is not None
-                        else None
-                    )
-                    if source_run is not None:
-                        covered_dag_ids.add(source_run)
-                    team_uuid = packet.from_team_id or packet.to_team_id
-                    team_id_str = str(team_uuid) if team_uuid is not None else None
-                    team_label = (
-                        team_name_by_id.get(team_id_str, packet.from_display_name)
-                        if team_id_str is not None
-                        else packet.from_display_name
-                    )
-                    body_parts = [packet.body_markdown.strip()]
-                    if packet.risk_and_status and packet.risk_and_status.strip():
-                        body_parts.append(f"### 리스크 및 상태\n{packet.risk_and_status.strip()}")
-                    if packet.decision_request and packet.decision_request.strip():
-                        body_parts.append(f"### 의사결정 요청\n{packet.decision_request.strip()}")
+                    if packet.source_dag_run_id is not None:
+                        covered_dag_ids.add(str(packet.source_dag_run_id))
                     reports.append(
-                        CeoExecutiveReportItem(
-                            report_id=f"packet-{packet.packet_id}",
-                            kind=CeoExecutiveReportKindEnum(kind_str),
-                            team_id=team_id_str,
-                            team_name=team_label or "Team",
-                            dag_run_id=source_run,
-                            title=inspected.session.title,
-                            summary=packet.summary.strip() or inspected.session.title,
-                            body_markdown="\n\n".join(part for part in body_parts if part),
-                            status=str(inspected.session.state),
-                            created_at_ms=packet.created_at_ms,
+                        _packet_report(
+                            packet=packet,
+                            session=inspected.session,
+                            team_name_by_id=team_name_by_id,
                         )
                     )
     except BaseExcept, OrchestrationExcept, ValueError:
@@ -216,55 +267,21 @@ async def _collect_ceo_reports(
         and str(run.dag_run_id) not in covered_dag_ids
     ]
     run_app = DagRunApplication(calling=orchestration_calling)
-    inspected_count = 0
-    for run in org_runs[:_MAX_DAG_SUMMARY_REPORTS]:
-        run_id_str = str(run.dag_run_id)
-        team_id_str = str(run.team_id) if run.team_id is not None else None
+    for index, run in enumerate(org_runs[:_MAX_DAG_SUMMARY_REPORTS]):
+        terminal_summary = (
+            await _read_terminal_summary(
+                run_app=run_app, workspace_id=workspace_id, dag_run_id=run.dag_run_id
+            )
+            if workspace_id is not None and index < _MAX_DAG_RUNS_TO_INSPECT
+            else None
+        )
         team_label = (
-            team_name_by_id.get(team_id_str, "Team")
-            if team_id_str is not None
+            team_name_by_id.get(str(run.team_id), "Team")
+            if run.team_id is not None
             else ledger.organization.display_name
         )
-        terminal_summary: str | None = None
-        if workspace_id is not None and inspected_count < _MAX_DAG_RUNS_TO_INSPECT:
-            inspected_count += 1
-            try:
-                detail_outcome = await run_app.inspect_dag_run(
-                    workspace_id=workspace_id,
-                    dag_run_id=run.dag_run_id,
-                )
-                if (
-                    detail_outcome.body_kind is UpstreamReplyKind.RESULT
-                    and "terminalSummary" in detail_outcome.response
-                ):
-                    raw_summary = detail_outcome.response["terminalSummary"]
-                    if isinstance(raw_summary, str) and raw_summary.strip():
-                        terminal_summary = raw_summary.strip()
-            except BaseExcept, OrchestrationExcept:
-                pass
-        fallback_summary = f"상태: {run.state} · 턴 {run.total_turns_used}/{run.max_total_turns}"
-        summary_text = terminal_summary[:280] if terminal_summary is not None else fallback_summary
-        body_md = (
-            terminal_summary
-            if terminal_summary is not None
-            else (
-                f"**{run.title}**\n\n- 상태: `{run.state}`\n"
-                f"- 턴 사용량: `{run.total_turns_used}/{run.max_total_turns}`"
-            )
-        )
         reports.append(
-            CeoExecutiveReportItem(
-                report_id=f"dag-{run_id_str}",
-                kind=CeoExecutiveReportKindEnum.DAG_SUMMARY,
-                team_id=team_id_str,
-                team_name=team_label,
-                dag_run_id=run_id_str,
-                title=run.title,
-                summary=summary_text,
-                body_markdown=body_md,
-                status=str(run.state),
-                created_at_ms=run.updated_at_ms or run.created_at_ms,
-            )
+            _dag_run_report(run=run, team_name=team_label, terminal_summary=terminal_summary)
         )
 
     reports.sort(key=lambda item: item.created_at_ms, reverse=True)

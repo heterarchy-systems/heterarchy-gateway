@@ -50,19 +50,6 @@ from app.shared.utils.wire_type_validation import (
 )
 
 
-def _parse_uint64_field(value: JsonValue, field: ForgeBridgeFieldEnum) -> UInt64:
-    """Parse one required unsigned 64-bit integer from a bridge response.
-
-    Args:
-        value: Raw JSON field value.
-        field: Bridge wire field identifier used in error context.
-    Return:
-        Exact validated UInt64 integer.
-    """
-    result = parse_wire_uint64(value=value, label=field.value)
-    return result
-
-
 def _parse_outbox_sync_dto(payload: JsonValue) -> SyncAutonomyOutboxResponseDto:
     """Parse the exact bounded autonomy outbox summary DTO.
 
@@ -82,21 +69,21 @@ def _parse_outbox_sync_dto(payload: JsonValue) -> SyncAutonomyOutboxResponseDto:
         optional_keys=(),
     )
     result = SyncAutonomyOutboxResponseDto(
-        applied_count=_parse_uint64_field(
+        applied_count=parse_wire_uint64(
             value=source[ForgeBridgeFieldEnum.APPLIED_COUNT.value],
-            field=ForgeBridgeFieldEnum.APPLIED_COUNT,
+            label=ForgeBridgeFieldEnum.APPLIED_COUNT.value,
         ),
-        dag_settled_count=_parse_uint64_field(
+        dag_settled_count=parse_wire_uint64(
             value=source[ForgeBridgeFieldEnum.DAG_SETTLED_COUNT.value],
-            field=ForgeBridgeFieldEnum.DAG_SETTLED_COUNT,
+            label=ForgeBridgeFieldEnum.DAG_SETTLED_COUNT.value,
         ),
-        dag_run_settled_count=_parse_uint64_field(
+        dag_run_settled_count=parse_wire_uint64(
             value=source[ForgeBridgeFieldEnum.DAG_RUN_SETTLED_COUNT.value],
-            field=ForgeBridgeFieldEnum.DAG_RUN_SETTLED_COUNT,
+            label=ForgeBridgeFieldEnum.DAG_RUN_SETTLED_COUNT.value,
         ),
-        last_sequence=_parse_uint64_field(
+        last_sequence=parse_wire_uint64(
             value=source[ForgeBridgeFieldEnum.LAST_SEQUENCE.value],
-            field=ForgeBridgeFieldEnum.LAST_SEQUENCE,
+            label=ForgeBridgeFieldEnum.LAST_SEQUENCE.value,
         ),
     )
     return result
@@ -213,9 +200,9 @@ def _parse_settle_response(
         run=run,
         gate=gate,
         settlement_id=settlement_id,
-        settled_file_count=_parse_uint64_field(
+        settled_file_count=parse_wire_uint64(
             value=source[ForgeBridgeFieldEnum.SETTLED_FILE_COUNT.value],
-            field=ForgeBridgeFieldEnum.SETTLED_FILE_COUNT,
+            label=ForgeBridgeFieldEnum.SETTLED_FILE_COUNT.value,
         ),
         settled_at_ms=parse_wire_int(
             value=source[ForgeBridgeFieldEnum.SETTLED_AT_MS.value],
@@ -274,6 +261,8 @@ class ForgeBridgeApplication:
             body=command.to_dict(),
             workspace_id=workspace_id,
             exchange_policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
+            params=None,
+            validate_result_status=None,
         )
         return result
 
@@ -307,6 +296,8 @@ class ForgeBridgeApplication:
             body=command.to_dict(),
             workspace_id=workspace_id,
             exchange_policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
+            params=None,
+            validate_result_status=None,
         )
         return result
 
@@ -328,7 +319,7 @@ class ForgeBridgeApplication:
             calling=self._calling,
             method="POST",
             path=f"/internal/v1/workspaces/{workspace_id}/autonomy-outbox/sync",
-            parse_result=partial(_parse_outbox_sync_response),
+            parse_result=_parse_outbox_sync_response,
             body=command.to_dict(),
             validate_result_status=partial(
                 _validate_outbox_cursor,
@@ -336,6 +327,7 @@ class ForgeBridgeApplication:
             ),
             workspace_id=workspace_id,
             exchange_policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
+            params=None,
         )
         return result
 

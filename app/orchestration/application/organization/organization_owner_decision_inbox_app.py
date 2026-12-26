@@ -1,5 +1,7 @@
 """Source-preserving application for B6 open owner decisions and G6 global Inbox join."""
 
+from collections import Counter
+from collections.abc import Iterable
 from uuid import UUID
 
 from fastapi import status
@@ -16,7 +18,6 @@ from app.orchestration.application.inner_dto.orchestration_outcome_dto import (
     OrchestrationOutcomeDto,
 )
 from app.orchestration.application.inner_dto.organization.organization_owner_decision_inbox_inner_dto import (
-    ConsoleProjectBindingDto,
     GatewayOpenScheduleCircuitItemDto,
     OpenDagRunEscalationItemDto,
     OpenDagRunEscalationsResponseDto,
@@ -168,48 +169,22 @@ def _parse_open_dag_run_escalations(payload: JsonValue) -> OpenDagRunEscalations
     return result
 
 
-def _primary_projects_by_key(
+def _primary_projects(
     *,
-    entries: tuple[ConsoleProjectInboxEntryDto, ...],
+    keyed_entries: Iterable[tuple[str, ConsoleProjectInboxEntryDto]],
 ) -> dict[str, ConsoleProjectInboxEntryDto]:
-    """Select the earliest-created Console project for each workspace or project key.
+    """Select the earliest-created Console project of each key.
 
     Args:
-        entries: Loaded Console project inbox entries.
+        keyed_entries: Lookup key and project pairs.
     Return:
-        Mapping from workspace_id or project_id string to earliest-created project entry.
+        Mapping from key to its earliest-created project entry.
     """
     primary: dict[str, ConsoleProjectInboxEntryDto] = {}
-    for entry in entries:
-        for key in (entry.workspace_id, entry.project_id):
-            current = primary.get(key)
-            if current is None or (entry.created_at_ms, entry.project_id) < (
-                current.created_at_ms,
-                current.project_id,
-            ):
-                primary[key] = entry
-    return primary
-
-
-def _primary_projects_by_workspace(
-    *,
-    entries: tuple[ConsoleProjectInboxEntryDto, ...],
-) -> dict[str, ConsoleProjectInboxEntryDto]:
-    """Select the earliest-created Console project for each canonical workspace string.
-
-    Args:
-        entries: Loaded Console project inbox entries.
-    Return:
-        Mapping from canonical workspace UUID string to earliest-created project entry.
-    """
-    primary: dict[str, ConsoleProjectInboxEntryDto] = {}
-    for entry in entries:
-        current = primary.get(entry.workspace_id)
-        if current is None or (entry.created_at_ms, entry.project_id) < (
-            current.created_at_ms,
-            current.project_id,
-        ):
-            primary[entry.workspace_id] = entry
+    for key, entry in sorted(
+        keyed_entries, key=lambda pair: (pair[1].created_at_ms, pair[1].project_id)
+    ):
+        primary.setdefault(key, entry)
     return primary
 
 
@@ -226,17 +201,9 @@ def _to_gateway_decision_item(
     Return:
         Complete Gateway open owner decision item dictionary.
     """
-    binding = (
-        ConsoleProjectBindingDto(
-            project_id=primary_project.project_id,
-            project_name=primary_project.display_name,
-        )
-        if primary_project is not None
-        else None
-    )
     result = GatewayOpenOwnerDecisionItemDict(
-        projectId=binding.project_id if binding is not None else None,
-        projectName=binding.project_name if binding is not None else None,
+        projectId=primary_project.project_id if primary_project is not None else None,
+        projectName=primary_project.display_name if primary_project is not None else None,
         organization=item["organization"],
         teamId=item["teamId"],
         teamName=item["teamName"],
@@ -352,9 +319,17 @@ def _build_inbox_response(
     Return:
         Joined G6 owner decision inbox response dictionary.
     """
-    primary_by_workspace = _primary_projects_by_workspace(entries=project_entries)
-    primary_by_key = _primary_projects_by_key(entries=project_entries)
-    open_counts_by_workspace: dict[str, int] = {}
+    primary_by_workspace = _primary_projects(
+        keyed_entries=((entry.workspace_id, entry) for entry in project_entries)
+    )
+    primary_by_key = _primary_projects(
+        keyed_entries=(
+            (key, entry)
+            for entry in project_entries
+            for key in (entry.workspace_id, entry.project_id)
+        )
+    )
+    open_counts_by_workspace: Counter[str] = Counter()
     gateway_decisions: list[GatewayOpenOwnerDecisionItemDict] = []
 
     for item in decisions:
@@ -362,7 +337,7 @@ def _build_inbox_response(
         if raw_workspace_id is None:
             raise ValueError("open owner decision organization must carry workspaceId")
         ws_str = str(UUID(raw_workspace_id))
-        open_counts_by_workspace[ws_str] = open_counts_by_workspace.get(ws_str, 0) + 1
+        open_counts_by_workspace[ws_str] += 1
         primary = primary_by_workspace.get(ws_str)
         gateway_decisions.append(_to_gateway_decision_item(item=item, primary_project=primary))
 
@@ -388,7 +363,7 @@ def _build_inbox_response(
         ProjectOpenDecisionCountDto(
             project_id=entry.project_id,
             workspace_id=UUID(entry.workspace_id),
-            open_decision_count=open_counts_by_workspace.get(entry.workspace_id, 0),
+            open_decision_count=open_counts_by_workspace[entry.workspace_id],
             schedule_attention_count=entry.schedule_attention_count,
         ).to_dict()
         for entry in project_entries
@@ -432,6 +407,10 @@ class OrganizationOwnerDecisionInboxApplication:
             path=_OPEN_OWNER_DECISIONS_PATH,
             parse_result=_parse_open_owner_decisions,
             result_statuses=(status.HTTP_200_OK,),
+            body=None,
+            params=None,
+            validate_result_status=None,
+            workspace_id=None,
         )
         return result
 
@@ -451,6 +430,10 @@ class OrganizationOwnerDecisionInboxApplication:
             path=_OPEN_DAG_RUN_ESCALATIONS_PATH,
             parse_result=_parse_open_dag_run_escalations,
             result_statuses=(status.HTTP_200_OK,),
+            body=None,
+            params=None,
+            validate_result_status=None,
+            workspace_id=None,
         )
         return result
 

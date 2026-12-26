@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from fastapi import FastAPI
@@ -78,12 +77,11 @@ async def drive_asgi_stream_request(
     app: FastAPI,
     method: str,
     path: str,
-    json_body: JsonObject | None = None,
+    json_body: JsonObject | None,
     query_string: str = "",
     headers: tuple[tuple[str, str], ...] = (),
-    disconnect_after_body_chunks: int | None = None,
-    disconnect_event: asyncio.Event | None = None,
-    on_body_chunk: Callable[[bytes], Awaitable[None]] | None = None,
+    disconnect_after_body_chunks: int | None,
+    disconnect_event: asyncio.Event | None,
     request_timeout_seconds: float = 5.0,
 ) -> AsgiStreamRunResult:
     """Execute one HTTP streaming request directly against an ASGI FastAPI app.
@@ -140,8 +138,6 @@ async def drive_asgi_stream_request(
             raw_body = message.get("body")
             if isinstance(raw_body, bytes) and raw_body:
                 body_chunks.append(raw_body)
-                if on_body_chunk is not None:
-                    await on_body_chunk(raw_body)
                 if (
                     disconnect_after_body_chunks is not None
                     and len(body_chunks) >= disconnect_after_body_chunks
@@ -170,6 +166,10 @@ async def drive_asgi_stream_request(
         if task is current_task or task is request_task or task.done():
             continue
         if task in baseline_tasks:
+            continue
+        # The app's own daemons (e.g. the schedule runner) also start tasks during the request.
+        graph = asyncio.capture_call_graph(task)
+        if graph is not None and any(w.future in baseline_tasks for w in graph.awaited_by):
             continue
         remaining.append(task.get_name())
 

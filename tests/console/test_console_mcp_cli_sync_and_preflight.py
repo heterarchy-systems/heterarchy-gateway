@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import tomllib
+from collections.abc import Sequence
 from pathlib import Path
 
 import httpx
@@ -12,11 +13,9 @@ from fastapi import status
 from fastapi.testclient import TestClient
 
 import app.console.application.mcp_registry.console_mcp_https_probe as https_probe_mod
-from app.console.application.mcp_registry.console_mcp_https_probe import (
-    clear_https_mcp_probe_cache,
-)
 from app.console.utils.mcp_parser_utils import claude_desktop_config_path
 from app.shared.types.base_types import JsonObject, JsonValue
+from tests.shared.console_test_helpers import register_console_project
 from tests.shared.discussion_test_builder import write_executable as _write_executable
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
 
@@ -25,20 +24,6 @@ def _write_json(*, path: Path, payload: JsonObject) -> None:
     """Create parent directories and write a UTF-8 JSON test fixture file."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload), encoding="utf-8")
-
-
-def _register_project(*, client: TestClient, project_id: str, name: str, host_path: Path) -> str:
-    """Register one local Console project and return its canonical workspace UUID."""
-    host_path.mkdir(parents=True, exist_ok=True)
-    resp = client.post(
-        "/diagnostics/console/projects",
-        json={"project_id": project_id, "display_name": name, "host_path": str(host_path)},
-    )
-    assert resp.status_code == status.HTTP_200_OK, resp.text
-    for item in resp.json()["projects"]:
-        if item["project_id"] == project_id:
-            return str(item["workspace_id"])
-    raise AssertionError(f"project {project_id} missing from projects response")
 
 
 def _register_server(*, client: TestClient, payload: JsonObject) -> None:
@@ -54,17 +39,17 @@ def _mcp_payload(
     server_id: str,
     url: str | None = None,
     command: str | None = None,
-    args: list[str] | None = None,
-    env_keys: list[str] | None = None,
+    args: Sequence[str] = (),
+    env_keys: Sequence[str] = (),
     scope: str = "global",
-    workspace_ids: list[str] | None = None,
+    workspace_ids: Sequence[str] = (),
     enabled: bool = True,
 ) -> JsonObject:
     """Build one strict streamable_http or stdio MCP registration payload."""
     is_http = url is not None
-    args_wire: list[JsonValue] = list(args) if args is not None else []
-    env_wire: list[JsonValue] = list(env_keys) if env_keys is not None else []
-    ws_wire: list[JsonValue] = list(workspace_ids) if workspace_ids is not None else []
+    args_wire: list[JsonValue] = list(args)
+    env_wire: list[JsonValue] = list(env_keys)
+    ws_wire: list[JsonValue] = list(workspace_ids)
     base: JsonObject = {
         "serverId": server_id,
         "transport": "streamable_http" if is_http else "stdio",
@@ -132,8 +117,8 @@ def test_claude_and_gemini_cli_discovery_includes_global_and_project_scopes(
 
     ws_id = "22222222-2222-4222-8222-222222222222"
     with GatewayTestClientBuilder().build_client() as client:
-        canonical_ws = _register_project(
-            client=client, project_id=ws_id, name="alpha-app", host_path=proj_dir
+        canonical_ws = register_console_project(
+            client=client, project_id=ws_id, display_name="alpha-app", host_path=proj_dir
         )
         disc_resp = client.get("/diagnostics/console/mcp-registry?includeDiscovered=true")
         assert disc_resp.status_code == status.HTTP_200_OK, disc_resp.text
@@ -228,8 +213,8 @@ def test_cli_status_and_three_cli_sync_preserve_keys_and_reject_invalid_requests
 
     ws_id = "33333333-3333-4333-8333-333333333333"
     with GatewayTestClientBuilder().build_client() as client:
-        canonical_ws = _register_project(
-            client=client, project_id=ws_id, name="quant-lab", host_path=proj_ws
+        canonical_ws = register_console_project(
+            client=client, project_id=ws_id, display_name="quant-lab", host_path=proj_ws
         )
         _register_server(
             client=client,
@@ -373,7 +358,7 @@ def test_preflight_auto_syncs_runner_returns_tool_names_and_keeps_probe_locked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Reconcile Runner first, expose toolNames & failure details, and keep /probe untouched."""
-    clear_https_mcp_probe_cache()
+    https_probe_mod._PROBE_CACHE.clear()
     monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
     monkeypatch.delenv("HETERARCHY_EXCLUDED_BUILD_ROOT", raising=False)
@@ -441,11 +426,11 @@ def test_preflight_auto_syncs_runner_returns_tool_names_and_keeps_probe_locked(
             },
         )
 
-    def mock_https_client(*, transport: httpx.AsyncBaseTransport | None) -> httpx.AsyncClient:
-        active = transport if transport is not None else httpx.MockTransport(https_handler)
-        return httpx.AsyncClient(timeout=2.5, follow_redirects=False, transport=active)
-
-    monkeypatch.setattr(https_probe_mod, "_build_https_probe_client", mock_https_client)
+    monkeypatch.setattr(
+        https_probe_mod,
+        "_build_https_probe_client",
+        lambda: httpx.AsyncClient(transport=httpx.MockTransport(https_handler)),
+    )
 
     with (
         GatewayTestClientBuilder()
@@ -523,4 +508,4 @@ def test_preflight_auto_syncs_runner_returns_tool_names_and_keeps_probe_locked(
             "status": "ready",
             "toolsCount": 2,
         }
-    clear_https_mcp_probe_cache()
+    https_probe_mod._PROBE_CACHE.clear()

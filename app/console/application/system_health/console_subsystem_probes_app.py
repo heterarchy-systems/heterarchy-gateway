@@ -222,7 +222,6 @@ class ConsoleSystemHealthApplication:
         alexandria_calling: AlexandriaCalling,
         runner_calling: RunnerCalling,
         reconciler: ConsoleNotificationReconciler,
-        redis_url: str,
         redis_pool: RedisConnectionPool,
         session: AsyncSession,
     ) -> None:
@@ -234,7 +233,6 @@ class ConsoleSystemHealthApplication:
             alexandria_calling: Pooled Alexandria API caller.
             runner_calling: Pooled local heterarchy-runner caller.
             reconciler: Application-scoped notification reconciler.
-            redis_url: Configured Redis TCP endpoint URL.
             redis_pool: Shared Redis connection pool.
             session: Request-scoped Console database session.
         Return:
@@ -245,14 +243,13 @@ class ConsoleSystemHealthApplication:
         self._alexandria_calling = alexandria_calling
         self._runner_calling = runner_calling
         self._reconciler = reconciler
-        self._redis_url = redis_url
         self._redis_pool = redis_pool
         self._session = session
 
     async def read_system_health(
         self,
         *,
-        project_id: str | None = None,
+        project_id: str | None,
     ) -> ConsoleSystemHealthResponse:
         """Concurrently probe all core and auxiliary subsystems with strict failure isolation.
 
@@ -273,7 +270,6 @@ class ConsoleSystemHealthApplication:
             )
             notif_task = group.create_task(
                 probe_aux_notifications(
-                    redis_url=self._redis_url,
                     redis_pool=self._redis_pool,
                     reconciler=self._reconciler,
                 )

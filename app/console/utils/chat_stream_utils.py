@@ -2,6 +2,9 @@
 
 from dataclasses import dataclass
 
+from pydantic import ValidationError
+
+from app.console.schema.chat.console_chat_schema import ConsoleChatLiveEvent
 from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleChatSseEventEnum
 from app.shared.sse.sse_streaming import encode_sse_frame
 
@@ -24,7 +27,28 @@ def encode_chat_sse_frame(*, event: ConsoleChatSseEventEnum, payload_json: str) 
         Encoded UTF-8 SSE frame bytes.
     """
     sanitized = payload_json.replace("\r", " ").replace("\n", " ")
-    result = encode_sse_frame(event=event.value, data=sanitized)
+    result = encode_sse_frame(
+        event=event.value, data=sanitized, event_id=None, retry_ms=None, max_frame_bytes=None
+    )
+    return result
+
+
+def decode_live_event_frame(*, raw_data: str) -> bytes | None:
+    """Validate and re-encode one upstream Runner `cli_event` SSE frame.
+
+    Args:
+        raw_data: JSON payload carried in upstream `cli_event`.
+    Return:
+        Encoded Gateway `cli_event` SSE frame bytes, or None when invalid.
+    """
+    try:
+        event = ConsoleChatLiveEvent.model_validate_json(raw_data)
+    except ValidationError:
+        return None
+    result = encode_chat_sse_frame(
+        event=ConsoleChatSseEventEnum.CLI_EVENT,
+        payload_json=event.model_dump_json(),
+    )
     return result
 
 

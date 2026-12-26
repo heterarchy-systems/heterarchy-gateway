@@ -9,7 +9,10 @@ from fastapi import status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.console.application.hub.console_mcp_discovery_app import compute_mcp_discovery_cache_key
+from app.console.application.hub.console_mcp_discovery_app import (
+    compute_mcp_discovery_cache_key,
+    evict_mcp_discovery_cache,
+)
 from app.console.application.mcp_registry.cli_sync.console_mcp_cli_file_writers import (
     apply_cli_sync_mutations_sync,
     matching_mcp_table_keys,
@@ -98,8 +101,6 @@ def _table_contains_active_server(
 def _read_plugin_mcp_tables() -> list[JsonObject]:
     """Read all ``mcpServers`` tables from installed Antigravity plugins.
 
-    Args:
-        None.
     Return:
         List of parsed plugin ``mcpServers`` dictionaries.
     """
@@ -369,10 +370,7 @@ async def sync_mcp_server_to_clis(
             if binding.canonical_workspace_id in bound_ws_set or binding.project_id in bound_ws_set
         )
     )
-    cache_active = cache_store.pool.config.enabled
-    previous_key = (
-        await asyncio.to_thread(compute_mcp_discovery_cache_key) if cache_active else None
-    )
+    previous_key = await asyncio.to_thread(compute_mcp_discovery_cache_key)
     await asyncio.to_thread(
         apply_cli_sync_mutations_sync,
         server=server,
@@ -380,10 +378,6 @@ async def sync_mcp_server_to_clis(
         connect_clis=tuple(str(item) for item in request.connect_clis),
         disconnect_clis=tuple(str(item) for item in request.disconnect_clis),
     )
-    if cache_active:
-        new_key = await asyncio.to_thread(compute_mcp_discovery_cache_key)
-        evict_keys = tuple(dict.fromkeys(k for k in (previous_key, new_key) if k is not None))
-        if evict_keys:
-            await cache_store.delete_keys(keys=evict_keys)
+    await evict_mcp_discovery_cache(cache_store=cache_store, previous_key=previous_key)
     result = await read_mcp_cli_sync_overview(session=session, workspace_id=request.workspace_id)
     return result

@@ -89,8 +89,6 @@ _REQUEST_ID_PROPERTY = McpToolPropertySchema(
 def list_agent_profiles_input_schema() -> McpToolInputSchema:
     """Build input schema for heterarchy_list_agent_profiles.
 
-    Args:
-        None.
     Return:
         McpToolInputSchema accepting an optional limit integer (1..=64).
     """
@@ -111,8 +109,6 @@ def list_agent_profiles_input_schema() -> McpToolInputSchema:
 def create_agent_profile_input_schema() -> McpToolInputSchema:
     """Build input schema for heterarchy_create_agent_profile.
 
-    Args:
-        None.
     Return:
         McpToolInputSchema for global Agent Profile creation.
     """
@@ -143,8 +139,6 @@ def create_agent_profile_input_schema() -> McpToolInputSchema:
 def update_agent_profile_input_schema() -> McpToolInputSchema:
     """Build input schema for heterarchy_update_agent_profile.
 
-    Args:
-        None.
     Return:
         McpToolInputSchema for revision-fenced Agent Profile configuration updates.
     """

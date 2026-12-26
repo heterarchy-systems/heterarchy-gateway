@@ -1,5 +1,7 @@
 """Contract tests for native Organization BFF routes (frozen organization slice-1 contract)."""
 
+from collections.abc import Sequence
+
 from fastapi import status
 from fastapi.testclient import TestClient
 from pydantic import JsonValue
@@ -58,11 +60,11 @@ def _organization(*, organization_id: str = _ORGANIZATION_ID) -> dict[str, JsonV
     return result
 
 
-def _capacity(*, teams_used: int = 1, agents_used: int = 3) -> dict[str, JsonValue]:
+def _capacity() -> dict[str, JsonValue]:
     result: dict[str, JsonValue] = {
-        "teamsUsed": teams_used,
+        "teamsUsed": 1,
         "teamsLimit": 4,
-        "agentsUsed": agents_used,
+        "agentsUsed": 3,
         "agentsLimit": 12,
         "teamMembersLimit": 8,
     }
@@ -76,11 +78,10 @@ def _member(
     role: str | None,
     persona_skill_id: str | None = None,
     include_persona_skill_id: bool = True,
-    organization_id: str = _ORGANIZATION_ID,
     state: str = "joined",
 ) -> dict[str, JsonValue]:
     result: dict[str, JsonValue] = {
-        "workspaceId": organization_id,
+        "workspaceId": _ORGANIZATION_ID,
         "teamId": _TEAM_ID,
         "participationId": participation_id,
         "profileId": profile_id,
@@ -96,22 +97,28 @@ def _member(
     return result
 
 
+_ROSTER: list[JsonValue] = [
+    _member(participation_id=_PARTICIPATION_A, profile_id=_PROFILE_A, role="Reviewer"),
+    _member(participation_id=_PARTICIPATION_B, profile_id=_PROFILE_B, role=None),
+]
+_LEADERLESS: JsonValue = {
+    "state": "LEADERLESS",
+    "leaderParticipationId": None,
+    "leaderProfileId": None,
+    "revision": 1,
+    "basis": "CREATED",
+    "updatedAtMs": 1_700_000_001_000,
+}
+
+
 def _organization_team(
     *,
     team_id: str = _TEAM_ID,
     organization_id: str = _ORGANIZATION_ID,
     team_state: str = "active",
-    members: list[JsonValue] | None = None,
-    leadership: dict[str, JsonValue] | None = None,
+    members: Sequence[JsonValue] = _ROSTER,
+    leadership: JsonValue = _LEADERLESS,
 ) -> dict[str, JsonValue]:
-    roster: list[JsonValue] = (
-        members
-        if members is not None
-        else [
-            _member(participation_id=_PARTICIPATION_A, profile_id=_PROFILE_A, role="Reviewer"),
-            _member(participation_id=_PARTICIPATION_B, profile_id=_PROFILE_B, role=None),
-        ]
-    )
     result: dict[str, JsonValue] = {
         "team": {
             "teamId": team_id,
@@ -133,17 +140,8 @@ def _organization_team(
             "formedAtMs": 1_700_000_001_000,
         },
         "maxMembers": 4,
-        "leadership": leadership
-        if leadership is not None
-        else {
-            "state": "LEADERLESS",
-            "leaderParticipationId": None,
-            "leaderProfileId": None,
-            "revision": 1,
-            "basis": "CREATED",
-            "updatedAtMs": 1_700_000_001_000,
-        },
-        "members": roster,
+        "leadership": leadership,
+        "members": list(members),
     }
     return result
 
@@ -377,7 +375,10 @@ def test_native_organization_failure_codes_pass_through_unchanged() -> None:
     }
     for label, (internal, public, body, error_status, error_body) in cases.items():
         captured: Captured = []
-        with _build_client({("POST", internal): (error_status, error_body)}, captured) as client:
+        with _build_client(
+            {("POST", internal): (error_status, error_body)},
+            captured,
+        ) as client:
             response = client.post(public, json=body)
         assert response.status_code == error_status, label
         assert response.json() == error_body, label
@@ -574,7 +575,8 @@ def test_native_organization_team_member_persona_skill_id_contract_and_rejection
         "replayed": False,
     }
     with _build_client(
-        {("POST", f"{_TEAM_INTERNAL}/members/add"): (200, bad_source_reply)}, []
+        {("POST", f"{_TEAM_INTERNAL}/members/add"): (200, bad_source_reply)},
+        [],
     ) as client:
         bad_source = client.post(f"{_TEAM_PUBLIC}/members/add", json=add_body)
     assert bad_source.status_code == status.HTTP_502_BAD_GATEWAY

@@ -2,15 +2,15 @@
 
 import time
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from uuid import UUID
 
 import httpx
 from fastapi.responses import StreamingResponse
-from pydantic import ValidationError
 
 from app.console.application.console_chat_stream_cancel_app import (
     _cleanup_stream_resources,
-    _run_owned_close_step,
+    read_and_close_runner_rejection,
 )
 from app.console.application.inner_dto.console_chat_dto import RunnerChatResult
 from app.console.application.mcp_registry.console_mcp_receipt_enrichment import (
@@ -27,7 +27,6 @@ from app.console.application.organization.console_org_ceo_room_app import (
     prepare_ceo_chat_turn,
 )
 from app.console.database.console_db_engine import ConsoleDatabase
-from app.console.schema.chat.console_chat_schema import ConsoleChatLiveEvent
 from app.console.schema.hub.console_org_control_schema import (
     CeoRoomStreamStartedEvent,
     SendCeoChatMessageRequest,
@@ -35,12 +34,12 @@ from app.console.schema.hub.console_org_control_schema import (
 from app.console.utils.chat_stream_utils import (
     UpstreamSseBuffer,
     UpstreamSseFrame,
+    decode_live_event_frame,
     encode_chat_sse_frame,
 )
 from app.console.utils.json_field_utils import as_json_object, optional_non_empty_str
 from app.console.utils.runner_proxy_utils import (
     parse_mounted_mcp_receipt_items,
-    parse_runner_error_envelope,
     parse_runner_run_response,
     runner_http_failure_result,
     runner_transport_error_outcome,
@@ -61,7 +60,6 @@ from app.shared.sse.sse_streaming import SSE_KEEPALIVE_BYTES, DeadlineStreamingR
 from app.shared.types.http_types import is_http_2xx_success
 from app.shared.types.json_contract import decode_json, validate_json_object
 
-_CEO_CLEANUP_GRACE_SECONDS = float(ConsoleChatBudgetEnum.CHAT_CLEANUP_GRACE_MS) / 1000.0
 _VALID_CLI_PROVIDERS: tuple[str, ...] = tuple(member.value for member in ConsoleCliProviderEnum)
 
 
@@ -146,25 +144,6 @@ async def _decode_ceo_started_frame(*, raw_data: str, prepared: CeoTurnPreparati
     return frame
 
 
-def _decode_ceo_live_event_frame(*, raw_data: str) -> bytes | None:
-    """Validate and re-encode one upstream Runner `cli_event` (including `mcp_bridge`).
-
-    Args:
-        raw_data: JSON payload carried in upstream `cli_event`.
-    Return:
-        Encoded Gateway `cli_event` SSE frame bytes, or None when invalid.
-    """
-    try:
-        event = ConsoleChatLiveEvent.model_validate_json(raw_data)
-    except ValidationError:
-        return None
-    frame = encode_chat_sse_frame(
-        event=ConsoleChatSseEventEnum.CLI_EVENT,
-        payload_json=event.model_dump_json(),
-    )
-    return frame
-
-
 async def _translate_ceo_upstream_frame(
     *,
     frame: UpstreamSseFrame,
@@ -187,7 +166,7 @@ async def _translate_ceo_upstream_frame(
         started_pair = (started_bytes, False)
         return started_pair
     if frame.event_name == ConsoleChatSseEventEnum.CLI_EVENT.value:
-        live_pair = (_decode_ceo_live_event_frame(raw_data=frame.data), False)
+        live_pair = (decode_live_event_frame(raw_data=frame.data), False)
         return live_pair
     if frame.event_name == ConsoleChatSseEventEnum.FINAL.value:
         try:
@@ -196,7 +175,6 @@ async def _translate_ceo_upstream_frame(
             decoded = None
         runner_result = parse_runner_run_response(
             payload=decoded,
-            fallback_run_id=prepared.run_id,
             fallback_latency_ms=int((time.perf_counter() - started) * 1000),
         )
         runner_result = await enrich_runner_chat_result_mcp_receipt(
@@ -243,7 +221,6 @@ async def _open_ceo_runner_stream(
             runner_url=runner_url,
         )
         failed = RunnerChatResult(
-            run_id=prepared.run_id,
             execution_status=execution_status,
             error_code=error_code,
             raw_error_code=error_code.name,
@@ -265,41 +242,16 @@ async def _open_ceo_runner_stream(
 
     if not is_http_2xx_success(status_code=response.status_code):
         status_code = response.status_code
-        raw_code: str | None = None
-        raw_message: str | None = None
-        try:
-            body_bytes = await response.aread()
-            if body_bytes:
-                raw_code, raw_message = parse_runner_error_envelope(
-                    payload=decode_json(payload=body_bytes[:8192])
-                )
-        except httpx.HTTPError, ValueError:
-            raw_code = None
-            raw_message = None
-        pending_cancel = await _run_owned_close_step(
-            coro=response.aclose(),
-            timeout_seconds=_CEO_CLEANUP_GRACE_SECONDS,
-            step_label="ceo_non_2xx_response_aclose",
-        )
-        if pending_cancel is not None:
-            raise pending_cancel
+        raw_code, raw_message = await read_and_close_runner_rejection(response=response)
         http_failed = runner_http_failure_result(
-            run_id=prepared.run_id,
             status_code=status_code,
             latency_ms=int((time.perf_counter() - started) * 1000),
         )
         if raw_code is not None or raw_message is not None:
-            http_failed = RunnerChatResult(
-                run_id=http_failed.run_id,
-                execution_status=http_failed.execution_status,
-                error_code=http_failed.error_code,
+            http_failed = replace(
+                http_failed,
                 raw_error_code=raw_code or http_failed.raw_error_code,
-                reply=None,
-                reasoning_summary=None,
-                events=(),
                 diagnostic=raw_message or http_failed.diagnostic,
-                latency_ms=http_failed.latency_ms,
-                mcp_receipt=None,
             )
         http_frame = await _persist_ceo_final_frame(
             database=database,
@@ -386,7 +338,6 @@ async def _stream_ceo_room_events(
         )
         if sync_status != McpRunnerSyncStatusEnum.APPLIED:
             sync_failed = RunnerChatResult(
-                run_id=prepared.run_id,
                 execution_status=ConsoleChatExecutionStatusEnum.FAILED,
                 error_code=ConsoleChatErrorCodeEnum.CLI_FAILED,
                 raw_error_code="MCP_CONFIG_SYNC_PENDING",
@@ -435,7 +386,6 @@ async def _stream_ceo_room_events(
                 runner_url=runner_url,
             )
             midstream_failed = RunnerChatResult(
-                run_id=prepared.run_id,
                 execution_status=execution_status,
                 error_code=error_code,
                 raw_error_code=error_code.name,
@@ -455,7 +405,6 @@ async def _stream_ceo_room_events(
 
         if not reached_final:
             eof_failed = RunnerChatResult(
-                run_id=prepared.run_id,
                 execution_status=ConsoleChatExecutionStatusEnum.FAILED,
                 error_code=ConsoleChatErrorCodeEnum.CLI_FAILED,
                 raw_error_code="CLI_FAILED",
@@ -541,5 +490,6 @@ class ConsoleOrgCeoRoomStreamApplication:
                 runner_url=self._runtime_settings.runner_url,
             ),
             send_timeout_seconds=float(ConsoleChatBudgetEnum.STREAM_HEARTBEAT_SECONDS * 2),
+            on_close=None,
         )
         return response

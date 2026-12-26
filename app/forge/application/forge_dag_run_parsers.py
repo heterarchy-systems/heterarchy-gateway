@@ -1,7 +1,5 @@
 """Source normalization and response parsers for Forge DAG-run commands."""
 
-from uuid import UUID
-
 from pydantic import JsonValue
 
 from app.forge.application.inner_dto.forge_dag_run_result_dto import (
@@ -44,7 +42,6 @@ from app.forge.schema.dag_run.identity.forge_dag_run_identity_schema import (
 from app.forge.schema.dag_run.settlement.forge_dag_run_settlement_schema import (
     ForgeDagRunSettlementGetRequest,
     ForgeDagRunSettlementGetResult,
-    ForgeDagRunSettlementReceiptResult,
     ForgeDagRunSettleRequest,
     ForgeDagRunSettleResult,
 )
@@ -64,7 +61,7 @@ def parse_workspace_provision(
     request: ForgeDagRunWorkspaceProvisionRequest,
     payload: JsonValue,
 ) -> ForgeDagRunWorkspaceReceiptResponseDict:
-    """Normalize only Forge's omitted completion field, then validate the result.
+    """Normalize Forge's omitted receipt fields, then validate the result.
 
     Args:
         request: Original DAG-run workspace provision request for echo verification.
@@ -72,7 +69,10 @@ def parse_workspace_provision(
     Return:
         Strict Gateway response rebuilt from the immutable result DTO.
     """
-    normalized_payload = normalize_omitted_wire_fields(payload=payload, field_names=("completed",))
+    normalized_payload = normalize_omitted_wire_fields(
+        payload=payload,
+        field_names=("source_scope_digest", "completed"),
+    )
     response = ForgeDagRunWorkspaceReceiptResult.model_validate(normalized_payload)
     _require_echo(
         expected=ForgeDagRunMemberIdentity(
@@ -90,21 +90,7 @@ def parse_workspace_provision(
         observed=ForgeDagRunWorkspaceModeIdentity(mode=response.mode),
         identity_name="dag_run workspace receipt mode",
     )
-    completed = response.completed
-    if completed is not None:
-        _require_echo(
-            expected=ForgeDagRunMemberModeIdentity(
-                dag_run_id=response.dag_run_id,
-                member_id=response.member_id,
-                mode=response.mode,
-            ),
-            observed=ForgeDagRunMemberModeIdentity(
-                dag_run_id=completed.dag_run_id,
-                member_id=completed.member_id,
-                mode=completed.mode,
-            ),
-            identity_name="completed DAG-run member identity",
-        )
+    _require_completed_identity(receipt=response)
     result_dto = ForgeDagRunWorkspaceReceiptInnerDto.from_schema(response=response)
     result = result_dto.to_dict()
     return result
@@ -114,7 +100,7 @@ def parse_workspace_get(
     request: ForgeDagRunWorkspaceGetRequest,
     payload: JsonValue,
 ) -> ForgeDagRunWorkspaceGetResponseDict:
-    """Normalize Forge's omitted receipt and completed fields, then validate.
+    """Normalize Forge's omitted receipt and its omitted fields, then validate.
 
     Args:
         request: Original DAG-run workspace lookup request for echo verification.
@@ -126,7 +112,7 @@ def parse_workspace_get(
     if isinstance(normalized_payload, dict) and isinstance(normalized_payload["receipt"], dict):
         normalized_payload["receipt"] = normalize_omitted_wire_fields(
             payload=normalized_payload["receipt"],
-            field_names=("completed",),
+            field_names=("source_scope_digest", "completed"),
         )
     response = ForgeDagRunWorkspaceGetResult.model_validate(normalized_payload)
     expected_identity = ForgeDagRunWorkspaceIdentity(
@@ -161,21 +147,7 @@ def parse_workspace_get(
             observed=observed_member,
             identity_name="nested DAG-run workspace receipt identity",
         )
-        completed = receipt.completed
-        if completed is not None:
-            _require_echo(
-                expected=ForgeDagRunMemberModeIdentity(
-                    dag_run_id=receipt.dag_run_id,
-                    member_id=receipt.member_id,
-                    mode=receipt.mode,
-                ),
-                observed=ForgeDagRunMemberModeIdentity(
-                    dag_run_id=completed.dag_run_id,
-                    member_id=completed.member_id,
-                    mode=completed.mode,
-                ),
-                identity_name="completed DAG-run member identity",
-            )
+        _require_completed_identity(receipt=receipt)
     result_dto = ForgeDagRunWorkspaceGetInnerDto.from_schema(response=response)
     result = result_dto.to_dict()
     return result
@@ -250,12 +222,16 @@ def parse_settle(
     )
     response = ForgeDagRunSettleResult.model_validate(normalized_payload)
     _require_echo(
-        expected=_expected_settlement_receipt_identity(
-            settlement_id=request.settlement_id,
+        expected=ForgeDagRunSettlementReceiptIdentity(
+            settlement_id=str(request.settlement_id),
             dag_run_id=request.dag_run_id,
             converged_commit_oid=request.converged_commit_oid,
         ),
-        observed=_observed_settlement_receipt_identity(receipt=response.receipt),
+        observed=ForgeDagRunSettlementReceiptIdentity(
+            settlement_id=response.receipt.settlement_id,
+            dag_run_id=response.receipt.dag_run_id,
+            converged_commit_oid=response.receipt.converged_commit_oid,
+        ),
         identity_name="DAG-run settlement receipt identity",
     )
     result_dto = ForgeDagRunSettleInnerDto.from_schema(response=response)
@@ -370,48 +346,30 @@ def _require_echo[IdentitySchema: StrictSchemaModel](
         expected: Concrete Source identity derived from the operation request.
         observed: Same concrete identity shape decoded from the operation result.
         identity_name: Sanitized identity label for the raised parse failure.
-    Return:
-        None.
     """
     if expected != observed:
         raise ValueError(f"Forge {identity_name} does not match the request")
 
 
-def _expected_settlement_receipt_identity(
-    settlement_id: UUID,
-    dag_run_id: UUID,
-    converged_commit_oid: str,
-) -> ForgeDagRunSettlementReceiptIdentity:
-    """Build the receipt fields the Rust client requires to echo.
+def _require_completed_identity(receipt: ForgeDagRunWorkspaceReceiptResult) -> None:
+    """Require a completed member output to belong to the receipt that carries it.
 
     Args:
-        settlement_id: Caller-selected durable settlement identity.
-        dag_run_id: Caller-selected DAG-run identity.
-        converged_commit_oid: Exact converged commit selected by the caller.
-    Return:
-        Strict identity projection for Source receipt equality.
+        receipt: Validated Forge workspace receipt.
     """
-    result = ForgeDagRunSettlementReceiptIdentity(
-        settlement_id=str(settlement_id),
-        dag_run_id=dag_run_id,
-        converged_commit_oid=converged_commit_oid,
+    completed = receipt.completed
+    if completed is None:
+        return
+    _require_echo(
+        expected=ForgeDagRunMemberModeIdentity(
+            dag_run_id=receipt.dag_run_id,
+            member_id=receipt.member_id,
+            mode=receipt.mode,
+        ),
+        observed=ForgeDagRunMemberModeIdentity(
+            dag_run_id=completed.dag_run_id,
+            member_id=completed.member_id,
+            mode=completed.mode,
+        ),
+        identity_name="completed DAG-run member identity",
     )
-    return result
-
-
-def _observed_settlement_receipt_identity(
-    receipt: ForgeDagRunSettlementReceiptResult,
-) -> ForgeDagRunSettlementReceiptIdentity:
-    """Project the echoed settlement receipt identity fields.
-
-    Args:
-        receipt: Validated Forge settlement receipt result.
-    Return:
-        Strict identity projection decoded from the Forge response.
-    """
-    result = ForgeDagRunSettlementReceiptIdentity(
-        settlement_id=receipt.settlement_id,
-        dag_run_id=receipt.dag_run_id,
-        converged_commit_oid=receipt.converged_commit_oid,
-    )
-    return result

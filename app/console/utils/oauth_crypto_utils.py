@@ -120,8 +120,6 @@ def verify_client_secret(*, client: OAuthClientRecord, presented: str) -> None:
     Args:
         client: Registered client.
         presented: Presented secret (may be empty for public clients).
-    Return:
-        None.
     Raises:
         OAuthGrantError: The secret is missing or wrong for a confidential client.
     """

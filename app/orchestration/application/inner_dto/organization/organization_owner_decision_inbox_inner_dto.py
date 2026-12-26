@@ -129,14 +129,6 @@ type OpenOwnerDecisionItemDto = (
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ConsoleProjectBindingDto:
-    """Paired non-null Console project identifier and display name bound to a workspace."""
-
-    project_id: str
-    project_name: str
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
 class OpenOwnerDecisionsResponseDto:
     """Immutable backend B6 open owner decisions batch response."""
 

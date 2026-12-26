@@ -10,8 +10,8 @@ from pathlib import Path
 
 from app.console.exceptions.console_exceptions import console_conflict_error
 
-DEFAULT_PROJECT_LOCK_MAX_RETRIES = 6
-DEFAULT_PROJECT_LOCK_WAIT_TIMEOUT_SECONDS = 15.0
+_LOCK_MAX_RETRIES = 6
+_LOCK_WAIT_TIMEOUT_SECONDS = 15.0
 _ID_KEY_PREFIX = "id:"
 _PATH_KEY_PREFIX = "path:"
 
@@ -150,42 +150,31 @@ async def _acquire_slots_bounded(
 class KeyedProjectLockRegistry:
     """Scope.APP canonical lock registry serializing Console project and workspace mutations."""
 
-    def __init__(
-        self,
-        *,
-        default_max_retries: int = DEFAULT_PROJECT_LOCK_MAX_RETRIES,
-        default_timeout_seconds: float = DEFAULT_PROJECT_LOCK_WAIT_TIMEOUT_SECONDS,
-    ) -> None:
+    def __init__(self) -> None:
         """Initialize the empty free-threading-safe keyed lock registry.
 
         Args:
-            default_max_retries: Maximum lock re-acquisition attempts when canonical IDs drift.
-            default_timeout_seconds: Total wait budget for acquiring canonical locks.
+            None.
         Return:
             None.
         """
         self._state_lock = threading.Lock()
         self._slots: dict[str, _LockSlot] = {}
-        self._default_max_retries = default_max_retries
-        self._default_timeout_seconds = default_timeout_seconds
 
     @asynccontextmanager
     async def acquire_ordered(
         self,
         *,
         keys: Sequence[str],
-        timeout_seconds: float | None = None,
     ) -> AsyncGenerator[tuple[str, ...]]:
         """Acquire locks for ``keys`` in global sorted order within a bounded timeout.
 
         Args:
             keys: Candidate lock keys to deduplicate and sort.
-            timeout_seconds: Optional wait budget override in seconds.
         Return:
             Async context manager yielding the sorted tuple of held lock keys.
         """
         ordered_keys = canonical_ordered_lock_keys(keys=keys)
-        budget = self._default_timeout_seconds if timeout_seconds is None else timeout_seconds
         claimed = _claim_lock_slots(
             state_lock=self._state_lock,
             slots=self._slots,
@@ -196,7 +185,7 @@ class KeyedProjectLockRegistry:
             await _acquire_slots_bounded(
                 claimed=claimed,
                 acquired=acquired,
-                timeout_seconds=budget,
+                timeout_seconds=_LOCK_WAIT_TIMEOUT_SECONDS,
             )
             yield ordered_keys
         finally:
@@ -212,8 +201,6 @@ class KeyedProjectLockRegistry:
         self,
         *,
         resolve_keys: Callable[[], Awaitable[Sequence[str]]],
-        max_retries: int | None = None,
-        timeout_seconds: float | None = None,
     ) -> AsyncGenerator[tuple[str, ...]]:
         """Acquire locks in global sorted order and verify identity stability after acquisition.
 
@@ -224,19 +211,14 @@ class KeyedProjectLockRegistry:
 
         Args:
             resolve_keys: Async callback computing the current canonical lock keys from DB.
-            max_retries: Optional cap on re-acquisition retries when the key set changes.
-            timeout_seconds: Optional total wait deadline in seconds across all retries.
         Return:
             Async context manager yielding the verified stable sorted tuple of held lock keys.
         """
-        retry_cap = self._default_max_retries if max_retries is None else max_retries
-        budget = self._default_timeout_seconds if timeout_seconds is None else timeout_seconds
-        deadline = time.monotonic() + budget
+        deadline = time.monotonic() + _LOCK_WAIT_TIMEOUT_SECONDS
         claimed, acquired, stable_keys = await _acquire_verified_stable_slots(
             state_lock=self._state_lock,
             slots=self._slots,
             resolve_keys=resolve_keys,
-            retry_cap=retry_cap,
             deadline=deadline,
         )
         try:
@@ -255,11 +237,10 @@ async def _acquire_verified_stable_slots(
     state_lock: threading.Lock,
     slots: dict[str, _LockSlot],
     resolve_keys: Callable[[], Awaitable[Sequence[str]]],
-    retry_cap: int,
     deadline: float,
 ) -> tuple[tuple[tuple[str, _LockSlot], ...], list[_LockSlot], tuple[str, ...]]:
     """Acquire and re-verify canonical lock slots until stable or retry/deadline caps trip."""
-    for _attempt in range(max(0, retry_cap) + 1):
+    for _attempt in range(_LOCK_MAX_RETRIES + 1):
         candidate_keys = canonical_ordered_lock_keys(keys=await resolve_keys())
         remaining = deadline - time.monotonic()
         claimed = _claim_lock_slots(

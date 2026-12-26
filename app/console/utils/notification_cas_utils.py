@@ -15,22 +15,16 @@ from app.console.utils.notification_key_utils import (
     item_redis_key,
     notification_store_unavailable_error,
     parse_optional_non_negative_int,
+    remaining_notification_ttl_ms,
     tombstone_redis_key,
-)
-from app.console.utils.redis_resp_client import (
-    RedisEndpoint,
-    RedisRespError,
-    RedisSession,
-    RespValue,
-    execute_redis_pipeline,
-    open_redis_session,
 )
 from app.shared.exception import BaseExcept
 from app.shared.ingredient_element.gateway.console_notification_enums import (
     ConsoleNotificationBudgetEnum,
     ConsoleNotificationEventKindEnum,
 )
-from app.shared.redis.redis_pool import RedisConnectionPool
+from app.shared.redis.redis_pool import PooledRedisSession, RedisConnectionPool
+from app.shared.redis.resp_wire import RedisRespError, RespValue
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -38,35 +32,28 @@ _LOGGER = logging.getLogger(__name__)
 @asynccontextmanager
 async def open_notification_cas_session(
     *,
-    endpoint: RedisEndpoint,
+    redis_pool: RedisConnectionPool,
     timeout_seconds: float,
     operation_label: str,
-) -> AsyncGenerator[RedisSession]:
-    """Open one Redis session for CAS mutations with uniform 503 error mapping and cleanup.
+) -> AsyncGenerator[PooledRedisSession]:
+    """Check out one pooled Redis session for CAS mutations, mapping failures to 503.
 
     Args:
-        endpoint: Parsed Redis TCP endpoint.
+        redis_pool: Shared RedisConnectionPool.
         timeout_seconds: Redis socket command timeout.
         operation_label: Human-readable label for failure diagnostics.
     Yields:
-        Open RedisSession closed deterministically on exit.
+        Pinned session, returned to the pool on success and discarded on failure.
     """
     try:
-        session = await open_redis_session(endpoint=endpoint, timeout_seconds=timeout_seconds)
-    except (OSError, TimeoutError, RedisRespError, ValueError) as error:
-        raise notification_store_unavailable_error(
-            detail=f"Notification Redis store is unavailable for {operation_label}"
-        ) from error
-    try:
-        yield session
+        async with redis_pool.checkout_session(timeout_seconds=timeout_seconds) as session:
+            yield session
     except BaseExcept:
         raise
-    except (OSError, TimeoutError, RedisRespError, ValueError, Exception) as error:
+    except Exception as error:
         raise notification_store_unavailable_error(
             detail=f"Notification {operation_label} failed before durable commit"
         ) from error
-    finally:
-        await session.aclose()
 
 
 def extract_cas_exec_revision(
@@ -100,15 +87,15 @@ def extract_cas_exec_revision(
 
 async def run_notification_cas_retries[ResultT](
     *,
-    endpoint: RedisEndpoint,
+    redis_pool: RedisConnectionPool,
     timeout_seconds: float,
     operation_label: str,
-    attempt_fn: Callable[[RedisSession], Awaitable[tuple[bool, ResultT | None]]],
+    attempt_fn: Callable[[PooledRedisSession], Awaitable[tuple[bool, ResultT | None]]],
 ) -> ResultT | None:
     """Execute one WATCH/MULTI/EXEC callback across ``CAS_MAX_RETRIES`` attempts.
 
     Args:
-        endpoint: Parsed Redis TCP endpoint.
+        redis_pool: Shared RedisConnectionPool.
         timeout_seconds: Redis socket command timeout.
         operation_label: Human-readable label for conflict and error diagnostics.
         attempt_fn: Callback returning ``(done, result)``; ``(False, None)`` retries after conflict.
@@ -116,7 +103,7 @@ async def run_notification_cas_retries[ResultT](
         Callback result when ``done`` is True.
     """
     async with open_notification_cas_session(
-        endpoint=endpoint,
+        redis_pool=redis_pool,
         timeout_seconds=timeout_seconds,
         operation_label=operation_label,
     ) as session:
@@ -129,22 +116,76 @@ async def run_notification_cas_retries[ResultT](
     )
 
 
+async def update_item_on_session(
+    *,
+    session: PooledRedisSession,
+    item_id: str,
+    apply: Callable[[ConsoleNotificationItem], ConsoleNotificationItem | None],
+    now_ms: int,
+    namespace: NotificationRecipientNamespace,
+    operation_label: str,
+) -> tuple[bool, tuple[ConsoleNotificationItem | None, int | None]]:
+    """Run one WATCH/MULTI/EXEC attempt applying ``apply`` to a stored item.
+
+    ``apply`` returns None when nothing needs to change. A missing or tombstoned item is left alone.
+
+    Return:
+        ``(done, (updated_item, committed_revision))``; ``done`` is False after a CAS conflict.
+    """
+    item_key = item_redis_key(notification_id=item_id, namespace=namespace)
+    tomb_key = tombstone_redis_key(key_suffix=item_id, namespace=namespace)
+    read_replies = await session.execute_pipeline(
+        commands=(
+            ("WATCH", item_key, tomb_key),
+            ("MGET", item_key, tomb_key),
+        )
+    )
+    mget_frame = read_replies[1] if len(read_replies) >= 2 else None
+    if not isinstance(mget_frame, list) or len(mget_frame) < 2:
+        await session.execute_command(parts=("UNWATCH",))
+        return (True, (None, None))
+    raw_item, tomb_val = mget_frame[0], mget_frame[1]
+    decoded = decode_notification_item(raw_json=raw_item) if isinstance(raw_item, str) else None
+    candidate = apply(decoded) if tomb_val is None and decoded is not None else None
+    if decoded is None or candidate is None:
+        await session.execute_command(parts=("UNWATCH",))
+        return (True, (None, None))
+    ttl_ms = str(remaining_notification_ttl_ms(created_at_ms=decoded.created_at_ms, now_ms=now_ms))
+    tx_replies = await session.execute_pipeline(
+        commands=(
+            ("MULTI",),
+            ("SET", item_key, candidate.model_dump_json(by_alias=True), "PX", ttl_ms),
+            ("INCR", namespace.revision_key),
+            ("PERSIST", namespace.revision_key),
+            ("EXEC",),
+        )
+    )
+    exec_reply = tx_replies[-1] if tx_replies else None
+    if exec_reply is None:
+        return (False, (None, None))
+    committed_revision = extract_cas_exec_revision(
+        exec_reply=exec_reply,
+        min_length=2,
+        revision_index=1,
+        operation_label=operation_label,
+    )
+    return (True, (candidate, committed_revision))
+
+
 async def publish_notification_event(
     *,
-    endpoint: RedisEndpoint,
     namespace: NotificationRecipientNamespace,
     event_kind: ConsoleNotificationEventKindEnum,
     revision: int,
     now_ms: int,
     timeout_seconds: float,
     redis_pool: RedisConnectionPool,
-    item: ConsoleNotificationItem | None = None,
-    deleted_id: str | None = None,
+    item: ConsoleNotificationItem | None,
+    deleted_id: str | None,
 ) -> bool:
     """Construct and best-effort publish a ConsoleNotificationPubSubEvent.
 
     Args:
-        endpoint: Parsed Redis TCP endpoint.
         namespace: Isolated recipient Redis namespace.
         event_kind: Notification lifecycle event kind.
         revision: Durable committed revision integer.
@@ -166,7 +207,6 @@ async def publish_notification_event(
         deletedId=deleted_id,
     )
     return await publish_pubsub_event_best_effort(
-        endpoint=endpoint,
         channel=namespace.pubsub_channel,
         event=event,
         timeout_seconds=timeout_seconds,
@@ -176,7 +216,6 @@ async def publish_notification_event(
 
 async def read_notification_revision(
     *,
-    endpoint: RedisEndpoint,
     namespace: NotificationRecipientNamespace,
     timeout_seconds: float,
     redis_pool: RedisConnectionPool,
@@ -184,18 +223,15 @@ async def read_notification_revision(
     """Read the monotonic durable mutation revision for one recipient namespace.
 
     Args:
-        endpoint: Parsed Redis TCP endpoint.
         namespace: Target recipient namespace.
         timeout_seconds: Redis socket command timeout.
         redis_pool: Shared RedisConnectionPool for socket reuse.
     Return:
         Non-negative integer revision (0 when key does not exist).
     """
-    replies = await execute_redis_pipeline(
-        endpoint=endpoint,
+    replies = await redis_pool.execute_pipeline(
         commands=(("GET", namespace.revision_key),),
         timeout_seconds=timeout_seconds,
-        redis_pool=redis_pool,
     )
     raw_value = replies[0] if replies else None
     parsed = parse_optional_non_negative_int(value=raw_value)
@@ -205,7 +241,6 @@ async def read_notification_revision(
 
 async def load_item_store_state(
     *,
-    endpoint: RedisEndpoint,
     notif_id: str,
     dedupe_key: str | None,
     namespace: NotificationRecipientNamespace,
@@ -215,7 +250,6 @@ async def load_item_store_state(
     """Read tombstone, clear-all watermark, and item durability state in one Redis round-trip.
 
     Args:
-        endpoint: Parsed Redis TCP endpoint.
         notif_id: Notification identifier.
         dedupe_key: Optional deduplication key.
         namespace: Target recipient namespace.
@@ -231,11 +265,9 @@ async def load_item_store_state(
     ]
     if dedupe_key is not None:
         keys.append(tombstone_redis_key(key_suffix=dedupe_key, namespace=namespace))
-    replies = await execute_redis_pipeline(
-        endpoint=endpoint,
+    replies = await redis_pool.execute_pipeline(
         commands=(("MGET", *keys),),
         timeout_seconds=timeout_seconds,
-        redis_pool=redis_pool,
     )
     first_reply = replies[0] if replies else None
     if not isinstance(first_reply, list) or len(first_reply) < 3:
@@ -254,7 +286,6 @@ async def load_item_store_state(
 
 async def publish_pubsub_event_best_effort(
     *,
-    endpoint: RedisEndpoint,
     channel: str,
     event: ConsoleNotificationPubSubEvent,
     timeout_seconds: float,
@@ -263,7 +294,6 @@ async def publish_pubsub_event_best_effort(
     """Publish a notification Pub/Sub event after durable Redis commit with 1 bounded retry.
 
     Args:
-        endpoint: Parsed Redis TCP endpoint.
         channel: Target recipient Pub/Sub channel.
         event: Typed notification lifecycle event envelope.
         timeout_seconds: Redis socket command timeout.
@@ -274,11 +304,9 @@ async def publish_pubsub_event_best_effort(
     payload = event.model_dump_json(by_alias=True)
     for _attempt in range(2):
         try:
-            await execute_redis_pipeline(
-                endpoint=endpoint,
+            await redis_pool.execute_pipeline(
                 commands=(("PUBLISH", channel, payload),),
                 timeout_seconds=timeout_seconds,
-                redis_pool=redis_pool,
             )
             return True
         except OSError, TimeoutError, RedisRespError, ValueError:

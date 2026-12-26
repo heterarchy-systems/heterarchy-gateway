@@ -49,8 +49,6 @@ APPLY_TEAM_PRESET_DESCRIPTION = (
 def list_team_presets_input_schema() -> McpToolInputSchema:
     """Build input schema for heterarchy_list_team_presets.
 
-    Args:
-        None.
     Return:
         Zero-argument McpToolInputSchema.
     """
@@ -65,8 +63,6 @@ def list_team_presets_input_schema() -> McpToolInputSchema:
 def save_team_preset_input_schema() -> McpToolInputSchema:
     """Build input schema for heterarchy_save_team_preset.
 
-    Args:
-        None.
     Return:
         McpToolInputSchema accepting preset_id, display_name, description, and members.
     """
@@ -130,8 +126,6 @@ def save_team_preset_input_schema() -> McpToolInputSchema:
 def delete_team_preset_input_schema() -> McpToolInputSchema:
     """Build input schema for heterarchy_delete_team_preset.
 
-    Args:
-        None.
     Return:
         McpToolInputSchema requiring preset_id.
     """
@@ -151,8 +145,6 @@ def delete_team_preset_input_schema() -> McpToolInputSchema:
 def apply_team_preset_input_schema() -> McpToolInputSchema:
     """Build input schema for heterarchy_apply_team_preset.
 
-    Args:
-        None.
     Return:
         McpToolInputSchema requiring preset_id and organization_id.
     """

@@ -424,6 +424,9 @@ class OrganizationMissionApplication:
             ),
             body=body,
             result_statuses=_MUTATION_RESULT_STATUSES,
+            params=None,
+            validate_result_status=None,
+            workspace_id=None,
         )
         return result
 
@@ -447,6 +450,10 @@ class OrganizationMissionApplication:
             path=_missions_path(organization_id=organization_id, team_id=team_id),
             parse_result=partial(_parse_mission_list, team_id=team_id),
             result_statuses=(status.HTTP_200_OK,),
+            body=None,
+            params=None,
+            validate_result_status=None,
+            workspace_id=None,
         )
         return result
 
@@ -478,6 +485,10 @@ class OrganizationMissionApplication:
                 mission_id=mission_id,
             ),
             result_statuses=(status.HTTP_200_OK,),
+            body=None,
+            params=None,
+            validate_result_status=None,
+            workspace_id=None,
         )
         return result
 

@@ -75,7 +75,6 @@ from app.shared.types.json_contract import validate_json_object
 __all__ = [
     "ConsoleChatHistoryApplication",
     "ConsoleChatTurnApplication",
-    "active_chat_timeout_seconds",
     "build_runner_turn_dispatch_context",
     "delete_chat_history",
     "load_chat_history",
@@ -85,19 +84,6 @@ __all__ = [
     "reconcile_runner_mcp_config_if_needed",
     "run_chat_turn_with_database",
 ]
-
-_CHAT_PROCESS_TIMEOUT_SECONDS: float | None = None
-
-
-def active_chat_timeout_seconds() -> float | None:
-    """Return the optional per-turn local CLI timeout in seconds, or None for no timeout.
-
-    Args:
-        None.
-    Return:
-        Optional CLI timeout duration in seconds; None delegates default lifetime to Runner.
-    """
-    return _CHAT_PROCESS_TIMEOUT_SECONDS
 
 
 async def load_chat_history(*, session: AsyncSession, thread_id: str) -> list[ConsoleChatMessage]:
@@ -152,10 +138,10 @@ async def persist_chat_result(
     reply: str,
     execution_status: ConsoleChatExecutionStatusEnum,
     latency_ms: int,
-    events: tuple[ConsoleChatEvent, ...] = (),
-    reasoning_summary: str | None = None,
-    error_code: ConsoleChatErrorCodeEnum | None = None,
-    mcp_receipt: RunMcpExecutionReceiptSchema | None = None,
+    events: tuple[ConsoleChatEvent, ...],
+    reasoning_summary: str | None,
+    error_code: ConsoleChatErrorCodeEnum | None,
+    mcp_receipt: RunMcpExecutionReceiptSchema | None,
 ) -> ConsoleChatResponse:
     """Persist one user turn and its actual CLI reply or failure message.
 
@@ -236,12 +222,10 @@ async def persist_chat_failure(
     error_code: ConsoleChatErrorCodeEnum,
     execution_status: ConsoleChatExecutionStatusEnum,
     started: float,
-    events: tuple[ConsoleChatEvent, ...] = (),
-    reasoning_summary: str | None = None,
-    raw_error_code: str | None = None,
-    runner_unreachable_url: str | None = None,
+    raw_error_code: str | None,
+    runner_unreachable_url: str | None,
 ) -> ConsoleChatResponse:
-    """Build and persist an actionable failure response using the configured CLI timeout.
+    """Build and persist an actionable failure response.
 
     Args:
         session: Open async console database session.
@@ -249,8 +233,6 @@ async def persist_chat_failure(
         error_code: Classified CLI failure category.
         execution_status: unavailable or failed status.
         started: perf_counter start timestamp for latency reporting.
-        events: Emitted CLI event metadata when available.
-        reasoning_summary: Explicit CLI summary when available.
         raw_error_code: Optional Runner uppercase error code for specialized diagnostics.
         runner_unreachable_url: Runner origin when the failure was due to unreachable Runner.
     Return:
@@ -262,15 +244,15 @@ async def persist_chat_failure(
         reply=build_chat_error_reply(
             request=request,
             error_code=error_code,
-            timeout_seconds=active_chat_timeout_seconds(),
             raw_error_code=raw_error_code,
             runner_unreachable_url=runner_unreachable_url,
         ),
         execution_status=execution_status,
         latency_ms=int((time.perf_counter() - started) * 1000),
-        events=events,
-        reasoning_summary=reasoning_summary,
+        events=(),
+        reasoning_summary=None,
         error_code=error_code,
+        mcp_receipt=None,
     )
     return result
 
@@ -280,8 +262,7 @@ async def persist_runner_outcome(
     session: AsyncSession,
     request: ConsoleChatRequest,
     runner_result: RunnerChatResult,
-    timeout_seconds: float | None,
-    runner_unreachable_url: str | None = None,
+    runner_unreachable_url: str | None,
 ) -> ConsoleChatResponse:
     """Persist a completed or failed RunnerChatResult into thread history.
 
@@ -289,7 +270,6 @@ async def persist_runner_outcome(
         session: Open async console database session.
         request: Validated console chat request.
         runner_result: Decoded outcome from Runner POST /v1/runs or SSE final frame.
-        timeout_seconds: Active per-turn CLI timeout for diagnostic formatting.
         runner_unreachable_url: Set when Runner itself could not be reached.
     Return:
         Persisted ConsoleChatResponse with updated thread messages.
@@ -308,6 +288,7 @@ async def persist_runner_outcome(
             events=runner_result.events,
             reasoning_summary=runner_result.reasoning_summary,
             mcp_receipt=runner_result.mcp_receipt,
+            error_code=None,
         )
         return success
 
@@ -328,7 +309,6 @@ async def persist_runner_outcome(
         reply=build_chat_error_reply(
             request=request,
             error_code=effective_error,
-            timeout_seconds=timeout_seconds,
             raw_error_code=runner_result.raw_error_code,
             runner_unreachable_url=runner_unreachable_url,
         ),
@@ -348,8 +328,7 @@ async def build_runner_turn_dispatch_context(
     request: ConsoleChatRequest,
     run_id: str,
     workspace_cwd: Path | None,
-    timeout_seconds: float | None,
-    runner_effect: str | None = None,
+    runner_effect: str,
 ) -> RunnerTurnDispatchContext:
     """Assemble Runner run payload plus optional pre-dispatch MCP reconciliation payload.
 
@@ -358,8 +337,7 @@ async def build_runner_turn_dispatch_context(
         request: Validated console chat request.
         run_id: Gateway-assigned run identifier.
         workspace_cwd: Pre-validated local project directory or None.
-        timeout_seconds: Optional turn timeout in seconds.
-        runner_effect: Optional translated native CLI runner effort token.
+        runner_effect: Native CLI effort token resolved from the request effect.
     Return:
         RunnerTurnDispatchContext carrying the run payload and optional CLI/MCP sync body.
     """
@@ -392,7 +370,6 @@ async def build_runner_turn_dispatch_context(
         binary_override=binary_override,
         prompt=prompt,
         workspace_path=str(workspace_cwd) if workspace_cwd is not None else None,
-        timeout_seconds=timeout_seconds,
         runner_effect=runner_effect,
         mcp_profile_hash=mcp_profile_hash,
         mcp_mount_policy=mcp_mount_policy,
@@ -409,7 +386,6 @@ async def _invoke_runner_run(
     runner_calling: RunnerCalling,
     runner_url: str,
     payload: RunnerRunRequestWireDict,
-    timeout_seconds: float | None,
     default_http_timeout_seconds: float,
     started: float,
 ) -> tuple[RunnerChatResult, str | None]:
@@ -419,14 +395,12 @@ async def _invoke_runner_run(
         runner_calling: Shared Runner JSON caller.
         runner_url: Validated loopback Runner origin for unreachable diagnostics.
         payload: Serialized RunRequest payload.
-        timeout_seconds: Optional turn timeout in seconds.
         default_http_timeout_seconds: Configured baseline HTTP client timeout.
         started: perf_counter start timestamp.
     Return:
         Tuple of (RunnerChatResult, unreachable_runner_url_or_None).
     """
     http_timeout = runner_http_timeout_seconds(
-        turn_timeout_seconds=timeout_seconds,
         default_http_timeout_seconds=default_http_timeout_seconds,
     )
     try:
@@ -436,7 +410,6 @@ async def _invoke_runner_run(
         )
     except BaseExcept as error:
         transport_failure = runner_transport_failure_result(
-            run_id=payload["run_id"],
             error=error,
             runner_url=runner_url,
             latency_ms=int((time.perf_counter() - started) * 1000),
@@ -446,7 +419,6 @@ async def _invoke_runner_run(
     if not is_http_2xx_success(status_code=exchange.status_code):
         http_failure = (
             runner_http_failure_result(
-                run_id=payload["run_id"],
                 status_code=exchange.status_code,
                 latency_ms=int((time.perf_counter() - started) * 1000),
             ),
@@ -456,7 +428,6 @@ async def _invoke_runner_run(
 
     parsed = parse_runner_run_response(
         payload=exchange.payload,
-        fallback_run_id=payload["run_id"],
         fallback_latency_ms=int((time.perf_counter() - started) * 1000),
     )
     success = (parsed, None)
@@ -470,7 +441,7 @@ async def run_chat_turn_with_database(
     runner_calling: RunnerCalling,
     runner_url: str,
     orchestration_calling: OrchestrationCalling,
-    default_http_timeout_seconds: float = 10.0,
+    default_http_timeout_seconds: float,
 ) -> ConsoleChatResponse:
     """Proxy one CLI chat turn using short-lived DB sessions around Runner I/O.
 
@@ -491,7 +462,6 @@ async def run_chat_turn_with_database(
         orchestration_calling=orchestration_calling,
     )
     run_id = f"run-{uuid4().hex}"
-    timeout_seconds = active_chat_timeout_seconds()
     await database.ensure_schema()
     async with database.create_session() as read_session:
         dispatch_context = await build_runner_turn_dispatch_context(
@@ -499,7 +469,6 @@ async def run_chat_turn_with_database(
             request=request,
             run_id=run_id,
             workspace_cwd=workspace_cwd,
-            timeout_seconds=timeout_seconds,
             runner_effect=runner_effect,
         )
     sync_status = await reconcile_runner_mcp_config_if_needed(
@@ -511,7 +480,6 @@ async def run_chat_turn_with_database(
         runner_calling=runner_calling,
         runner_url=runner_url,
         payload=dispatch_context.run_payload,
-        timeout_seconds=timeout_seconds,
         default_http_timeout_seconds=default_http_timeout_seconds,
         started=started,
     )
@@ -524,7 +492,6 @@ async def run_chat_turn_with_database(
             session=write_session,
             request=request,
             runner_result=runner_result,
-            timeout_seconds=timeout_seconds,
             runner_unreachable_url=unreachable_url,
         )
     return result

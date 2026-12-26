@@ -38,28 +38,23 @@ async def _read_str_from_pool(
     *,
     pool: RedisConnectionPool,
     formatted_key: str,
-    fail_open: bool,
 ) -> str | None:
-    """Read one string value from Redis with optional fail-open transport handling.
+    """Read one string value from Redis treating an unavailable Redis as a miss.
 
     Args:
         pool: Bounded RedisConnectionPool.
         formatted_key: Pre-validated, namespace-prefixed Redis key.
-        fail_open: When True, return None on transport errors or disabled pool.
     Return:
-        Stored UTF-8 string value, or None on miss or fail-open unavailability.
+        Stored UTF-8 string value, or None on a miss or when Redis is unavailable.
     """
-    if not pool.config.enabled and fail_open:
-        return None
     try:
         reply = await pool.execute_command(
             parts=(RedisRespCommandEnum.GET, formatted_key),
+            timeout_seconds=None,
         )
     except RedisRespError, OSError, TimeoutError:
-        if fail_open:
-            _LOGGER.debug("Redis cache read failed open for key %s", formatted_key)
-            return None
-        raise
+        _LOGGER.debug("Redis cache read failed open for key %s", formatted_key)
+        return None
     result = reply if isinstance(reply, str) else None
     return result
 
@@ -70,7 +65,6 @@ async def _write_str_to_pool(
     formatted_key: str,
     value: str,
     ttl_seconds: int,
-    fail_open: bool,
 ) -> bool:
     """Write one string value with a mandatory positive EX TTL.
 
@@ -79,12 +73,9 @@ async def _write_str_to_pool(
         formatted_key: Pre-validated, namespace-prefixed Redis key.
         value: UTF-8 string payload to store.
         ttl_seconds: Validated positive TTL in seconds.
-        fail_open: When True, return False on transport errors or disabled pool.
     Return:
         True when Redis acknowledged OK, otherwise False.
     """
-    if not pool.config.enabled and fail_open:
-        return False
     try:
         reply = await pool.execute_command(
             parts=(
@@ -94,12 +85,11 @@ async def _write_str_to_pool(
                 RedisSetOptionEnum.EX,
                 str(ttl_seconds),
             ),
+            timeout_seconds=None,
         )
     except RedisRespError, OSError, TimeoutError:
-        if fail_open:
-            _LOGGER.debug("Redis cache write failed open for key %s", formatted_key)
-            return False
-        raise
+        _LOGGER.debug("Redis cache write failed open for key %s", formatted_key)
+        return False
     result = reply == "OK"
     return result
 
@@ -108,30 +98,25 @@ async def _delete_keys_from_pool(
     *,
     pool: RedisConnectionPool,
     formatted_keys: tuple[str, ...],
-    fail_open: bool,
 ) -> int:
     """Delete one or more formatted keys from Redis via DEL.
 
     Args:
         pool: Bounded RedisConnectionPool.
         formatted_keys: Tuple of pre-validated, namespace-prefixed Redis keys.
-        fail_open: When True, return 0 on transport errors or disabled pool.
     Return:
         Integer count of keys deleted by Redis.
     """
     if not formatted_keys:
         return 0
-    if not pool.config.enabled and fail_open:
-        return 0
     try:
         reply = await pool.execute_command(
             parts=(RedisRespCommandEnum.DEL, *formatted_keys),
+            timeout_seconds=None,
         )
     except RedisRespError, OSError, TimeoutError:
-        if fail_open:
-            _LOGGER.debug("Redis cache delete failed open for %d keys", len(formatted_keys))
-            return 0
-        raise
+        _LOGGER.debug("Redis cache delete failed open for %d keys", len(formatted_keys))
+        return 0
     result = reply if isinstance(reply, int) else 0
     return result
 
@@ -148,8 +133,6 @@ async def _release_owned_singleflight_lock(
         pool: Bounded RedisConnectionPool.
         lock_key: Fully qualified single-flight lock key.
         owner_token: Cryptographic token minted by the lock acquirer.
-    Return:
-        None.
     """
     release_timeout = bounded_close_timeout(
         timeout_seconds=pool.config.command_timeout_seconds,
@@ -207,6 +190,7 @@ async def _poll_singleflight_follower(
                     (RedisRespCommandEnum.GET, formatted_key),
                     (RedisRespCommandEnum.GET, lock_key),
                 ),
+                timeout_seconds=None,
             )
         except RedisRespError, OSError, TimeoutError:
             _LOGGER.debug("Single-flight follower poll failed open for key %s", formatted_key)
@@ -244,11 +228,10 @@ async def _run_singleflight(
     Return:
         Cached or freshly computed UTF-8 payload string.
     """
-    if not pool.config.enabled:
-        return await compute()
-
     try:
-        cached = await pool.execute_command(parts=(RedisRespCommandEnum.GET, formatted_key))
+        cached = await pool.execute_command(
+            parts=(RedisRespCommandEnum.GET, formatted_key), timeout_seconds=None
+        )
     except RedisRespError, OSError, TimeoutError:
         _LOGGER.debug("Single-flight initial read failed open for key %s", formatted_key)
         return await compute()
@@ -267,6 +250,7 @@ async def _run_singleflight(
                 RedisSetOptionEnum.PX,
                 str(lock_ttl_ms),
             ),
+            timeout_seconds=None,
         )
     except RedisRespError, OSError, TimeoutError:
         _LOGGER.debug("Single-flight lock acquire failed open for key %s", formatted_key)
@@ -282,7 +266,6 @@ async def _run_singleflight(
                     formatted_key=formatted_key,
                     value=fresh_value,
                     ttl_seconds=ttl_seconds,
-                    fail_open=True,
                 )
             return fresh_value
         finally:
@@ -321,21 +304,18 @@ class RedisCacheStore:
         self,
         *,
         key: str,
-        fail_open: bool = True,
     ) -> str | None:
         """Read one UTF-8 string value from Redis under the pool key prefix.
 
         Args:
             key: Non-empty logical cache key.
-            fail_open: When True, return None if Redis is disabled or unreachable.
         Return:
-            Stored string value, or None on miss or fail-open unavailability.
+            Stored string value, or None on a miss or when Redis is unavailable.
         """
         formatted_key = self.pool.format_key(key=key)
         result = await _read_str_from_pool(
             pool=self.pool,
             formatted_key=formatted_key,
-            fail_open=fail_open,
         )
         return result
 
@@ -345,7 +325,6 @@ class RedisCacheStore:
         key: str,
         value: str,
         ttl_seconds: int,
-        fail_open: bool = True,
     ) -> bool:
         """Write one UTF-8 string value with a mandatory positive EX TTL.
 
@@ -356,9 +335,8 @@ class RedisCacheStore:
             key: Non-empty logical cache key.
             value: UTF-8 string payload to store.
             ttl_seconds: Strictly positive TTL in seconds.
-            fail_open: When True, return False if Redis is disabled or unreachable.
         Return:
-            True when Redis acknowledged the write, otherwise False.
+            True when Redis acknowledged the write, False when it is unavailable.
         """
         validated_ttl = require_positive_int(value=ttl_seconds, label="ttl_seconds")
         formatted_key = self.pool.format_key(key=key)
@@ -367,7 +345,6 @@ class RedisCacheStore:
             formatted_key=formatted_key,
             value=value,
             ttl_seconds=validated_ttl,
-            fail_open=fail_open,
         )
         return result
 
@@ -375,21 +352,18 @@ class RedisCacheStore:
         self,
         *,
         keys: Sequence[str],
-        fail_open: bool = True,
     ) -> int:
         """Delete one or more logical cache keys under the pool namespace via DEL.
 
         Args:
             keys: Sequence of non-empty logical cache keys to remove.
-            fail_open: When True, return 0 if Redis is disabled or unreachable.
         Return:
-            Count of keys removed by Redis.
+            Count of keys removed by Redis, 0 when it is unavailable.
         """
         formatted_keys = tuple(self.pool.format_key(key=entry) for entry in keys)
         result = await _delete_keys_from_pool(
             pool=self.pool,
             formatted_keys=formatted_keys,
-            fail_open=fail_open,
         )
         return result
 
@@ -399,9 +373,8 @@ class RedisCacheStore:
         key: str,
         ttl_seconds: int,
         compute: Callable[[], Awaitable[str]],
-        should_cache: Callable[[str], bool] | None = None,
+        should_cache: Callable[[str], bool] | None,
         lock_ttl_ms: int = int(RedisPoolBudgetEnum.DEFAULT_SINGLEFLIGHT_LOCK_TTL_MS),
-        poll_interval_ms: int = int(RedisPoolBudgetEnum.DEFAULT_SINGLEFLIGHT_POLL_INTERVAL_MS),
         wait_budget_ms: int = int(RedisPoolBudgetEnum.DEFAULT_SINGLEFLIGHT_WAIT_BUDGET_MS),
     ) -> str:
         """Read a cached value or coalesce concurrent recomputation under a distributed Redis lock.
@@ -412,17 +385,12 @@ class RedisCacheStore:
             compute: Async callable producing the fresh UTF-8 string on miss.
             should_cache: Optional predicate permitting caching of the freshly computed value.
             lock_ttl_ms: Positive single-flight lock TTL in milliseconds.
-            poll_interval_ms: Positive follower poll interval in milliseconds (~75ms default).
             wait_budget_ms: Non-negative follower wait budget in milliseconds before direct compute.
         Return:
             Cached, coalesced, or freshly computed UTF-8 payload string.
         """
         validated_ttl = require_positive_int(value=ttl_seconds, label="ttl_seconds")
         validated_lock_ttl = require_positive_int(value=lock_ttl_ms, label="lock_ttl_ms")
-        validated_poll_ms = require_positive_int(
-            value=poll_interval_ms,
-            label="poll_interval_ms",
-        )
         validated_wait_ms = _require_non_negative_int(
             value=wait_budget_ms,
             label="wait_budget_ms",
@@ -435,7 +403,7 @@ class RedisCacheStore:
             compute=compute,
             should_cache=should_cache,
             lock_ttl_ms=validated_lock_ttl,
-            poll_interval_ms=validated_poll_ms,
+            poll_interval_ms=int(RedisPoolBudgetEnum.DEFAULT_SINGLEFLIGHT_POLL_INTERVAL_MS),
             wait_budget_ms=validated_wait_ms,
         )
         return result

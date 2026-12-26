@@ -13,7 +13,7 @@ from app.console.application.hub.console_scheduled_run_app import (
     create_manual_occurrence,
 )
 from app.console.application.hub.schedule.console_schedule_approval_app import (
-    ScheduleApprovalPolicy,
+    evaluate_schedule_approval,
     update_schedule_entry,
 )
 from app.console.application.hub.schedule.console_schedule_intent_app import (
@@ -25,7 +25,7 @@ from app.console.application.hub.schedule.console_schedule_intent_app import (
     resolve_schedule_team_target,
 )
 from app.console.application.hub.schedule.console_schedule_projection_app import (
-    load_schedules_for_response,
+    load_schedules,
 )
 from app.console.application.hub.schedule.liveness.console_schedule_liveness_app import (
     validate_max_tick_duration,
@@ -35,11 +35,8 @@ from app.console.application.hub.schedule.liveness.console_schedule_tier0_triage
 )
 from app.console.application.hub.schedule.organizer.console_schedule_organizer_app import (
     ResolvedScheduleOrganizer,
-    bind_organizer_model_onto_action,
-    resolve_organization_schedule_organizer,
-    resolve_standalone_schedule_organizer,
+    bind_requested_schedule_organizer,
 )
-from app.console.application.runtime.console_runtime_settings_app import load_cli_enabled_map
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.database.console_hub_orm import (
     ConsoleItemMetaORM,
@@ -55,12 +52,12 @@ from app.console.schema.hub.console_hub_schema import (
 from app.console.schema.hub.console_schedule_schema import (
     CreateScheduleRequest,
     RunScheduleNowRequest,
-    ScheduledJobItem,
     SchedulesResponse,
     ScheduleTrigger,
     ToggleScheduleRequest,
     UpdateScheduleRequest,
 )
+from app.console.utils.json_field_utils import optional_non_empty_str
 from app.console.utils.schedule_time_utils import next_cron_run_at_ms
 from app.console.utils.time_utils import next_monotonic_epoch_ms, now_epoch_ms
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
@@ -71,18 +68,6 @@ from app.shared.ingredient_element.gateway.console_hub_enums import (
     ScheduleApprovalStateEnum,
     ScheduleCreatorKindEnum,
 )
-
-
-async def load_schedules(*, session: AsyncSession) -> list[ScheduledJobItem]:
-    """Load schedules and their latest durable occurrence projections.
-
-    Args:
-        session: Open async console database session.
-    Return:
-        Ordered list of ScheduledJobItem entries.
-    """
-    result = await load_schedules_for_response(session=session)
-    return result
 
 
 async def create_schedule_entry(
@@ -109,38 +94,18 @@ async def create_schedule_entry(
         workspace_id=payload.workspace_id,
         organization_id=team_target.organization_id,
     )
-    enabled_map = await load_cli_enabled_map(session=session)
     resolved_organizer: ResolvedScheduleOrganizer | None = None
     effective_action = payload.action
-    cleaned_org_pid = (
-        payload.organizer_profile_id.strip()
-        if payload.organizer_profile_id is not None and payload.organizer_profile_id.strip()
-        else None
-    )
-    if cleaned_org_pid is not None:
-        if team_target.organization_id is not None and team_target.team_id is not None:
-            resolved_organizer = await resolve_organization_schedule_organizer(
-                calling=orchestration_calling,
-                organization_id=UUID(team_target.organization_id),
-                team_id=UUID(team_target.team_id),
-                requested_organizer_profile_id=cleaned_org_pid,
-                enabled_map=enabled_map,
-                for_preflight=False,
-            )
-        else:
-            _, resolved_organizer = await resolve_standalone_schedule_organizer(
-                calling=orchestration_calling,
-                requested_organizer_profile_id=cleaned_org_pid,
-                explicit_provider=None,
-                explicit_model_id=None,
-                explicit_effect=None,
-                enabled_map=enabled_map,
-            )
-        if resolved_organizer is not None:
-            effective_action = bind_organizer_model_onto_action(
-                action=effective_action,
-                organizer=resolved_organizer,
-            )
+    requested_organizer_id = optional_non_empty_str(value=payload.organizer_profile_id)
+    if requested_organizer_id is not None:
+        effective_action, resolved_organizer = await bind_requested_schedule_organizer(
+            session=session,
+            calling=orchestration_calling,
+            action=payload.action,
+            organization_id=team_target.organization_id,
+            team_id=team_target.team_id,
+            organizer_profile_id=requested_organizer_id,
+        )
     now_ms = now_epoch_ms()
     existing = await load_schedules(session=session)
     created_at_ms = next_monotonic_epoch_ms(
@@ -153,9 +118,7 @@ async def create_schedule_entry(
         max_tick_duration_seconds=payload.max_tick_duration_seconds,
     )
     frequency_label = (
-        payload.frequency_label.strip()
-        if payload.frequency_label is not None and payload.frequency_label.strip()
-        else default_frequency_label
+        optional_non_empty_str(value=payload.frequency_label) or default_frequency_label
     )
     prepared = await prepare_schedule_intent(
         session=session,
@@ -165,7 +128,7 @@ async def create_schedule_entry(
         now_ms=now_ms,
     )
     creator_kind = ScheduleCreatorKindEnum(str(payload.created_by_kind))
-    approval = ScheduleApprovalPolicy.evaluate(
+    approval = evaluate_schedule_approval(
         created_by_kind=creator_kind,
         trigger=payload.trigger,
         action=effective_action,
@@ -191,11 +154,7 @@ async def create_schedule_entry(
             created_at_ms=created_at_ms,
             updated_at_ms=created_at_ms,
             team_id=team_target.team_id,
-            team_name=(
-                payload.team_name.strip()
-                if payload.team_name is not None and payload.team_name.strip()
-                else None
-            ),
+            team_name=(optional_non_empty_str(value=payload.team_name)),
             organization_id=team_target.organization_id,
             organizer_profile_id=(
                 str(resolved_organizer.profile_id) if resolved_organizer is not None else None
@@ -205,11 +164,7 @@ async def create_schedule_entry(
             ),
             organizer_role=(resolved_organizer.role if resolved_organizer is not None else None),
             created_by_kind=creator_kind.value,
-            source_session_id=(
-                payload.source_session_id.strip()
-                if payload.source_session_id is not None and payload.source_session_id.strip()
-                else None
-            ),
+            source_session_id=(optional_non_empty_str(value=payload.source_session_id)),
             approval_state=approval.approval_state.value,
             escalation_reason=approval.escalation_reason,
             inject_prior_summary=payload.inject_prior_summary,
@@ -376,18 +331,6 @@ async def delete_schedule_entry(
     return result
 
 
-async def read_schedule_items(*, session: AsyncSession) -> list[ScheduledJobItem]:
-    """Public reader for the read-only Console schedule projection.
-
-    Args:
-        session: Open async console database session.
-    Return:
-        Ordered list of ScheduledJobItem entries.
-    """
-    result = await load_schedules(session=session)
-    return result
-
-
 def _resolve_optional_trimmed_str(
     *,
     incoming: str | None,
@@ -508,8 +451,6 @@ def _validate_item_metadata_payload(*, payload: UpsertConsoleItemMetaRequest) ->
 
     Args:
         payload: Item metadata upsert request to check.
-    Return:
-        None.
     """
     valid_kinds = {kind.value for kind in ConsoleItemKindEnum}
     if payload.item_kind not in valid_kinds:
@@ -555,8 +496,6 @@ async def upsert_item_metadata_locked(
     async def _resolve() -> tuple[str, ...]:
         """Resolve ordered project lock keys for stable workspace metadata mutation.
 
-        Args:
-            None.
         Return:
             Ordered lock key tuple for target workspace identifiers.
         """

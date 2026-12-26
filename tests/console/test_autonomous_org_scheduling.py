@@ -75,7 +75,7 @@ def _wait_for_schedule_occurrence(
     *,
     client: TestClient,
     schedule_id: str,
-    expected_occurrence_id: str | None = None,
+    expected_occurrence_id: str | None,
     timeout_seconds: float = 5.0,
 ) -> ScheduledOccurrenceItem:
     """Poll GET /diagnostics/console/schedules until target schedule occurrence is terminal."""
@@ -434,7 +434,7 @@ def test_differential_autonomy_gate_approval_toggle_and_update_lifecycle(tmp_pat
     with (
         GatewayTestClientBuilder()
         .with_database_url(value=builder.database_url)
-        .with_route_table({organization_route: organization_reply})
+        .with_route_table({organization_route: organization_reply}, on_match=None)
         .build_client() as client
     ):
         known: set[str] = set()
@@ -1412,7 +1412,7 @@ def test_native_organization_team_schedules_resolve_from_ledger_without_fallback
         "trigger": {"kind": "cron", "cron_expression": "0 9 * * 1", "timezone": "Asia/Seoul"},
         "action": _discussion_action_payload(workspace_id=ws_id, goal="Rank research bets"),
     }
-    with builder.daemon_client(handler=handler) as client:
+    with builder.daemon_client(handler=handler, runner_config_handler=None) as client:
         invalid_targets: dict[str, dict[str, JsonValue]] = {
             "organization_without_team": {**disc_payload, "team_id": None},
             "non_canonical_organization": {**disc_payload, "organization_id": org_id.upper()},
@@ -1634,7 +1634,7 @@ def test_concurrent_non_blocking_runner_startup_reattach_and_unknown_resolution(
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
 
     due_later = now_epoch_ms() + 86_400_000
-    with builder.daemon_client(handler=concurrent_handler) as client:
+    with builder.daemon_client(handler=concurrent_handler, runner_config_handler=None) as client:
         slow_req: dict[str, JsonValue] = {
             "title": "Slow Discussion",
             "workspace_id": None,
@@ -1679,6 +1679,7 @@ def test_concurrent_non_blocking_runner_startup_reattach_and_unknown_resolution(
             client=client,
             schedule_id=fast_id,
             timeout_seconds=3.0,
+            expected_occurrence_id=None,
         )
         assert str(fast_done.status) == "completed"
         slow_mid = _find_schedule(client=client, schedule_id=slow_id).last_occurrence
@@ -1689,6 +1690,7 @@ def test_concurrent_non_blocking_runner_startup_reattach_and_unknown_resolution(
             client=client,
             schedule_id=slow_id,
             timeout_seconds=3.0,
+            expected_occurrence_id=None,
         )
         assert str(slow_done.status) == "completed"
 
@@ -1826,7 +1828,9 @@ def test_concurrent_non_blocking_runner_startup_reattach_and_unknown_resolution(
 
     asyncio.run(_seed_inflight_rows())
 
-    with r_builder.daemon_client(handler=reattach_handler) as restarted_daemon:
+    with r_builder.daemon_client(
+        handler=reattach_handler, runner_config_handler=None
+    ) as restarted_daemon:
         settled_disc = _wait_for_schedule_occurrence(
             client=restarted_daemon,
             schedule_id=d_sched_id,
@@ -2183,7 +2187,7 @@ def test_discussion_schedule_handoff_route_and_mcp_schedule_tools(tmp_path: Path
             return httpx.Response(status.HTTP_200_OK, json=doc)
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": f"unhandled {path}"})
 
-    with builder.daemon_client(handler=handler) as client:
+    with builder.daemon_client(handler=handler, runner_config_handler=None) as client:
         handoff_resp = client.post(
             "/diagnostics/console/discussions/disc-handoff-99/schedule-handoff",
             json={"additionalInstructions": "Schedule every Monday morning"},

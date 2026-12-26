@@ -40,8 +40,6 @@ class _MergedSkillEntry:
 def list_installed_skills_input_schema() -> McpToolInputSchema:
     """Build input schema for heterarchy_list_installed_skills.
 
-    Args:
-        None.
     Return:
         McpToolInputSchema accepting an optional only_personas boolean filter.
     """
@@ -65,8 +63,6 @@ def _merge_skill_item(*, merged: dict[str, _MergedSkillEntry], item: ClientSkill
     Args:
         merged: Mutable mapping from skill ID to immutable merged entry.
         item: Discovered skill metadata from one client scanner.
-    Return:
-        None.
     """
     existing = merged.get(item.id)
     if existing is None:

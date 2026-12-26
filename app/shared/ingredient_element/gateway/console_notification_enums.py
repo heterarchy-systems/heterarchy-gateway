@@ -58,14 +58,9 @@ class ConsoleNotificationEventKindEnum(StrEnum):
 
 
 class ConsoleNotificationRedisEnum(StrEnum):
-    """Canonical Redis keys and Pub/Sub channel names for Console notifications."""
+    """Redis key and Pub/Sub channel prefixes for Console notifications."""
 
     PUBSUB_CHANNEL = "heterarchy:notifications:pubsub"
-    INDEX_KEY = "heterarchy:notif:index"
-    ITEM_KEY_PREFIX = "heterarchy:notif:item:"
-    TOMBSTONE_KEY_PREFIX = "heterarchy:notif:tombstone:"
-    CLEARED_AT_KEY = "heterarchy:notif:cleared_at"
-    REVISION_KEY = "heterarchy:notif:rev"
     RECIPIENT_PREFIX = "heterarchy:notif:rcpt:"
 
 

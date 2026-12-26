@@ -6,18 +6,12 @@ from uuid import UUID
 from app.orchestration.application.inner_dto.types.realtime_types import (
     OrchestrationRealtimeEventDict,
     OrchestrationResyncNoticeDict,
-    RealtimeCommentFrameDict,
-    RealtimeEventFrameDict,
     RealtimeLagDetailsDict,
     RealtimeLagReasonDict,
-    RealtimeQueuedFrameDict,
-    RealtimeResyncFrameDict,
 )
 from app.shared.ingredient_element.orchestration.realtime_enums import (
     RealtimeEventKindEnum,
     RealtimeResyncUnitReasonEnum,
-    RealtimeSseEventNameEnum,
-    RealtimeSseFrameKindEnum,
 )
 
 
@@ -125,99 +119,21 @@ class RealtimeCommentFrameDto:
 
     comment: str
 
-    def to_dict(self) -> RealtimeCommentFrameDict:
-        """Serialize the comment frame into its closed wire dictionary.
-
-        Args:
-            None.
-        Return:
-            Closed comment-frame mapping.
-        """
-        result = RealtimeCommentFrameDict(
-            kind=RealtimeSseFrameKindEnum.COMMENT,
-            comment=self.comment,
-        )
-        return result
-
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class RealtimeEventFrameDto:
     """Validated source state-change event frame bound to its source SSE cursor."""
 
-    event_name: RealtimeSseEventNameEnum
     cursor: str
-    sequence: int
     event: OrchestrationRealtimeEventDto
-
-    def to_dict(self) -> RealtimeEventFrameDict:
-        """Serialize the state-change event frame into its closed wire dictionary.
-
-        Args:
-            None.
-        Return:
-            Closed event-frame mapping.
-        """
-        result = RealtimeEventFrameDict(
-            kind=RealtimeSseFrameKindEnum.EVENT,
-            eventName=self.event_name,
-            cursor=self.cursor,
-            sequence=self.sequence,
-            event=self.event.to_dict(),
-        )
-        return result
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class RealtimeResyncFrameDto:
     """Validated source terminal resynchronization notice frame without a cursor."""
 
-    event_name: RealtimeSseEventNameEnum
     retry_ms: int
     resync: OrchestrationResyncNoticeDto
 
-    def to_dict(self) -> RealtimeResyncFrameDict:
-        """Serialize the terminal resync notice frame into its closed wire dictionary.
-
-        Args:
-            None.
-        Return:
-            Closed resync-frame mapping.
-        """
-        result = RealtimeResyncFrameDict(
-            kind=RealtimeSseFrameKindEnum.RESYNC,
-            eventName=self.event_name,
-            retryMs=self.retry_ms,
-            resync=self.resync.to_dict(),
-        )
-        return result
-
 
 type RealtimeSseFrameDto = RealtimeCommentFrameDto | RealtimeEventFrameDto | RealtimeResyncFrameDto
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class RealtimeQueuedFrameDto:
-    """Bounded wire bytes queued between source reader and ASGI sender."""
-
-    kind: RealtimeSseFrameKindEnum
-    cursor: str | None
-    sequence: int | None
-    last_delivered_sequence: int | None
-    payload: bytes
-
-    def to_dict(self) -> RealtimeQueuedFrameDict:
-        """Serialize the queued wire frame and its delivery cursor.
-
-        Args:
-            None.
-        Return:
-            Closed bounded-queue frame mapping.
-        """
-        result = RealtimeQueuedFrameDict(
-            kind=self.kind,
-            cursor=self.cursor,
-            sequence=self.sequence,
-            lastDeliveredSequence=self.last_delivered_sequence,
-            payload=self.payload,
-        )
-        return result

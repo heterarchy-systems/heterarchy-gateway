@@ -95,6 +95,7 @@ class DagRunApplication:
             validate_result_status=validate_create_dag_run_status,
             workspace_id=workspace_id,
             exchange_policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
+            params=None,
         )
         return result
 
@@ -127,6 +128,7 @@ class DagRunApplication:
             validate_result_status=validate_create_dag_run_status,
             workspace_id=workspace_id,
             exchange_policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
+            params=None,
         )
         return result
 
@@ -158,6 +160,8 @@ class DagRunApplication:
             params=filters.to_query_params(),
             workspace_id=workspace_id,
             exchange_policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
+            body=None,
+            validate_result_status=None,
         )
         return result
 
@@ -186,6 +190,9 @@ class DagRunApplication:
             ),
             workspace_id=workspace_id,
             exchange_policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
+            body=None,
+            params=None,
+            validate_result_status=None,
         )
         return result
 
@@ -220,6 +227,8 @@ class DagRunApplication:
             result_statuses=(status.HTTP_201_CREATED,),
             workspace_id=workspace_id,
             exchange_policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
+            params=None,
+            validate_result_status=None,
         )
         return result
 
@@ -255,6 +264,8 @@ class DagRunApplication:
             body=command.to_dict(),
             workspace_id=workspace_id,
             exchange_policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
+            params=None,
+            validate_result_status=None,
         )
         return result
 
@@ -287,6 +298,9 @@ class DagRunApplication:
             result_statuses=(status.HTTP_200_OK,),
             workspace_id=workspace_id,
             exchange_policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
+            body=None,
+            params=None,
+            validate_result_status=None,
         )
         if outcome.body_kind is UpstreamReplyKind.RESULT:
             await hard_delete_console_dag_run_rows(session=session, dag_run_ids=(dag_run_id,))

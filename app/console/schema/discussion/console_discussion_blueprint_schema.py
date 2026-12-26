@@ -99,8 +99,6 @@ def _validate_slice_constraints(
         role: Target 6-role DAG-run slot role assigned to this slice.
         write_files: Workspace-relative paths writable by this slice.
         criteria: Per-slice acceptance criteria items.
-    Return:
-        None.
     """
     require_non_blank_str(value=slice_id, label="blueprint.sliceId")
     require_non_blank_str(value=title, label=f"blueprint.slices[{slice_id}].title")
@@ -124,8 +122,6 @@ def validate_disjoint_parallel_slice_write_files(
     Args:
         slices: Ordered execution slices in a typed DAG blueprint.
         node_acceptance_criteria: Optional per-slice criterion dictionary.
-    Return:
-        None.
     """
     slice_ids: set[str] = set()
     wave_paths: dict[int, list[tuple[str, list[str]]]] = {}

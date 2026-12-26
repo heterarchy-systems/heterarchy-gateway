@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from uuid import UUID
@@ -10,7 +11,6 @@ from uuid import UUID
 import httpx
 import pytest
 from fastapi import status
-from fastapi.testclient import TestClient
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -50,6 +50,7 @@ from app.shared.ingredient_element.gateway.console_mcp_registry_enums import (
     McpScopeEnum,
 )
 from app.shared.types.base_types import JsonObject, JsonValue
+from tests.shared.console_test_helpers import register_console_project, track_open_sessions
 from tests.shared.discussion_test_builder import write_executable as _write_executable
 from tests.shared.gateway_test_builder import GatewaySettingsBuilder, GatewayTestClientBuilder
 from tests.shared.postgres_test_schema import IsolatedPostgresSchema
@@ -95,6 +96,8 @@ def test_r2_role_mount_reports_only_runner_effective_mcp_servers() -> None:
         role=McpRoleScopeTargetEnum.WORKER,
         servers=servers,
         requested_server_ids=["heterarchy", "alexandria"],
+        workspace_id_str=None,
+        excluded_build_root=None,
     )
     assert [item.server_id for item in result.mounted_servers] == ["alexandria"]
     assert result.excluded_server_ids == ["heterarchy"]
@@ -503,30 +506,6 @@ def test_r2_mcp_registry_validation_secret_redaction_and_role_scope_isolation(
                 },
             )
             assert ok_resp.status_code == status.HTTP_200_OK, (slug, ok_resp.text)
-
-
-def _register_project(
-    *,
-    client: TestClient,
-    project_id: str,
-    display_name: str,
-    host_path: Path,
-) -> str:
-    """Register one local Console project and return its canonical workspace_id."""
-    host_path.mkdir(parents=True, exist_ok=True)
-    resp = client.post(
-        "/diagnostics/console/projects",
-        json={
-            "project_id": project_id,
-            "display_name": display_name,
-            "host_path": str(host_path),
-        },
-    )
-    assert resp.status_code == status.HTTP_200_OK, resp.text
-    for item in resp.json()["projects"]:
-        if item["project_id"] == project_id:
-            return str(item["workspace_id"])
-    raise AssertionError(f"project {project_id} missing from projects response")
 
 
 @dataclass(slots=True)
@@ -956,19 +935,19 @@ def test_r2_mcp_registry_one_click_discovery_redaction_normalization_and_workspa
     ws_alex = "44444444-4444-4444-8444-444444444444"
 
     with GatewayTestClientBuilder().build_client() as client:
-        _register_project(
+        register_console_project(
             client=client,
             project_id=ws_herterarchy,
             display_name="herterarchy",
             host_path=proj_herterarchy,
         )
-        _register_project(
+        register_console_project(
             client=client,
             project_id=ws_sky,
             display_name="sky-backcraft",
             host_path=proj_sky,
         )
-        _register_project(
+        register_console_project(
             client=client,
             project_id=ws_alex,
             display_name="heterarchy-alexandria",
@@ -1644,29 +1623,7 @@ def test_r2_mcp_runner_reconciles_on_cli_read_probe_and_chat_dispatch_with_zero_
     monkeypatch.delenv("HETERARCHY_EXCLUDED_BUILD_ROOT", raising=False)
     monkeypatch.delenv("HETERARCHY_RUST_BUILD_ROOT", raising=False)
 
-    open_sessions = 0
-    original_create_session = ConsoleDatabase.create_session
-
-    def tracked_create_session(self: ConsoleDatabase) -> AsyncSession:
-        nonlocal open_sessions
-        session = original_create_session(self)
-        open_sessions += 1
-        original_close = session.close
-        closed_once = False
-
-        async def wrapped_close() -> None:
-            nonlocal open_sessions, closed_once
-            try:
-                await original_close()
-            finally:
-                if not closed_once:
-                    closed_once = True
-                    open_sessions -= 1
-
-        monkeypatch.setattr(session, "close", wrapped_close)
-        return session
-
-    monkeypatch.setattr(ConsoleDatabase, "create_session", tracked_create_session)
+    open_sessions = track_open_sessions(monkeypatch)
 
     sky_mcp_bin = _write_executable(directory=tmp_path / "mcp_bin", name="sky-mcp")
     base_recorder = _McpSyncRunnerRecorder()
@@ -1681,7 +1638,7 @@ def test_r2_mcp_runner_reconciles_on_cli_read_probe_and_chat_dispatch_with_zero_
             "/v1/runs",
             "/v1/runs/stream",
         ):
-            runner_events.append((request.method, request.url.path, open_sessions, body))
+            runner_events.append((request.method, request.url.path, open_sessions(), body))
         if request.method == "GET" and request.url.path == "/internal/v1/cli-config":
             return httpx.Response(
                 status.HTTP_200_OK,
@@ -1824,7 +1781,7 @@ def test_r2_mcp_runner_reconciles_on_cli_read_probe_and_chat_dispatch_with_zero_
             "require_read_only_mcp": True,
         }
 
-    assert open_sessions == 0
+    assert open_sessions() == 0
 
 
 def test_r2_mcp_discovery_surfaces_and_prefers_local_zero_oauth_alexandria_wrapper(
@@ -2000,7 +1957,7 @@ async def test_r2_runner_sync_and_dag_launch_exclude_gateway_admin_7979_mcp_urls
             updatedAtMs=1700000000000,
         )
     )
-    payload = build_runner_mcp_servers_payload(servers=candidates)
+    payload = build_runner_mcp_servers_payload(servers=candidates, excluded_build_root=None)
     assert [entry["server_id"] for entry in payload] == [
         "local-rag",
         "sky-backcraft",
@@ -2139,7 +2096,7 @@ def _make_mcp_server_orm(
     pinned_tools: list[dict[str, str]],
     command: str | None = "/usr/bin/true",
     url: str | None = None,
-    workspace_ids: list[str] | None = None,
+    workspace_ids: Sequence[str] = (),
 ) -> ConsoleMcpServerORM:
     return ConsoleMcpServerORM(
         server_id=server_id,
@@ -2152,7 +2109,7 @@ def _make_mcp_server_orm(
         pinned_tools_json=pinned_tools,
         access_class=access_class.value,
         scope=scope.value,
-        workspace_ids_json=workspace_ids or [],
+        workspace_ids_json=list(workspace_ids),
         enabled=True,
         description="",
         updated_at_ms=1_000,

@@ -98,6 +98,7 @@ class DagRunEventApplication:
             validate_result_status=validate_post_event_status,
             workspace_id=workspace_id,
             exchange_policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
+            params=None,
         )
         return result
 
@@ -129,6 +130,8 @@ class DagRunEventApplication:
             params=filters.to_query_params(),
             workspace_id=workspace_id,
             exchange_policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
+            body=None,
+            validate_result_status=None,
         )
         return result
 
@@ -177,6 +180,7 @@ class DagRunVerificationApplication:
             validate_result_status=validate_panel_status,
             workspace_id=workspace_id,
             exchange_policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
+            params=None,
         )
         return result
 
@@ -212,6 +216,7 @@ class DagRunVerificationApplication:
             validate_result_status=validate_verdict_status,
             workspace_id=workspace_id,
             exchange_policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
+            params=None,
         )
         return result
 
@@ -260,6 +265,8 @@ class DagRunConvergenceApplication:
             body=command.to_dict(),
             workspace_id=workspace_id,
             exchange_policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
+            params=None,
+            validate_result_status=None,
         )
         if result.body_kind is UpstreamReplyKind.RESULT:
             await clear_parked_schedule_occurrences_for_dag_run(
@@ -300,6 +307,8 @@ class DagRunConvergenceApplication:
             body=command.to_dict(),
             workspace_id=workspace_id,
             exchange_policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
+            params=None,
+            validate_result_status=None,
         )
         if result.body_kind is UpstreamReplyKind.RESULT:
             await clear_parked_schedule_occurrences_for_dag_run(
@@ -338,6 +347,8 @@ class DagRunConvergenceApplication:
             body=command.to_dict(),
             workspace_id=workspace_id,
             exchange_policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
+            params=None,
+            validate_result_status=None,
         )
         return result
 

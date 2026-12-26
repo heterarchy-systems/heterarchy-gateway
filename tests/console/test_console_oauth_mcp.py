@@ -25,6 +25,7 @@ from app.shared.ingredient_element.gateway.oauth_mcp_enums import (
     OAuthClientAuthMethodEnum,
     OAuthMcpBudgetEnum,
 )
+from tests.shared.console_test_helpers import call_mcp_tool
 from tests.shared.discussion_test_builder import pkce_pair
 from tests.shared.gateway_test_builder import (
     GatewaySettingsBuilder,
@@ -446,6 +447,7 @@ async def test_oauth_token_issue_and_refresh_prunes_expired_and_revoked_rows() -
                     session=session,
                     refresh_token=issued.refresh_token,
                     client_id="cli-live",
+                    client_secret="",
                 )
                 assert rotated.refresh_token is not None
                 revoked_count = await session.scalar(
@@ -666,23 +668,6 @@ def test_mcp_native_organization_tools_read_orchestration_and_surface_rejections
     def record_request(request: httpx.Request) -> None:
         seen_paths.append(request.url.path)
 
-    def call(client: TestClient, name: str, arguments: dict[str, JsonValue]) -> tuple[bool, str]:
-        reply = client.post(
-            "/mcp",
-            json={
-                "jsonrpc": "2.0",
-                "id": name,
-                "method": "tools/call",
-                "params": {"name": name, "arguments": arguments},
-            },
-        ).json()
-        result_body = reply["result"]
-        text = result_body["content"][0]["text"]
-        is_error = result_body["isError"]
-        assert isinstance(text, str) and isinstance(is_error, bool)
-        result = is_error, text
-        return result
-
     monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.delenv("GATEWAY_MCP_REQUIRE_OAUTH", raising=False)
     monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
@@ -692,14 +677,14 @@ def test_mcp_native_organization_tools_read_orchestration_and_surface_rejections
         .with_route_table(routes, on_match=record_request)
         .build_client() as test_client
     ):
-        listed = call(test_client, "heterarchy_list_organizations", {})
-        found = call(
+        listed = call_mcp_tool(test_client, "heterarchy_list_organizations", {})
+        found = call_mcp_tool(
             test_client, "heterarchy_get_organization_ledger", {"organization_id": organization_id}
         )
-        missing = call(
+        missing = call_mcp_tool(
             test_client, "heterarchy_get_organization_ledger", {"organization_id": missing_id}
         )
-        malformed = call(
+        malformed = call_mcp_tool(
             test_client, "heterarchy_get_organization_ledger", {"organization_id": "org-1"}
         )
 

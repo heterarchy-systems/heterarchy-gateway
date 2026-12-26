@@ -74,26 +74,23 @@ _PUBLIC_INGRESS_EXACT_PATHS: tuple[str, ...] = (
 )
 
 
-def create_app(
-    settings: GatewaySettings | None = None,
-    *,
-    container: AsyncContainer | None = None,
-) -> FastAPI:
-    """Build and wire the FastAPI gateway application with Dishka dependency injection.
+def create_app() -> FastAPI:
+    """Build the gateway from environment settings; the uvicorn application factory."""
+    settings = GatewaySettings.from_env()
+    container = make_async_container(SharedProvider(settings=settings), FastapiProvider())
+    return build_gateway_app(settings=settings, container=container)
+
+
+def build_gateway_app(*, settings: GatewaySettings, container: AsyncContainer) -> FastAPI:
+    """Wire routers, lifespan, exception handlers, and health checks around one container.
 
     Args:
-        settings: Explicit gateway configuration; loaded from env when invoked as uvicorn factory.
-        container: Optional pre-built Dishka AsyncContainer for tests or custom bindings.
+        settings: Validated gateway configuration.
+        container: Dishka container the application owns and closes on shutdown.
     Return:
         Configured FastAPI application instance.
     """
-    resolved_settings = settings if settings is not None else GatewaySettings.from_env()
-    app_container = (
-        container
-        if container is not None
-        else make_async_container(SharedProvider(settings=resolved_settings), FastapiProvider())
-    )
-    runtime_settings = resolved_settings.runtime
+    runtime_settings = settings.runtime
     sync_runtime_env_defaults(
         public_origin=runtime_settings.public_origin,
         excluded_build_root=runtime_settings.excluded_build_root,
@@ -118,27 +115,29 @@ def create_app(
             _require_daemon_local_auth_tokens(local_auth=runtime_settings.local_auth)
         logging_bindings = _attach_runtime_logging(log_file=log_file)
         try:
-            console_database = await app_container.get(ConsoleDatabase)
-            http_client = await app_container.get(httpx.AsyncClient)
+            console_database = await container.get(ConsoleDatabase)
+            http_client = await container.get(httpx.AsyncClient)
             startup_orch_calling = OrchestrationCalling(
                 client=http_client,
-                base_url=resolved_settings.orchestration.orchestration_base_url,
+                base_url=settings.orchestration.orchestration_base_url,
                 authorization=_read_local_fallback_bearer(
                     local_auth=runtime_settings.local_auth,
                     token_filename=_DEFAULT_OPERATOR_CREDENTIAL_FILE,
                 ),
+                trace=None,
+                session_id=None,
             )
             await hydrate_runtime_settings_from_database(
                 database=console_database,
                 orchestration_calling=startup_orch_calling,
             )
-            await app_container.get(ConsoleNotificationReconciler)
-            await app_container.get(ConsoleScheduleRunner)
+            await container.get(ConsoleNotificationReconciler)
+            await container.get(ConsoleScheduleRunner)
             yield
         finally:
             reset_runtime_settings_cache()
             _detach_runtime_logging(bindings=logging_bindings)
-            await app_container.close()
+            await container.close()
 
     fastapi_app = FastAPI(title="Heterarchy Gateway BFF", lifespan=lifespan)
     fastapi_app.add_middleware(_PublicIngressGuardMiddleware)
@@ -150,13 +149,11 @@ def create_app(
     )
 
     async def check_database() -> None:
-        database = await app_container.get(ConsoleDatabase)
+        database = await container.get(ConsoleDatabase)
         await database.check_connection()
 
     async def check_redis() -> HealthCheckStatusEnum:
-        pool = await app_container.get(RedisConnectionPool)
-        if not pool.config.enabled:
-            return HealthCheckStatusEnum.DISABLED
+        pool = await container.get(RedisConnectionPool)
         try:
             reply = await pool.execute_command(parts=("PING",), timeout_seconds=1.5)
         except RedisRespError, OSError, TimeoutError:
@@ -181,5 +178,5 @@ def create_app(
     fastapi_app.include_router(mixed_module_router)
     fastapi_app.include_router(diagnostics_router)
     fastapi_app.include_router(console_router)
-    setup_dishka(app_container, fastapi_app)
+    setup_dishka(container, fastapi_app)
     return fastapi_app

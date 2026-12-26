@@ -124,8 +124,6 @@ async def _check_authorize_client(
         client_id: Requesting client id.
         redirect_uri: Requested redirect URI.
         is_direct_local: True only for direct non-forwarded local loopback calls.
-    Return:
-        None.
     Raises:
         HTTPException: Client is unknown/unauthorized or redirect target is not allowed.
     """
@@ -160,7 +158,7 @@ async def handle_oauth_authorize(
     session: AsyncSession,
     authorize_input: OAuthAuthorizeInput,
     coordination_store: RedisCoordinationStore,
-    is_direct_local: bool = True,
+    is_direct_local: bool,
 ) -> OAuthAuthorizeResult:
     """Validate an OAuth 2.0 authorization request and compute a redirect or code receipt.
 
@@ -465,7 +463,7 @@ class ConsoleOAuthFlowApplication:
         self,
         *,
         authorize_input: OAuthAuthorizeInput,
-        is_direct_local: bool = True,
+        is_direct_local: bool,
     ) -> OAuthAuthorizeResult:
         """Validate an OAuth 2.0 authorization request and issue a single-use code.
 

@@ -51,5 +51,6 @@ async def fetch_owner_decision_inbox_route(
         outcome=outcome,
         response=response,
         response_model=OwnerDecisionInboxResponse,
+        workspace_id=None,
     )
     return result

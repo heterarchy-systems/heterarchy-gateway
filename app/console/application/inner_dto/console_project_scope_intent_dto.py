@@ -77,12 +77,10 @@ class ScopeProvisionIntentDto:
 class ScopeFenceSnapshotDto:
     """Immutable point-in-time DB fence observation collected via column-projection queries."""
 
-    project_id: str
     project_exists: bool
     display_name: str | None
     host_path: str | None
     delete_requested: bool
-    adopted_workspace_id: str | None
 
 
 def transition_intent_for_location_register(

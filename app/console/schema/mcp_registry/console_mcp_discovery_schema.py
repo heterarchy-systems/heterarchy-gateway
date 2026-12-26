@@ -4,10 +4,6 @@ from typing import Annotated
 
 from pydantic import Field
 
-from app.console.schema.mcp_registry.console_mcp_transport_schema import (
-    McpTransportSpec,
-    build_mcp_transport_spec,
-)
 from app.console.schema.types.console_mcp_registry_types import (
     WireMcpAccessClass,
     WireMcpDiscoverySource,
@@ -17,7 +13,6 @@ from app.console.schema.types.console_mcp_registry_types import (
 from app.shared.base_schema import StrictSchemaModel
 from app.shared.ingredient_element.gateway.console_mcp_registry_enums import (
     ConsoleMcpRegistryBudgetEnum,
-    McpRegistryTransportEnum,
 )
 
 
@@ -122,21 +117,3 @@ class DiscoveredMcpCandidateItem(StrictSchemaModel):
             description="Sanitized validation failure detail when importable is false.",
         ),
     ]
-
-    def to_transport_spec(self) -> McpTransportSpec | None:
-        """Convert an importable candidate into a closed McpTransportSpec union, or None.
-
-        Args:
-            None.
-        Return:
-            Validated McpTransportSpec when importable, else None.
-        """
-        if not self.importable:
-            return None
-        result = build_mcp_transport_spec(
-            transport=McpRegistryTransportEnum(self.transport),
-            command=self.command,
-            args=self.args,
-            url=self.url,
-        )
-        return result

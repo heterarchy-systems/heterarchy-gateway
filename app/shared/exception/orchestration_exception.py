@@ -27,8 +27,8 @@ class OrchestrationExcept(BaseExcept):
         code: str,
         message: str,
         *,
-        retryable: bool = False,
-        workspace_id: UUID | None = None,
+        retryable: bool,
+        workspace_id: UUID | None,
     ) -> None:
         """Initialize an Orchestration exception.
 

@@ -265,8 +265,6 @@ def _validate_action_workspace(*, action: ScheduledAction, workspace_id: str | N
     Args:
         action: Validated ScheduledAction union variant.
         workspace_id: Schedule-level target workspace identifier.
-    Return:
-        None.
     """
     action_workspace: str | None
     if isinstance(action, ScheduledChatAction):

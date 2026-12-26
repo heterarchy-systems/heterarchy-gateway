@@ -163,6 +163,8 @@ async def _probe_bridged_runner_server(
                 timeout_seconds=_PREFLIGHT_PROBE_TIMEOUT_SECONDS,
                 unbounded_read_timeout=False,
             ),
+            params=None,
+            body=None,
         )
     except BaseExcept as error:
         return McpServerPreflightItem(
@@ -360,13 +362,7 @@ async def run_mcp_registry_preflight(
     next_index = 0
 
     async def _worker() -> None:
-        """Consume target slots sequentially within one bounded TaskGroup worker.
-
-        Args:
-            None.
-        Return:
-            None.
-        """
+        """Consume target slots sequentially within one bounded TaskGroup worker."""
         nonlocal next_index
         while next_index < len(targets):
             idx = next_index

@@ -57,7 +57,7 @@ async def create_profile_route(
         request=payload
     )
     result = orchestration_http_response(
-        outcome=outcome, response=response, response_model=ProfileCreateResponse
+        outcome=outcome, response=response, response_model=ProfileCreateResponse, workspace_id=None
     )
     return result
 
@@ -86,7 +86,7 @@ async def list_profiles_route(
     query = checked_query_filter(request=request, filters=filters)
     outcome = await ProfileApplication(orchestration_calling=calling).fetch_profiles(filters=query)
     result = orchestration_http_response(
-        outcome=outcome, response=response, response_model=ProfileListResponse
+        outcome=outcome, response=response, response_model=ProfileListResponse, workspace_id=None
     )
     return result
 
@@ -114,7 +114,7 @@ async def fetch_profile_route(
         profile_id=profile_id
     )
     result = orchestration_http_response(
-        outcome=outcome, response=response, response_model=ProfileResponse
+        outcome=outcome, response=response, response_model=ProfileResponse, workspace_id=None
     )
     return result
 
@@ -144,7 +144,10 @@ async def update_profile_configuration_route(
         profile_id=profile_id, request=payload
     )
     result = orchestration_http_response(
-        outcome=outcome, response=response, response_model=ProfileMutationResponse
+        outcome=outcome,
+        response=response,
+        response_model=ProfileMutationResponse,
+        workspace_id=None,
     )
     return result
 
@@ -174,7 +177,10 @@ async def disable_profile_route(
         profile_id=profile_id, request=payload
     )
     result = orchestration_http_response(
-        outcome=outcome, response=response, response_model=ProfileMutationResponse
+        outcome=outcome,
+        response=response,
+        response_model=ProfileMutationResponse,
+        workspace_id=None,
     )
     return result
 
@@ -204,6 +210,9 @@ async def retire_profile_route(
         profile_id=profile_id, request=payload
     )
     result = orchestration_http_response(
-        outcome=outcome, response=response, response_model=ProfileMutationResponse
+        outcome=outcome,
+        response=response,
+        response_model=ProfileMutationResponse,
+        workspace_id=None,
     )
     return result

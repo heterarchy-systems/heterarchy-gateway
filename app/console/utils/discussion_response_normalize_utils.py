@@ -143,20 +143,16 @@ def _normalize_item(
     raw: JsonValue,
     nullable_keys: tuple[str, ...] = (),
     list_keys: tuple[str, ...] = (),
-    set_none_defaults: tuple[tuple[str, JsonValue], ...] = (),
     setdefault_scalars: tuple[tuple[str, JsonValue], ...] = (),
     bool_false_keys: tuple[str, ...] = (),
-    empty_str_keys: tuple[str, ...] = (),
 ) -> JsonValue:
     """Return normalized JSON object or pass non-object values through for strict validation."""
     normalized = _apply_object_defaults(
         raw=raw,
         nullable_keys=nullable_keys,
         list_keys=list_keys,
-        set_none_defaults=set_none_defaults,
         setdefault_scalars=setdefault_scalars,
         bool_false_keys=bool_false_keys,
-        empty_str_keys=empty_str_keys,
     )
     return normalized if normalized is not None else raw
 

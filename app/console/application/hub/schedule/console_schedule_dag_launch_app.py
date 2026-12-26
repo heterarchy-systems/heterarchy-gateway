@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from uuid import UUID, uuid4
 
-from fastapi import status
+from fastapi import HTTPException, status
 
 from app.console.application.hub.console_project_lock_registry import KeyedProjectLockRegistry
 from app.console.application.hub.schedule.console_schedule_continuity_app import (
@@ -17,6 +17,7 @@ from app.console.application.hub.schedule.console_schedule_continuity_app import
 )
 from app.console.application.hub.schedule.console_schedule_dag_monitor_app import (
     monitor_scheduled_dag_until_terminal,
+    report_dag_running_once,
 )
 from app.console.application.hub.schedule.console_schedule_dag_scope_app import (
     ResolvedScheduledDagContext,
@@ -33,6 +34,9 @@ from app.console.application.hub.schedule.console_schedule_native_team_app impor
 )
 from app.console.application.mcp_registry.console_mcp_dag_launch_app import (
     resolve_launch_mcp_servers_from_database,
+)
+from app.console.application.mcp_registry.console_mcp_runner_sync_app import (
+    RunnerMcpConfigPendingError,
 )
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.schema.hub.console_schedule_schema import (
@@ -70,7 +74,6 @@ from app.shared.ingredient_element.orchestration.dag_run_enums import (
     DagSettlementModeEnum,
     SeatCriticalityEnum,
 )
-from app.shared.ingredient_element.orchestration.profile_enums import CliEngineEnum
 
 _LOGGER = logging.getLogger(__name__)
 INDETERMINATE_PARKED_ERROR = (
@@ -157,12 +160,14 @@ async def _maybe_hold_ephemeral_write_lock(
     if not write_enabled:
         yield
         return
+    held = False
     try:
-        async with lock_registry.acquire_ordered(
-            keys=(f"schedule-write:{workspace_id}",), timeout_seconds=15.0
-        ):
+        async with lock_registry.acquire_ordered(keys=(f"schedule-write:{workspace_id}",)):
+            held = True
             yield
-    except BaseExcept as error:
+    except HTTPException as error:
+        if held:
+            raise
         raise ScheduleBlockedPreflightError(
             "blocked_authority: another scheduled write run currently owns this workspace."
         ) from error
@@ -243,10 +248,10 @@ def _build_launch_request(
     ctx: ResolvedScheduledDagContext,
     skill_ids: list[str],
     organization_id: UUID | None,
-    effective_prompt: str | None = None,
-    team_id: UUID | None = None,
-    mcp_servers: list[LaunchDagRunMcpServerSchema] | None = None,
-    model_config: ResolvedScheduledDagLaunchModelConfig | None = None,
+    effective_prompt: str,
+    team_id: UUID | None,
+    mcp_servers: list[LaunchDagRunMcpServerSchema],
+    model_config: ResolvedScheduledDagLaunchModelConfig,
 ) -> LaunchAutonomousDagRunRequest:
     """Assemble the typed autonomous DAG-run launch command for Orchestration.
 
@@ -256,10 +261,10 @@ def _build_launch_request(
         ctx: Verified Forge/Orchestration DAG scope and permissions context.
         skill_ids: Ordered skill identifiers attached to the schedule.
         organization_id: Native Organization UUID owning team_id, or None for a legacy team.
-        effective_prompt: Optional continuity-prefixed prompt override.
+        effective_prompt: Continuity-prefixed prompt to launch.
         team_id: Optional canonical Organization Team UUID for roster staffing.
-        mcp_servers: Optional resolved workspace MCP server mounts.
-        model_config: Optional dynamically resolved coordinator model and disabled exclusions.
+        mcp_servers: Resolved workspace MCP server mounts.
+        model_config: Dynamically resolved coordinator model and disabled exclusions.
     Return:
         Validated LaunchAutonomousDagRunRequest payload.
     """
@@ -268,34 +273,19 @@ def _build_launch_request(
         if request.approval_mode is not None
         else None
     )
-    raw_prompt = effective_prompt if effective_prompt is not None else request.prompt
-    coord_provider = (
-        model_config.coordinator_provider
-        if model_config is not None
-        else CliEngineEnum(str(request.provider))
-    )
-    coord_model_id = (
-        model_config.coordinator_model_id if model_config is not None else request.model_id
-    )
-    coord_effect = model_config.coordinator_effect if model_config is not None else request.effect
-    excluded_models = (
-        model_config.excluded_models
-        if model_config is not None
-        else (request.excluded_model_ids if request.excluded_model_ids else None)
-    )
     return LaunchAutonomousDagRunRequest(
         requestId=uuid4(),
         title=title.strip() or None,
-        prompt=_format_launch_prompt(prompt=raw_prompt, skill_ids=skill_ids),
+        prompt=_format_launch_prompt(prompt=effective_prompt, skill_ids=skill_ids),
         executionStyle=_resolve_execution_style(request=request),
         executionPlan=None,
         staffingPolicy=None,
         count=request.count,
-        coordinatorProvider=coord_provider,
-        coordinatorModelId=coord_model_id,
-        coordinatorEffect=coord_effect,
+        coordinatorProvider=model_config.coordinator_provider,
+        coordinatorModelId=model_config.coordinator_model_id,
+        coordinatorEffect=model_config.coordinator_effect,
         agentSlots=_map_scheduled_agent_slots(slots=request.agent_slots),
-        excludedModels=excluded_models,
+        excludedModels=model_config.excluded_models,
         approvalMode=approval_mode,
         permissions=ctx.permissions,
         defaultWorktreePath=ctx.worktree_path,
@@ -336,10 +326,10 @@ async def execute_scheduled_dag_on_backend(
     skill_ids: list[str],
     timeout_floor_seconds: float,
     organization_id: UUID | None,
-    effective_prompt: str | None = None,
-    team_id: UUID | None = None,
-    organizer_profile_id: str | None = None,
-    max_tick_duration_seconds: int | None = None,
+    effective_prompt: str,
+    team_id: UUID | None,
+    organizer_profile_id: str | None,
+    max_tick_duration_seconds: int | None,
 ) -> None:
     """Launch a scheduled DAG run via Orchestration's native driver and observe until terminal.
 
@@ -356,12 +346,10 @@ async def execute_scheduled_dag_on_backend(
         skill_ids: Ordered skill identifiers attached to the schedule.
         timeout_floor_seconds: Baseline timeout floor in seconds.
         organization_id: Native Organization UUID owning team_id, or None for a legacy team.
-        effective_prompt: Optional continuity-prefixed prompt override.
+        effective_prompt: Continuity-prefixed prompt to launch.
         team_id: Optional canonical Organization Team UUID for roster staffing.
         organizer_profile_id: Optional bound organizer Agent Profile UUID hosting the schedule.
         max_tick_duration_seconds: Optional per-tick execution deadline in seconds.
-    Return:
-        None.
     """
     worktree_path = await _resolve_dag_worktree_path(request=request)
     write_enabled = is_write_approval_mode(approval_mode=request.approval_mode)
@@ -371,14 +359,14 @@ async def execute_scheduled_dag_on_backend(
     async with _maybe_hold_ephemeral_write_lock(
         lock_registry=lock_registry, workspace_id=str(workspace_id), write_enabled=write_enabled
     ):
-        ctx = await resolve_scheduled_dag_context(
-            forge_calling=forge_calling,
-            orchestration_calling=orchestration_calling,
-            request=request,
-            resolved_worktree_path=worktree_path,
-            now_ms=now_epoch_ms(),
-        )
         try:
+            ctx = await resolve_scheduled_dag_context(
+                forge_calling=forge_calling,
+                orchestration_calling=orchestration_calling,
+                request=request,
+                resolved_worktree_path=worktree_path,
+                now_ms=now_epoch_ms(),
+            )
             resolved_mcp_servers = await resolve_launch_mcp_servers_from_database(
                 database=database,
                 workspace_id=workspace_id,
@@ -392,6 +380,12 @@ async def execute_scheduled_dag_on_backend(
                 team_id=team_id,
                 organizer_profile_id=organizer_profile_id,
             )
+        except RunnerMcpConfigPendingError:
+            raise
+        except BaseExcept as error:
+            # Nothing was launched yet, so a retry on the next tick is safe.
+            raise ScheduleBlockedPreflightError(error.message) from error
+        try:
             launch_request = _build_launch_request(
                 title=title,
                 request=request,
@@ -433,6 +427,8 @@ async def execute_scheduled_dag_on_backend(
                         report_status=ScheduleReportStatusEnum.FAILED,
                         execution_id=None,
                         error=message,
+                        result_summary=None,
+                        settlement_quality=None,
                     )
                     return
                 raise RuntimeError(message)
@@ -447,28 +443,23 @@ async def execute_scheduled_dag_on_backend(
                 report_status=ScheduleReportStatusEnum.RUN_CREATED,
                 execution_id=recorded_run_id,
                 error=None,
+                result_summary=None,
+                settlement_quality=None,
             )
             run_state = str(resp["run"]["state"])
             driver_status: str | None = str(resp["driverStatus"])
-            reported_running = False
-            if (
+            is_running = (
                 run_state == DagRunStateEnum.ACTIVE.value
                 and driver_status == DagRunDriverStatusEnum.RUNNING.value
-            ):
-                try:
-                    await report_occurrence_transition(
-                        database=database,
-                        orchestration_calling=orchestration_calling,
-                        occurrence_id=occurrence_id,
-                        claim_token=claim_token,
-                        report_status=ScheduleReportStatusEnum.RUNNING,
-                        execution_id=recorded_run_id,
-                        error=None,
-                    )
-                    reported_running = True
-                except BaseExcept as conflict_error:
-                    if conflict_error.status_code != status.HTTP_409_CONFLICT:
-                        raise
+            )
+            if is_running:
+                await report_dag_running_once(
+                    database=database,
+                    orchestration_calling=orchestration_calling,
+                    occurrence_id=occurrence_id,
+                    claim_token=claim_token,
+                    execution_id=recorded_run_id,
+                )
 
             await monitor_scheduled_dag_until_terminal(
                 database=database,
@@ -481,12 +472,10 @@ async def execute_scheduled_dag_on_backend(
                 initial_driver_status=driver_status,
                 initial_terminal_disposition=None,
                 initial_terminal_summary=None,
-                initially_reported_running=reported_running,
+                initially_reported_running=is_running,
                 timeout_floor_seconds=timeout_floor_seconds,
                 max_tick_duration_seconds=max_tick_duration_seconds,
             )
-        except asyncio.CancelledError:
-            raise
         except Exception as error:
             if recorded_run_id is None:
                 raise
@@ -498,4 +487,6 @@ async def execute_scheduled_dag_on_backend(
                 report_status=ScheduleReportStatusEnum.DISPATCH_UNKNOWN,
                 execution_id=recorded_run_id,
                 error=str(error)[:500] or "Scheduled DAG execution encountered an error",
+                result_summary=None,
+                settlement_quality=None,
             )

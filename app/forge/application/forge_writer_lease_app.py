@@ -64,7 +64,6 @@ class ForgeWriterLeaseApplication:
             operation=ForgeCommandOpEnum.WRITER_LEASE_GET,
             payload=command.to_dict(),
             parse_result=partial(_parse_writer_lease_get_result, payload),
-            mismatch_message="Forge command operation does not match writer_lease.get",
         )
         return result
 

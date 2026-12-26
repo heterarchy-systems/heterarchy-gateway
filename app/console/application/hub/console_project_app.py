@@ -161,14 +161,14 @@ async def upsert_console_project_db_with_target(
     *,
     session: AsyncSession,
     payload: UpsertConsoleProjectRequest,
-    provisional_project_id: str | None = None,
+    provisional_project_id: str,
 ) -> tuple[list[ConsoleProjectItem], str]:
     """Insert or update one ConsoleProjectORM row, rejecting S1-3/S1-6 conflicts with 409.
 
     Args:
         session: Open async console database session.
         payload: Validated project upsert request.
-        provisional_project_id: Optional pre-allocated UUID to use when inserting a new row.
+        provisional_project_id: Pre-allocated UUID to use when inserting a new row.
     Return:
         Tuple of ``(refreshed_projects, resolved_project_id)``.
     Raises:
@@ -204,7 +204,7 @@ async def upsert_console_project_db_with_target(
     resolved_id = (
         existing.project_id
         if existing is not None
-        else (payload.project_id or provisional_project_id or str(uuid4()))
+        else (payload.project_id or provisional_project_id)
     )
     if existing is None:
         session.add(
@@ -325,8 +325,6 @@ async def _remove_orphan_forge_locations(
     Args:
         forge_calling: Request-scoped Forge caller.
         orphan_location_ids: Forge Location UUIDs not referenced by any surviving project.
-    Return:
-        None.
     """
     if not orphan_location_ids:
         return
@@ -386,8 +384,6 @@ async def _atomic_hard_delete_project_rows(
     Args:
         session: Open async console database session.
         raw_ids: Requested project or workspace identifiers to hard-delete.
-    Return:
-        None.
     """
     seed_ids = {item.strip() for item in raw_ids if item.strip()}
     if not seed_ids:
@@ -442,7 +438,7 @@ async def _archive_project_organizations(
     database: ConsoleDatabase,
     orchestration_calling: OrchestrationCalling,
     raw_ids: Sequence[str],
-    expected_project: ExpectedConsoleProjectDeleteTarget | None = None,
+    expected_project: ExpectedConsoleProjectDeleteTarget | None,
 ) -> None:
     """Archive the ACTIVE Organizations of the projects being deleted, refusing while any is busy.
 
@@ -457,8 +453,6 @@ async def _archive_project_organizations(
         orchestration_calling: Request-scoped Orchestration caller.
         raw_ids: Requested project or workspace identifiers.
         expected_project: Optional exact project snapshot for guarded deletion.
-    Return:
-        None.
     """
     session = database.create_session()
     try:
@@ -570,8 +564,6 @@ async def _verify_guarded_project_delete_target(
     Args:
         database: Application-scoped ConsoleDatabase owner.
         expected_project: Exact project snapshot confirmed by the caller.
-    Return:
-        None.
     """
     session = database.create_session()
     try:
@@ -673,6 +665,7 @@ async def delete_console_project_locked(
             database=database,
             orchestration_calling=orchestration_calling,
             raw_ids=(cleaned,),
+            expected_project=None,
         )
         orphan_locations = await _collect_orphan_forge_location_ids(
             database=database,
@@ -698,7 +691,7 @@ async def batch_delete_console_projects_locked(
     orchestration_calling: OrchestrationCalling,
     forge_calling: ForgeCalling,
     project_ids: list[str],
-    expected_project: ExpectedConsoleProjectDeleteTarget | None = None,
+    expected_project: ExpectedConsoleProjectDeleteTarget | None,
 ) -> BatchDeleteConsoleProjectsResponse:
     """Under canonical locks, archive idle Organizations, remove orphan Forge Locations, and delete.
 

@@ -37,7 +37,7 @@ def compute_min_cron_interval_seconds(
     *,
     expression: str,
     timezone: str,
-    reference_ms: int | None = None,
+    reference_ms: int | None,
 ) -> int:
     """Compute the tightest positive gap in seconds across consecutive cron firings.
 
@@ -73,13 +73,13 @@ def compute_min_cron_interval_seconds(
 
 def validate_max_tick_duration(
     *,
-    trigger: ScheduleTrigger | None,
+    trigger: ScheduleTrigger,
     max_tick_duration_seconds: int | None,
 ) -> None:
     """Validate optional per-tick runtime cap against 85% of minimum cron cadence.
 
     Args:
-        trigger: Validated once or cron ScheduleTrigger, or None.
+        trigger: Validated once or cron ScheduleTrigger.
         max_tick_duration_seconds: Optional caller-specified per-tick runtime cap in seconds.
     Return:
         None when valid; raises HTTP 400/422 console_invalid_error otherwise.
@@ -88,11 +88,12 @@ def validate_max_tick_duration(
         return
     if max_tick_duration_seconds < 1:
         raise console_invalid_error(message="max_tick_duration_seconds must be at least 1 second")
-    if trigger is None or trigger.kind != "cron":
+    if trigger.kind != "cron":
         return
     min_interval_seconds = compute_min_cron_interval_seconds(
         expression=trigger.cron_expression,
         timezone=trigger.timezone,
+        reference_ms=None,
     )
     cap_seconds = max(1, int(min_interval_seconds * 0.85))
     if max_tick_duration_seconds > cap_seconds:
@@ -163,8 +164,6 @@ def apply_occurrence_liveness_outcome(
         error: Normalized occurrence error text if any.
         settlement_quality: Optional DAG SettlementQualityEnum string value.
         now_ms: Current UTC epoch milliseconds.
-    Return:
-        None.
     """
     if target_status == ScheduleOccurrenceStatusEnum.COMPLETED.value:
         schedule.consecutive_failures = 0
@@ -241,8 +240,6 @@ async def dispatch_deadman_alert(
         schedule: ScheduleORM row breaching dead-man threshold.
         now_ms: Current UTC epoch milliseconds.
         min_interval_seconds: Minimum cadence interval in seconds for context.
-    Return:
-        None.
     """
     anchor_ms = (
         schedule.last_healthy_at_ms

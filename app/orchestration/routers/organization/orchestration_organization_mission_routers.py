@@ -59,6 +59,7 @@ async def list_organization_team_missions_route(
         outcome=outcome,
         response=response,
         response_model=OrganizationMissionListResponse,
+        workspace_id=None,
     )
     return result
 
@@ -86,6 +87,7 @@ async def create_organization_team_mission_route(
         outcome=outcome,
         response=response,
         response_model=OrganizationMissionMutationResponse,
+        workspace_id=None,
     )
     return result
 
@@ -113,6 +115,7 @@ async def fetch_organization_team_mission_route(
         outcome=outcome,
         response=response,
         response_model=OrganizationMissionReadResponse,
+        workspace_id=None,
     )
     return result
 
@@ -142,6 +145,7 @@ async def close_organization_team_mission_route(
         outcome=outcome,
         response=response,
         response_model=OrganizationMissionMutationResponse,
+        workspace_id=None,
     )
     return result
 
@@ -171,6 +175,7 @@ async def publish_organization_team_mission_plan_route(
         outcome=outcome,
         response=response,
         response_model=OrganizationMissionMutationResponse,
+        workspace_id=None,
     )
     return result
 
@@ -200,6 +205,7 @@ async def start_organization_team_mission_plan_route(
         outcome=outcome,
         response=response,
         response_model=OrganizationMissionMutationResponse,
+        workspace_id=None,
     )
     return result
 
@@ -229,6 +235,7 @@ async def record_organization_team_mission_submission_route(
         outcome=outcome,
         response=response,
         response_model=OrganizationMissionMutationResponse,
+        workspace_id=None,
     )
     return result
 
@@ -258,6 +265,7 @@ async def record_organization_team_mission_verdict_route(
         outcome=outcome,
         response=response,
         response_model=OrganizationMissionMutationResponse,
+        workspace_id=None,
     )
     return result
 
@@ -289,6 +297,7 @@ async def record_organization_team_mission_candidate_response_route(
         outcome=outcome,
         response=response,
         response_model=OrganizationMissionMutationResponse,
+        workspace_id=None,
     )
     return result
 
@@ -320,6 +329,7 @@ async def record_organization_team_mission_candidate_evidence_route(
         outcome=outcome,
         response=response,
         response_model=OrganizationMissionMutationResponse,
+        workspace_id=None,
     )
     return result
 
@@ -349,6 +359,7 @@ async def evaluate_organization_team_mission_disposition_route(
         outcome=outcome,
         response=response,
         response_model=OrganizationMissionMutationResponse,
+        workspace_id=None,
     )
     return result
 
@@ -378,5 +389,6 @@ async def replan_organization_team_mission_disposition_route(
         outcome=outcome,
         response=response,
         response_model=OrganizationMissionMutationResponse,
+        workspace_id=None,
     )
     return result

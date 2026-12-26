@@ -3,19 +3,17 @@
 from __future__ import annotations
 
 import json
-from uuid import UUID
 
 from pydantic import TypeAdapter
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.console.application.hub.console_schedule_app import load_schedules
 from app.console.application.hub.console_schedule_runner import ConsoleScheduleRunner
 from app.console.application.hub.console_scheduled_run_app import (
     clear_prelaunch_unresolved_occurrences,
 )
 from app.console.application.hub.schedule.console_schedule_approval_app import (
-    ScheduleApprovalPolicy,
+    evaluate_schedule_approval,
 )
 from app.console.application.hub.schedule.console_schedule_intent_app import (
     _prompt_text,
@@ -25,21 +23,19 @@ from app.console.application.hub.schedule.console_schedule_intent_app import (
     require_schedule_organization_in_project,
     resolve_schedule_team_target,
 )
+from app.console.application.hub.schedule.console_schedule_projection_app import load_schedules
 from app.console.application.hub.schedule.liveness.console_schedule_liveness_app import (
     validate_max_tick_duration,
 )
 from app.console.application.hub.schedule.organizer.console_schedule_organizer_app import (
     ResolvedScheduleOrganizer,
-    bind_organizer_model_onto_action,
-    resolve_organization_schedule_organizer,
-    resolve_standalone_schedule_organizer,
+    bind_requested_schedule_organizer,
 )
 from app.console.application.oauth_mcp.console_mcp_schedule_helpers_app import (
     optional_mcp_bool,
     patch_action_for_mcp_update,
     synthesize_mcp_trigger,
 )
-from app.console.application.runtime.console_runtime_settings_app import load_cli_enabled_map
 from app.console.database.console_hub_orm import ScheduleORM
 from app.console.exceptions.console_exceptions import (
     console_conflict_error,
@@ -81,6 +77,21 @@ def parse_mcp_on_parked_policy(
         ) from err
 
 
+def _text_or_current(*, arguments: ToolArguments, name: str, current: str | None) -> str | None:
+    """Return the supplied text argument, where null or blank clears it, or the stored value."""
+    if name not in arguments:
+        return current
+    return optional_non_empty_str(value=arguments.get(name))
+
+
+def _int_or_current[CurrentT: (int, int | None)](
+    *, arguments: ToolArguments, name: str, current: CurrentT
+) -> int | CurrentT:
+    """Return the supplied integer argument, or the stored value when absent."""
+    supplied = optional_strict_int(value=arguments.get(name))
+    return supplied if supplied is not None else current
+
+
 async def update_schedule_mcp_tool(
     *,
     arguments: ToolArguments,
@@ -88,7 +99,7 @@ async def update_schedule_mcp_tool(
     orchestration_calling: OrchestrationCalling,
     schedule_runner: ConsoleScheduleRunner,
 ) -> str:
-    """Update an existing schedule via MCP while re-enforcing ScheduleApprovalPolicy.
+    """Update an existing schedule via MCP while re-enforcing the schedule approval policy.
 
     Args:
         arguments: Parsed MCP tool arguments for heterarchy_update_schedule.
@@ -124,21 +135,24 @@ async def update_schedule_mcp_tool(
         raw_value=optional_non_empty_str(value=arguments.get("on_parked")),
         default=ScheduleOnParkedPolicyEnum(row.on_parked),
     ).value
-    max_tick_arg = optional_strict_int(value=arguments.get("max_tick_duration_seconds"))
-    effective_max_tick = max_tick_arg if max_tick_arg is not None else row.max_tick_duration_seconds
+    effective_max_tick = _int_or_current(
+        arguments=arguments,
+        name="max_tick_duration_seconds",
+        current=row.max_tick_duration_seconds,
+    )
     validate_max_tick_duration(
         trigger=new_trigger,
         max_tick_duration_seconds=effective_max_tick,
     )
-    max_failures_arg = optional_strict_int(value=arguments.get("max_consecutive_failures"))
-    effective_max_failures = (
-        max_failures_arg if max_failures_arg is not None else row.max_consecutive_failures
+    effective_max_failures = _int_or_current(
+        arguments=arguments, name="max_consecutive_failures", current=row.max_consecutive_failures
     )
     if effective_max_failures < 0 or effective_max_failures > 100:
         raise console_invalid_error(message="max_consecutive_failures must be between 0 and 100")
-    forced_audit_arg = optional_strict_int(value=arguments.get("forced_full_audit_every_k"))
-    effective_forced_every_k = (
-        forced_audit_arg if forced_audit_arg is not None else row.forced_full_audit_every_k
+    effective_forced_every_k = _int_or_current(
+        arguments=arguments,
+        name="forced_full_audit_every_k",
+        current=row.forced_full_audit_every_k,
     )
     if effective_forced_every_k is not None and (
         effective_forced_every_k < 1 or effective_forced_every_k > 1000
@@ -159,12 +173,10 @@ async def update_schedule_mcp_tool(
         key="requires_ceo_approval",
         default=False,
     )
-    raw_reason = (
-        optional_non_empty_str(value=arguments.get("escalation_reason"))
-        if "escalation_reason" in arguments
-        else row.escalation_reason
+    raw_reason = _text_or_current(
+        arguments=arguments, name="escalation_reason", current=row.escalation_reason
     )
-    policy = ScheduleApprovalPolicy.evaluate(
+    policy = evaluate_schedule_approval(
         created_by_kind=ScheduleCreatorKindEnum.AGENT_MCP,
         trigger=new_trigger,
         action=new_action,
@@ -191,15 +203,9 @@ async def update_schedule_mcp_tool(
     new_title = optional_non_empty_str(value=arguments.get("title")) or row.title
     new_label = optional_non_empty_str(value=arguments.get("frequency_label")) or default_label
     team_target = resolve_schedule_team_target(
-        team_id=(
-            optional_non_empty_str(value=arguments.get("team_id"))
-            if "team_id" in arguments
-            else row.team_id
-        ),
-        organization_id=(
-            optional_non_empty_str(value=arguments.get("organization_id"))
-            if "organization_id" in arguments
-            else row.organization_id
+        team_id=_text_or_current(arguments=arguments, name="team_id", current=row.team_id),
+        organization_id=_text_or_current(
+            arguments=arguments, name="organization_id", current=row.organization_id
         ),
     )
     await require_schedule_organization_in_project(
@@ -207,39 +213,24 @@ async def update_schedule_mcp_tool(
         workspace_id=row.workspace_id,
         organization_id=team_target.organization_id,
     )
-    enabled_map = await load_cli_enabled_map(session=session)
-    requested_org_pid = (
-        optional_non_empty_str(value=arguments.get("organizer_profile_id"))
-        if "organizer_profile_id" in arguments
-        else (
+    requested_org_pid = _text_or_current(
+        arguments=arguments,
+        name="organizer_profile_id",
+        current=(
             row.organizer_profile_id if team_target.organization_id == row.organization_id else None
-        )
+        ),
     )
     updated_organizer: ResolvedScheduleOrganizer | None = None
     if requested_org_pid is not None:
-        if team_target.organization_id is not None and team_target.team_id is not None:
-            updated_organizer = await resolve_organization_schedule_organizer(
-                calling=orchestration_calling,
-                organization_id=UUID(team_target.organization_id),
-                team_id=UUID(team_target.team_id),
-                requested_organizer_profile_id=requested_org_pid,
-                enabled_map=enabled_map,
-                for_preflight=False,
-            )
-        else:
-            _, updated_organizer = await resolve_standalone_schedule_organizer(
-                calling=orchestration_calling,
-                requested_organizer_profile_id=requested_org_pid,
-                explicit_provider=None,
-                explicit_model_id=None,
-                explicit_effect=None,
-                enabled_map=enabled_map,
-            )
+        new_action, updated_organizer = await bind_requested_schedule_organizer(
+            session=session,
+            calling=orchestration_calling,
+            action=new_action,
+            organization_id=team_target.organization_id,
+            team_id=team_target.team_id,
+            organizer_profile_id=requested_org_pid,
+        )
         if updated_organizer is not None:
-            new_action = bind_organizer_model_onto_action(
-                action=new_action,
-                organizer=updated_organizer,
-            )
             prepared = await prepare_schedule_intent(
                 session=session,
                 trigger=new_trigger,
@@ -248,11 +239,7 @@ async def update_schedule_mcp_tool(
                 now_ms=now_ms,
                 allow_past_once=not requested_enabled,
             )
-    new_team_name = (
-        optional_non_empty_str(value=arguments.get("team_name"))
-        if "team_name" in arguments
-        else row.team_name
-    )
+    new_team_name = _text_or_current(arguments=arguments, name="team_name", current=row.team_name)
     new_inject = optional_mcp_bool(
         arguments=arguments,
         key="inject_prior_summary",

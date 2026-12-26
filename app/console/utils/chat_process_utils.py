@@ -24,8 +24,6 @@ def stage_chat_message_row(
         session: Open async console database session.
         request: Chat request owning the thread and workspace.
         message: Message to persist.
-    Return:
-        None.
     """
     session.add(
         ChatMessageORM(

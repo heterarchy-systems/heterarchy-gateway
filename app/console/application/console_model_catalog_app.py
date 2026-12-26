@@ -69,6 +69,9 @@ class ConsoleModelCatalogApplication:
                 path="/v1/model-catalog",
                 model=ModelCatalogResponse,
                 expected_statuses=(status.HTTP_200_OK,),
+                body=None,
+                params=None,
+                normalizer=None,
             )
         except OrchestrationExcept as error:
             raise _map_model_catalog_upstream_error(error=error) from error

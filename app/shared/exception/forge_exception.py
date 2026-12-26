@@ -27,8 +27,8 @@ class ForgeExcept(BaseExcept):
         code: str,
         message: str,
         *,
-        retryable: bool = False,
-        request_id: UUID | None = None,
+        retryable: bool,
+        request_id: UUID | None,
     ) -> None:
         """Initialize a Forge exception.
 

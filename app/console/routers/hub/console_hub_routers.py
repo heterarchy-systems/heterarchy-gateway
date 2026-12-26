@@ -335,7 +335,9 @@ async def pending_schedule_runs_route(
     """Return a bounded set of immutable local actions waiting for desktop execution."""
     ensure_local_cli_chat_request(request=request)
     checked_query_filter(request=request, filters=filters)
-    result = await load_pending_occurrences(session=session, limit=filters.limit)
+    result = await load_pending_occurrences(
+        session=session, limit=filters.limit, now_ms=now_epoch_ms()
+    )
     return result
 
 

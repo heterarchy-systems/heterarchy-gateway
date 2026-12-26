@@ -57,6 +57,9 @@ class DagRunUsageApplication:
             ),
             workspace_id=workspace_id,
             exchange_policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
+            body=None,
+            params=None,
+            validate_result_status=None,
         )
         return result
 

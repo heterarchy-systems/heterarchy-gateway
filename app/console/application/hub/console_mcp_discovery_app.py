@@ -51,8 +51,6 @@ _MCP_CONFIG_MAX_BYTES = 1_048_576
 def _read_codex_mcp_servers() -> list[McpConnectionItem]:
     """Parse MCP servers from ~/.codex/config.toml safely.
 
-    Args:
-        None.
     Return:
         List of McpConnectionItem entries for Codex.
     """
@@ -99,6 +97,7 @@ def _read_codex_mcp_servers() -> list[McpConnectionItem]:
                     entry=entry_obj,
                     transport=transport,
                     endpoint=endpoint,
+                    plugin_dir=None,
                 ),
             )
         )
@@ -144,8 +143,6 @@ def _populate_antigravity_servers_from_map(
         source_path: Config file path recorded on emitted items.
         plugin_dir: Optional installed plugin directory for manifest/endpoint fallback.
         manifest_name: Optional plugin manifest display name fallback.
-    Return:
-        None.
     """
     for key, entry in servers.items():
         entry_obj = as_json_object(value=entry)
@@ -192,8 +189,6 @@ def _collect_antigravity_config_servers(items_by_id: dict[str, McpConnectionItem
 
     Args:
         items_by_id: Mutable server map keyed by server ID.
-    Return:
-        None.
     """
     cfg_path = antigravity_config_path()
     servers = _read_mcp_servers_map(cfg_path=cfg_path)
@@ -212,8 +207,6 @@ def _collect_antigravity_plugin_servers(items_by_id: dict[str, McpConnectionItem
 
     Args:
         items_by_id: Mutable server map keyed by server ID.
-    Return:
-        None.
     """
     for entry in _sorted_child_dirs(root=antigravity_plugins_root(), skip_hidden=False):
         plugin_dir = Path(entry.path)
@@ -236,8 +229,6 @@ def _collect_antigravity_schema_servers(items_by_id: dict[str, McpConnectionItem
 
     Args:
         items_by_id: Mutable server map keyed by server ID.
-    Return:
-        None.
     """
     covered_lower = {k.lower() for k in items_by_id}
     for entry in _sorted_child_dirs(root=antigravity_mcp_schemas_root(), skip_hidden=True):
@@ -264,8 +255,6 @@ def _collect_antigravity_schema_servers(items_by_id: dict[str, McpConnectionItem
 def _read_antigravity_mcp_servers() -> list[McpConnectionItem]:
     """Read MCP servers dynamically from Antigravity config, installed plugins, and tool schemas.
 
-    Args:
-        None.
     Return:
         List of McpConnectionItem entries for Antigravity.
     """
@@ -280,8 +269,6 @@ def _read_antigravity_mcp_servers() -> list[McpConnectionItem]:
 def build_mcp_connections_response() -> McpConnectionsResponse:
     """Build the full McpConnectionsResponse snapshot.
 
-    Args:
-        None.
     Return:
         McpConnectionsResponse.
     """
@@ -304,8 +291,6 @@ def _write_text_atomic_private(*, target_path: Path, content: str) -> None:
     Args:
         target_path: Destination configuration file path.
         content: Complete UTF-8 text payload to persist.
-    Return:
-        None.
     """
     if target_path.is_symlink():
         raise console_invalid_error(message="MCP configuration target must not be a symbolic link")
@@ -331,8 +316,6 @@ def _upsert_antigravity_mcp(*, req: UpsertMcpConnectionRequest) -> None:
 
     Args:
         req: Validated connection request.
-    Return:
-        None.
     """
     cfg_path = antigravity_config_path()
     current: dict[str, JsonObject] = {}
@@ -361,8 +344,6 @@ def _upsert_codex_mcp(*, req: UpsertMcpConnectionRequest) -> None:
 
     Args:
         req: Validated connection request.
-    Return:
-        None.
     """
     cfg_path = codex_config_path()
     existing_text = ""
@@ -519,8 +500,6 @@ def _append_schema_dir_tokens(
 def compute_mcp_discovery_cache_key() -> str | None:
     """Compute a stat/mtime-fingerprinted Redis cache key for MCP discovery snapshots.
 
-    Args:
-        None.
     Return:
         Logical Redis key ``mcp:discovery:<sha256>``, or None when entry budget overflows.
     """
@@ -556,8 +535,6 @@ async def _list_mcp_connections_cached(
     Return:
         Cached or freshly scanned McpConnectionsResponse.
     """
-    if not cache_store.pool.config.enabled:
-        return await asyncio.to_thread(build_mcp_connections_response)
     cache_key = await asyncio.to_thread(compute_mcp_discovery_cache_key)
     if cache_key is None:
         return await asyncio.to_thread(build_mcp_connections_response)
@@ -570,12 +547,29 @@ async def _list_mcp_connections_cached(
         key=cache_key,
         ttl_seconds=int(ConsoleHubBudgetEnum.MCP_DISCOVERY_CACHE_TTL_SECONDS),
         compute=_compute_json,
+        should_cache=None,
     )
     try:
         return McpConnectionsResponse.model_validate_json(cached_json)
     except ValidationError:
         await cache_store.delete_keys(keys=(cache_key,))
         return await asyncio.to_thread(build_mcp_connections_response)
+
+
+async def evict_mcp_discovery_cache(
+    *,
+    cache_store: RedisCacheStore,
+    previous_key: str | None,
+) -> None:
+    """Evict the discovery entries keyed before and after a host MCP config write.
+
+    Args:
+        cache_store: Shared RedisCacheStore to evict.
+        previous_key: Cache key computed before the write, or None when it was not cacheable.
+    """
+    new_key = await asyncio.to_thread(compute_mcp_discovery_cache_key)
+    keys = tuple(dict.fromkeys(key for key in (previous_key, new_key) if key is not None))
+    await cache_store.delete_keys(keys=keys)
 
 
 async def _upsert_mcp_connection_and_invalidate(
@@ -591,16 +585,9 @@ async def _upsert_mcp_connection_and_invalidate(
     Return:
         Updated McpConnectionsResponse.
     """
-    cache_active = cache_store.pool.config.enabled
-    previous_key = (
-        await asyncio.to_thread(compute_mcp_discovery_cache_key) if cache_active else None
-    )
+    previous_key = await asyncio.to_thread(compute_mcp_discovery_cache_key)
     result = await asyncio.to_thread(upsert_mcp_connection, payload=payload)
-    if cache_active:
-        new_key = await asyncio.to_thread(compute_mcp_discovery_cache_key)
-        evict_keys = tuple(dict.fromkeys(k for k in (previous_key, new_key) if k is not None))
-        if evict_keys:
-            await cache_store.delete_keys(keys=evict_keys)
+    await evict_mcp_discovery_cache(cache_store=cache_store, previous_key=previous_key)
     return result
 
 

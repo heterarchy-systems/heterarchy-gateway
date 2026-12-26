@@ -78,7 +78,7 @@ def is_retired_model(*, model: str) -> bool:
     return result
 
 
-def require_active_model(*, model: str, label: str = "model") -> str:
+def require_active_model(*, model: str, label: str) -> str:
     """Reject retired model tokens on write boundaries while preserving original spelling.
 
     Args:

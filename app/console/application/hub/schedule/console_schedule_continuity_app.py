@@ -99,7 +99,6 @@ class ScheduledRunContext:
     organization_id: str | None
     organizer_profile_id: str | None
     cron_expression: str
-    inject_prior_summary: bool
     prior_summary: str | None
     prior_completed_at_ms: int | None
     safe_mode_tick: bool
@@ -223,7 +222,6 @@ async def load_prior_occurrence_context(
         organization_id=organization_id,
         organizer_profile_id=organizer_profile_id,
         cron_expression=cron_expression,
-        inject_prior_summary=inject_prior,
         prior_summary=prior_summary,
         prior_completed_at_ms=prior_completed_at_ms,
         safe_mode_tick=safe_mode_tick,
@@ -293,20 +291,20 @@ def extract_discussion_result_summary(
 async def report_occurrence_transition(
     *,
     database: ConsoleDatabase,
-    orchestration_calling: OrchestrationCalling | None,
+    orchestration_calling: OrchestrationCalling,
     occurrence_id: str,
     claim_token: str,
     report_status: ScheduleReportStatusEnum,
     execution_id: str | None,
     error: str | None,
-    result_summary: str | None = None,
-    settlement_quality: SettlementQualityEnum | None = None,
+    result_summary: str | None,
+    settlement_quality: SettlementQualityEnum | None,
 ) -> None:
     """Persist one occurrence receipt report inside a short DB transaction.
 
     Args:
         database: Application-scoped ConsoleDatabase owner.
-        orchestration_calling: Optional Orchestration caller for receipt verification.
+        orchestration_calling: Orchestration caller for receipt verification.
         occurrence_id: Claimed occurrence identifier.
         claim_token: Active occurrence claim UUID string.
         report_status: Target ScheduleReportStatusEnum transition.
@@ -314,8 +312,6 @@ async def report_occurrence_transition(
         error: Optional failure or ambiguity explanation.
         result_summary: Optional bounded completion summary text.
         settlement_quality: Optional DAG settlement completeness classification.
-    Return:
-        None.
     """
     claim_id = str(UUID(claim_token))
     payload = ReportScheduleOccurrenceRequest(
@@ -368,8 +364,6 @@ async def validate_optional_workspace_path(*, workspace_path: str | None) -> Non
 
     Args:
         workspace_path: Optional absolute local directory path configured on the action.
-    Return:
-        None.
     """
     if workspace_path is None or not workspace_path.strip():
         return

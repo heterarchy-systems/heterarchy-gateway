@@ -11,9 +11,6 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app.console.application import (
-    console_chat_app as console_chat,
-)
 from app.console.schema.chat.console_chat_schema import ConsoleChatRequest
 from app.console.utils import (
     skill_scan_utils as console_skill_scan_utils,
@@ -25,11 +22,9 @@ from tests.shared.postgres_test_schema import IsolatedPostgresSchema
 
 def _runner_client(
     *,
-    tmp_path: Path,
     handler: Callable[[httpx.Request], httpx.Response],
-    runner_config_handler: Callable[[httpx.Request], httpx.Response] | None = None,
+    runner_config_handler: Callable[[httpx.Request], httpx.Response] | None,
 ) -> TestClient:
-    _ = tmp_path
     builder = GatewayTestClientBuilder().with_handler(handler)
     if runner_config_handler is not None:
         builder.with_runner_config_handler(runner_config_handler)
@@ -214,7 +209,6 @@ def test_chat_runs_registered_codex_and_persists_actual_reply(
         return httpx.Response(404, json={"detail": "not found"})
 
     with _runner_client(
-        tmp_path=tmp_path,
         handler=handler,
         runner_config_handler=handler,
     ) as test_client:
@@ -311,9 +305,7 @@ def test_chat_runs_registered_agy_and_claude_providers_and_maps_failures(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify agy and claude binary override forwarding, failure redaction, and SSE started frame."""
-    from app.console.application.console_chat_stream_app import _decode_started_frame
-    from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleCliProviderEnum
+    """Verify agy and claude binary override forwarding and failure redaction."""
 
     monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
@@ -422,7 +414,6 @@ def test_chat_runs_registered_agy_and_claude_providers_and_maps_failures(
     }
 
     with _runner_client(
-        tmp_path=tmp_path,
         handler=handler,
         runner_config_handler=handler,
     ) as test_client:
@@ -476,28 +467,6 @@ def test_chat_runs_registered_agy_and_claude_providers_and_maps_failures(
             assert err.json()["execution_status"] == expected_status
             assert err.json()["error_code"] == expected_code
             assert secret_token not in err.text
-
-    started_frame = _decode_started_frame(
-        raw_data=json.dumps(
-            {
-                "provider": "claude",
-                "model_id": "claude-haiku-5-5",
-                "effect": "medium",
-                "workspace_bound": False,
-                "web_search_enabled": True,
-            }
-        ),
-        request=ConsoleChatRequest(
-            thread_id="claude-sse",
-            message="hi",
-            provider=ConsoleCliProviderEnum.CODEX,
-            model_id="gpt-6.2-astra",
-            effect="high",
-        ),
-        workspace_bound=False,
-    ).decode("utf-8")
-    assert '"provider":"claude"' in started_frame
-    assert '"model_id":"claude-haiku-5-5"' in started_frame
 
 
 def test_chat_maps_runner_error_codes_and_unreachable_runner_without_secrets(
@@ -555,7 +524,7 @@ def test_chat_maps_runner_error_codes_and_unreachable_runner_without_secrets(
             )
         return httpx.Response(404, json={"detail": "not found"})
 
-    with _runner_client(tmp_path=tmp_path, handler=handler) as test_client:
+    with _runner_client(handler=handler, runner_config_handler=None) as test_client:
         missing = test_client.post(
             "/diagnostics/console/chat",
             json={"thread_id": "missing-cli", "message": "Hello", "provider": "agy"},
@@ -658,7 +627,7 @@ def test_local_console_routes_reject_untrusted_origin_or_forwarded_peer(
         ),
     }
 
-    with _runner_client(tmp_path=tmp_path, handler=handler) as test_client:
+    with _runner_client(handler=handler, runner_config_handler=None) as test_client:
         for case_name, (method, path, payload, headers) in cases.items():
             resp = test_client.request(method, path, json=payload, headers=headers)
             assert resp.status_code == 403, case_name
@@ -674,7 +643,7 @@ def test_chat_rejects_unsafe_cli_tokens_before_launch(
     def handler(request: httpx.Request) -> httpx.Response:
         pytest.fail(f"invalid request reached Runner upstream: {request.url}")
 
-    with _runner_client(tmp_path=tmp_path, handler=handler) as test_client:
+    with _runner_client(handler=handler, runner_config_handler=None) as test_client:
         invalid_payloads = (
             {"model_id": "gpt-6.2-sol\n--skip-git-repo-check"},
             {"effect": 'high" -c features.shell_tool=true'},
@@ -736,7 +705,7 @@ def test_chat_binds_workspace_cwd_enables_live_web_search_and_injects_attached_s
             )
         return httpx.Response(404, json={"detail": "not found"})
 
-    with _runner_client(tmp_path=tmp_path, handler=handler) as test_client:
+    with _runner_client(handler=handler, runner_config_handler=None) as test_client:
         response = test_client.post(
             "/diagnostics/console/chat",
             json={
@@ -763,13 +732,12 @@ def test_chat_binds_workspace_cwd_enables_live_web_search_and_injects_attached_s
         assert "Inspect the repo and search the web." in prompt
 
 
-def test_chat_forwards_timeout_ms_and_handles_runner_timeout(
+def test_chat_leaves_turn_deadline_to_runner_and_maps_its_timeout(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
-    monkeypatch.setattr(console_chat, "_CHAT_PROCESS_TIMEOUT_SECONDS", 0.1)
     captured_timeouts: list[int | None] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -790,16 +758,15 @@ def test_chat_forwards_timeout_ms_and_handles_runner_timeout(
             )
         return httpx.Response(404, json={"detail": "not found"})
 
-    with _runner_client(tmp_path=tmp_path, handler=handler) as test_client:
+    with _runner_client(handler=handler, runner_config_handler=None) as test_client:
         response = test_client.post(
             "/diagnostics/console/chat",
             json={"thread_id": "timed-out", "message": "wait"},
         )
         assert response.status_code == 200
-        assert captured_timeouts == [100]
+        assert captured_timeouts == [None]
         assert response.json()["execution_status"] == "failed"
         assert response.json()["error_code"] == "cli_timeout"
-        assert "0.1 seconds" in response.json()["reply"]
 
 
 def test_broker_settings_default_update_and_probe(client: TestClient, listeners: list[str]) -> None:
@@ -1233,7 +1200,6 @@ def test_cli_detection_registration_and_validation(
         return httpx.Response(404, json={"detail": "not found"})
 
     with _runner_client(
-        tmp_path=tmp_path,
         handler=handler,
         runner_config_handler=handler,
     ) as test_client:
@@ -1457,7 +1423,6 @@ def test_cli_quota_proxies_runner_and_degrades_gracefully(
 
     path = "/diagnostics/console/cli/quotas"
     with _runner_client(
-        tmp_path=tmp_path,
         handler=handler,
         runner_config_handler=handler,
     ) as test_client:
@@ -1930,7 +1895,6 @@ def test_chat_stream_emits_live_cli_events_and_persists_final_response(
         return httpx.Response(404, json={"detail": "not found"})
 
     with _runner_client(
-        tmp_path=tmp_path,
         handler=handler,
         runner_config_handler=handler,
     ) as test_client:
@@ -2192,8 +2156,8 @@ def test_console_projects_rejects_host_path_change_and_cross_row_conflict_with_4
         return httpx.Response(404, json={"detail": "not found"})
 
     with _runner_client(
-        tmp_path=tmp_path,
         handler=handler,
+        runner_config_handler=None,
     ) as test_client:
         created_a = test_client.post(
             "/diagnostics/console/projects",
@@ -2571,27 +2535,31 @@ def test_backend_owns_untruncated_multi_round_discussion_context_budget() -> Non
     from app.console.schema.chat.console_chat_schema import ConsoleChatRequest
     from app.console.utils.chat_context_utils import bound_cli_prompt_budget
 
-    large_turns = [
-        {"role": "a", "text": "첫 핵심 테제 " + ("근거A " * 1200)},
-        {"role": "b", "text": "중간 반론 1 " + ("근거B1 " * 1200)},
-        {"role": "moderator", "text": "중간 쟁점 정리 " + ("쟁점M " * 1200)},
-        {"role": "a", "text": "최신 심화 응답 " + ("심화A " * 1200)},
-    ]
-    raw_message = "토론 하네스 지침\n\n" + json.dumps(
-        {"goal": "적응형 다중 라운드 토론 설계", "previousTurns": large_turns},
-        ensure_ascii=False,
-        separators=(",", ":"),
-    )
-    assert len(raw_message) > 20_000
-    validated = ConsoleChatRequest(thread_id="discussion-budget-1", message=raw_message)
-    assert validated.message == raw_message
+    def discussion_prompt(*, filler_repeats: int) -> str:
+        turns = [
+            {"role": role, "text": opening + ("근거A " * filler_repeats)}
+            for role, opening in (
+                ("a", "첫 핵심 테제 "),
+                ("b", "중간 반론 1 "),
+                ("moderator", "중간 쟁점 정리 "),
+                ("a", "최신 심화 응답 "),
+            )
+        ]
+        payload = {"goal": "적응형 다중 라운드 토론 설계", "previousTurns": turns}
+        return "토론 하네스 지침\n\n" + json.dumps(
+            payload, ensure_ascii=False, separators=(",", ":")
+        )
 
-    # Within default 120k backend budget -> preserved 100% verbatim
-    assert bound_cli_prompt_budget(prompt=raw_message) == raw_message
+    within_budget = discussion_prompt(filler_repeats=1_200)
+    assert len(within_budget) > 19_000
+    validated = ConsoleChatRequest(thread_id="discussion-budget-1", message=within_budget)
+    assert validated.message == within_budget
+    assert bound_cli_prompt_budget(prompt=within_budget) == within_budget
 
-    # Exceeding explicit tighter budget -> backend preserves goal, opening turn, and latest turn
-    compacted = bound_cli_prompt_budget(prompt=raw_message, max_chars=14_000, max_bytes=40_000)
-    assert len(compacted) <= 14_000
+    # Over the budget the goal, the opening turn and the latest turn survive.
+    compacted = bound_cli_prompt_budget(prompt=discussion_prompt(filler_repeats=10_000))
+    assert len(compacted) <= 120_000
+    assert len(compacted.encode()) <= 220_000
     assert "적응형 다중 라운드 토론 설계" in compacted
     assert "첫 핵심 테제" in compacted
     assert "최신 심화 응답" in compacted

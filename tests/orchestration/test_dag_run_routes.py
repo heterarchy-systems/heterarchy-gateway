@@ -35,7 +35,6 @@ def run_payload(
     execution_plan: str = "GRAPH",
     staffing_policy: str = "AUTO",
     created_at_ms: int = 100,
-    updated_at_ms: int | None = None,
 ) -> JsonValue:
     """Build one source DAG-run response omitting Rust skip-serialized fields.
 
@@ -47,12 +46,10 @@ def run_payload(
         state: Source DAG-run state.
         execution_plan: Source execution plan kind.
         staffing_policy: Source staffing policy kind.
-        created_at_ms: Source creation time.
-        updated_at_ms: Source update time or creation time when omitted.
+        created_at_ms: Source creation and update time.
     Return:
         Source-shaped DAG-run JSON.
     """
-    update_time = created_at_ms if updated_at_ms is None else updated_at_ms
     result: JsonValue = {
         "dagRunId": dag_run_id,
         "workspaceId": workspace_id,
@@ -69,7 +66,7 @@ def run_payload(
         "baselineTreeBlake3Hex": "b" * 64,
         "revision": 1,
         "createdAtMs": created_at_ms,
-        "updatedAtMs": update_time,
+        "updatedAtMs": created_at_ms,
         "replayed": replayed,
     }
     return result
@@ -77,41 +74,33 @@ def run_payload(
 
 def member_payload(
     *,
-    member_id: str = _MEMBER_ID,
     dag_run_id: str = _DAG_RUN_ID,
     workspace_id: str = _WORKSPACE_ID,
     member_state: str = "WAITING",
     roster_name: str = "worker-1",
     execution_preference: JsonValue | None = None,
-    include_execution_preference: bool = False,
     active_snapshot_id: JsonValue | None = None,
     include_active_snapshot_id: bool = False,
     latest_snapshot_id: JsonValue | None = None,
-    include_latest_snapshot_id: bool = False,
     latest_snapshot_attempt: JsonValue | None = None,
-    include_latest_snapshot_attempt: bool = False,
 ) -> JsonValue:
     """Build one source member response omitting Rust skip-serialized fields.
 
     Args:
-        member_id: Source member identity.
         dag_run_id: Source DAG-run identity.
         workspace_id: Source Workspace identity.
         member_state: Source member state.
         roster_name: Source member roster name.
         execution_preference: Optional authoritative SQLite execution preference.
-        include_execution_preference: Whether to emit the skip-serialized preference key.
         active_snapshot_id: Optional active execution snapshot UUID value.
         include_active_snapshot_id: Whether to emit the activeSnapshotId key explicitly.
         latest_snapshot_id: Optional latest execution snapshot UUID value.
-        include_latest_snapshot_id: Whether to emit the latestSnapshotId key explicitly.
         latest_snapshot_attempt: Optional latest execution snapshot attempt value.
-        include_latest_snapshot_attempt: Whether to emit the latestSnapshotAttempt key explicitly.
     Return:
         Source-shaped DAG-run member JSON.
     """
     member: dict[str, JsonValue] = {
-        "memberId": member_id,
+        "memberId": _MEMBER_ID,
         "dagRunId": dag_run_id,
         "workspaceId": workspace_id,
         "rosterName": roster_name,
@@ -132,13 +121,13 @@ def member_payload(
         "createdAtMs": 100,
         "updatedAtMs": 100,
     }
-    if include_execution_preference or execution_preference is not None:
+    if False or execution_preference is not None:
         member["executionPreference"] = execution_preference
     if include_active_snapshot_id or active_snapshot_id is not None:
         member["activeSnapshotId"] = active_snapshot_id
-    if include_latest_snapshot_id or latest_snapshot_id is not None:
+    if False or latest_snapshot_id is not None:
         member["latestSnapshotId"] = latest_snapshot_id
-    if include_latest_snapshot_attempt or latest_snapshot_attempt is not None:
+    if False or latest_snapshot_attempt is not None:
         member["latestSnapshotAttempt"] = latest_snapshot_attempt
     result: JsonValue = member
     return result
@@ -147,8 +136,6 @@ def member_payload(
 def create_run_request_payload() -> JsonValue:
     """Build a complete public run request with explicit nullable source fields.
 
-    Args:
-        None.
     Return:
         Strict Gateway DAG-run request JSON.
     """
@@ -169,8 +156,6 @@ def create_run_request_payload() -> JsonValue:
 def forge_create_run_request_payload() -> JsonValue:
     """Build a complete Forge-backed DAG-run creation request.
 
-    Args:
-        None.
     Return:
         Strict Gateway Forge-backed run request JSON.
     """
@@ -197,8 +182,6 @@ def forge_create_run_request_payload() -> JsonValue:
 def add_member_request_payload() -> JsonValue:
     """Build a complete public member request with explicit nullable fields.
 
-    Args:
-        None.
     Return:
         Strict Gateway DAG-run member request JSON.
     """
@@ -599,7 +582,7 @@ def test_list_runs_checks_requested_count_and_run_readback_contracts() -> None:
         "whitespace_title": ([run_payload(title=" ")], 1, 200),
         "negative_creation_time": ([run_payload(created_at_ms=-1)], 1, 502),
         "update_before_creation": (
-            [run_payload(created_at_ms=101, updated_at_ms=100)],
+            [{**run_payload(created_at_ms=101), "updatedAtMs": 100}],
             1,
             502,
         ),

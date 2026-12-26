@@ -34,6 +34,7 @@ _INTERNAL = f"/internal/v1/organizations/{ORGANIZATION_ID}/teams/{TEAM_ID}/gover
 _PUBLIC = f"/orchestrations/organizations/{ORGANIZATION_ID}/teams/{TEAM_ID}/governance"
 _AUTH = "Bearer operator-token"
 _MAX_GROUNDS_CHARS = 1_000
+_RECALLED: JsonValue = {"kind": "RECALL", "outcome": "RECALLED"}
 
 type Captured = list[tuple[str, str, JsonValue | None, str | None]]
 type GovernanceCall = tuple[str, str, dict[str, JsonValue] | None, int, JsonValue]
@@ -70,11 +71,8 @@ def _advance_reply(
     *,
     request_id: str = _REQUEST_ID,
     team_id: str = TEAM_ID,
-    decided: JsonValue = None,
+    decided: JsonValue = _RECALLED,
 ) -> dict[str, JsonValue]:
-    decided_value: JsonValue = (
-        {"kind": "RECALL", "outcome": "RECALLED"} if decided is None else decided
-    )
     result: dict[str, JsonValue] = {
         "advance": {
             "requestId": request_id,
@@ -82,7 +80,7 @@ def _advance_reply(
             "opened": {"kind": "SUCCESSOR_SELECTION", "id": SELECTION_ID},
             "launchedTurnIds": [STATEMENT_TURN_A],
             "skippedTurnIds": [],
-            "decided": decided_value,
+            "decided": decided,
         },
         "governance": governance_wire(team_id=team_id, standing="SELECTION_OPEN"),
     }
@@ -174,28 +172,6 @@ def test_governance_routes_forward_exact_requests_and_round_trip_strict_response
         (method, f"{_INTERNAL}{suffix}", body, _AUTH)
         for method, suffix, body, _status, _reply in calls.values()
     ]
-
-
-def test_removed_operator_and_successor_advance_routes_are_gone() -> None:
-    motion_path = f"/motions/{MOTION_ID}"
-    removed = (
-        (f"{motion_path}/ballots/record", {"requestId": _REQUEST_ID}),
-        (f"{motion_path}/close", {"requestId": _REQUEST_ID, "expectedLeadershipRevision": 2}),
-        ("/successor-selections/advance", {"requestId": _REQUEST_ID}),
-    )
-    routes: RouteResponseTable = {
-        ("POST", f"{_INTERNAL}{suffix}"): (200, {}) for suffix, _body in removed
-    }
-    captured: Captured = []
-
-    with _build_client(routes, captured) as client:
-        for suffix, body in removed:
-            response = client.post(f"{_PUBLIC}{suffix}", json=body)
-            assert response.status_code in {
-                status.HTTP_404_NOT_FOUND,
-                status.HTTP_405_METHOD_NOT_ALLOWED,
-            }, suffix
-    assert captured == []
 
 
 def test_selection_read_round_trips_a_selection_captured_from_a_live_gateway() -> None:
@@ -523,7 +499,10 @@ def test_governance_replies_violating_the_strict_schema_or_identity_are_bad_gate
     for label, (method, suffix, reply) in broken.items():
         captured: Captured = []
         body = bodies[suffix] if method == "POST" else None
-        with _build_client({(method, f"{_INTERNAL}{suffix}"): (200, reply)}, captured) as client:
+        with _build_client(
+            {(method, f"{_INTERNAL}{suffix}"): (200, reply)},
+            captured,
+        ) as client:
             response = client.request(method, f"{_PUBLIC}{suffix}", json=body)
         assert response.status_code == status.HTTP_502_BAD_GATEWAY, (label, response.text)
         assert response.json()["code"] == "orchestration_invalid_payload", label

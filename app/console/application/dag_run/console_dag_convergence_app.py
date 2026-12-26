@@ -33,8 +33,6 @@ def _verify_convergence_scope(
         projection: Validated convergence response returned by Orchestration.
         expected_workspace_id: Workspace UUID from the public HTTP path.
         expected_dag_run_id: DAG-run UUID from the public HTTP path.
-    Return:
-        None.
     """
     if (
         projection.workspace_id != expected_workspace_id
@@ -48,6 +46,7 @@ def _verify_convergence_scope(
                 f"workspace '{expected_workspace_id}' and run '{expected_dag_run_id}'"
             ),
             retryable=False,
+            workspace_id=None,
         )
 
 
@@ -61,8 +60,6 @@ def _verify_prompt_receipt_seq(
     Args:
         receipt: Validated prompt receipt returned by Orchestration.
         expected_event_seq: Event sequence number requested on the public path.
-    Return:
-        None.
     """
     if receipt.event_seq != expected_event_seq:
         raise OrchestrationExcept(
@@ -73,6 +70,7 @@ def _verify_prompt_receipt_seq(
                 f"did not match requested #{expected_event_seq}"
             ),
             retryable=False,
+            workspace_id=None,
         )
 
 
@@ -110,6 +108,9 @@ class ConsoleDagRunConvergenceApplication:
             model=ConsoleDagRunConvergenceResponse,
             expected_statuses=(status.HTTP_200_OK,),
             policy=_CONVERGENCE_EXCHANGE_POLICY,
+            body=None,
+            params=None,
+            normalizer=None,
         )
         _verify_convergence_scope(
             projection=projection,
@@ -145,6 +146,9 @@ class ConsoleDagRunConvergenceApplication:
             model=EdgeDispatchedPromptReceiptSchema,
             expected_statuses=(status.HTTP_200_OK,),
             policy=_CONVERGENCE_EXCHANGE_POLICY,
+            body=None,
+            params=None,
+            normalizer=None,
         )
         _verify_prompt_receipt_seq(receipt=receipt, expected_event_seq=event_seq)
         result = receipt

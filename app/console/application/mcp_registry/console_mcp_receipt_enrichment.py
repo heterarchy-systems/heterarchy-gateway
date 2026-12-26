@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-
-import httpx
+from dataclasses import replace
 
 from app.console.application.inner_dto.console_chat_dto import RunnerChatResult
 from app.console.application.inner_dto.types.console_wire_types import RunnerCliConfigWireDict
@@ -70,42 +69,18 @@ def _apply_probe_to_receipt_item(
     Return:
         Strictly validated enriched MountedMcpReceiptItemSchema.
     """
-    if not probe.healthy:
-        enriched = MountedMcpReceiptItemSchema(
-            server_id=item.server_id,
-            transport=item.transport,
-            access_class=McpAccessClassEnum(item.access_class),
-            read_only_tools=item.read_only_tools,
-            bridged=item.bridged,
-            warm_running=item.warm_running,
-            initialized=item.initialized,
-            tools_count=item.tools_count,
-            available_tools=list(item.available_tools),
-            last_error=probe.detail,
-        )
-    else:
-        available_tools = (
-            list(probe.available_tools)
-            if not item.available_tools and probe.available_tools
-            else list(item.available_tools)
-        )
-        tools_count = (
-            probe.tools_count
-            if item.tools_count is None and probe.tools_count is not None
-            else item.tools_count
-        )
-        enriched = MountedMcpReceiptItemSchema(
-            server_id=item.server_id,
-            transport=item.transport,
-            access_class=McpAccessClassEnum(item.access_class),
-            read_only_tools=item.read_only_tools,
-            bridged=item.bridged,
-            warm_running=item.warm_running,
-            initialized=item.initialized or probe.initialized,
-            tools_count=tools_count,
-            available_tools=available_tools,
-            last_error=item.last_error,
-        )
+    enriched = MountedMcpReceiptItemSchema(
+        server_id=item.server_id,
+        transport=item.transport,
+        access_class=McpAccessClassEnum(item.access_class),
+        read_only_tools=item.read_only_tools,
+        bridged=item.bridged,
+        warm_running=item.warm_running,
+        initialized=item.initialized or probe.initialized,
+        tools_count=item.tools_count if item.tools_count is not None else probe.tools_count,
+        available_tools=list(item.available_tools or probe.available_tools),
+        last_error=item.last_error if probe.healthy else probe.detail,
+    )
     return enriched
 
 
@@ -113,14 +88,12 @@ async def enrich_mounted_mcp_receipt_items(
     *,
     items: list[MountedMcpReceiptItemSchema],
     https_urls_by_server_id: Mapping[str, str],
-    transport: httpx.AsyncBaseTransport | None = None,
 ) -> list[MountedMcpReceiptItemSchema]:
     """Enrich unbridged HTTPS streamable_http mounted server items via cached reachability probe.
 
     Args:
         items: Validated MountedMcpReceiptItemSchema entries from Runner ``started`` event.
         https_urls_by_server_id: Registered ``server_id -> https:// url`` map from catalog sync.
-        transport: Optional httpx transport override for deterministic tests.
     Return:
         Ordered list of MountedMcpReceiptItemSchema entries with live HTTPS reachability status.
     """
@@ -138,7 +111,7 @@ async def enrich_mounted_mcp_receipt_items(
             and is_remote_https_mcp_url(url=target_url)
         )
         if should_probe and target_url is not None:
-            probe = await probe_https_mcp_server(url=target_url, transport=transport)
+            probe = await probe_https_mcp_server(url=target_url)
             enriched_items.append(_apply_probe_to_receipt_item(item=item, probe=probe))
         else:
             enriched_items.append(item)
@@ -158,67 +131,38 @@ def _apply_probe_to_execution_summary(
     Return:
         Strictly validated enriched MountedMcpExecutionSummarySchema.
     """
-    if not probe.healthy:
-        enriched = MountedMcpExecutionSummarySchema(
-            server_id=summary.server_id,
-            transport=summary.transport,
-            access_class=McpAccessClassEnum(summary.access_class),
-            read_only_tools=summary.read_only_tools,
-            bridged=summary.bridged,
-            warm_running=summary.warm_running,
-            initialized=summary.initialized,
-            tools_count=summary.tools_count,
-            available_tools=list(summary.available_tools),
-            last_error=probe.detail,
-            tool_calls_ok=summary.tool_calls_ok,
-            tool_calls_failed=summary.tool_calls_failed,
-            tools_called=list(summary.tools_called),
-        )
-    else:
-        available_tools = (
-            list(probe.available_tools)
-            if not summary.available_tools and probe.available_tools
-            else list(summary.available_tools)
-        )
-        tools_count = (
-            probe.tools_count
-            if summary.tools_count is None and probe.tools_count is not None
-            else summary.tools_count
-        )
-        enriched = MountedMcpExecutionSummarySchema(
-            server_id=summary.server_id,
-            transport=summary.transport,
-            access_class=McpAccessClassEnum(summary.access_class),
-            read_only_tools=summary.read_only_tools,
-            bridged=summary.bridged,
-            warm_running=summary.warm_running,
-            initialized=summary.initialized or probe.initialized,
-            tools_count=tools_count,
-            available_tools=available_tools,
-            last_error=summary.last_error,
-            tool_calls_ok=summary.tool_calls_ok,
-            tool_calls_failed=summary.tool_calls_failed,
-            tools_called=list(summary.tools_called),
-        )
+    enriched = MountedMcpExecutionSummarySchema(
+        server_id=summary.server_id,
+        transport=summary.transport,
+        access_class=McpAccessClassEnum(summary.access_class),
+        read_only_tools=summary.read_only_tools,
+        bridged=summary.bridged,
+        warm_running=summary.warm_running,
+        initialized=summary.initialized or probe.initialized,
+        tools_count=summary.tools_count if summary.tools_count is not None else probe.tools_count,
+        available_tools=list(summary.available_tools or probe.available_tools),
+        last_error=summary.last_error if probe.healthy else probe.detail,
+        tool_calls_ok=summary.tool_calls_ok,
+        tool_calls_failed=summary.tool_calls_failed,
+        tools_called=list(summary.tools_called),
+    )
     return enriched
 
 
 async def enrich_run_mcp_execution_receipt(
     *,
-    receipt: RunMcpExecutionReceiptSchema | None,
+    receipt: RunMcpExecutionReceiptSchema,
     https_urls_by_server_id: Mapping[str, str],
-    transport: httpx.AsyncBaseTransport | None = None,
-) -> RunMcpExecutionReceiptSchema | None:
+) -> RunMcpExecutionReceiptSchema:
     """Enrich unbridged HTTPS servers inside ``RunMcpExecutionReceiptSchema`` with probe results.
 
     Args:
-        receipt: Verified per-run MCP execution receipt from Runner, or None.
+        receipt: Verified per-run MCP execution receipt from Runner.
         https_urls_by_server_id: Registered ``server_id -> https:// url`` map from catalog sync.
-        transport: Optional httpx transport override for deterministic tests.
     Return:
-        Enriched RunMcpExecutionReceiptSchema or None when ``receipt`` is None.
+        Enriched RunMcpExecutionReceiptSchema.
     """
-    if receipt is None or not receipt.servers or not https_urls_by_server_id:
+    if not receipt.servers or not https_urls_by_server_id:
         return receipt
     enriched_servers: list[MountedMcpExecutionSummarySchema] = []
     for summary in receipt.servers:
@@ -232,7 +176,7 @@ async def enrich_run_mcp_execution_receipt(
             and is_remote_https_mcp_url(url=target_url)
         )
         if should_probe and target_url is not None:
-            probe = await probe_https_mcp_server(url=target_url, transport=transport)
+            probe = await probe_https_mcp_server(url=target_url)
             enriched_servers.append(_apply_probe_to_execution_summary(summary=summary, probe=probe))
         else:
             enriched_servers.append(summary)
@@ -244,14 +188,12 @@ async def enrich_runner_chat_result_mcp_receipt(
     *,
     runner_result: RunnerChatResult,
     runner_sync_body: RunnerCliConfigWireDict | None,
-    transport: httpx.AsyncBaseTransport | None = None,
 ) -> RunnerChatResult:
     """Return a RunnerChatResult whose ``mcp_receipt`` includes remote HTTPS reachability status.
 
     Args:
         runner_result: Parsed RunnerChatResult from blocking or streaming Runner execution.
         runner_sync_body: Prepared Runner CLI/MCP sync body supplying registered HTTPS URLs.
-        transport: Optional httpx transport override for deterministic tests.
     Return:
         RunnerChatResult carrying the enriched ``mcp_receipt`` when applicable.
     """
@@ -263,18 +205,6 @@ async def enrich_runner_chat_result_mcp_receipt(
     enriched_receipt = await enrich_run_mcp_execution_receipt(
         receipt=runner_result.mcp_receipt,
         https_urls_by_server_id=https_urls,
-        transport=transport,
     )
-    result = RunnerChatResult(
-        run_id=runner_result.run_id,
-        execution_status=runner_result.execution_status,
-        error_code=runner_result.error_code,
-        raw_error_code=runner_result.raw_error_code,
-        reply=runner_result.reply,
-        reasoning_summary=runner_result.reasoning_summary,
-        events=runner_result.events,
-        diagnostic=runner_result.diagnostic,
-        latency_ms=runner_result.latency_ms,
-        mcp_receipt=enriched_receipt,
-    )
+    result = replace(runner_result, mcp_receipt=enriched_receipt)
     return result

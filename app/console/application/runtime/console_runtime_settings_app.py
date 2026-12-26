@@ -35,7 +35,6 @@ from app.console.utils.runtime_settings_utils import (
     normalize_excluded_build_root,
     normalize_public_domain,
     sync_cached_excluded_build_root,
-    sync_cached_public_domain,
 )
 from app.console.utils.time_utils import next_monotonic_epoch_ms, now_epoch_ms
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
@@ -60,19 +59,16 @@ from app.shared.types.upstream_exchange import (
 )
 
 
-async def read_cli_cache_generation(*, cache_store: RedisCacheStore | None) -> str:
+async def read_cli_cache_generation(*, cache_store: RedisCacheStore) -> str:
     """Read the active CLI cache invalidation generation token from Redis.
 
     Args:
-        cache_store: Optional shared Redis cache store.
+        cache_store: Shared Redis cache store.
     Return:
-        Stored generation token string, or ``"0"`` when unset, disabled, or unavailable.
+        Stored generation token string, or ``"0"`` when unset or unavailable.
     """
-    if cache_store is None or not cache_store.pool.config.enabled:
-        return "0"
     stored = await cache_store.read_str(
         key=CliCacheKeyEnum.CACHE_GENERATION_KEY.value,
-        fail_open=True,
     )
     result = stored if stored else "0"
     return result
@@ -83,17 +79,12 @@ async def bump_cli_cache_generation(*, cache_store: RedisCacheStore) -> None:
 
     Args:
         cache_store: Shared Redis cache store.
-    Return:
-        None.
     """
-    if not cache_store.pool.config.enabled:
-        return
     token = f"{now_epoch_ms()}-{secrets.token_hex(int(CliCacheBudgetEnum.GENERATION_TOKEN_BYTES))}"
     await cache_store.write_str(
         key=CliCacheKeyEnum.CACHE_GENERATION_KEY.value,
         value=token,
         ttl_seconds=int(CliCacheBudgetEnum.GENERATION_TTL_SECONDS),
-        fail_open=True,
     )
 
 
@@ -157,10 +148,6 @@ async def fetch_cached_cli_model[TModel: StrictSchemaModel](
     Return:
         Cached, coalesced, or freshly computed ``TModel`` instance.
     """
-    if not cache_store.pool.config.enabled:
-        fresh, _allow_cache = await compute()
-        return fresh
-
     generation = await read_cli_cache_generation(cache_store=cache_store)
     cache_key = build_cli_cache_key(
         prefix=prefix,
@@ -197,14 +184,14 @@ async def fetch_cached_cli_model[TModel: StrictSchemaModel](
     try:
         decoded = model_type.model_validate_json(raw_json)
     except ValidationError:
-        await cache_store.delete_keys(keys=(cache_key,), fail_open=True)
+        await cache_store.delete_keys(keys=(cache_key,))
         fallback, _allow_fallback = await compute()
         return fallback
     return decoded
 
 
 async def load_stored_public_domain(*, session: AsyncSession) -> str | None:
-    """Load the user-registered HTTPS public domain from hub_meta and sync the memory cache.
+    """Load the user-registered HTTPS public domain from hub_meta.
 
     Args:
         session: Open async console database session.
@@ -213,13 +200,11 @@ async def load_stored_public_domain(*, session: AsyncSession) -> str | None:
     """
     row = await session.get(HubMetaORM, ConsoleRuntimeMetaKeyEnum.PUBLIC_DOMAIN.value)
     if row is None:
-        sync_cached_public_domain(value=None)
         return None
     try:
         normalized = normalize_public_domain(raw=row.value)
     except ValueError:
         normalized = None
-    sync_cached_public_domain(value=normalized)
     return normalized
 
 
@@ -271,8 +256,6 @@ async def hydrate_runtime_settings_from_database(
     Args:
         database: Application-scoped ConsoleDatabase owner.
         orchestration_calling: Startup Orchestration caller used to sync disabled CLI flags.
-    Return:
-        None.
     """
     try:
         await database.ensure_schema()
@@ -329,8 +312,6 @@ async def _upsert_or_delete_meta_key(
         session: Open async console database session.
         key: HubMetaORM primary key.
         value: Non-empty string value to persist, or None to delete the row.
-    Return:
-        None.
     """
     existing = await session.get(HubMetaORM, key)
     if value is None:
@@ -410,8 +391,6 @@ async def _best_effort_sync_cli_enabled_flags(
     Args:
         enabled_map: Persisted enabled flags keyed by CLI tool name.
         orchestration_calling: Authorized Orchestration caller.
-    Return:
-        None.
     """
     body = OrchestrationCliEnabledWireDict(
         codexEnabled=enabled_map.get(ConsoleCliProviderEnum.CODEX.value, True),
@@ -430,6 +409,7 @@ async def _best_effort_sync_cli_enabled_flags(
             path="/internal/v1/cli-config",
             body=body,
             policy=policy,
+            params=None,
         )
     except OrchestrationExcept, BaseExcept:
         return
@@ -475,8 +455,6 @@ async def _best_effort_sync_excluded_build_root(
         excluded_build_root: Normalized excluded build root path, or None when cleared.
         runner_calling: Pooled heterarchy-runner caller.
         orchestration_calling: Orchestration caller.
-    Return:
-        None.
     """
     cli_overrides = await load_cli_paths(session=session)
     mcp_servers = await load_runner_sync_mcp_servers(
@@ -509,6 +487,7 @@ async def _best_effort_sync_excluded_build_root(
                 path="/internal/v1/cli-config",
                 body=orch_body,
                 policy=policy,
+                params=None,
             )
         except (OrchestrationExcept, BaseExcept) as error:
             _LOGGER.warning("Orchestration excluded_build_root sync failed: %s", error)
@@ -599,7 +578,6 @@ async def _persist_and_sync_runtime_settings(
     )
     await session.commit()
 
-    sync_cached_public_domain(value=normalized_domain)
     sync_cached_excluded_build_root(value=normalized_build_root)
     await _best_effort_sync_excluded_build_root(
         session=session,

@@ -10,8 +10,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.console.application.hub.console_schedule_app import (
     create_schedule_entry,
     delete_schedule_entry,
-    load_schedules,
-    read_schedule_items,
 )
 from app.console.application.hub.console_schedule_runner import ConsoleScheduleRunner
 from app.console.application.hub.console_scheduled_run_app import create_manual_occurrence
@@ -24,6 +22,7 @@ from app.console.application.hub.schedule.console_schedule_native_team_app impor
     resolve_disabled_cli_model_ids,
     resolve_native_team_roster,
 )
+from app.console.application.hub.schedule.console_schedule_projection_app import load_schedules
 from app.console.application.hub.schedule.console_schedule_team_app import fetch_profiles_by_id
 from app.console.application.hub.schedule.organizer.console_schedule_organizer_app import (
     ResolvedScheduleOrganizer,
@@ -33,7 +32,9 @@ from app.console.application.hub.schedule.organizer.console_schedule_organizer_a
     resolve_standalone_schedule_organizer,
 )
 from app.console.application.oauth_mcp.console_mcp_schedule_helpers_app import (
+    dag_approval_mode,
     optional_mcp_bool,
+    parse_settlement_mode,
     resolve_dag_forge_scope,
     resolve_mcp_project_binding,
     synthesize_mcp_trigger,
@@ -74,11 +75,9 @@ from app.shared.ingredient_element.gateway.console_discussion_enums import (
     DiscussionSeatProviderEnum,
 )
 from app.shared.ingredient_element.gateway.console_hub_enums import (
-    ScheduleComposerApprovalModeEnum,
     ScheduleCreatorKindEnum,
     ScheduleOnParkedPolicyEnum,
 )
-from app.shared.ingredient_element.orchestration.dag_run_enums import DagSettlementModeEnum
 
 
 async def list_schedules_mcp_tool(
@@ -94,7 +93,7 @@ async def list_schedules_mcp_tool(
     Return:
         Formatted JSON array of matching ScheduledJobItem objects.
     """
-    schedules = await read_schedule_items(session=session)
+    schedules = await load_schedules(session=session)
     ws_filter = optional_non_empty_str(value=arguments.get("workspace_id"))
     team_filter = optional_non_empty_str(value=arguments.get("team_id"))
     org_filter = optional_non_empty_str(value=arguments.get("organization_id"))
@@ -215,6 +214,17 @@ async def _resolve_mcp_schedule_organizer_specs(
     return (requested_organizer_pid, standalone_organizer, lead_spec, lead_spec, lead_spec)
 
 
+def _seat_from_model_spec(*, spec: tuple[str, str, str]) -> DiscussionSeatSpecInputSchema:
+    """Build one discussion seat from a (provider, model, effect) specification."""
+    provider, model_id, effect = spec
+    return DiscussionSeatSpecInputSchema(
+        id=model_id,
+        provider=DiscussionSeatProviderEnum(provider),
+        modelId=model_id,
+        effect=effect,
+    )
+
+
 async def _build_mcp_scheduled_action(
     *,
     arguments: ToolArguments,
@@ -268,24 +278,9 @@ async def _build_mcp_scheduled_action(
                     goal=prompt,
                     maxRounds=max_rounds,
                     models=DiscussionModelsInputSchema(
-                        moderator=DiscussionSeatSpecInputSchema(
-                            id=lead_spec[1],
-                            provider=DiscussionSeatProviderEnum(lead_spec[0]),
-                            modelId=lead_spec[1],
-                            effect=lead_spec[2],
-                        ),
-                        a=DiscussionSeatSpecInputSchema(
-                            id=seat_a_spec[1],
-                            provider=DiscussionSeatProviderEnum(seat_a_spec[0]),
-                            modelId=seat_a_spec[1],
-                            effect=seat_a_spec[2],
-                        ),
-                        b=DiscussionSeatSpecInputSchema(
-                            id=seat_b_spec[1],
-                            provider=DiscussionSeatProviderEnum(seat_b_spec[0]),
-                            modelId=seat_b_spec[1],
-                            effect=seat_b_spec[2],
-                        ),
+                        moderator=_seat_from_model_spec(spec=lead_spec),
+                        a=_seat_from_model_spec(spec=seat_a_spec),
+                        b=_seat_from_model_spec(spec=seat_b_spec),
                     ),
                     workspaceId=ws_id,
                     workspaceName=ws_name,
@@ -302,40 +297,7 @@ async def _build_mcp_scheduled_action(
             forge_calling=forge_calling,
         )
         resolved_ws_id = str(forge_scope.workspace_id)
-        dag_approval = (
-            ScheduleComposerApprovalModeEnum.FULL_ACCESS
-            if full_access
-            else (
-                ScheduleComposerApprovalModeEnum.APPROVE_FOR_ME
-                if dag_write
-                else ScheduleComposerApprovalModeEnum.ASK_FOR_APPROVAL
-            )
-        )
         dag_excluded = [item for item in disabled_model_ids if item != lead_spec[1]]
-        raw_settlement_mode = optional_non_empty_str(value=arguments.get("settlement_mode"))
-        settlement_mode: DagSettlementModeEnum | None = None
-        if raw_settlement_mode is not None:
-            try:
-                settlement_mode = DagSettlementModeEnum(raw_settlement_mode)
-            except ValueError as err:
-                raise console_invalid_error(
-                    message=(
-                        "settlement_mode must be 'FORGE_WORKTREE_COMMIT' or "
-                        "'STRUCTURED_DECISION_RECEIPT'"
-                    )
-                ) from err
-        ceo_full_delegation = (
-            arguments["ceo_full_delegation"]
-            if "ceo_full_delegation" in arguments
-            and isinstance(arguments.get("ceo_full_delegation"), bool)
-            else None
-        )
-        allow_degraded = (
-            arguments["allow_degraded_ceo_settlement"]
-            if "allow_degraded_ceo_settlement" in arguments
-            and isinstance(arguments.get("allow_degraded_ceo_settlement"), bool)
-            else None
-        )
         return (
             ScheduledDagAction(
                 kind="dag",
@@ -347,15 +309,19 @@ async def _build_mcp_scheduled_action(
                     model_id=lead_spec[1],
                     effect=lead_spec[2],
                     prompt=prompt,
-                    approval_mode=dag_approval,
+                    approval_mode=dag_approval_mode(full_access=full_access, dag_write=dag_write),
                     agent_slots=[],
                     excluded_model_ids=dag_excluded,
                     workspace_host_path=ws_path,
                     staged_dag_waves=False,
                     autonomous_coordinator=True,
-                    settlement_mode=settlement_mode,
-                    ceo_full_delegation=ceo_full_delegation,
-                    allow_degraded_ceo_settlement=allow_degraded,
+                    settlement_mode=parse_settlement_mode(arguments=arguments),
+                    ceo_full_delegation=optional_mcp_bool(
+                        arguments=arguments, key="ceo_full_delegation", default=None
+                    ),
+                    allow_degraded_ceo_settlement=optional_mcp_bool(
+                        arguments=arguments, key="allow_degraded_ceo_settlement", default=None
+                    ),
                 ),
             ),
             resolved_ws_id,
@@ -371,7 +337,7 @@ async def create_schedule_mcp_tool(
     forge_calling: ForgeCalling,
     schedule_runner: ConsoleScheduleRunner,
 ) -> str:
-    """Create an autonomous schedule via MCP applying ScheduleApprovalPolicy.
+    """Create an autonomous schedule via MCP applying the schedule approval policy.
 
     Args:
         arguments: Parsed MCP tool arguments for heterarchy_create_schedule.

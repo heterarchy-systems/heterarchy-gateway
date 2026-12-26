@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.hub.console_project_organization_app import (
     resolve_project_workspace_uuid,
@@ -66,7 +67,6 @@ class _OccurrenceSnapshot:
     """Immutable snapshot of one persisted ScheduledOccurrenceORM row."""
 
     occurrence_id: str
-    schedule_id: str
     status: str
     created_at_ms: int
     updated_at_ms: int
@@ -148,6 +148,65 @@ def _resolve_team_pair(
     return (None, None)
 
 
+async def _load_occurrences_by_schedule(
+    *, session: AsyncSession, schedule_ids: tuple[str, ...]
+) -> dict[str, list[_OccurrenceSnapshot]]:
+    """Load each schedule's latest occurrence and every active or unknown one, newest first."""
+    occurrences_by_schedule: dict[str, list[_OccurrenceSnapshot]] = {}
+    if not schedule_ids:
+        return occurrences_by_schedule
+    latest_occurrence_ids = (
+        select(
+            ScheduleORM.schedule_id.label("schedule_id"),
+            select(ScheduledOccurrenceORM.occurrence_id)
+            .where(ScheduledOccurrenceORM.schedule_id == ScheduleORM.schedule_id)
+            .order_by(
+                ScheduledOccurrenceORM.created_at_ms.desc(),
+                ScheduledOccurrenceORM.updated_at_ms.desc(),
+                ScheduledOccurrenceORM.occurrence_id.asc(),
+            )
+            .limit(1)
+            .correlate(ScheduleORM)
+            .scalar_subquery()
+            .label("occurrence_id"),
+        )
+        .where(ScheduleORM.schedule_id.in_(schedule_ids))
+        .subquery()
+    )
+    occurrence_rows = list(
+        await session.scalars(
+            select(ScheduledOccurrenceORM)
+            .join(
+                latest_occurrence_ids,
+                latest_occurrence_ids.c.schedule_id == ScheduledOccurrenceORM.schedule_id,
+            )
+            .where(
+                (ScheduledOccurrenceORM.occurrence_id == latest_occurrence_ids.c.occurrence_id)
+                | ScheduledOccurrenceORM.status.in_(_ACTIVE_OR_UNKNOWN_OCCURRENCE_STATUSES)
+            )
+            .order_by(
+                ScheduledOccurrenceORM.schedule_id.asc(),
+                ScheduledOccurrenceORM.created_at_ms.desc(),
+                ScheduledOccurrenceORM.updated_at_ms.desc(),
+                ScheduledOccurrenceORM.occurrence_id.asc(),
+            )
+        )
+    )
+    for occ_row in occurrence_rows:
+        occurrences_by_schedule.setdefault(occ_row.schedule_id, []).append(
+            _OccurrenceSnapshot(
+                occurrence_id=occ_row.occurrence_id,
+                status=occ_row.status,
+                created_at_ms=occ_row.created_at_ms,
+                updated_at_ms=occ_row.updated_at_ms,
+                execution_id=occ_row.execution_id,
+                error=occ_row.error,
+                result_summary=occ_row.result_summary,
+            )
+        )
+    return occurrences_by_schedule
+
+
 async def load_project_board_snapshot(
     *,
     database: ConsoleDatabase,
@@ -162,8 +221,7 @@ async def load_project_board_snapshot(
         Immutable ProjectBoardSnapshot, or None when the project does not exist.
     """
     await database.ensure_schema()
-    session = database.create_session()
-    try:
+    async with database.create_session() as session:
         project_row = await session.get(ConsoleProjectORM, project_id)
         if project_row is None:
             return None
@@ -176,62 +234,9 @@ async def load_project_board_snapshot(
                 .order_by(ScheduleORM.created_at_ms.asc(), ScheduleORM.schedule_id.asc())
             )
         )
-        occurrences_by_schedule: dict[str, list[_OccurrenceSnapshot]] = {}
-        schedule_ids = tuple(row.schedule_id for row in schedule_rows)
-        if schedule_ids:
-            latest_occurrence_ids = (
-                select(
-                    ScheduleORM.schedule_id.label("schedule_id"),
-                    select(ScheduledOccurrenceORM.occurrence_id)
-                    .where(ScheduledOccurrenceORM.schedule_id == ScheduleORM.schedule_id)
-                    .order_by(
-                        ScheduledOccurrenceORM.created_at_ms.desc(),
-                        ScheduledOccurrenceORM.updated_at_ms.desc(),
-                        ScheduledOccurrenceORM.occurrence_id.asc(),
-                    )
-                    .limit(1)
-                    .correlate(ScheduleORM)
-                    .scalar_subquery()
-                    .label("occurrence_id"),
-                )
-                .where(ScheduleORM.schedule_id.in_(schedule_ids))
-                .subquery()
-            )
-            occurrence_rows = list(
-                await session.scalars(
-                    select(ScheduledOccurrenceORM)
-                    .join(
-                        latest_occurrence_ids,
-                        latest_occurrence_ids.c.schedule_id == ScheduledOccurrenceORM.schedule_id,
-                    )
-                    .where(
-                        (
-                            ScheduledOccurrenceORM.occurrence_id
-                            == latest_occurrence_ids.c.occurrence_id
-                        )
-                        | ScheduledOccurrenceORM.status.in_(_ACTIVE_OR_UNKNOWN_OCCURRENCE_STATUSES)
-                    )
-                    .order_by(
-                        ScheduledOccurrenceORM.schedule_id.asc(),
-                        ScheduledOccurrenceORM.created_at_ms.desc(),
-                        ScheduledOccurrenceORM.updated_at_ms.desc(),
-                        ScheduledOccurrenceORM.occurrence_id.asc(),
-                    )
-                )
-            )
-            for occ_row in occurrence_rows:
-                occurrences_by_schedule.setdefault(occ_row.schedule_id, []).append(
-                    _OccurrenceSnapshot(
-                        occurrence_id=occ_row.occurrence_id,
-                        schedule_id=occ_row.schedule_id,
-                        status=occ_row.status,
-                        created_at_ms=occ_row.created_at_ms,
-                        updated_at_ms=occ_row.updated_at_ms,
-                        execution_id=occ_row.execution_id,
-                        error=occ_row.error,
-                        result_summary=occ_row.result_summary,
-                    )
-                )
+        occurrences_by_schedule = await _load_occurrences_by_schedule(
+            session=session, schedule_ids=tuple(row.schedule_id for row in schedule_rows)
+        )
         schedules = tuple(
             _ScheduleSnapshot(
                 schedule_id=row.schedule_id,
@@ -256,8 +261,6 @@ async def load_project_board_snapshot(
             workspace_uuid=workspace_uuid,
             schedules=schedules,
         )
-    finally:
-        await session.close()
     return snapshot
 
 

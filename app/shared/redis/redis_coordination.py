@@ -52,7 +52,6 @@ async def _store_secret_in_pool(
     secret_key: str,
     value: str,
     ttl_seconds: int,
-    fail_open: bool,
 ) -> bool:
     """Store a single-use ephemeral token with a mandatory positive EX TTL.
 
@@ -61,27 +60,19 @@ async def _store_secret_in_pool(
         secret_key: Namespaced ephemeral token Redis key.
         value: UTF-8 serialized token payload.
         ttl_seconds: Validated positive TTL in seconds.
-        fail_open: When True, return False on transport errors or disabled pool.
     Return:
         True when Redis stored the token, otherwise False.
     """
-    if not pool.config.enabled and fail_open:
-        return False
-    try:
-        reply = await pool.execute_command(
-            parts=(
-                RedisRespCommandEnum.SET,
-                secret_key,
-                value,
-                RedisSetOptionEnum.EX,
-                str(ttl_seconds),
-            ),
-        )
-    except RedisRespError, OSError, TimeoutError:
-        if fail_open:
-            _LOGGER.debug("Redis ephemeral secret write failed open for key %s", secret_key)
-            return False
-        raise
+    reply = await pool.execute_command(
+        parts=(
+            RedisRespCommandEnum.SET,
+            secret_key,
+            value,
+            RedisSetOptionEnum.EX,
+            str(ttl_seconds),
+        ),
+        timeout_seconds=None,
+    )
     result = reply == "OK"
     return result
 
@@ -106,6 +97,7 @@ async def _consume_via_multi_get_del(
             (RedisRespCommandEnum.DEL, secret_key),
             (RedisRespCommandEnum.EXEC,),
         ),
+        timeout_seconds=None,
     )
     exec_reply = replies[3] if len(replies) >= 4 else None
     if isinstance(exec_reply, list) and exec_reply and isinstance(exec_reply[0], str):
@@ -117,42 +109,25 @@ async def _consume_once_from_pool(
     *,
     pool: RedisConnectionPool,
     secret_key: str,
-    fail_open: bool,
 ) -> str | None:
     """Atomically read and delete one ephemeral secret via GETDEL with MULTI/GET/DEL fallback.
 
     Args:
         pool: Bounded RedisConnectionPool.
         secret_key: Namespaced ephemeral token Redis key.
-        fail_open: When True, return None on transport errors or disabled pool.
     Return:
         Consumed UTF-8 secret value if it existed, otherwise None.
     """
-    if not pool.config.enabled and fail_open:
-        return None
     try:
         reply = await pool.execute_command(
             parts=(RedisRespCommandEnum.GETDEL, secret_key),
+            timeout_seconds=None,
         )
         result = reply if isinstance(reply, str) else None
         return result
     except RedisRespError as error:
         if "unknown command" in str(error).lower():
-            try:
-                return await _consume_via_multi_get_del(pool=pool, secret_key=secret_key)
-            except RedisRespError, OSError, TimeoutError:
-                if fail_open:
-                    _LOGGER.debug("Redis MULTI/GET/DEL fallback failed open for %s", secret_key)
-                    return None
-                raise
-        if fail_open:
-            _LOGGER.debug("Redis GETDEL failed open for key %s", secret_key)
-            return None
-        raise
-    except OSError, TimeoutError:
-        if fail_open:
-            _LOGGER.debug("Redis GETDEL transport failed open for key %s", secret_key)
-            return None
+            return await _consume_via_multi_get_del(pool=pool, secret_key=secret_key)
         raise
 
 
@@ -162,7 +137,6 @@ async def _evaluate_rate_limit_window(
     window_key: str,
     limit: int,
     window_seconds: int,
-    fail_open: bool,
 ) -> RedisRateLimitDecision:
     """Atomically increment one rate-limit counter and ensure its TTL without extending windows.
 
@@ -171,12 +145,9 @@ async def _evaluate_rate_limit_window(
         window_key: Namespaced Redis counter key for this subject/window.
         limit: Positive maximum permitted requests per window.
         window_seconds: Positive window duration in seconds.
-        fail_open: When True, admit requests with count 0 if Redis is disabled or unreachable.
     Return:
         RedisRateLimitDecision tuple ``(allowed, current_count, retry_after_seconds)``.
     """
-    if not pool.config.enabled and fail_open:
-        return RedisRateLimitDecision(allowed=True, current_count=0, retry_after_seconds=0)
     try:
         replies = await pool.execute_pipeline(
             commands=(
@@ -189,12 +160,11 @@ async def _evaluate_rate_limit_window(
                 ),
                 (RedisRespCommandEnum.TTL, window_key),
             ),
+            timeout_seconds=None,
         )
     except RedisRespError, OSError, TimeoutError:
-        if fail_open:
-            _LOGGER.warning("Redis rate-limit check failed open for key %s", window_key)
-            return RedisRateLimitDecision(allowed=True, current_count=0, retry_after_seconds=0)
-        raise
+        _LOGGER.warning("Redis rate-limit check failed open for key %s", window_key)
+        return RedisRateLimitDecision(allowed=True, current_count=0, retry_after_seconds=0)
 
     raw_count = replies[0] if len(replies) >= 1 else None
     raw_ttl = replies[2] if len(replies) >= 3 else None
@@ -229,15 +199,13 @@ class RedisCoordinationStore:
         key: str,
         value: str,
         ttl_seconds: int,
-        fail_open: bool = True,
     ) -> bool:
-        """Store a single-use secret payload in Redis with a mandatory positive EX TTL.
+        """Store a single-use secret with a positive EX TTL, raising when Redis is unavailable.
 
         Args:
             key: Non-empty logical token identifier.
             value: UTF-8 secret or serialized token state.
             ttl_seconds: Strictly positive expiry duration in seconds.
-            fail_open: When True, return False if Redis is disabled or unreachable.
         Return:
             True when Redis stored the secret, otherwise False.
         """
@@ -252,7 +220,6 @@ class RedisCoordinationStore:
             secret_key=secret_key,
             value=value,
             ttl_seconds=validated_ttl,
-            fail_open=fail_open,
         )
         return result
 
@@ -260,13 +227,11 @@ class RedisCoordinationStore:
         self,
         *,
         key: str,
-        fail_open: bool = True,
     ) -> str | None:
-        """Atomically fetch and delete a single-use secret via GETDEL (with MULTI/GET/DEL fallback).
+        """Atomically fetch and delete a single-use secret via GETDEL, raising when Redis is unavailable.
 
         Args:
             key: Non-empty logical token identifier matching ``store_ephemeral_secret``.
-            fail_open: When True, return None if Redis is disabled or unreachable.
         Return:
             Stored UTF-8 payload on first consumption, or None if already consumed or absent.
         """
@@ -278,7 +243,6 @@ class RedisCoordinationStore:
         result = await _consume_once_from_pool(
             pool=self.pool,
             secret_key=secret_key,
-            fail_open=fail_open,
         )
         return result
 
@@ -288,15 +252,13 @@ class RedisCoordinationStore:
         key: str,
         limit: int,
         window_seconds: int,
-        fail_open: bool = True,
     ) -> RedisRateLimitDecision:
-        """Evaluate and increment a fixed-window rate-limit counter atomically in one pipeline.
+        """Evaluate and increment a fixed-window rate-limit counter atomically, admitting when Redis is down.
 
         Args:
             key: Non-empty logical rate-limit subject key.
             limit: Strictly positive maximum requests allowed per window.
             window_seconds: Strictly positive fixed-window duration in seconds.
-            fail_open: When True, allow requests if Redis is disabled or unreachable.
         Return:
             RedisRateLimitDecision ``(allowed, current_count, retry_after_seconds)``.
         """
@@ -312,6 +274,5 @@ class RedisCoordinationStore:
             window_key=window_key,
             limit=validated_limit,
             window_seconds=validated_window,
-            fail_open=fail_open,
         )
         return decision

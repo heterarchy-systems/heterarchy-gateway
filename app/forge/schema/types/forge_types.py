@@ -15,7 +15,6 @@ from app.shared.ingredient_element.forge.forge_enums import (
     ForgeCommandOpEnum,
     ForgeErrorCodeEnum,
     ForgeLocationRemovalCleanupEnum,
-    ForgePrincipalKindEnum,
     LocationStateEnum,
     SettlementJournalStateEnum,
     WriterLeaseRecoveryActionEnum,
@@ -50,10 +49,6 @@ type ForgeCommandOp = Annotated[
 type ForgeErrorCode = Annotated[
     ForgeErrorCodeEnum,
     BeforeValidator(partial(parse_wire_enum, ForgeErrorCodeEnum)),
-]
-type ForgePrincipalKind = Annotated[
-    ForgePrincipalKindEnum,
-    BeforeValidator(partial(parse_wire_enum, ForgePrincipalKindEnum)),
 ]
 type LocationState = Annotated[
     LocationStateEnum,

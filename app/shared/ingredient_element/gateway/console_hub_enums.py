@@ -194,17 +194,6 @@ class ScheduleTier0CompletionTokenEnum(StrEnum):
     SAFE_NO_OP = "SAFE_NO_OP"
 
 
-class ScheduleTier0TriageReasonEnum(StrEnum):
-    """Closed reasons returned by the deterministic Tier-0 schedule gate."""
-
-    FORCED_FULL_AUDIT_CADENCE = "forced_full_audit_cadence"
-    ACTIVE_ESCALATION_OR_DEADMAN = "active_escalation_or_deadman"
-    NO_TIER0_OBSERVATIONS = "no_tier0_observations"
-    INCOMPLETE_TIER0_WINDOWS = "incomplete_tier0_windows"
-    ALL_WINDOWS_BELOW_THRESHOLD = "all_windows_below_threshold"
-    WINDOW_THRESHOLD_BREACHED = "window_threshold_breached"
-
-
 class ScheduleComposerRoleEnum(StrEnum):
     """Role names accepted by the scheduled and Console desktop composer roster."""
 
@@ -275,7 +264,6 @@ class ScheduleBudgetEnum(IntEnum):
 
     RUNNER_INTERVAL_MS = 2_000
     DISCUSSION_MONITOR_INTERVAL_MS = 1_000
-    EPHEMERAL_WRITE_LEASE_TTL_MS = 3_600_000
     DAG_RUN_TURN_EXECUTION_TIMEOUT_MS = 86_400_000
     PENDING_RUN_LIMIT = 64
     DUE_SCHEDULE_LIMIT = 64

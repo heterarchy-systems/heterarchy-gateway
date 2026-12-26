@@ -9,7 +9,6 @@ from app.shared.ingredient_element.gateway.console_hub_enums import (
     ScheduleTier0CompletionTokenEnum,
     ScheduleTier0PromptTagEnum,
     ScheduleTier0StateMapEnum,
-    ScheduleTier0TriageReasonEnum,
     ScheduleTier0WindowEnum,
 )
 from app.shared.types.base_types import JsonObject
@@ -21,7 +20,6 @@ class Tier0TriageDecision:
 
     skip_zero_cost: bool
     forced_full_audit: bool
-    reason: ScheduleTier0TriageReasonEnum
 
 
 def _extract_window_bps_map(
@@ -97,20 +95,17 @@ def evaluate_tier0_tick(
         return Tier0TriageDecision(
             skip_zero_cost=False,
             forced_full_audit=True,
-            reason=ScheduleTier0TriageReasonEnum.FORCED_FULL_AUDIT_CADENCE,
         )
     if has_active_escalation or schedule.deadman_alerted_at_ms is not None:
         return Tier0TriageDecision(
             skip_zero_cost=False,
             forced_full_audit=False,
-            reason=ScheduleTier0TriageReasonEnum.ACTIVE_ESCALATION_OR_DEADMAN,
         )
     state_json = schedule.tier0_state_json
     if state_json is None:
         return Tier0TriageDecision(
             skip_zero_cost=False,
             forced_full_audit=False,
-            reason=ScheduleTier0TriageReasonEnum.NO_TIER0_OBSERVATIONS,
         )
     thresholds = _extract_window_bps_map(
         state_json=state_json,
@@ -124,7 +119,6 @@ def evaluate_tier0_tick(
         return Tier0TriageDecision(
             skip_zero_cost=False,
             forced_full_audit=False,
-            reason=ScheduleTier0TriageReasonEnum.INCOMPLETE_TIER0_WINDOWS,
         )
     if all(
         thresholds[window_key.value] >= 0
@@ -134,12 +128,10 @@ def evaluate_tier0_tick(
         return Tier0TriageDecision(
             skip_zero_cost=True,
             forced_full_audit=False,
-            reason=ScheduleTier0TriageReasonEnum.ALL_WINDOWS_BELOW_THRESHOLD,
         )
     return Tier0TriageDecision(
         skip_zero_cost=False,
         forced_full_audit=False,
-        reason=ScheduleTier0TriageReasonEnum.WINDOW_THRESHOLD_BREACHED,
     )
 
 

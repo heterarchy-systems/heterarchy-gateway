@@ -35,7 +35,6 @@ from app.shared.ingredient_element.orchestration.profile_enums import (
     ProfileMutationKindEnum,
     ProfileProviderFamilyEnum,
 )
-from app.shared.types.base_types import JsonObject
 from app.shared.types.wire_scalar_types import (
     INT64_MAX,
     parse_optional_persona_skill_id,
@@ -118,16 +117,16 @@ def parse_profile_list_result(value: JsonValue, *, result_limit: int) -> list[Pr
     if len(items) > result_limit:
         raise ValueError("Profile list response exceeded the requested limit")
     profiles: list[ProfileDict] = []
-    profile_ids: list[UUID] = []
-    request_ids: list[UUID] = []
+    profile_ids: set[UUID] = set()
+    request_ids: set[UUID] = set()
     for item in items:
         profile = _parse_profile(value=item)
         if profile.profile_id in profile_ids:
             raise ValueError("Profile list response contains a duplicate profile identity")
         if profile.request_id in request_ids:
             raise ValueError("Profile list response contains a duplicate request identity")
-        profile_ids.append(profile.profile_id)
-        request_ids.append(profile.request_id)
+        profile_ids.add(profile.profile_id)
+        request_ids.add(profile.request_id)
         profiles.append(profile.to_dict())
     result = profiles
     return result
@@ -168,7 +167,7 @@ def parse_profile_update_result(
     Return:
         Complete typed Profile mutation receipt.
     """
-    mutation = _parse_profile_mutation_json(value=value)
+    mutation = _parse_profile_mutation(value=value)
     _require_mutation_echo(
         mutation=mutation,
         expected_request_id=expected_request_id,
@@ -213,7 +212,7 @@ def parse_profile_lifecycle_result(
     Return:
         Complete typed Profile mutation receipt.
     """
-    mutation = _parse_profile_mutation_json(value=value)
+    mutation = _parse_profile_mutation(value=value)
     _require_mutation_echo(
         mutation=mutation,
         expected_request_id=expected_request_id,
@@ -265,22 +264,6 @@ def profile_configuration_from_request(
     return result
 
 
-def _parse_profile_mutation_json(value: JsonValue) -> ProfileMutationDto:
-    """Parse a source Profile mutation receipt object.
-
-    Args:
-        value: Decoded Orchestration JSON value.
-    Return:
-        Immutable Profile mutation DTO.
-    """
-    payload = require_wire_object(
-        payload=value,
-        required_keys=("requestId", "expectedRevision", "kind", "profile", "replayed"),
-    )
-    result = _parse_profile_mutation(payload=payload)
-    return result
-
-
 def _require_mutation_echo(
     mutation: ProfileMutationDto,
     expected_request_id: UUID,
@@ -296,8 +279,6 @@ def _require_mutation_echo(
         expected_profile_id: Profile UUID supplied in the route path.
         expected_revision: Revision supplied in the request body.
         expected_kind: Mutation operation selected by route.
-    Return:
-        None.
     """
     if mutation.expected_revision is None:
         raise ValueError("Profile mutation response omitted its expected revision")
@@ -411,14 +392,18 @@ def _parse_execution_preference(value: JsonValue) -> ExecutionPreferenceDto:
     return result
 
 
-def _parse_profile_mutation(payload: JsonObject) -> ProfileMutationDto:
+def _parse_profile_mutation(value: JsonValue) -> ProfileMutationDto:
     """Parse one source Profile mutation receipt object.
 
     Args:
-        payload: Exact decoded mutation receipt fields.
+        value: Decoded Orchestration JSON value.
     Return:
         Immutable Profile mutation DTO.
     """
+    payload = require_wire_object(
+        payload=value,
+        required_keys=("requestId", "expectedRevision", "kind", "profile", "replayed"),
+    )
     expected_revision = wire_optional(
         value=payload["expectedRevision"],
         parser=partial(parse_wire_int, minimum=1, maximum=INT64_MAX, label="expectedRevision"),
@@ -491,8 +476,6 @@ def _validate_execution_preference(preference: ExecutionPreferenceDto) -> None:
 
     Args:
         preference: Parsed source execution preference.
-    Return:
-        None.
     """
     if not _source_text_is_valid(
         value=preference.preferred_model, maximum_bytes=_MAX_PROVIDER_PREFERENCE_BYTES
@@ -508,7 +491,7 @@ def _validate_execution_preference(preference: ExecutionPreferenceDto) -> None:
     for capability in preference.capabilities:
         if not _source_text_is_valid(value=capability, maximum_bytes=_MAX_CAPABILITY_BYTES):
             raise ValueError("Profile execution preference capability is invalid")
-    if _has_duplicate_values(values=preference.capabilities):
+    if len(set(preference.capabilities)) != len(preference.capabilities):
         raise ValueError("Profile execution preference contains duplicate capabilities")
     if preference.role_prompt_digest_hex is not None:
         parse_non_zero_digest_hex(value=preference.role_prompt_digest_hex)
@@ -525,16 +508,4 @@ def _source_text_is_valid(value: str, maximum_bytes: int) -> bool:
     """
     encoded_length = len(value.encode("utf-8"))
     result = 0 < encoded_length <= maximum_bytes
-    return result
-
-
-def _has_duplicate_values(values: tuple[str, ...]) -> bool:
-    """Detect duplicate source capability labels.
-
-    Args:
-        values: Immutable source capability sequence.
-    Return:
-        Whether a label appears more than once.
-    """
-    result = any(value in values[index + 1 :] for index, value in enumerate(values))
     return result

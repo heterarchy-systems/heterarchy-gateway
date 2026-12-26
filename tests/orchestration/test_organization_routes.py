@@ -10,24 +10,17 @@ from pydantic import JsonValue
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder, RouteResponseTable
 
 _WORKSPACE_ID = "00000000-0000-7000-8000-000000000001"
-_OTHER_WORKSPACE_ID = "00000000-0000-7000-8000-000000000099"
 _LOCATION_ID = "00000000-0000-7000-8000-000000000002"
 _TEAM_ID = "00000000-0000-7000-8000-000000000003"
-_OTHER_TEAM_ID = "00000000-0000-7000-8000-000000000098"
-_ACTIVITY_ID = "00000000-0000-7000-8000-000000000004"
-_REQUEST_ID = "00000000-0000-7000-8000-000000000005"
 _PARTICIPATION_ID = "00000000-0000-7000-8000-000000000006"
 _PROFILE_ID = "00000000-0000-7000-8000-000000000007"
-_PARTICIPANT_ID = "00000000-0000-7000-8000-000000000008"
 _SESSION_ID = "00000000-0000-7000-8000-000000000009"
-_ELECTION_ID = "00000000-0000-7000-8000-000000000010"
-_REVIEW_CURSOR_ID = "00000000-0000-7000-8000-000000000011"
 
 
 def _build_client(
     routes: RouteResponseTable,
     *,
-    on_match: Callable[[httpx.Request], None] | None = None,
+    on_match: Callable[[httpx.Request], None] | None,
 ) -> TestClient:
     return (
         GatewayTestClientBuilder()
@@ -35,17 +28,6 @@ def _build_client(
         .with_bearer_auth("operator-token")
         .build_client()
     )
-
-
-def _workspace_scope(*, workspace_id: str = _WORKSPACE_ID) -> dict[str, JsonValue]:
-    result: dict[str, JsonValue] = {
-        "workspaceId": workspace_id,
-        "locationId": _LOCATION_ID,
-        "locationRevision": 1,
-        "workspaceRevision": 4,
-        "locator": "v1:loc:1:ws:4",
-    }
-    return result
 
 
 def test_teams_and_members_passthrough_forwards_headers_and_query_params() -> None:

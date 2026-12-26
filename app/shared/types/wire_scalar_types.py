@@ -68,7 +68,7 @@ def parse_wire_enum[EnumT: StrEnum](
     return result
 
 
-def require_non_blank_str(value: str, *, label: str = "String field") -> str:
+def require_non_blank_str(value: str, *, label: str) -> str:
     """Reject empty or whitespace-only strings without modifying the input text.
 
     Args:
@@ -86,8 +86,8 @@ def require_non_blank_str(value: str, *, label: str = "String field") -> str:
 def reject_control_chars(
     value: str,
     *,
-    allow_newlines: bool = False,
-    label: str = "String field",
+    allow_newlines: bool,
+    label: str,
 ) -> str:
     """Reject NUL bytes and optionally CR/LF line-break characters.
 
@@ -105,7 +105,7 @@ def reject_control_chars(
     return result
 
 
-def require_clean_absolute_path(value: str, *, label: str = "Path") -> str:
+def require_clean_absolute_path(value: str, *, label: str) -> str:
     """Validate a trimmed non-empty absolute filesystem path without control characters.
 
     Args:

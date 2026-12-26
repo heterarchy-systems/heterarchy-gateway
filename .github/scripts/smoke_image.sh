@@ -30,7 +30,6 @@ docker run --detach --init --platform linux/amd64 "${net_args[@]}" --name "$cont
     --env GATEWAY_DATABASE_ECHO=false \
     --env GATEWAY_REDIS_URL="${GATEWAY_SMOKE_REDIS_URL:-redis://${smoke_host}:6379/0}" \
     --env GATEWAY_SCHEDULE_DAEMON_EXECUTION_ENABLED=false \
-    --env GATEWAY_FAILURE_SIMULATION_ENABLED=false \
     --env GATEWAY_HTTP_TIMEOUT_SECONDS=10.0 \
     --env GATEWAY_MAX_CONNECTIONS=100 \
     --env GATEWAY_MAX_KEEPALIVE_CONNECTIONS=20 \

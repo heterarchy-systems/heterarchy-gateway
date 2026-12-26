@@ -25,8 +25,6 @@ from app.shared.api_calling_box.orchestration_calling import OrchestrationCallin
 def list_organizations_input_schema() -> McpToolInputSchema:
     """Input schema of heterarchy_list_organizations (no arguments).
 
-    Args:
-        None.
     Return:
         McpToolInputSchema without properties.
     """
@@ -39,8 +37,6 @@ def list_organizations_input_schema() -> McpToolInputSchema:
 def organization_ledger_input_schema() -> McpToolInputSchema:
     """Input schema of heterarchy_get_organization_ledger.
 
-    Args:
-        None.
     Return:
         McpToolInputSchema requiring organization_id.
     """

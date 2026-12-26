@@ -80,7 +80,6 @@ class CeoTurnPreparation:
     run_id: str
     run_payload: RunnerRunRequestWireDict
     runner_sync_body: RunnerCliConfigWireDict
-    mounted_mcp_server_ids: tuple[str, ...]
     workspace_bound: bool
 
 
@@ -223,7 +222,6 @@ async def prepare_ceo_chat_turn(
         run_id=run_id,
         run_payload=run_payload,
         runner_sync_body=runner_sync_body,
-        mounted_mcp_server_ids=mounted_server_ids,
         workspace_bound=resolved_ws_path is not None,
     )
 
@@ -318,7 +316,6 @@ async def send_ceo_room_message(
     )
     started = time.perf_counter()
     http_timeout = runner_http_timeout_seconds(
-        turn_timeout_seconds=None,
         default_http_timeout_seconds=runtime_settings.http_timeout_seconds,
     )
     try:
@@ -335,7 +332,6 @@ async def send_ceo_room_message(
         if is_http_2xx_success(status_code=exchange.status_code):
             runner_result = parse_runner_run_response(
                 payload=exchange.payload,
-                fallback_run_id=prepared.run_id,
                 fallback_latency_ms=elapsed_ms,
             )
             runner_result = await enrich_runner_chat_result_mcp_receipt(
@@ -344,13 +340,11 @@ async def send_ceo_room_message(
             )
         else:
             runner_result = runner_http_failure_result(
-                run_id=prepared.run_id,
                 status_code=exchange.status_code,
                 latency_ms=elapsed_ms,
             )
     except BaseExcept as error:
         runner_result, _ = runner_transport_failure_result(
-            run_id=prepared.run_id,
             error=error,
             runner_url=runtime_settings.runner_url,
             latency_ms=int((time.perf_counter() - started) * 1000),

@@ -390,22 +390,6 @@ class ConsoleMcpServerItem(StrictSchemaModel):
     description: Annotated[str, Field(description="Server capability description.")]
     updated_at_ms: Annotated[int, Field(alias="updatedAtMs", ge=0)]
 
-    def to_transport_spec(self) -> McpTransportSpec:
-        """Convert persisted catalog transport fields into the closed McpTransportSpec union.
-
-        Args:
-            None.
-        Return:
-            StdioMcpTransportSpec or StreamableHttpMcpTransportSpec.
-        """
-        result = build_mcp_transport_spec(
-            transport=McpRegistryTransportEnum(self.transport),
-            command=self.command,
-            args=self.args,
-            url=self.url,
-        )
-        return result
-
 
 class ConsoleMcpRegistryProbeRequest(StrictSchemaModel):
     """Request one manual, read-only MCP registry diagnostic."""

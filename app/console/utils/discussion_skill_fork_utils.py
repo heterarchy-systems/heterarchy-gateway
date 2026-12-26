@@ -10,6 +10,8 @@ from app.console.schema.discussion.console_discussion_handoff_schema import (
 from app.console.schema.discussion.console_discussion_multiparty_spec_schema import (
     DiscussionParticipantSpecInputSchema,
     DiscussionParticipantSpecSchema,
+    DiscussionReferenceScopeInputSchema,
+    DiscussionReferenceScopeSchema,
 )
 from app.console.schema.discussion.console_discussion_request_schema import (
     DiscussionModelsInputSchema,
@@ -26,12 +28,12 @@ from app.console.utils.discussion_skill_scanner_utils import (
     _clean_requested_skill_id,
     _clean_str_tuple,
     _NormalizedScopeDescriptor,
-    _opt_trimmed,
     _resolve_scope_requests_sync,
     _ScopeSkillRequestDto,
     _validate_explicit_workspace_path,
     descriptor_from_scope,
 )
+from app.console.utils.json_field_utils import optional_non_empty_str
 from app.shared.base_schema import StrictSchemaModel
 from app.shared.ingredient_element.gateway.console_discussion_enums import DiscussionBudgetEnum
 from app.shared.types.base_types import JsonValue
@@ -99,43 +101,28 @@ def _build_models_fork_requests(
             else ()
         )
         parent_seat = parent_by_id.get(pid)
-        parent_seat_set = set(parent_seat.attached_skills) if parent_seat is not None else set()
-        parent_asst_set = (
-            set(parent_seat.assistant.attached_skills)
-            if parent_seat is not None
-            and parent_seat.assistant_count > 0
-            and parent_seat.assistant is not None
-            else set()
-        )
-        for target_pid, requested_tuple, parent_set in (
-            (pid, seat_skills, parent_seat_set),
-            (f"{pid}:assistant", asst_skills, parent_asst_set),
+        inherited_seat: tuple[str, ...] = ()
+        inherited_assistant: tuple[str, ...] = ()
+        if parent_seat is not None and not room_scope_changed:
+            inherited_seat = tuple(parent_seat.attached_skills)
+            if parent_seat.assistant_count > 0 and parent_seat.assistant is not None:
+                inherited_assistant = tuple(parent_seat.assistant.attached_skills)
+        for target_pid, requested, inherited in (
+            (pid, seat_skills, inherited_seat),
+            (f"{pid}:assistant", asst_skills, inherited_assistant),
         ):
-            if not requested_tuple:
-                continue
-            if parent_seat is None or room_scope_changed:
+            new_skills = tuple(s for s in requested if s not in inherited)
+            inherited_count += len(requested) - len(new_skills)
+            if new_skills:
                 scope_requests.append(
                     _ScopeSkillRequestDto(
                         participant_id=target_pid,
-                        requested_skills=requested_tuple,
+                        requested_skills=new_skills,
                         workspace_id=effective_room_desc.workspace_id,
                         workspace_path=effective_room_desc.workspace_path,
                         explicit_workspace=False,
                     )
                 )
-            else:
-                newly_added = tuple(s for s in requested_tuple if s not in parent_set)
-                inherited_count += sum(1 for s in requested_tuple if s in parent_set)
-                if newly_added:
-                    scope_requests.append(
-                        _ScopeSkillRequestDto(
-                            participant_id=target_pid,
-                            requested_skills=newly_added,
-                            workspace_id=effective_room_desc.workspace_id,
-                            workspace_path=effective_room_desc.workspace_path,
-                            explicit_workspace=False,
-                        )
-                    )
     result = (scope_requests, inherited_count)
     return result
 
@@ -187,19 +174,19 @@ def _compute_effective_fork_room_descriptor(
     if not has_room_scope_override:
         return (parent_room_desc, False)
     explicit_ws_path = (
-        _opt_trimmed(request.workspace_path)
+        optional_non_empty_str(request.workspace_path)
         if request.workspace_path is not None
         else (
-            _opt_trimmed(request.reference_scope.workspace_path)
+            optional_non_empty_str(request.reference_scope.workspace_path)
             if request.reference_scope is not None
             else parent_room_desc.workspace_path
         )
     )
     explicit_ws_id = (
-        _opt_trimmed(request.workspace_id)
+        optional_non_empty_str(request.workspace_id)
         if request.workspace_id is not None
         else (
-            _opt_trimmed(request.reference_scope.workspace_id)
+            optional_non_empty_str(request.reference_scope.workspace_id)
             if request.reference_scope is not None
             else parent_room_desc.workspace_id
         )
@@ -221,6 +208,21 @@ def _compute_effective_fork_room_descriptor(
         ),
     )
     return (new_desc, new_desc != parent_room_desc)
+
+
+def _names_own_workspace(
+    *, scope: DiscussionReferenceScopeInputSchema | DiscussionReferenceScopeSchema | None
+) -> bool:
+    """Tell whether a seat scope selects a workspace instead of inheriting the room's."""
+    return scope is not None and (
+        optional_non_empty_str(scope.workspace_path) is not None
+        or optional_non_empty_str(scope.workspace_id) is not None
+    )
+
+
+def _dedupe_requested_skills(*, raw_skills: Sequence[str]) -> tuple[str, ...]:
+    """Clean requested skill identifiers and keep the first occurrence of each."""
+    return tuple(dict.fromkeys(_clean_requested_skill_id(raw_skill_id=raw) for raw in raw_skills))
 
 
 def _build_seat_fork_requests(
@@ -246,10 +248,7 @@ def _build_seat_fork_requests(
                 if parent_seat.assistant_count > 0 and parent_seat.assistant is not None
                 else ()
             )
-            parent_seat_has_own_ws = parent_seat.reference_scope is not None and (
-                _opt_trimmed(parent_seat.reference_scope.workspace_path) is not None
-                or _opt_trimmed(parent_seat.reference_scope.workspace_id) is not None
-            )
+            parent_seat_has_own_ws = _names_own_workspace(scope=parent_seat.reference_scope)
             for target_pid, skill_tuple in (
                 (parent_seat.participant_id, parent_seat_skills),
                 (f"{parent_seat.participant_id}:assistant", parent_assistant_skills),
@@ -277,14 +276,8 @@ def _build_seat_fork_requests(
             fallback_ws_id=effective_room_desc.workspace_id,
             fallback_ws_path=effective_room_desc.workspace_path,
         )
-        deduped_seat_skills: list[str] = []
-        seen_seat: set[str] = set()
-        for raw_skill in seat.attached_skills or ():
-            cleaned = _clean_requested_skill_id(raw_skill_id=raw_skill)
-            if cleaned not in seen_seat:
-                seen_seat.add(cleaned)
-                deduped_seat_skills.append(cleaned)
-        deduped_assistant_skills: tuple[str, ...] = (
+        seat_skills = _dedupe_requested_skills(raw_skills=seat.attached_skills or ())
+        assistant_skills: tuple[str, ...] = (
             _normalize_assistant_skill_ids(raw_skills=seat.assistant.attached_skills)
             if str(seat.role) != "moderator"
             and seat.assistant_count > 0
@@ -292,92 +285,45 @@ def _build_seat_fork_requests(
             and seat.assistant.attached_skills
             else ()
         )
-
-        seat_explicit_ws = seat.reference_scope is not None and (
-            _opt_trimmed(seat.reference_scope.workspace_path) is not None
-            or _opt_trimmed(seat.reference_scope.workspace_id) is not None
-        )
+        # Skills are inherited only from a parent seat with the same resolved scope.
         parent_seat = parent_by_id.get(pid)
-        if parent_seat is None:
-            scope_requests.append(
-                _ScopeSkillRequestDto(
-                    participant_id=pid,
-                    requested_skills=tuple(deduped_seat_skills),
-                    workspace_id=seat_desc.workspace_id,
-                    workspace_path=seat_desc.workspace_path,
-                    explicit_workspace=seat_explicit_ws,
-                )
-            )
-            if deduped_assistant_skills:
-                scope_requests.append(
-                    _ScopeSkillRequestDto(
-                        participant_id=f"{pid}:assistant",
-                        requested_skills=deduped_assistant_skills,
-                        workspace_id=seat_desc.workspace_id,
-                        workspace_path=seat_desc.workspace_path,
-                        explicit_workspace=False,
-                    )
-                )
-            continue
-
-        parent_seat_desc = descriptor_from_scope(
+        scope_changed = parent_seat is None or seat_desc != descriptor_from_scope(
             scope=parent_seat.reference_scope,
             fallback_ws_id=parent_room_desc.workspace_id,
             fallback_ws_path=parent_room_desc.workspace_path,
         )
-        parent_skill_set = set(parent_seat.attached_skills)
-        parent_assistant_set = (
-            set(parent_seat.assistant.attached_skills)
-            if parent_seat.assistant_count > 0 and parent_seat.assistant is not None
-            else set()
-        )
-        if seat_desc != parent_seat_desc:
+        inherited_seat: tuple[str, ...] = ()
+        inherited_assistant: tuple[str, ...] = ()
+        if parent_seat is not None and not scope_changed:
+            inherited_seat = tuple(parent_seat.attached_skills)
+            if parent_seat.assistant_count > 0 and parent_seat.assistant is not None:
+                inherited_assistant = tuple(parent_seat.assistant.attached_skills)
+        new_seat_skills = tuple(s for s in seat_skills if s not in inherited_seat)
+        new_assistant_skills = tuple(s for s in assistant_skills if s not in inherited_assistant)
+        inherited_count += len(seat_skills) - len(new_seat_skills)
+        inherited_count += len(assistant_skills) - len(new_assistant_skills)
+
+        seat_explicit_ws = _names_own_workspace(scope=seat.reference_scope)
+        if scope_changed or new_seat_skills or seat_explicit_ws:
             scope_requests.append(
                 _ScopeSkillRequestDto(
                     participant_id=pid,
-                    requested_skills=tuple(deduped_seat_skills),
+                    requested_skills=new_seat_skills,
                     workspace_id=seat_desc.workspace_id,
                     workspace_path=seat_desc.workspace_path,
                     explicit_workspace=seat_explicit_ws,
                 )
             )
-            if deduped_assistant_skills:
-                scope_requests.append(
-                    _ScopeSkillRequestDto(
-                        participant_id=f"{pid}:assistant",
-                        requested_skills=deduped_assistant_skills,
-                        workspace_id=seat_desc.workspace_id,
-                        workspace_path=seat_desc.workspace_path,
-                        explicit_workspace=False,
-                    )
+        if new_assistant_skills:
+            scope_requests.append(
+                _ScopeSkillRequestDto(
+                    participant_id=f"{pid}:assistant",
+                    requested_skills=new_assistant_skills,
+                    workspace_id=seat_desc.workspace_id,
+                    workspace_path=seat_desc.workspace_path,
+                    explicit_workspace=False,
                 )
-        else:
-            newly_added = tuple(s for s in deduped_seat_skills if s not in parent_skill_set)
-            inherited_count += sum(1 for s in deduped_seat_skills if s in parent_skill_set)
-            if newly_added or seat_explicit_ws:
-                scope_requests.append(
-                    _ScopeSkillRequestDto(
-                        participant_id=pid,
-                        requested_skills=newly_added,
-                        workspace_id=seat_desc.workspace_id,
-                        workspace_path=seat_desc.workspace_path,
-                        explicit_workspace=seat_explicit_ws,
-                    )
-                )
-            newly_added_asst = tuple(
-                s for s in deduped_assistant_skills if s not in parent_assistant_set
             )
-            inherited_count += sum(1 for s in deduped_assistant_skills if s in parent_assistant_set)
-            if newly_added_asst:
-                scope_requests.append(
-                    _ScopeSkillRequestDto(
-                        participant_id=f"{pid}:assistant",
-                        requested_skills=newly_added_asst,
-                        workspace_id=seat_desc.workspace_id,
-                        workspace_path=seat_desc.workspace_path,
-                        explicit_workspace=False,
-                    )
-                )
     return (scope_requests, inherited_count)
 
 
@@ -438,45 +384,25 @@ def resolve_fork_discussion_skills_sync(
     )
     room_attached_override: list[JsonValue] | None = None
     if request.attached_skills is not None:
-        cleaned_room: list[str] = []
-        seen_r: set[str] = set()
-        for raw_skill in request.attached_skills:
-            cleaned = _clean_requested_skill_id(raw_skill_id=raw_skill)
-            if cleaned not in seen_r:
-                seen_r.add(cleaned)
-                cleaned_room.append(cleaned)
-        effective_room_skills = tuple(cleaned_room)
-        room_attached_override = list(cleaned_room)
+        effective_room_skills = _dedupe_requested_skills(raw_skills=request.attached_skills)
+        room_attached_override = list(effective_room_skills)
     else:
         effective_room_skills = parent_room_skills
 
-    inherited_count = 0
+    inheritable_room_skills = () if parent is None or room_scope_changed else parent_room_skills
+    new_room_skills = tuple(s for s in effective_room_skills if s not in inheritable_room_skills)
+    inherited_count = len(effective_room_skills) - len(new_room_skills)
     scope_requests: list[_ScopeSkillRequestDto] = []
-    if parent is None or room_scope_changed:
-        if effective_room_skills:
-            scope_requests.append(
-                _ScopeSkillRequestDto(
-                    participant_id=None,
-                    requested_skills=effective_room_skills,
-                    workspace_id=effective_room_desc.workspace_id,
-                    workspace_path=effective_room_desc.workspace_path,
-                    explicit_workspace=True,
-                )
+    if new_room_skills:
+        scope_requests.append(
+            _ScopeSkillRequestDto(
+                participant_id=None,
+                requested_skills=new_room_skills,
+                workspace_id=effective_room_desc.workspace_id,
+                workspace_path=effective_room_desc.workspace_path,
+                explicit_workspace=True,
             )
-    else:
-        parent_room_set = set(parent_room_skills)
-        newly_added_room = tuple(s for s in effective_room_skills if s not in parent_room_set)
-        inherited_count += sum(1 for s in effective_room_skills if s in parent_room_set)
-        if newly_added_room:
-            scope_requests.append(
-                _ScopeSkillRequestDto(
-                    participant_id=None,
-                    requested_skills=newly_added_room,
-                    workspace_id=effective_room_desc.workspace_id,
-                    workspace_path=effective_room_desc.workspace_path,
-                    explicit_workspace=True,
-                )
-            )
+        )
 
     parent_participants: Sequence[DiscussionParticipantSpecSchema] = (
         parent.spec.participants if parent is not None and parent.spec is not None else ()

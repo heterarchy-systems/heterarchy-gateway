@@ -24,35 +24,15 @@ from app.orchestration.application.orchestration_command_utils import (
 )
 from app.orchestration.schema.autonomy.orchestration_autonomy_scope_schema import (
     RegisteredWorkspaceScopeResponse,
-    WorkspaceQueryScopeSchema,
     WorkspaceScopeRegisterRequest,
 )
 from app.orchestration.schema.types.autonomy_types import UnsignedRevision
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
-from app.shared.base_schema import StrictSchemaModel
 from app.shared.types.wire_scalar_types import parse_wire_uuid
 from app.shared.utils.wire_type_validation import parse_wire_array, require_wire_object
 
 _MAX_ACTIVE_SCOPE_COUNT = 64
 _MAX_LOCATOR_BYTES = 4_096
-
-
-def scope_dto_from_schema(schema: WorkspaceQueryScopeSchema) -> WorkspaceQueryScopeDto:
-    """Convert a validated public scope schema into its immutable DTO.
-
-    Args:
-        schema: Validated public Workspace query scope.
-    Return:
-        Immutable Workspace query scope DTO.
-    """
-    result = WorkspaceQueryScopeDto(
-        workspace_id=schema.workspace_id,
-        location_id=schema.location_id,
-        location_revision=schema.location_revision,
-        workspace_revision=schema.workspace_revision,
-        locator=schema.locator,
-    )
-    return result
 
 
 def _registered_scope_dto_from_schema(
@@ -117,53 +97,25 @@ def _parse_scope_register_response(
     return result
 
 
-class _ActiveScopeRecordValidity(StrictSchemaModel):
-    """Required-field validity vector for an active registered Workspace scope."""
-
-    workspace_matches: bool
-    workspace_non_nil: bool
-    location_non_nil: bool
-    location_revision_positive: bool
-    workspace_revision_positive: bool
-    locator_within_bounds: bool
-    active: bool
-    revision_positive: bool
-    generation_positive: bool
-    updated_at_non_negative: bool
-
-
-_VALID_ACTIVE_SCOPE_RECORD = _ActiveScopeRecordValidity(
-    workspace_matches=True,
-    workspace_non_nil=True,
-    location_non_nil=True,
-    location_revision_positive=True,
-    workspace_revision_positive=True,
-    locator_within_bounds=True,
-    active=True,
-    revision_positive=True,
-    generation_positive=True,
-    updated_at_non_negative=True,
-)
-
-
 def _active_scope_record_matches(
     scope: RegisteredWorkspaceScopeDto,
     expected_workspace_id: UUID,
 ) -> bool:
-    locator_bytes = len(scope.locator.encode("utf-8"))
-    observed = _ActiveScopeRecordValidity(
-        workspace_matches=scope.workspace_id == expected_workspace_id,
-        workspace_non_nil=scope.workspace_id.int != 0,
-        location_non_nil=scope.location_id.int != 0,
-        location_revision_positive=scope.location_revision > 0,
-        workspace_revision_positive=scope.workspace_revision > 0,
-        locator_within_bounds=0 < locator_bytes <= _MAX_LOCATOR_BYTES,
-        active=scope.active,
-        revision_positive=scope.revision > 0,
-        generation_positive=scope.generation > 0,
-        updated_at_non_negative=scope.updated_at_ms >= 0,
+    result = all(
+        (
+            scope.workspace_id == expected_workspace_id,
+            scope.workspace_id.int != 0,
+            scope.location_id.int != 0,
+            scope.location_revision > 0,
+            scope.workspace_revision > 0,
+            0 < len(scope.locator.encode("utf-8")) <= _MAX_LOCATOR_BYTES,
+            scope.active,
+            scope.revision > 0,
+            scope.generation > 0,
+            scope.updated_at_ms >= 0,
+        )
     )
-    return observed == _VALID_ACTIVE_SCOPE_RECORD
+    return result
 
 
 def _parse_scope_query_response(
@@ -220,6 +172,10 @@ class AutonomyScopeApplication:
             path="/internal/v1/workspaces/scopes",
             parse_result=_parse_scope_list,
             result_statuses=(status.HTTP_200_OK,),
+            body=None,
+            params=None,
+            validate_result_status=None,
+            workspace_id=None,
         )
         return result
 
@@ -234,7 +190,7 @@ class AutonomyScopeApplication:
         Return:
             Source status and scope response matching the submitted scope.
         """
-        scope = scope_dto_from_schema(schema=request.scope)
+        scope = request.scope.to_inner_dto()
         command = WorkspaceScopeRegisterCommandDto(
             request_id=request.request_id,
             expected_revision=request.expected_revision,
@@ -252,6 +208,8 @@ class AutonomyScopeApplication:
             body=command.to_dict(),
             result_statuses=(status.HTTP_200_OK,),
             workspace_id=scope.workspace_id,
+            params=None,
+            validate_result_status=None,
         )
         return result
 
@@ -273,5 +231,8 @@ class AutonomyScopeApplication:
             parse_result=partial(_parse_scope_query_response, expected_workspace_id=workspace_id),
             result_statuses=(status.HTTP_200_OK,),
             workspace_id=workspace_id,
+            body=None,
+            params=None,
+            validate_result_status=None,
         )
         return result

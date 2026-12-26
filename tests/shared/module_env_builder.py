@@ -17,7 +17,6 @@ MODULE_ENV_PAYLOADS: dict[SettingsModule, dict[str, str]] = {
         "GATEWAY_ORCHESTRATION_BASE_URL": "https://orchestration.example.test",
     },
     SettingsModule.GATEWAY: {
-        "GATEWAY_FAILURE_SIMULATION_ENABLED": "false",
         "GATEWAY_SCHEDULE_DAEMON_EXECUTION_ENABLED": "false",
         "GATEWAY_MCP_REQUIRE_OAUTH": "false",
         "GATEWAY_HTTP_TIMEOUT_SECONDS": "10.0",
@@ -63,7 +62,7 @@ class ModuleEnvWorkspaceBuilder:
     def with_module_env(
         self,
         module: SettingsModule,
-        values: dict[str, str] | None = None,
+        values: dict[str, str] | None,
     ) -> Self:
         base_values = MODULE_ENV_PAYLOADS[module]
         self._module_files[module] = dict(base_values) if values is None else values
@@ -71,7 +70,7 @@ class ModuleEnvWorkspaceBuilder:
 
     def with_all_modules(self) -> Self:
         for module in SettingsModule:
-            self.with_module_env(module)
+            self.with_module_env(module, values=None)
         return self
 
     def with_legacy_dotenv(self, values: dict[str, str]) -> Self:

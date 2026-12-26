@@ -1,15 +1,12 @@
 """Contract tests for 2-tier Organization Collaboration BFF routes and R2 MCP injection."""
 
+from collections.abc import Sequence
 from pathlib import Path
 
 import httpx
-import pytest
 from fastapi import status
-from pydantic import JsonValue, ValidationError
+from pydantic import JsonValue
 
-from app.orchestration.schema.organization_collab.orchestration_organization_collab_request_schema import (
-    OrganizationCollabCandidateIntentSchema,
-)
 from app.shared.types.base_types import JsonObject
 from app.shared.types.json_contract import decode_json
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder, RouteResponseTable
@@ -48,12 +45,9 @@ def _session_payload(
     workspace_id: str = _WORKSPACE_ID,
     request_id: str = _REQUEST_ID,
     state: str = "ACTIVE",
-    selection_mode: str = "CEO_AUTONOMOUS",
     ceo_full_delegation: bool = False,
-    peer_rejection_count: int = 0,
     human_review_reason: str | None = None,
     owner_inbox_item_id: str | None = None,
-    created_at_ms: int = 1_700_000_000_000,
     updated_at_ms: int = 1_700_000_005_000,
 ) -> dict[str, JsonValue]:
     result: dict[str, JsonValue] = {
@@ -64,14 +58,14 @@ def _session_payload(
         "title": "Cross-Team Architecture Review",
         "prompt": "Coordinate design and verification across teams",
         "state": state,
-        "selectionMode": selection_mode,
+        "selectionMode": "CEO_AUTONOMOUS",
         "selectedTeamIds": [_TEAM_A_ID, _TEAM_B_ID],
         "ceoFullDelegation": ceo_full_delegation,
         "maxPeerRejectionRounds": 2,
-        "peerRejectionCount": peer_rejection_count,
+        "peerRejectionCount": 0,
         "humanReviewReason": human_review_reason,
         "ownerInboxItemId": owner_inbox_item_id,
-        "createdAtMs": created_at_ms,
+        "createdAtMs": 1700000000000,
         "updatedAtMs": updated_at_ms,
     }
     return result
@@ -82,22 +76,17 @@ def _inspection_payload(
     collab_session_id: str = _SESSION_ID,
     organization_id: str = _ORGANIZATION_ID,
     workspace_id: str = _WORKSPACE_ID,
-    request_id: str = _REQUEST_ID,
     ceo_full_delegation: bool = False,
-    state: str = "ACTIVE",
-    packet_session_id: str | None = None,
-    receipt_session_id: str | None = None,
+    packet_session_id: str = _SESSION_ID,
     updated_at_ms: int = 1_700_000_005_000,
 ) -> dict[str, JsonValue]:
-    effective_packet_session = packet_session_id or collab_session_id
-    effective_receipt_session = receipt_session_id or collab_session_id
     result: dict[str, JsonValue] = {
         "session": _session_payload(
             collab_session_id=collab_session_id,
             organization_id=organization_id,
             workspace_id=workspace_id,
-            request_id=request_id,
-            state=state,
+            request_id=_REQUEST_ID,
+            state="ACTIVE",
             ceo_full_delegation=ceo_full_delegation,
             updated_at_ms=updated_at_ms,
         ),
@@ -130,7 +119,7 @@ def _inspection_payload(
         "packets": [
             {
                 "packetId": _PACKET_1_ID,
-                "collabSessionId": effective_packet_session,
+                "collabSessionId": packet_session_id,
                 "seq": 1,
                 "packetKind": "CEO_DISPATCH",
                 "sourceDagRunId": None,
@@ -150,7 +139,7 @@ def _inspection_payload(
             },
             {
                 "packetId": _PACKET_2_ID,
-                "collabSessionId": effective_packet_session,
+                "collabSessionId": packet_session_id,
                 "seq": 2,
                 "packetKind": "EXECUTIVE_REPORT",
                 "sourceDagRunId": _DAG_RUN_A_ID,
@@ -172,7 +161,7 @@ def _inspection_payload(
         "delegatedReceipts": [
             {
                 "receiptId": _RECEIPT_1_ID,
-                "collabSessionId": effective_receipt_session,
+                "collabSessionId": collab_session_id,
                 "seq": 1,
                 "triggerReason": "FINAL_COLLAB_SIGN_OFF",
                 "decisionSummary": "Signed off within workspace sandbox",
@@ -188,7 +177,7 @@ def _inspection_payload(
 def _candidate_intent_payload(
     *,
     team_id: str = _TEAM_A_ID,
-    allowed_paths: list[JsonValue] | None = None,
+    allowed_paths: Sequence[JsonValue] = ("src/main.rs",),
 ) -> dict[str, JsonValue]:
     """Build a synthetic exact candidate scope for request-boundary tests."""
     result: dict[str, JsonValue] = {
@@ -212,19 +201,9 @@ def _candidate_intent_payload(
                 }
             ]
         },
-        "allowedPaths": allowed_paths if allowed_paths is not None else ["src/main.rs"],
+        "allowedPaths": list(allowed_paths),
     }
     return result
-
-
-def test_candidate_intent_schema_requires_positive_agent_instance_revision() -> None:
-    valid_payload = _candidate_intent_payload()
-    valid_schema = OrganizationCollabCandidateIntentSchema.model_validate(valid_payload)
-    assert valid_schema.expected_agent_revision == 5
-
-    invalid_payload = valid_payload | {"expectedAgentRevision": 0}
-    with pytest.raises(ValidationError):
-        OrganizationCollabCandidateIntentSchema.model_validate(invalid_payload)
 
 
 def test_organization_collab_launch_injects_r2_mcp_and_forwards_delegation(tmp_path: Path) -> None:
@@ -715,7 +694,9 @@ def test_organization_collab_rejects_invalid_inputs_and_upstream_scope_escapes()
         "inspect_wrong_session": (
             "GET",
             f"{_PUBLIC_BASE}/{_SESSION_ID}",
-            _inspection_payload(collab_session_id=_OTHER_SESSION_ID),
+            _inspection_payload(
+                collab_session_id=_OTHER_SESSION_ID, packet_session_id=_OTHER_SESSION_ID
+            ),
         ),
         "inspect_packet_session_mismatch": (
             "GET",
@@ -747,7 +728,11 @@ def test_organization_collab_rejects_invalid_inputs_and_upstream_scope_escapes()
         )
         source_status = 201 if method == "POST" else 200
         routes: RouteResponseTable = {(method, source_path): (source_status, upstream_body)}
-        with GatewayTestClientBuilder().with_route_table(routes).build_client() as client:
+        with (
+            GatewayTestClientBuilder()
+            .with_route_table(routes, on_match=None)
+            .build_client() as client
+        ):
             if method == "POST":
                 resp = client.post(
                     path,

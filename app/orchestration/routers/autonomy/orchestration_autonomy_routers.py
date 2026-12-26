@@ -76,7 +76,10 @@ async def list_workspace_scopes_route(
 ) -> WorkspaceScopeListResponse | OrchestrationBackendErrorResponse:
     outcome = await AutonomyScopeApplication(orchestration_calling=calling).list_scopes()
     result = orchestration_http_response(
-        outcome=outcome, response=response, response_model=WorkspaceScopeListResponse
+        outcome=outcome,
+        response=response,
+        response_model=WorkspaceScopeListResponse,
+        workspace_id=None,
     )
     return result
 

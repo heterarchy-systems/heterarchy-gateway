@@ -186,6 +186,8 @@ class OrganizationTeamApplication:
             params=filters.to_query_params(),
             result_statuses=(status.HTTP_200_OK,),
             workspace_id=workspace_id,
+            body=None,
+            validate_result_status=None,
         )
         return result
 
@@ -213,5 +215,7 @@ class OrganizationTeamApplication:
             params=filters.to_query_params(),
             result_statuses=(status.HTTP_200_OK,),
             workspace_id=workspace_id,
+            body=None,
+            validate_result_status=None,
         )
         return result

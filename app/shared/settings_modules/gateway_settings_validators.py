@@ -15,17 +15,14 @@ _DOMAIN_LABEL_PATTERN = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
 _LOOPBACK_HOST_NAMES: tuple[str, ...] = ("127.0.0.1", "localhost", "::1")
 
 
-def is_loopback_host(*, host: str | None) -> bool:
+def is_loopback_host(*, host: str) -> bool:
     """Determine whether one parsed URL host targets the local loopback interface.
 
     Args:
-        host: Extracted URL host string or None.
+        host: Extracted URL host string.
     Return:
         True when host is localhost or a loopback IP address.
     """
-    if host is None:
-        result = False
-        return result
     if host.lower() == "localhost":
         result = True
         return result
@@ -225,8 +222,6 @@ def ensure_media_dir_not_excluded(
     Args:
         console_media_dir: Validated optional staged media directory Path.
         excluded_roots: Configured excluded build root POSIX path strings.
-    Return:
-        None.
     """
     if console_media_dir is None:
         return

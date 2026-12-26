@@ -72,14 +72,19 @@ def test_file_safety_rejects_symlinks_oversized_files_and_invalid_utf8(tmp_path:
 
     assert is_regular_non_symlink_file(path=regular) is True
     assert is_regular_non_symlink_file(path=symlink) is False
-    assert read_bounded_bytes(path=regular, max_bytes=5) is None
-    assert read_bounded_bytes(path=symlink, max_bytes=100) is None
+    assert read_bounded_bytes(path=regular, max_bytes=5, allow_symlinks=False) is None
+    assert read_bounded_bytes(path=symlink, max_bytes=100, allow_symlinks=False) is None
     assert (
         read_bounded_bytes(path=symlink, max_bytes=100, allow_symlinks=True)
         == b"alpha\nbeta\ngamma\n"
     )
-    assert read_bounded_utf8_text(path=invalid_utf8, max_bytes=64) is None
-    assert read_bounded_utf8_text(path=invalid_utf8, max_bytes=64, replace_errors=True) is not None
+    assert read_bounded_utf8_text(path=invalid_utf8, max_bytes=64, allow_symlinks=False) is None
+    assert (
+        read_bounded_utf8_text(
+            path=invalid_utf8, max_bytes=64, replace_errors=True, allow_symlinks=False
+        )
+        is not None
+    )
 
     size_bytes = len(regular.read_bytes())
     assert read_bounded_tail_lines(path=regular, max_tail_bytes=11, tail_lines=2) == (
@@ -111,25 +116,31 @@ def test_wire_type_validation_and_scalar_guards_fail_closed() -> None:
     with pytest.raises(ValueError):
         require_wire_object({"a": "ok", "extra": 1}, required_keys=("a",))
     with pytest.raises(ValueError):
-        parse_wire_int(True)
+        parse_wire_int(True, label="field")
     with pytest.raises(ValueError):
-        parse_wire_bool(1)
+        parse_wire_bool(1, label="field")
 
-    assert parse_wire_uint32(0) == 0
-    assert parse_wire_uint64(2**64 - 1) == 2**64 - 1
+    assert parse_wire_uint32(0, label="field") == 0
+    assert parse_wire_uint64(2**64 - 1, label="field") == 2**64 - 1
     uid = "11111111-1111-1111-1111-111111111111"
-    assert parse_wire_uuid_tuple([uid]) == (UUID(uid),)
+    assert parse_wire_uuid_tuple([uid], label="field") == (UUID(uid),)
 
     with pytest.raises(ValueError):
         require_non_nil_uuid(UUID(int=0))
     with pytest.raises(ValueError):
-        require_non_blank_str("   ")
-    assert reject_control_chars("hello\nworld", allow_newlines=True) == "hello\nworld"
+        require_non_blank_str("   ", label="String field")
+    assert (
+        reject_control_chars("hello\nworld", allow_newlines=True, label="String field")
+        == "hello\nworld"
+    )
     with pytest.raises(ValueError):
-        reject_control_chars("hello\nworld", allow_newlines=False)
-    assert require_clean_absolute_path("  /opt/heterarchy/work  ") == "/opt/heterarchy/work"
+        reject_control_chars("hello\nworld", allow_newlines=False, label="String field")
+    assert (
+        require_clean_absolute_path("  /opt/heterarchy/work  ", label="Path")
+        == "/opt/heterarchy/work"
+    )
     with pytest.raises(ValueError):
-        require_clean_absolute_path("relative/path")
+        require_clean_absolute_path("relative/path", label="Path")
 
 
 def test_model_json_conversion_preserves_aliases_nulls_and_rejects_nonfinite() -> None:
@@ -183,12 +194,17 @@ def test_sse_streaming_frame_bounds_and_close_callback() -> None:
         data='{"ok":true}',
         event_id="1:2",
         retry_ms=2000,
+        max_frame_bytes=None,
     )
     assert frame == b'event: state_changed\nid: 1:2\nretry: 2000\ndata: {"ok":true}\n\n'
     with pytest.raises(ValueError):
-        encode_sse_frame(event="bad\nevent", data="{}")
+        encode_sse_frame(
+            event="bad\nevent", data="{}", event_id=None, retry_ms=None, max_frame_bytes=None
+        )
     with pytest.raises(ValueError):
-        encode_sse_frame(event="big", data="abcdef", max_frame_bytes=10)
+        encode_sse_frame(
+            event="big", data="abcdef", max_frame_bytes=10, event_id=None, retry_ms=None
+        )
 
     closed = False
     test_app = FastAPI()
@@ -196,7 +212,9 @@ def test_sse_streaming_frame_bounds_and_close_callback() -> None:
     @test_app.get("/stream")
     async def stream_route() -> DeadlineStreamingResponse:
         async def body() -> AsyncIterator[bytes]:
-            yield encode_sse_frame(event="tick", data="{}")
+            yield encode_sse_frame(
+                event="tick", data="{}", event_id=None, retry_ms=None, max_frame_bytes=None
+            )
 
         async def on_close() -> None:
             nonlocal closed

@@ -185,8 +185,6 @@ def _detach_runtime_logging(*, bindings: _RuntimeLoggingBindings) -> None:
 
     Args:
         bindings: Snapshot returned by _attach_runtime_logging.
-    Return:
-        None.
     """
     bindings.access_logger.removeFilter(bindings.health_filter)
     if bindings.file_handler is not None:
@@ -203,7 +201,7 @@ def _json_error_response(
     *,
     status_code: int,
     body: BaseModel,
-    retry_after: str | None = None,
+    retry_after: str | None,
 ) -> JSONResponse:
     """Serialize a validated error schema into a FastAPI JSONResponse.
 
@@ -229,6 +227,7 @@ async def _handle_forge_exception(_request: Request, exc: Exception) -> JSONResp
     result = _json_error_response(
         status_code=exc.status_code,
         body=exc.to_forge_error_response(),
+        retry_after=None,
     )
     return result
 
@@ -239,6 +238,7 @@ async def _handle_orchestration_exception(_request: Request, exc: Exception) -> 
     result = _json_error_response(
         status_code=exc.status_code,
         body=exc.to_orchestration_error_response(),
+        retry_after=None,
     )
     return result
 
@@ -269,5 +269,6 @@ async def _handle_base_exception(_request: Request, exc: Exception) -> JSONRespo
     result = _json_error_response(
         status_code=exc.status_code,
         body=exc.to_error_response(),
+        retry_after=None,
     )
     return result

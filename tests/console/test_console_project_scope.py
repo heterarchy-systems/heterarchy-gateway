@@ -15,8 +15,9 @@ from fastapi import FastAPI, HTTPException, status
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.bootstrap import create_app
+from app.bootstrap import build_gateway_app
 from app.bootstrap_providers import SharedProvider
+from app.console.application.hub import console_project_lock_registry
 from app.console.application.hub.console_project_lock_registry import KeyedProjectLockRegistry
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.shared.settings_modules.database_settings import DatabaseSettings
@@ -65,7 +66,7 @@ def _build_async_app(
     *,
     database_url: str,
     handler: AsyncRequestHandler,
-    local_auth_fallback_dir: Path | None = None,
+    local_auth_fallback_dir: Path,
 ) -> FastAPI:
     settings = (
         GatewaySettingsBuilder()
@@ -78,7 +79,7 @@ def _build_async_app(
         _AsyncMockHttpProvider(handler),
         FastapiProvider(),
     )
-    return create_app(settings, container=container)
+    return build_gateway_app(settings=settings, container=container)
 
 
 def _setup_operator_auth(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
@@ -2124,11 +2125,13 @@ def test_upsert_best_effort_failure_persists_uncertain_intent_and_zero_open_sess
         )
 
 
-def test_lock_registry_reacquires_in_global_order_when_canonical_id_changes_under_lock() -> None:
+def test_lock_registry_reacquires_in_global_order_when_canonical_id_changes_under_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Release and re-acquire in global sorted order on canonical ID change; enforce retry/wait caps."""
 
     async def exercise() -> None:
-        registry = KeyedProjectLockRegistry(default_max_retries=2, default_timeout_seconds=1.0)
+        registry = KeyedProjectLockRegistry()
         resolve_step = 0
         observed_calls: list[int] = []
 
@@ -2157,7 +2160,7 @@ def test_lock_registry_reacquires_in_global_order_when_canonical_id_changes_unde
             return (f"id:proj-{drift_counter}",)
 
         with pytest.raises(HTTPException) as retry_exc:
-            async with registry.acquire_stable(resolve_keys=endlessly_drifting, max_retries=2):
+            async with registry.acquire_stable(resolve_keys=endlessly_drifting):
                 pass
         assert retry_exc.value.status_code == status.HTTP_409_CONFLICT
         assert len(registry._slots) == 0
@@ -2165,10 +2168,10 @@ def test_lock_registry_reacquires_in_global_order_when_canonical_id_changes_unde
         # Contended lock exceeds bounded wait timeout and fails with 409 Conflict.
         async with registry.acquire_ordered(keys=("id:contended",)):
             with pytest.raises(HTTPException) as timeout_exc:
-                async with registry.acquire_ordered(
-                    keys=("id:contended",),
-                    timeout_seconds=0.03,
-                ):
+                monkeypatch.setattr(
+                    console_project_lock_registry, "_LOCK_WAIT_TIMEOUT_SECONDS", 0.03
+                )
+                async with registry.acquire_ordered(keys=("id:contended",)):
                     pass
             assert timeout_exc.value.status_code == status.HTTP_409_CONFLICT
         assert len(registry._slots) == 0

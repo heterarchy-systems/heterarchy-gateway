@@ -52,6 +52,7 @@ def upstream_error_from_exchange(*, exchange: UpstreamJsonExchange) -> Orchestra
         code=code,
         message=message,
         retryable=retryable,
+        workspace_id=None,
     )
     return result
 
@@ -82,6 +83,7 @@ def validate_discussion_response_model[SchemaT: StrictSchemaModel](
             code="ORCHESTRATION_INVALID_PAYLOAD",
             message=f"Upstream Orchestration returned invalid discussion payload ({sanitized})",
             retryable=False,
+            workspace_id=None,
         ) from error
     result = validated
     return result
@@ -95,9 +97,9 @@ async def forward_orchestration_json[SchemaT: StrictSchemaModel](
     model: type[SchemaT],
     expected_statuses: tuple[int, ...],
     policy: UpstreamExchangePolicy = DISCUSSION_DEFAULT_EXCHANGE_POLICY,
-    body: Mapping[str, JsonValue] | None = None,
-    params: Mapping[str, str] | None = None,
-    normalizer: PayloadNormalizer | None = None,
+    body: Mapping[str, JsonValue] | None,
+    params: Mapping[str, str] | None,
+    normalizer: PayloadNormalizer | None,
 ) -> SchemaT:
     """Forward one JSON operation to Orchestration, normalize if needed, and validate strictly.
 

@@ -47,7 +47,7 @@ from sqlalchemy.engine import Connection, make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from alembic import command
-from app.bootstrap import create_app
+from app.bootstrap import build_gateway_app
 from app.bootstrap_providers import SharedProvider
 from app.console.application.hub.console_schedule_runner import ConsoleScheduleRunner
 from app.console.database.console_db_engine import ConsoleDatabase
@@ -563,9 +563,9 @@ async def _wait_http_ready(
     client: httpx.AsyncClient,
     url: str,
     timeout_s: float,
-    headers: Mapping[str, str] | None = None,
-    process: asyncio.subprocess.Process | None = None,
-    log_path: Path | None = None,
+    headers: Mapping[str, str] | None,
+    process: asyncio.subprocess.Process,
+    log_path: Path,
 ) -> None:
     """Poll an HTTP health or list endpoint until it responds cleanly."""
     deadline = time.monotonic() + timeout_s
@@ -578,13 +578,13 @@ async def _wait_http_ready(
             last_error = f"status={resp.status_code} body={resp.text[:200]}"
         except httpx.HTTPError as err:
             last_error = str(err)
-        if process is not None and process.returncode is not None:
-            daemon_log = _read_log_tail(path=log_path) if log_path is not None else ""
+        if process.returncode is not None:
+            daemon_log = _read_log_tail(path=log_path)
             raise AssertionError(
                 f"Service at {url} exited with {process.returncode}: {last_error}\n{daemon_log}"
             )
         await asyncio.sleep(0.15)
-    daemon_log = _read_log_tail(path=log_path) if log_path is not None else ""
+    daemon_log = _read_log_tail(path=log_path)
     raise AssertionError(
         f"Service at {url} did not become ready within {timeout_s}s: {last_error}\n{daemon_log}"
     )
@@ -1313,7 +1313,7 @@ async def test_v21_real_multiservice_e2e(tmp_path: Path) -> None:
             .build()
         )
         gw_container = make_async_container(SharedProvider(gw_settings), FastapiProvider())
-        gw_app = create_app(gw_settings, container=gw_container)
+        gw_app = build_gateway_app(settings=gw_settings, container=gw_container)
         async with httpx.AsyncClient(timeout=httpx.Timeout(30.0)) as http:
             await _wait_http_ready(
                 client=http,
@@ -1321,6 +1321,7 @@ async def test_v21_real_multiservice_e2e(tmp_path: Path) -> None:
                 timeout_s=15.0,
                 process=cluster.runner_proc,
                 log_path=cluster.runner_log,
+                headers=None,
             )
             await _wait_http_ready(
                 client=http,

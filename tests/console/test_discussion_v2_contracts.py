@@ -768,11 +768,11 @@ def test_discussion_adr_commit_authority_invariant_and_alexandria_roundtrip(
     def handle(request: httpx.Request) -> httpx.Response:
         body: JsonValue = json.loads(request.content.decode("utf-8")) if request.content else None
         recorded.append((request.method, request.url.host, request.url.path, body))
-        if request.url.path == "/obsidian/notes/upsert":
+        if request.url.path == "/obsidian/notes/update":
             if fail_alexandria:
                 return httpx.Response(
                     status.HTTP_409_CONFLICT,
-                    json={"detail": "Duplicate note identity"},
+                    json={"detail": {"error_code": "IDENTITY_CONFLICT"}},
                 )
             return httpx.Response(
                 status.HTTP_200_OK,
@@ -866,6 +866,7 @@ def test_discussion_adr_commit_authority_invariant_and_alexandria_roundtrip(
             },
         )
         assert failed.status_code == status.HTTP_409_CONFLICT
+        assert failed.json()["message"] == "IDENTITY_CONFLICT"
         assert len(recorded) == 1
 
         fail_alexandria = False
@@ -892,13 +893,14 @@ def test_discussion_adr_commit_authority_invariant_and_alexandria_roundtrip(
 
         assert len(recorded) == 2
         assert recorded[0][0] == "POST"
-        assert recorded[0][2] == "/obsidian/notes/upsert"
+        assert recorded[0][2] == "/obsidian/notes/update"
         alex_payload = recorded[0][3]
         assert isinstance(alex_payload, dict)
         assert alex_payload["alexandria_type"] == "implementation_history"
         assert alex_payload["match_by"] == "path"
         assert alex_payload["path"] == "adrs/001-cache.md"
-        assert alex_payload["idempotency_key"] == "discussion-adr:disc-1:adr-tok-1"
+        assert alex_payload["upsert"] is True
+        assert "idempotency_key" not in alex_payload
         assert recorded[1][0] == "PATCH"
         assert recorded[1][2] == "/v1/discussions/disc-1"
 

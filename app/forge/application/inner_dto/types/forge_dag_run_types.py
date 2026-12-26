@@ -119,6 +119,7 @@ class ForgeDagRunWorkspaceReceiptResponseDict(TypedDict, total=True, closed=True
     initial_tree_blake3: str
     initial_file_count: int
     input_commit_oid: str
+    source_scope_digest: str | None
     completed: ForgeDagRunMemberOutputResponseDict | None
 
 

@@ -11,6 +11,7 @@ from app.console.schema.media.console_media_schema import (
     StageConsoleMediaResponse,
 )
 from app.console.utils.cli_utils import ensure_local_cli_chat_request
+from app.console.utils.media_staging_utils import resolve_staged_media_file
 
 router = APIRouter(
     prefix="/diagnostics/console",
@@ -48,7 +49,7 @@ def stage_console_media_route(
 )
 def read_console_media_route(media_id: str) -> FileResponse:
     """Serve one previously staged raster image with strict nosniff and CSP headers."""
-    staged_path, media_type = ConsoleMediaApplication().resolve_media_file(media_id=media_id)
+    staged_path, media_type = resolve_staged_media_file(media_id=media_id)
     result = FileResponse(
         path=staged_path,
         media_type=media_type,

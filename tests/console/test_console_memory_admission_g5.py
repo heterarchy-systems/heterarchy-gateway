@@ -7,8 +7,10 @@ from pathlib import Path
 
 import httpx
 import pytest
-from fastapi import status
+from fastapi import FastAPI, status
 
+from app.console.database.console_db_engine import ConsoleDatabase
+from app.console.database.console_memory_orm import DagMemoryAdmissionORM
 from app.shared.types.base_types import JsonObject, JsonValue
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
 
@@ -76,7 +78,7 @@ def test_g5_three_tier_admission_idempotent_replay_conflict_and_inbox_promotion(
     alexandria_upserts: list[JsonObject] = []
 
     def handle(request: httpx.Request) -> httpx.Response:
-        if request.method == "POST" and request.url.path == "/obsidian/notes/upsert":
+        if request.method == "POST" and request.url.path == "/obsidian/notes/update":
             raw: JsonValue = json.loads(request.content.decode("utf-8"))
             assert isinstance(raw, dict)
             alexandria_upserts.append(raw)
@@ -100,15 +102,28 @@ def test_g5_three_tier_admission_idempotent_replay_conflict_and_inbox_promotion(
             f"/diagnostics/console/workspaces/{_WORKSPACE_ID}"
             f"/dag-runs/{_DAG_RUN_ID}/memory-admissions"
         )
+        unknown_type = _settlement_payload()
+        candidates = unknown_type["candidates"]
+        assert isinstance(candidates, list) and isinstance(candidates[0], dict)
+        candidates[0]["alexandriaType"] = "decision"
+        refused = client.post(admit_url, json=unknown_type)
+        assert refused.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+        assert alexandria_upserts == []
+
         first = client.post(admit_url, json=_settlement_payload())
         assert first.status_code == status.HTTP_200_OK, first.text
         first_body = first.json()
         receipts = {item["candidateSlug"]: item for item in first_body["receipts"]}
 
-        # 1. ADMITTED_AUTO wrote to Alexandria with deterministic key and provenance block.
+        # 1. ADMITTED_AUTO wrote to Alexandria with a provenance block and kept its deterministic key.
         assert len(alexandria_upserts) == 1
         auto_upsert = alexandria_upserts[0]
-        assert auto_upsert["idempotency_key"] == f"dag-memory:{_DAG_RUN_ID}:cas-retry-lesson"
+        assert auto_upsert["upsert"] is True
+        assert "idempotency_key" not in auto_upsert
+        assert (
+            receipts["cas-retry-lesson"]["idempotencyKey"]
+            == f"dag-memory:{_DAG_RUN_ID}:cas-retry-lesson"
+        )
         assert f"`dagRunId`: `{_DAG_RUN_ID}`" in str(auto_upsert["body"])
         assert "10..28" in str(auto_upsert["body"])
         assert receipts["cas-retry-lesson"]["alexandriaReceipt"]["noteId"] == "note-1"
@@ -141,7 +156,20 @@ def test_g5_three_tier_admission_idempotent_replay_conflict_and_inbox_promotion(
         assert conflict.status_code == status.HTTP_409_CONFLICT
         assert conflict.json()["code"] == "MEMORY_ADMISSION_CONFLICT"
 
-        # 6. Pending Decision Inbox lists deferred candidate with provenance.
+        # 6. Pending Decision Inbox lists deferred candidate with provenance, also when the
+        # row was stored with a note type that requests no longer accept.
+        async def store_retired_note_type() -> None:
+            database = await gateway_app.state.dishka_container.get(ConsoleDatabase)
+            async with database.create_session() as session:
+                row = await session.get(DagMemoryAdmissionORM, (_DAG_RUN_ID, "adr-wire-contract"))
+                assert row is not None
+                stored = json.loads(row.candidate_json)
+                row.candidate_json = json.dumps(stored | {"alexandriaType": "decision"})
+                await session.commit()
+
+        gateway_app = client.app
+        assert isinstance(gateway_app, FastAPI) and client.portal is not None
+        client.portal.call(store_retired_note_type)
         pending = client.get("/diagnostics/console/memory-admissions/pending")
         assert pending.status_code == status.HTTP_200_OK
         pending_items = pending.json()["items"]
@@ -169,10 +197,9 @@ def test_g5_three_tier_admission_idempotent_replay_conflict_and_inbox_promotion(
         assert promoted_body["deferredStatus"] == "PROMOTED"
         assert promoted_body["alexandriaReceipt"]["noteId"] == "note-2"
         assert len(alexandria_upserts) == 2
-        assert (
-            alexandria_upserts[1]["idempotency_key"]
-            == f"dag-memory:{_DAG_RUN_ID}:adr-wire-contract"
-        )
+        assert alexandria_upserts[1]["upsert"] is True
+        assert "idempotency_key" not in alexandria_upserts[1]
+        assert promoted_body["idempotencyKey"] == f"dag-memory:{_DAG_RUN_ID}:adr-wire-contract"
 
         replay_promote = client.post(
             f"/diagnostics/console/memory-admissions/{decision_id}/decide",

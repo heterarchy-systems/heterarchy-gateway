@@ -2,10 +2,8 @@
 
 import asyncio
 import logging
-import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 
-import anyio
 import httpx
 from fastapi import status
 from pydantic import ValidationError
@@ -23,13 +21,14 @@ from app.shared.ingredient_element.gateway.console_discussion_enums import (
     DiscussionStreamEventEnum,
 )
 from app.shared.ingredient_element.gateway.sse_enums import SseHeaderNameEnum, SseMediaTypeEnum
+from app.shared.sse.owned_task import join_owned_task
 from app.shared.sse.sse_streaming import (
     SSE_KEEPALIVE_BYTES,
     DeadlineStreamingResponse,
     encode_sse_frame,
 )
 from app.shared.types.base_types import JsonValue
-from app.shared.types.http_types import is_http_error_status
+from app.shared.types.http_types import is_http_error_status, read_response_prefix
 from app.shared.types.json_contract import decode_json
 
 _LOGGER = logging.getLogger(__name__)
@@ -45,8 +44,10 @@ async def _read_upstream_admission_error(*, response: httpx.Response) -> Orchest
     Return:
         Structured OrchestrationExcept preserving status, code, message, and retryable flag.
     """
-    raw = await response.aread()
-    snippet = raw[:_MAX_ADMISSION_ERROR_BYTES]
+    snippet = await read_response_prefix(
+        response=response,
+        max_bytes=_MAX_ADMISSION_ERROR_BYTES,
+    )
     code = "ORCHESTRATION_STREAM_REJECTED"
     message = f"Orchestration rejected discussion stream with HTTP {response.status_code}"
     retryable = False
@@ -65,6 +66,7 @@ async def _read_upstream_admission_error(*, response: httpx.Response) -> Orchest
         code=code,
         message=message,
         retryable=retryable,
+        workspace_id=None,
     )
     return result
 
@@ -85,6 +87,7 @@ def _require_event_stream_content_type(*, response: httpx.Response) -> None:
             code="ORCHESTRATION_INVALID_EVENT_STREAM",
             message="Upstream Orchestration did not return a text/event-stream response",
             retryable=False,
+            workspace_id=None,
         )
 
 
@@ -93,8 +96,6 @@ async def _invoke_done_trigger(*, on_done: Callable[[], Awaitable[None]] | None)
 
     Args:
         on_done: Optional async callback verifying durable Orchestration completion records.
-    Return:
-        None.
     """
     if on_done is None:
         return
@@ -109,68 +110,35 @@ async def _run_owned_discussion_close(
     coro: Coroutine[None, None, None],
     step_label: str,
 ) -> tuple[bool, asyncio.CancelledError | None]:
-    """Run one discussion close step in an owned joined task resilient to disconnect/re-cancel.
+    """Run one discussion close step in an owned task and report whether it completed.
 
     Args:
-        coro: Async close coroutine for either upstream response or event caller.
+        coro: Close coroutine for either the upstream response or the event caller.
         step_label: Fixed diagnostic label logged when close fails.
     Return:
-        Tuple ``(closed_ok, pending_cancel_or_None)``. ``closed_ok`` is True only when
-        ``coro`` completed without error or cancellation.
+        Whether ``coro`` completed without error or cancellation, and the cancellation to
+        re-raise: the caller's own, or one raised inside ``coro`` before the deadline.
     """
-    deadline = time.monotonic() + _CLOSE_CLEANUP_BUDGET_SECONDS
-    pending_cancel: asyncio.CancelledError | None = None
-    inner_cancel: asyncio.CancelledError | None = None
-    timed_out = False
-
-    async def _guarded() -> None:
-        nonlocal inner_cancel
-        try:
-            await coro
-        except asyncio.CancelledError as err:
-            inner_cancel = err
-            raise
-
-    task = asyncio.create_task(_guarded())
-    try:
-        with anyio.CancelScope(shield=True):
-            while not task.done():
-                remaining = deadline - time.monotonic()
-                if remaining <= 0.0:
-                    timed_out = True
-                    break
-                try:
-                    await asyncio.wait({task}, timeout=remaining)
-                except asyncio.CancelledError as cancel_error:
-                    if pending_cancel is None:
-                        pending_cancel = cancel_error
-    finally:
-        if not task.done():
-            task.cancel()
-            with anyio.CancelScope(shield=True):
-                while not task.done():
-                    try:
-                        await asyncio.wait({task})
-                    except asyncio.CancelledError as cancel_error:
-                        if pending_cancel is None:
-                            pending_cancel = cancel_error
-
+    task = asyncio.create_task(coro)
+    timed_out, pending_cancel = await join_owned_task(
+        task=task,
+        timeout_seconds=_CLOSE_CLEANUP_BUDGET_SECONDS,
+    )
     if task.cancelled():
-        if pending_cancel is None and not timed_out and inner_cancel is not None:
-            pending_cancel = inner_cancel
+        if pending_cancel is None and not timed_out:
+            try:
+                task.result()
+            except asyncio.CancelledError as error:
+                pending_cancel = error
         return (False, pending_cancel)
-
     task_error = task.exception()
-    if isinstance(task_error, BaseException) and not isinstance(task_error, Exception):
-        raise task_error
-    if isinstance(task_error, Exception):
+    if task_error is not None:
         _LOGGER.warning(
             "discussion_stream_close_failed step=%s error_type=%s",
             step_label,
             type(task_error).__name__,
         )
-        return (False, pending_cancel)
-    return (True, pending_cancel)
+    return (task_error is None, pending_cancel)
 
 
 class _DiscussionStreamCleanup:
@@ -268,7 +236,7 @@ async def _relay_discussion_frames(
     *,
     cleanup: _DiscussionStreamCleanup,
     response: httpx.Response,
-    on_done: Callable[[], Awaitable[None]] | None = None,
+    on_done: Callable[[], Awaitable[None]] | None,
 ) -> AsyncIterator[bytes]:
     """Incrementally decode and re-encode upstream Orchestration SSE frames.
 
@@ -295,6 +263,8 @@ async def _relay_discussion_frames(
                     event=frame.event_name,
                     data=frame.data,
                     max_frame_bytes=int(DiscussionBudgetEnum.SSE_MAX_FRAME_BYTES),
+                    event_id=None,
+                    retry_ms=None,
                 )
         trailing = parser.flush_pending()
         if trailing is not None:
@@ -305,6 +275,8 @@ async def _relay_discussion_frames(
                 event=trailing.event_name,
                 data=trailing.data,
                 max_frame_bytes=int(DiscussionBudgetEnum.SSE_MAX_FRAME_BYTES),
+                event_id=None,
+                retry_ms=None,
             )
     finally:
         await cleanup.close_all()
@@ -315,7 +287,7 @@ async def _open_validated_discussion_sse_response(
     calling: OrchestrationEventCalling,
     open_stream: Callable[[], Awaitable[httpx.Response]],
     stream_label: str,
-    on_done: Callable[[], Awaitable[None]] | None = None,
+    on_done: Callable[[], Awaitable[None]] | None,
 ) -> DeadlineStreamingResponse:
     """Open, admit, and wrap one upstream Discussion SSE stream into DeadlineStreamingResponse.
 
@@ -338,6 +310,7 @@ async def _open_validated_discussion_sse_response(
                 code="ORCHESTRATION_UNEXPECTED_STREAM_STATUS",
                 message=f"Upstream Orchestration returned an unexpected {stream_label} status",
                 retryable=False,
+                workspace_id=None,
             )
         _require_event_stream_content_type(response=response)
     except httpx.TimeoutException as error:
@@ -347,6 +320,7 @@ async def _open_validated_discussion_sse_response(
             code="ORCHESTRATION_TIMEOUT",
             message=f"Upstream Orchestration {stream_label} timed out before admission",
             retryable=True,
+            workspace_id=None,
         ) from error
     except httpx.HTTPError as error:
         await _DiscussionStreamCleanup(calling=calling, response=response).close_all()
@@ -355,6 +329,7 @@ async def _open_validated_discussion_sse_response(
             code="ORCHESTRATION_UNAVAILABLE",
             message=f"Upstream Orchestration {stream_label} transport failed",
             retryable=True,
+            workspace_id=None,
         ) from error
     except BaseException as error:
         try:
@@ -382,14 +357,14 @@ async def open_discussion_stream_response(
     *,
     calling: OrchestrationEventCalling,
     session_id: str,
-    on_done: Callable[[], Awaitable[None]] | None = None,
+    on_done: Callable[[], Awaitable[None]],
 ) -> DeadlineStreamingResponse:
     """Open and validate an Orchestration discussion SSE stream before returning headers.
 
     Args:
         calling: Request-scoped Orchestration event stream caller.
         session_id: Target Discussion session identifier.
-        on_done: Optional async trigger fired on ``done`` to verify authoritative completions.
+        on_done: Async trigger fired on ``done`` to verify authoritative completions.
     Return:
         DeadlineStreamingResponse streaming validated frames until completion or disconnect.
     """
@@ -429,5 +404,6 @@ async def open_discussion_plan_handoff_stream_response(
             body=body,
         ),
         stream_label="discussion plan-handoff stream",
+        on_done=None,
     )
     return result

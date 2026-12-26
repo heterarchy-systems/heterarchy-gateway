@@ -52,14 +52,13 @@ def encode_event_frame(frame: RealtimeEventFrameDto) -> bytes:
     Return:
         Complete SSE event bytes.
     """
-    if frame.event_name is not RealtimeSseEventNameEnum.STATE_CHANGED:
-        raise ValueError("Realtime event frame has an unexpected SSE event name")
     data = encode_json(value=validate_json_object(value=frame.event.to_dict())).decode("utf-8")
     result = encode_shared_sse_frame(
-        event=frame.event_name.value,
+        event=RealtimeSseEventNameEnum.STATE_CHANGED.value,
         data=data,
         event_id=frame.cursor,
         max_frame_bytes=RealtimeFrameByteLimitEnum.MAX_BYTES,
+        retry_ms=None,
     )
     return result
 
@@ -72,14 +71,13 @@ def encode_resync_frame(frame: RealtimeResyncFrameDto) -> bytes:
     Return:
         Complete terminal SSE event bytes.
     """
-    if frame.event_name is not RealtimeSseEventNameEnum.RESYNC_REQUIRED:
-        raise ValueError("Realtime resync frame has an unexpected SSE event name")
     data = encode_json(value=validate_json_object(value=frame.resync.to_dict())).decode("utf-8")
     result = encode_shared_sse_frame(
-        event=frame.event_name.value,
+        event=RealtimeSseEventNameEnum.RESYNC_REQUIRED.value,
         data=data,
         retry_ms=frame.retry_ms,
         max_frame_bytes=RealtimeFrameByteLimitEnum.MAX_BYTES,
+        event_id=None,
     )
     return result
 
@@ -214,18 +212,6 @@ class RealtimeSseFrameParser:
                 return None
         return None
 
-    def _consume_complete_line(self, line: bytes) -> list[RealtimeSseFrameDto]:
-        """Return frames completed by one terminated line.
-
-        Args:
-            line: One line without its LF terminator.
-        Return:
-            Zero or one completed frames.
-        """
-        frame = self._consume_line(line=line)
-        result = [] if frame is None else [frame]
-        return result
-
     def _append_partial_line(self, part: bytes) -> None:
         """Accumulate an incomplete line after enforcing its byte bound.
 
@@ -312,9 +298,7 @@ class RealtimeSseFrameParser:
         )
         cursor = f"{event.epoch}:{event.sequence}"
         result = RealtimeEventFrameDto(
-            event_name=RealtimeSseEventNameEnum.STATE_CHANGED,
             cursor=cursor,
-            sequence=event.sequence,
             event=event,
         )
         return result
@@ -349,7 +333,6 @@ class RealtimeSseFrameParser:
             last_delivered_sequence=schema.last_delivered_sequence,
         )
         result = RealtimeResyncFrameDto(
-            event_name=RealtimeSseEventNameEnum.RESYNC_REQUIRED,
             retry_ms=retry_ms,
             resync=notice,
         )
@@ -366,28 +349,26 @@ class RealtimeSseFrameParser:
         if len(chunk) > RealtimeSourceChunkByteLimitEnum.MAX_BYTES:
             raise ValueError("Realtime SSE source chunk exceeded its byte limit")
         frames: list[RealtimeSseFrameDto] = []
-        parts = chunk.split(b"\n")
-        for index, part in enumerate(parts):
-            if index < len(parts) - 1:
-                line = bytes(self._buffer) + part
-                self._buffer.clear()
-                frames.extend(self._consume_complete_line(line=line))
-                continue
-            self._append_partial_line(part=part)
+        *lines, tail = chunk.split(b"\n")
+        for part in lines:
+            line = bytes(self._buffer) + part
+            self._buffer.clear()
+            frame = self._consume_line(line=line)
+            if frame is not None:
+                frames.append(frame)
+        self._append_partial_line(part=tail)
         return frames
 
-    def finish(self) -> list[RealtimeSseFrameDto]:
+    def finish(self) -> None:
         """Reject a truncated final frame without advancing its cursor.
 
         Args:
             None.
         Return:
-            No frames because only blank-line-terminated source frames dispatch.
+            None.
         """
         has_unterminated_frame = bool(
             self._buffer or self._frame_size or self._data_lines or self._comment_lines
         )
         if has_unterminated_frame:
             raise ValueError("Realtime SSE stream ended inside a frame")
-        result: list[RealtimeSseFrameDto] = []
-        return result

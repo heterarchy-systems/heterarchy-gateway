@@ -43,8 +43,6 @@ def validate_redacted_env_keys(*, env_keys: list[str]) -> None:
 
     Args:
         env_keys: Candidate environment variable key names permitted for forwarding.
-    Return:
-        None.
     """
     seen: set[str] = set()
     for raw_key in env_keys:
@@ -75,8 +73,6 @@ def validate_stdio_transport(
         command: Executable binary or command path.
         args: Ordered stdio command arguments.
         url: Must be None for stdio transport.
-    Return:
-        None.
     """
     if url is not None:
         raise ValueError("stdio MCP server must not specify url")
@@ -107,8 +103,6 @@ def validate_http_transport(
         command: Must be None for streamable_http transport.
         args: Must be empty for streamable_http transport.
         url: Upstream Streamable HTTP endpoint URL.
-    Return:
-        None.
     """
     if command is not None or args:
         raise ValueError("streamable_http MCP server must not specify command or args")
@@ -189,8 +183,6 @@ def validate_mcp_server_payload(
         scope: Closed applicability scope (global or workspace).
         workspace_ids: Canonical non-nil workspace UUIDs bound when scope is workspace.
         description: Optional summary text.
-    Return:
-        None.
     """
     validate_mcp_server_id(server_id=server_id)
     if display_name is not None:

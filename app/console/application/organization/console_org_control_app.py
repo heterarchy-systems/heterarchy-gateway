@@ -101,6 +101,7 @@ def _require_organization_workspace_id(*, workspace_id: UUID | None) -> UUID:
             code="orchestration_invalid_payload",
             message="Organization Workspace is required to confirm DAG-run state",
             retryable=False,
+            workspace_id=None,
         )
     return workspace_id
 

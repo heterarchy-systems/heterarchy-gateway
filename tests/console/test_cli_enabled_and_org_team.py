@@ -287,7 +287,7 @@ def _build_client(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     backend: _IntegratedMockBackend,
-    database_url: str | None = None,
+    database_url: str | None,
 ) -> TestClient:
     """Build an isolated TestClient with local operator token and mock backend."""
     state_dir = tmp_path / "state"
@@ -395,7 +395,12 @@ def test_disabled_cli_blocks_chat_discussion_and_dag_launch_and_unions_excluded_
 ) -> None:
     """Verify 422 CLI_PROVIDER_DISABLED across Chat, Discussion, and DAG Launch plus auto-exclusion."""
     backend = _IntegratedMockBackend()
-    with _build_client(tmp_path=tmp_path, monkeypatch=monkeypatch, backend=backend) as client:
+    with _build_client(
+        tmp_path=tmp_path,
+        monkeypatch=monkeypatch,
+        backend=backend,
+        database_url=None,
+    ) as client:
         toggle = client.post(
             "/diagnostics/console/cli/enabled",
             headers=_LOOPBACK_HEADERS,
@@ -540,7 +545,12 @@ def test_console_dag_run_launch_forwards_and_reads_back_team_id(
     """Verify Organization teamId forwarding, DagRunSchema readback, omission default, and nil rejection."""
     backend = _IntegratedMockBackend()
     launch_endpoint = f"/diagnostics/console/workspaces/{_WORKSPACE_ID}/dag-runs/launch"
-    with _build_client(tmp_path=tmp_path, monkeypatch=monkeypatch, backend=backend) as client:
+    with _build_client(
+        tmp_path=tmp_path,
+        monkeypatch=monkeypatch,
+        backend=backend,
+        database_url=None,
+    ) as client:
         # 1) Launching with teamId forwards teamId to Orchestration and reads back run.teamId.
         with_team = client.post(
             launch_endpoint,

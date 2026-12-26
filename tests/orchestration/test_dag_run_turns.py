@@ -11,8 +11,8 @@ from fastapi.testclient import TestClient
 from pydantic import JsonValue, TypeAdapter
 
 from app.orchestration.application.dag_run.dag_run_turn_app import (
+    DAG_RUN_DISPATCH_EXCHANGE_POLICY,
     DagRunTurnApplication,
-    build_dispatch_exchange_policy,
 )
 from app.orchestration.schema.dag_run.orchestration_dag_run_turn_schema import (
     DispatchDagRunTurnRequest,
@@ -39,17 +39,14 @@ _TOKEN_ID = "00000000-0000-7000-8000-000000000015"  # noqa: S105 - principal fix
 
 def _member_payload(
     *,
-    member_id: str = _MEMBER_ID,
     member_state: str = "WORKING",
-    workspace_id: str = _WORKSPACE_ID,
-    dag_run_id: str = _RUN_ID,
     execution_preference: JsonValue | None = None,
 ) -> dict[str, JsonValue]:
     """Build a source-shaped member with legal omitted nullable fields."""
     result: dict[str, JsonValue] = {
-        "memberId": member_id,
-        "dagRunId": dag_run_id,
-        "workspaceId": workspace_id,
+        "memberId": _MEMBER_ID,
+        "dagRunId": _RUN_ID,
+        "workspaceId": _WORKSPACE_ID,
         "rosterName": "worker-1",
         "roleKind": "WORKER",
         "spawnDepth": 0,
@@ -196,7 +193,7 @@ def _model_switch_payload() -> dict[str, JsonValue]:
 def _build_client(
     routes: RouteResponseTable,
     *,
-    on_match: Callable[[httpx.Request], None] | None = None,
+    on_match: Callable[[httpx.Request], None] | None,
 ) -> TestClient:
     """Build an isolated Gateway test client and upstream route table."""
     return (
@@ -312,7 +309,7 @@ def test_dispatch_turn_forwards_member_execution_preference() -> None:
         member_state="WAITING",
         execution_preference=preference,
     )
-    client = _build_client({("POST", source_path): (200, payload)})
+    client = _build_client({("POST", source_path): (200, payload)}, on_match=None)
     with client:
         response = client.post(request_path, json=request_body)
 
@@ -371,7 +368,7 @@ def test_turn_routes_preserve_typed_backend_409_rejections() -> None:
         "retryable": False,
     }
     for case_id, (request_path, source_path, body, _) in _request_cases().items():
-        client = _build_client({("POST", source_path): (409, rejection)})
+        client = _build_client({("POST", source_path): (409, rejection)}, on_match=None)
         with client:
             response = client.post(request_path, json=body)
 
@@ -387,7 +384,7 @@ def test_dag_run_dispatch_preserves_gateway_timeout_status() -> None:
         "message": "DAG-run dispatch exceeded its bounded deadline.",
         "retryable": True,
     }
-    client = _build_client({("POST", source_path): (504, timeout)})
+    client = _build_client({("POST", source_path): (504, timeout)}, on_match=None)
     with client:
         response = client.post(request_path, json=body)
 
@@ -669,7 +666,7 @@ def test_turn_routes_reject_correlated_source_identity_mismatches() -> None:
     }
     for case_id, (route_id, payload) in mismatch_cases.items():
         request_path, source_path, body, _ = cases[route_id]
-        client = _build_client({("POST", source_path): (200, payload)})
+        client = _build_client({("POST", source_path): (200, payload)}, on_match=None)
         with client:
             response = client.post(request_path, json=body)
 
@@ -718,7 +715,7 @@ def test_turn_routes_reject_bad_identity_overflow_and_non_boolean_inputs() -> No
         "subagents_null": (request_path, bad_subagents_null),
     }
     for case_id, (path, body) in cases.items():
-        client = _build_client({})
+        client = _build_client({}, on_match=None)
         with client:
             response = client.post(path, json=body)
         assert response.status_code == 422, case_id
@@ -767,14 +764,11 @@ def test_dispatch_turn_forwards_omitted_and_explicit_allow_subagents() -> None:
 
 def test_dispatch_exchange_disables_turn_execution_deadline() -> None:
     """Ensure DAG-run turn dispatches do not arm an upstream wall-clock read timeout."""
-    _, _, request_body, _ = _request_cases()["dispatch"]
-    adapter = TypeAdapter(DispatchDagRunTurnRequest)
-    default_request = adapter.validate_python(request_body)
-    default_policy = build_dispatch_exchange_policy(default_request, 120.0)
-    assert default_policy.timeout_seconds is None
-    assert default_policy.unbounded_read_timeout is True
-    assert default_policy.max_request_bytes == 131_072
-    assert default_policy.max_response_bytes == 2_097_152
+    policy = DAG_RUN_DISPATCH_EXCHANGE_POLICY
+    assert policy.timeout_seconds is None
+    assert policy.unbounded_read_timeout is True
+    assert policy.max_request_bytes == 131_072
+    assert policy.max_response_bytes == 2_097_152
 
 
 class _CancellationTransport(httpx.AsyncBaseTransport):
@@ -800,7 +794,9 @@ def test_turn_application_propagates_transport_cancellation() -> None:
     async def execute() -> None:
         transport = _CancellationTransport()
         async with httpx.AsyncClient(transport=transport, timeout=1.0) as client:
-            calling = OrchestrationCalling(client, "http://orchestration.test", authorization=None)
+            calling = OrchestrationCalling(
+                client, "http://orchestration.test", authorization=None, trace=None, session_id=None
+            )
             application = DagRunTurnApplication(calling)
             request = adapter.validate_python(dispatch_body)
             await application.dispatch_turn(
@@ -808,7 +804,6 @@ def test_turn_application_propagates_transport_cancellation() -> None:
                 UUID(_RUN_ID),
                 UUID(_MEMBER_ID),
                 request,
-                120.0,
             )
 
     with pytest.raises(asyncio.CancelledError):

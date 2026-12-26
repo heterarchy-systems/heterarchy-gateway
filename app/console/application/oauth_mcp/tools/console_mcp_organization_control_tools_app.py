@@ -31,8 +31,6 @@ STOP_ORGANIZATION_DESCRIPTION = (
 def stop_organization_team_input_schema() -> McpToolInputSchema:
     """Build input schema for heterarchy_stop_organization_team.
 
-    Args:
-        None.
     Return:
         McpToolInputSchema accepting organization_id, team_id, and optional pause_schedules.
     """
@@ -60,8 +58,6 @@ def stop_organization_team_input_schema() -> McpToolInputSchema:
 def stop_organization_input_schema() -> McpToolInputSchema:
     """Build input schema for heterarchy_stop_organization.
 
-    Args:
-        None.
     Return:
         McpToolInputSchema accepting organization_id and optional pause_schedules.
     """

@@ -82,6 +82,9 @@ class ProfileApplication:
             ),
             body=command.to_dict(),
             result_statuses=(status.HTTP_200_OK, status.HTTP_201_CREATED),
+            params=None,
+            validate_result_status=None,
+            workspace_id=None,
         )
         return result
 
@@ -103,6 +106,9 @@ class ProfileApplication:
             path="/internal/v1/agent-profiles",
             parse_result=partial(parse_profile_list_result, result_limit=result_limit),
             params=filters.to_query_params(),
+            body=None,
+            validate_result_status=None,
+            workspace_id=None,
         )
         return result
 
@@ -122,6 +128,10 @@ class ProfileApplication:
             method="GET",
             path=f"/internal/v1/agent-profiles/{profile_id}",
             parse_result=partial(parse_profile_result, expected_profile_id=profile_id),
+            body=None,
+            params=None,
+            validate_result_status=None,
+            workspace_id=None,
         )
         return result
 
@@ -152,6 +162,9 @@ class ProfileApplication:
                 expected_configuration=expected_configuration,
             ),
             body=command.to_dict(),
+            params=None,
+            validate_result_status=None,
+            workspace_id=None,
         )
         return result
 
@@ -229,5 +242,8 @@ async def _execute_lifecycle_profile(
             expected_state=target_state,
         ),
         body=command.to_dict(),
+        params=None,
+        validate_result_status=None,
+        workspace_id=None,
     )
     return result

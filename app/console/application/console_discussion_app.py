@@ -157,6 +157,7 @@ class ConsoleDiscussionApplication:
             expected_statuses=(status.HTTP_200_OK,),
             params=params,
             normalizer=lambda payload: normalize_discussion_harness_payload(payload=payload),
+            body=None,
         )
         return result
 
@@ -182,6 +183,7 @@ class ConsoleDiscussionApplication:
             expected_statuses=(status.HTTP_200_OK,),
             params=params,
             normalizer=lambda payload: normalize_discussion_list_payload(payload=payload),
+            body=None,
         )
         return result
 
@@ -190,8 +192,8 @@ class ConsoleDiscussionApplication:
         *,
         request: CreateDiscussionRequest,
         session: AsyncSession,
-        global_skill_roots: tuple[str, ...] = (),
-        plugin_skill_roots: tuple[str, ...] = (),
+        global_skill_roots: tuple[str, ...],
+        plugin_skill_roots: tuple[str, ...],
     ) -> DiscussionSessionResponse:
         """Resolve attached skill contents locally (fail-closed) and create an Orchestration Discussion.
 
@@ -217,6 +219,7 @@ class ConsoleDiscussionApplication:
             expected_statuses=(status.HTTP_201_CREATED, status.HTTP_200_OK),
             body=raw_body,
             normalizer=lambda payload: normalize_discussion_session_payload(payload=payload),
+            params=None,
         )
         return result
 
@@ -236,6 +239,8 @@ class ConsoleDiscussionApplication:
             model=DiscussionSessionResponse,
             expected_statuses=(status.HTTP_200_OK,),
             normalizer=lambda payload: normalize_discussion_session_payload(payload=payload),
+            body=None,
+            params=None,
         )
         return result
 
@@ -265,6 +270,7 @@ class ConsoleDiscussionApplication:
             expected_statuses=(status.HTTP_200_OK,),
             body=body,
             normalizer=lambda payload: normalize_discussion_session_payload(payload=payload),
+            params=None,
         )
         return result
 
@@ -283,6 +289,9 @@ class ConsoleDiscussionApplication:
             path=f"/v1/discussions/{segment}",
             model=DiscussionDeleteResponse,
             expected_statuses=(status.HTTP_200_OK,),
+            body=None,
+            params=None,
+            normalizer=None,
         )
         return result
 
@@ -314,6 +323,7 @@ class ConsoleDiscussionApplication:
             expected_statuses=(status.HTTP_200_OK, status.HTTP_202_ACCEPTED),
             body=body,
             normalizer=lambda payload: normalize_discussion_session_payload(payload=payload),
+            params=None,
         )
         return result
 
@@ -334,5 +344,6 @@ class ConsoleDiscussionApplication:
             expected_statuses=(status.HTTP_200_OK,),
             body={},
             normalizer=lambda payload: normalize_discussion_session_payload(payload=payload),
+            params=None,
         )
         return result

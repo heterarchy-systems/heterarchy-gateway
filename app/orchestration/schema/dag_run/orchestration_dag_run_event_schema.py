@@ -28,7 +28,11 @@ from app.orchestration.schema.types.dag_run_types import (
 from app.orchestration.schema.types.orchestration_types import UInt32, UInt64
 from app.shared.base_schema import StrictSchemaModel
 from app.shared.ingredient_element.orchestration.dag_run_enums import DagRunConvergenceTargetEnum
-from app.shared.types.wire_scalar_types import WireUUID, require_non_blank_str
+from app.shared.types.wire_scalar_types import (
+    WireUUID,
+    fill_optional_wire_keys,
+    require_non_blank_str,
+)
 
 type _NonBlankDagRunText = Annotated[
     str,
@@ -65,11 +69,10 @@ class PostDagRunEventRequest(StrictSchemaModel):
         Return:
             Normalized payload ready for strict validation.
         """
-        if not isinstance(value, dict):
-            return value
-        normalized = dict(value)
-        normalized.setdefault("authorMemberId", None)
-        result: JsonValue = normalized
+        result = fill_optional_wire_keys(
+            value=value,
+            defaults=(("authorMemberId", None),),
+        )
         return result
 
     def to_inner_dto(self) -> PostDagRunEventCommandDto:
@@ -170,11 +173,10 @@ class RecordDagRunVerdictRequest(StrictSchemaModel):
         Return:
             Normalized payload ready for strict validation.
         """
-        if not isinstance(value, dict):
-            return value
-        normalized = dict(value)
-        normalized.setdefault("panelId", None)
-        result: JsonValue = normalized
+        result = fill_optional_wire_keys(
+            value=value,
+            defaults=(("panelId", None),),
+        )
         return result
 
     def to_inner_dto(self) -> RecordDagRunVerdictCommandDto:
@@ -240,11 +242,10 @@ class ConvergeDagRunRequest(StrictSchemaModel):
         Return:
             Normalized payload ready for strict validation.
         """
-        if not isinstance(value, dict):
-            return value
-        normalized = dict(value)
-        normalized.setdefault("targetState", None)
-        result: JsonValue = normalized
+        result = fill_optional_wire_keys(
+            value=value,
+            defaults=(("targetState", None),),
+        )
         return result
 
     @model_validator(mode="after")
@@ -360,11 +361,10 @@ class DagRunEventsPageResponse(StrictSchemaModel):
         Return:
             Normalized payload ready for strict validation.
         """
-        if not isinstance(value, dict):
-            return value
-        normalized = dict(value)
-        normalized.setdefault("nextAfterSeq", None)
-        result: JsonValue = normalized
+        result = fill_optional_wire_keys(
+            value=value,
+            defaults=(("nextAfterSeq", None),),
+        )
         return result
 
 
@@ -388,9 +388,8 @@ class ConvergeDagRunResponse(StrictSchemaModel):
         Return:
             Normalized payload ready for strict validation.
         """
-        if not isinstance(value, dict):
-            return value
-        normalized = dict(value)
-        normalized.setdefault("gate", None)
-        result: JsonValue = normalized
+        result = fill_optional_wire_keys(
+            value=value,
+            defaults=(("gate", None),),
+        )
         return result

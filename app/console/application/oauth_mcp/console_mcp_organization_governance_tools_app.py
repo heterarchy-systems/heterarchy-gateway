@@ -88,8 +88,6 @@ _SELECTION_ID_PROPERTY = McpToolPropertySchema(
 def team_governance_input_schema() -> McpToolInputSchema:
     """Input schema of heterarchy_get_team_governance.
 
-    Args:
-        None.
     Return:
         McpToolInputSchema requiring organization_id and team_id.
     """
@@ -108,8 +106,6 @@ def team_governance_input_schema() -> McpToolInputSchema:
 def team_motion_input_schema() -> McpToolInputSchema:
     """Input schema of heterarchy_get_team_motion.
 
-    Args:
-        None.
     Return:
         McpToolInputSchema requiring organization_id, team_id and motion_id.
     """
@@ -129,8 +125,6 @@ def team_motion_input_schema() -> McpToolInputSchema:
 def team_successor_selection_input_schema() -> McpToolInputSchema:
     """Input schema of heterarchy_get_team_successor_selection.
 
-    Args:
-        None.
     Return:
         McpToolInputSchema requiring organization_id, team_id and selection_id.
     """

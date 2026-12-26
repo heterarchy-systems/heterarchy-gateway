@@ -15,7 +15,7 @@ from app.console.application.hub.console_project_lock_registry import KeyedProje
 from app.console.application.hub.console_schedule_receipt_app import claim_schedule_occurrence
 from app.console.application.hub.console_scheduled_run_app import load_pending_occurrences
 from app.console.application.hub.schedule.console_schedule_continuity_app import (
-    extract_discussion_result_summary,
+    ScheduledRunContext,
     inject_prior_summary_prefix,
     load_prior_occurrence_context,
     merge_scheduled_skills,
@@ -37,11 +37,11 @@ from app.console.application.hub.schedule.console_schedule_native_team_app impor
 )
 from app.console.application.hub.schedule.console_schedule_reconciler_app import (
     INTERRUPTED_OCCURRENCE_STATUSES,
+    OccurrenceTaskTracker,
     monitor_discussion_until_terminal,
-    reconcile_interrupted_schedule_occurrences,
+    report_discussion_if_terminal,
 )
 from app.console.application.hub.schedule.console_schedule_team_app import (
-    apply_live_team_leader_to_chat_request,
     apply_live_team_roster_to_discussion_request,
 )
 from app.console.application.hub.schedule.liveness.console_schedule_liveness_app import (
@@ -85,16 +85,25 @@ from app.shared.ingredient_element.gateway.console_hub_enums import (
 )
 from app.shared.settings_modules.gateway_settings import GatewayRuntimeSettings
 
-__all__ = [
-    "reconcile_interrupted_schedule_occurrences",
-    "spawn_pending_schedule_occurrences",
-]
-
 _LOGGER = logging.getLogger(__name__)
 _UNCERTAIN_CHAT_CODES = {
     ConsoleChatErrorCodeEnum.CLI_TIMEOUT.value,
     ConsoleChatErrorCodeEnum.CLI_ROUTE_UNAVAILABLE.value,
 }
+
+
+def _build_tick_prompt(*, base_text: str, run_ctx: ScheduledRunContext) -> str:
+    """Prefix the prior tick summary, then apply safe-mode and full-audit instructions."""
+    prompt = inject_prior_summary_prefix(
+        base_text=base_text,
+        prior_summary=run_ctx.prior_summary,
+        prior_completed_at_ms=run_ctx.prior_completed_at_ms,
+    )
+    if run_ctx.safe_mode_tick:
+        prompt = build_safe_mode_tick_prompt(base_text=prompt)
+    if run_ctx.forced_full_audit:
+        prompt = build_forced_full_audit_prompt(base_text=prompt)
+    return prompt
 
 
 async def _execute_claimed_chat(
@@ -117,8 +126,6 @@ async def _execute_claimed_chat(
         pending: Claimed PendingScheduleRun metadata.
         claim_token: Active occurrence claim UUID string.
         action: Validated ScheduledChatAction payload.
-    Return:
-        None.
     """
     if action.request.workspace_id != pending.workspace_id:
         raise ScheduleBlockedPreflightError("Scheduled chat workspace does not match occurrence")
@@ -135,39 +142,17 @@ async def _execute_claimed_chat(
         team_id=run_ctx.team_id,
         cron_expression=run_ctx.cron_expression,
     )
-    effective_message = inject_prior_summary_prefix(
-        base_text=action.request.message,
-        prior_summary=run_ctx.prior_summary,
-        prior_completed_at_ms=run_ctx.prior_completed_at_ms,
-    )
-    if run_ctx.safe_mode_tick:
-        effective_message = build_safe_mode_tick_prompt(base_text=effective_message)
-    if run_ctx.forced_full_audit:
-        effective_message = build_forced_full_audit_prompt(base_text=effective_message)
+    effective_message = _build_tick_prompt(base_text=action.request.message, run_ctx=run_ctx)
     merged_skills = merge_scheduled_skills(
         base_skills=action.request.attached_skills,
         extra_skills=pending.skill_ids,
     )
     req = action.request
-    base_chat_req = ConsoleChatRequest(
-        thread_id=effective_thread_id,
-        workspace_id=req.workspace_id,
-        workspace_name=req.workspace_name,
-        workspace_path=req.workspace_path,
-        message=effective_message,
-        model_id=req.model_id,
-        provider=req.provider,
-        effect=req.effect,
-        fast_mode=req.fast_mode,
-        enable_web_search=req.enable_web_search,
-        approval_mode=req.approval_mode,
-        attached_skills=tuple(merged_skills),
-        image_paths=req.image_paths,
-    )
     native_target = parse_native_team_target(
         organization_id=run_ctx.organization_id,
         team_id=run_ctx.team_id,
     )
+    model_id, provider, effect = req.model_id, req.provider, req.effect
     if native_target is not None:
         async with database.create_session() as cli_session:
             enabled_map = await load_cli_enabled_map(session=cli_session)
@@ -179,28 +164,24 @@ async def _execute_claimed_chat(
             enabled_map=enabled_map,
             for_preflight=True,
         )
-        chat_request = ConsoleChatRequest(
-            thread_id=base_chat_req.thread_id,
-            workspace_id=base_chat_req.workspace_id,
-            workspace_name=base_chat_req.workspace_name,
-            workspace_path=base_chat_req.workspace_path,
-            message=base_chat_req.message,
-            model_id=organizer.model_id,
-            provider=ConsoleCliProviderEnum(organizer.provider),
-            effect=organizer.effect,
-            fast_mode=base_chat_req.fast_mode,
-            enable_web_search=base_chat_req.enable_web_search,
-            approval_mode=base_chat_req.approval_mode,
-            attached_skills=base_chat_req.attached_skills,
-            image_paths=base_chat_req.image_paths,
-        )
-    else:
-        chat_request = await apply_live_team_leader_to_chat_request(
-            request=base_chat_req,
-            workspace_id=pending.workspace_id,
-            team_id=run_ctx.team_id,
-            orchestration_calling=orchestration_calling,
-        )
+        model_id = organizer.model_id
+        provider = ConsoleCliProviderEnum(organizer.provider)
+        effect = organizer.effect
+    chat_request = ConsoleChatRequest(
+        thread_id=effective_thread_id,
+        workspace_id=req.workspace_id,
+        workspace_name=req.workspace_name,
+        workspace_path=req.workspace_path,
+        message=effective_message,
+        model_id=model_id,
+        provider=provider,
+        effect=effect,
+        fast_mode=req.fast_mode,
+        enable_web_search=req.enable_web_search,
+        approval_mode=req.approval_mode,
+        attached_skills=tuple(merged_skills),
+        image_paths=req.image_paths,
+    )
     response = await run_chat_turn_with_database(
         database=database,
         request=chat_request,
@@ -236,6 +217,7 @@ async def _execute_claimed_chat(
         execution_id=response.turn_id,
         error=chat_error,
         result_summary=chat_summary,
+        settlement_quality=None,
     )
 
 
@@ -257,8 +239,6 @@ async def _execute_claimed_discussion(
         pending: Claimed PendingScheduleRun metadata.
         claim_token: Active occurrence claim UUID string.
         action: Validated ScheduledDiscussionAction payload.
-    Return:
-        None.
     """
     if action.request.workspace_id != pending.workspace_id:
         raise ScheduleBlockedPreflightError(
@@ -271,15 +251,7 @@ async def _execute_claimed_discussion(
         schedule_id=pending.occurrence.schedule_id,
         current_occurrence_id=occurrence_id,
     )
-    effective_goal = inject_prior_summary_prefix(
-        base_text=action.request.goal,
-        prior_summary=run_ctx.prior_summary,
-        prior_completed_at_ms=run_ctx.prior_completed_at_ms,
-    )
-    if run_ctx.safe_mode_tick:
-        effective_goal = build_safe_mode_tick_prompt(base_text=effective_goal)
-    if run_ctx.forced_full_audit:
-        effective_goal = build_forced_full_audit_prompt(base_text=effective_goal)
+    effective_goal = _build_tick_prompt(base_text=action.request.goal, run_ctx=run_ctx)
     merged_skills = merge_scheduled_skills(
         base_skills=action.request.attached_skills,
         extra_skills=pending.skill_ids,
@@ -342,27 +314,19 @@ async def _execute_claimed_discussion(
         report_status=ScheduleReportStatusEnum.RUN_CREATED,
         execution_id=created.session_id,
         error=None,
+        result_summary=None,
+        settlement_quality=None,
     )
-    status_str = str(created.status)
-    fail_set = {DiscussionStatusEnum.PARTIAL.value, DiscussionStatusEnum.UNAVAILABLE.value}
-    if status_str == DiscussionStatusEnum.COMPLETED.value or status_str in fail_set:
-        done = status_str == DiscussionStatusEnum.COMPLETED.value
-        rep = ScheduleReportStatusEnum.COMPLETED if done else ScheduleReportStatusEnum.FAILED
-        err = None if done else f"Discussion ended as {status_str}"
-        summary = extract_discussion_result_summary(session_snapshot=created) if done else None
-        await report_occurrence_transition(
-            database=database,
-            orchestration_calling=orchestration_calling,
-            occurrence_id=occurrence_id,
-            claim_token=claim_token,
-            report_status=rep,
-            execution_id=created.session_id,
-            error=err,
-            result_summary=summary,
-        )
+    if await report_discussion_if_terminal(
+        database=database,
+        orchestration_calling=orchestration_calling,
+        occurrence_id=occurrence_id,
+        claim_token=claim_token,
+        snapshot=created,
+    ):
         return
     reported_running = False
-    if status_str == DiscussionStatusEnum.RUNNING.value:
+    if str(created.status) == DiscussionStatusEnum.RUNNING.value:
         try:
             await report_occurrence_transition(
                 database=database,
@@ -372,6 +336,8 @@ async def _execute_claimed_discussion(
                 report_status=ScheduleReportStatusEnum.RUNNING,
                 execution_id=created.session_id,
                 error=None,
+                result_summary=None,
+                settlement_quality=None,
             )
             reported_running = True
         except HTTPException:
@@ -384,6 +350,8 @@ async def _execute_claimed_discussion(
         session_id=created.session_id,
         expected_workspace_id=action.request.workspace_id,
         initially_reported_running=reported_running,
+        timeout_floor_seconds=runtime_settings.http_timeout_seconds,
+        max_tick_duration_seconds=run_ctx.max_tick_duration_seconds,
     )
 
 
@@ -411,8 +379,6 @@ async def _execute_claimed_occurrence(
         pending: Claimed PendingScheduleRun metadata.
         claim_token: Active occurrence claim UUID string.
         action: Validated ScheduledAction union payload.
-    Return:
-        None.
     """
     occurrence_id = pending.occurrence.occurrence_id
     calling = orchestration_caller_factory()
@@ -442,15 +408,7 @@ async def _execute_claimed_occurrence(
                 schedule_id=pending.occurrence.schedule_id,
                 current_occurrence_id=occurrence_id,
             )
-            effective_prompt = inject_prior_summary_prefix(
-                base_text=action.request.prompt,
-                prior_summary=run_ctx.prior_summary,
-                prior_completed_at_ms=run_ctx.prior_completed_at_ms,
-            )
-            if run_ctx.safe_mode_tick:
-                effective_prompt = build_safe_mode_tick_prompt(base_text=effective_prompt)
-            if run_ctx.forced_full_audit:
-                effective_prompt = build_forced_full_audit_prompt(base_text=effective_prompt)
+            effective_prompt = _build_tick_prompt(base_text=action.request.prompt, run_ctx=run_ctx)
             native_target = parse_native_team_target(
                 organization_id=run_ctx.organization_id, team_id=run_ctx.team_id
             )
@@ -481,7 +439,7 @@ async def _execute_claimed_occurrence(
                 max_tick_duration_seconds=run_ctx.max_tick_duration_seconds,
                 runner_calling=runner_calling,
             )
-    except RunnerMcpConfigPendingError as sync_error:
+    except (RunnerMcpConfigPendingError, ScheduleBlockedPreflightError) as blocked:
         await report_occurrence_transition(
             database=database,
             orchestration_calling=calling,
@@ -489,17 +447,13 @@ async def _execute_claimed_occurrence(
             claim_token=claim_token,
             report_status=ScheduleReportStatusEnum.BLOCKED,
             execution_id=None,
-            error=sync_error.message,
-        )
-    except ScheduleBlockedPreflightError as preflight_error:
-        await report_occurrence_transition(
-            database=database,
-            orchestration_calling=calling,
-            occurrence_id=occurrence_id,
-            claim_token=claim_token,
-            report_status=ScheduleReportStatusEnum.BLOCKED,
-            execution_id=None,
-            error=str(preflight_error),
+            error=(
+                blocked.message
+                if isinstance(blocked, RunnerMcpConfigPendingError)
+                else str(blocked)
+            ),
+            result_summary=None,
+            settlement_quality=None,
         )
     except asyncio.CancelledError:
         raise
@@ -518,6 +472,8 @@ async def _execute_claimed_occurrence(
                 report_status=ScheduleReportStatusEnum.DISPATCH_UNKNOWN,
                 execution_id=recorded_id,
                 error=str(error)[:500] or "Daemon schedule execution failed unexpectedly",
+                result_summary=None,
+                settlement_quality=None,
             )
 
 
@@ -532,7 +488,8 @@ async def spawn_pending_schedule_occurrences(
     orchestration_caller_factory: Callable[[], OrchestrationCalling],
     max_to_claim: int,
     active_occurrence_ids: set[str],
-) -> dict[str, asyncio.Task[None]]:
+    track_task: OccurrenceTaskTracker,
+) -> None:
     """Claim waiting occurrences up to available concurrency slots and spawn non-blocking Tasks.
 
     Args:
@@ -545,19 +502,19 @@ async def spawn_pending_schedule_occurrences(
         orchestration_caller_factory: Factory producing Orchestration callers.
         max_to_claim: Maximum number of occurrences to claim on this tick.
         active_occurrence_ids: Occurrence identifiers already running in background tasks.
-    Return:
-        Mapping of newly claimed occurrence_id to spawned background asyncio.Task.
+        track_task: Receives each execution task as soon as it exists.
     """
-    spawned: dict[str, asyncio.Task[None]] = {}
     if max_to_claim <= 0:
-        return spawned
+        return
+    claimed_count = 0
     async with database.create_session() as session:
         pending_page = await load_pending_occurrences(
             session=session,
             limit=int(ScheduleBudgetEnum.PENDING_RUN_LIMIT),
+            now_ms=now_epoch_ms(),
         )
     for pending in pending_page.runs:
-        if len(spawned) >= max_to_claim:
+        if claimed_count >= max_to_claim:
             break
         occurrence_id = pending.occurrence.occurrence_id
         if occurrence_id in active_occurrence_ids:
@@ -571,18 +528,21 @@ async def spawn_pending_schedule_occurrences(
             )
         if not claim.claimed or claim.claim_token is None or claim.action is None:
             continue
-        spawned[occurrence_id] = asyncio.create_task(
-            _execute_claimed_occurrence(
-                database=database,
-                runtime_settings=runtime_settings,
-                runner_calling=runner_calling,
-                lock_registry=lock_registry,
-                forge_caller_factory=forge_caller_factory,
-                orchestration_caller_factory=orchestration_caller_factory,
-                pending=pending,
-                claim_token=claim.claim_token,
-                action=claim.action,
+        claimed_count += 1
+        track_task(
+            occurrence_id,
+            asyncio.create_task(
+                _execute_claimed_occurrence(
+                    database=database,
+                    runtime_settings=runtime_settings,
+                    runner_calling=runner_calling,
+                    lock_registry=lock_registry,
+                    forge_caller_factory=forge_caller_factory,
+                    orchestration_caller_factory=orchestration_caller_factory,
+                    pending=pending,
+                    claim_token=claim.claim_token,
+                    action=claim.action,
+                ),
+                name=f"schedule-occ-{occurrence_id}",
             ),
-            name=f"schedule-occ-{occurrence_id}",
         )
-    return spawned

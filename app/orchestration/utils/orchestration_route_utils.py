@@ -33,6 +33,7 @@ def raise_on_orchestration_rejection[ResultDictT](
             code=error.code,
             message=error.message,
             retryable=error.retryable,
+            workspace_id=None,
         )
 
 
@@ -41,7 +42,7 @@ def orchestration_http_response[ResultDictT, ResponseSchema: BaseModel](
     response: Response,
     response_model: type[ResponseSchema],
     *,
-    workspace_id: UUID | None = None,
+    workspace_id: UUID | None,
 ) -> ResponseSchema | OrchestrationBackendErrorResponse:
     """Validate the concrete contract before assigning its source HTTP status.
 
@@ -79,8 +80,6 @@ def validate_workspace_scope(*, workspace_id: UUID, request_scope_workspace_id: 
     Args:
         workspace_id: Workspace selected by the public route.
         request_scope_workspace_id: Workspace carried by the source scope.
-    Return:
-        None.
     """
     if workspace_id.int == 0 or workspace_id != request_scope_workspace_id:
         raise OrchestrationExcept(

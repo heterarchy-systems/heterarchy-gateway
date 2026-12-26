@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import httpx
@@ -11,7 +12,6 @@ from fastapi import status
 
 import app.console.application.mcp_registry.console_mcp_https_probe as https_probe_mod
 from app.console.application.mcp_registry.console_mcp_https_probe import (
-    clear_https_mcp_probe_cache,
     probe_https_mcp_server,
 )
 from app.console.application.mcp_registry.console_mcp_receipt_enrichment import (
@@ -26,10 +26,31 @@ from app.shared.types.base_types import JsonObject, JsonValue
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
 
 
+@pytest.fixture(autouse=True)
+def _isolated_probe_cache() -> Iterator[None]:
+    """Keep the process-wide probe cache from leaking between tests."""
+    https_probe_mod._PROBE_CACHE.clear()
+    yield
+    https_probe_mod._PROBE_CACHE.clear()
+
+
+def _route_probes(
+    monkeypatch: pytest.MonkeyPatch,
+    handler: Callable[[httpx.Request], httpx.Response],
+) -> None:
+    """Answer every remote HTTPS probe with ``handler`` instead of the network."""
+    monkeypatch.setattr(
+        https_probe_mod,
+        "_build_https_probe_client",
+        lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+
+
 @pytest.mark.asyncio
-async def test_https_mcp_probe_classifies_statuses_and_uses_ttl_cache() -> None:
+async def test_https_mcp_probe_classifies_statuses_and_uses_ttl_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Classify 200 JSON-RPC/SSE, 401/403 OAuth, 502, 404, and timeout cleanly with TTL caching."""
-    clear_https_mcp_probe_cache()
     calls: list[tuple[str, str | None]] = []
 
     def ok_json_handler(request: httpx.Request) -> httpx.Response:
@@ -57,9 +78,9 @@ async def test_https_mcp_probe_classifies_statuses_and_uses_ttl_cache() -> None:
             },
         )
 
+    _route_probes(monkeypatch, ok_json_handler)
     ok_result = await probe_https_mcp_server(
         url="https://healthy.mcp.test/mcp",
-        transport=httpx.MockTransport(ok_json_handler),
     )
     assert ok_result.healthy is True
     assert ok_result.initialized is True
@@ -69,11 +90,11 @@ async def test_https_mcp_probe_classifies_statuses_and_uses_ttl_cache() -> None:
     assert ok_result.available_tools == ("live_status", "portfolio_overview")
     assert calls == [("initialize", None), ("tools/list", "sess-123")]
 
+    _route_probes(
+        monkeypatch, lambda _req: httpx.Response(status.HTTP_502_BAD_GATEWAY, text="should not run")
+    )
     cached_result = await probe_https_mcp_server(
         url="https://healthy.mcp.test/mcp",
-        transport=httpx.MockTransport(
-            lambda _req: httpx.Response(status.HTTP_502_BAD_GATEWAY, text="should not run")
-        ),
     )
     assert cached_result == ok_result
     assert len(calls) == 2
@@ -92,20 +113,20 @@ async def test_https_mcp_probe_classifies_statuses_and_uses_ttl_cache() -> None:
             content=b'event: message\ndata: {"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"sse_tool"}]}}\n\n',
         )
 
+    _route_probes(monkeypatch, sse_handler)
     sse_result = await probe_https_mcp_server(
         url="https://sse.mcp.test/mcp",
-        transport=httpx.MockTransport(sse_handler),
     )
     assert sse_result.healthy is True
     assert sse_result.initialized is True
     assert sse_result.tools_count == 1
     assert sse_result.available_tools == ("sse_tool",)
 
+    _route_probes(
+        monkeypatch, lambda _req: httpx.Response(status.HTTP_401_UNAUTHORIZED, text="unauthorized")
+    )
     auth_result = await probe_https_mcp_server(
         url="https://oauth.mcp.test/mcp",
-        transport=httpx.MockTransport(
-            lambda _req: httpx.Response(status.HTTP_401_UNAUTHORIZED, text="unauthorized")
-        ),
     )
     assert auth_result.healthy is True
     assert auth_result.initialized is False
@@ -114,22 +135,22 @@ async def test_https_mcp_probe_classifies_statuses_and_uses_ttl_cache() -> None:
     assert auth_result.tools_count is None
     assert auth_result.available_tools == ()
 
+    _route_probes(
+        monkeypatch, lambda _req: httpx.Response(status.HTTP_502_BAD_GATEWAY, text="Bad Gateway")
+    )
     bad_gateway = await probe_https_mcp_server(
         url="https://down.mcp.test/mcp",
-        transport=httpx.MockTransport(
-            lambda _req: httpx.Response(status.HTTP_502_BAD_GATEWAY, text="Bad Gateway")
-        ),
     )
     assert bad_gateway.healthy is False
     assert bad_gateway.initialized is False
     assert bad_gateway.status_code == status.HTTP_502_BAD_GATEWAY
     assert bad_gateway.detail == "원격 MCP 서버 연결 불가 (HTTP 502)"
 
+    _route_probes(
+        monkeypatch, lambda _req: httpx.Response(status.HTTP_404_NOT_FOUND, text="Not Found")
+    )
     not_found = await probe_https_mcp_server(
         url="https://missing.mcp.test/mcp",
-        transport=httpx.MockTransport(
-            lambda _req: httpx.Response(status.HTTP_404_NOT_FOUND, text="Not Found")
-        ),
     )
     assert not_found.healthy is False
     assert not_found.status_code == status.HTTP_404_NOT_FOUND
@@ -138,15 +159,14 @@ async def test_https_mcp_probe_classifies_statuses_and_uses_ttl_cache() -> None:
     def timeout_handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ReadTimeout("timed out", request=request)
 
+    _route_probes(monkeypatch, timeout_handler)
     timed_out = await probe_https_mcp_server(
         url="https://slow.mcp.test/mcp",
-        transport=httpx.MockTransport(timeout_handler),
     )
     assert timed_out.healthy is False
     assert timed_out.initialized is False
     assert timed_out.status_code is None
     assert timed_out.detail == "원격 MCP 서버 연결 시간 초과 또는 네트워크 오류"
-    clear_https_mcp_probe_cache()
 
 
 def test_mcp_registry_https_probe_upgrades_runner_unverified_using_mock_transport(
@@ -154,7 +174,6 @@ def test_mcp_registry_https_probe_upgrades_runner_unverified_using_mock_transpor
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Replace Runner's generic unverified HTTPS status with live reachability classification."""
-    clear_https_mcp_probe_cache()
     monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
     runner_mode = "unverified"
@@ -196,13 +215,7 @@ def test_mcp_registry_https_probe_upgrades_runner_unverified_using_mock_transpor
             return httpx.Response(status.HTTP_502_BAD_GATEWAY, text="bad gateway")
         raise httpx.ConnectTimeout("timeout", request=request)
 
-    def build_mock_probe_client(*, transport: httpx.AsyncBaseTransport | None) -> httpx.AsyncClient:
-        active_transport = (
-            transport if transport is not None else httpx.MockTransport(https_handler)
-        )
-        return httpx.AsyncClient(timeout=2.5, follow_redirects=False, transport=active_transport)
-
-    monkeypatch.setattr(https_probe_mod, "_build_https_probe_client", build_mock_probe_client)
+    _route_probes(monkeypatch, https_handler)
 
     with GatewayTestClientBuilder().with_handler(runner_handler).build_client() as client:
         registered = client.put(
@@ -228,7 +241,7 @@ def test_mcp_registry_https_probe_upgrades_runner_unverified_using_mock_transpor
             ("stale_409", "ok_200", "not_synced", None),
         ]
         for next_runner_mode, next_https_mode, expected_status, expected_tools in cases:
-            clear_https_mcp_probe_cache()
+            https_probe_mod._PROBE_CACHE.clear()
             runner_mode = next_runner_mode
             https_mode = next_https_mode
             before_calls = len(https_probe_calls)
@@ -241,13 +254,13 @@ def test_mcp_registry_https_probe_upgrades_runner_unverified_using_mock_transpor
             }
             if next_runner_mode == "stale_409":
                 assert len(https_probe_calls) == before_calls
-    clear_https_mcp_probe_cache()
 
 
 @pytest.mark.asyncio
-async def test_receipt_legacy_decode_and_https_502_enrichment_with_available_tools() -> None:
+async def test_receipt_legacy_decode_and_https_502_enrichment_with_available_tools(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Decode legacy receipts lacking available_tools and enrich unbridged HTTPS receipts."""
-    clear_https_mcp_probe_cache()
     legacy_payload: JsonObject = {
         "servers": [
             {
@@ -306,13 +319,13 @@ async def test_receipt_legacy_decode_and_https_502_enrichment_with_available_too
     assert mounted_items[0].available_tools == []
 
     urls = {"sky-backcraft": "https://skybackcraft.store/mcp"}
-    transport_502 = httpx.MockTransport(
-        lambda _req: httpx.Response(status.HTTP_502_BAD_GATEWAY, text="Bad Gateway")
+    _route_probes(
+        monkeypatch,
+        lambda _req: httpx.Response(status.HTTP_502_BAD_GATEWAY, text="Bad Gateway"),
     )
     enriched_mounted = await enrich_mounted_mcp_receipt_items(
         items=mounted_items,
         https_urls_by_server_id=urls,
-        transport=transport_502,
     )
     assert enriched_mounted[0].last_error == "원격 MCP 서버 연결 불가 (HTTP 502)"
     assert enriched_mounted[0].available_tools == []
@@ -320,7 +333,6 @@ async def test_receipt_legacy_decode_and_https_502_enrichment_with_available_too
     enriched_receipt = await enrich_run_mcp_execution_receipt(
         receipt=parsed_receipt,
         https_urls_by_server_id=urls,
-        transport=transport_502,
     )
     assert enriched_receipt is not None
     assert enriched_receipt.servers[0].last_error == "원격 MCP 서버 연결 불가 (HTTP 502)"
@@ -330,7 +342,7 @@ async def test_receipt_legacy_decode_and_https_502_enrichment_with_available_too
         "alexandria_read_note",
     ]
 
-    clear_https_mcp_probe_cache()
+    https_probe_mod._PROBE_CACHE.clear()
 
     def healthy_200_handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content.decode("utf-8"))
@@ -348,17 +360,16 @@ async def test_receipt_legacy_decode_and_https_502_enrichment_with_available_too
             },
         )
 
+    _route_probes(monkeypatch, healthy_200_handler)
     healthy_receipt = await enrich_run_mcp_execution_receipt(
         receipt=parsed_receipt,
         https_urls_by_server_id=urls,
-        transport=httpx.MockTransport(healthy_200_handler),
     )
     assert healthy_receipt is not None
     assert healthy_receipt.servers[0].initialized is True
     assert healthy_receipt.servers[0].tools_count == 2
     assert healthy_receipt.servers[0].available_tools == ["live_status", "portfolio_overview"]
     assert healthy_receipt.servers[0].last_error is None
-    clear_https_mcp_probe_cache()
 
 
 def test_chat_stream_enriches_started_and_final_mcp_receipt_on_https_502(
@@ -366,7 +377,6 @@ def test_chat_stream_enriches_started_and_final_mcp_receipt_on_https_502(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Propagate HTTPS 502 last_error and available_tools across 1:1 chat SSE started & final."""
-    clear_https_mcp_probe_cache()
     monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
 
@@ -436,17 +446,10 @@ def test_chat_stream_enriches_started_and_final_mcp_receipt_on_https_502(
             )
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
 
-    def build_502_probe_client(*, transport: httpx.AsyncBaseTransport | None) -> httpx.AsyncClient:
-        active_transport = (
-            transport
-            if transport is not None
-            else httpx.MockTransport(
-                lambda _req: httpx.Response(status.HTTP_502_BAD_GATEWAY, text="Bad Gateway")
-            )
-        )
-        return httpx.AsyncClient(timeout=2.5, follow_redirects=False, transport=active_transport)
-
-    monkeypatch.setattr(https_probe_mod, "_build_https_probe_client", build_502_probe_client)
+    _route_probes(
+        monkeypatch,
+        lambda _req: httpx.Response(status.HTTP_502_BAD_GATEWAY, text="Bad Gateway"),
+    )
 
     with GatewayTestClientBuilder().with_handler(runner_handler).build_client() as client:
         reg = client.put(
@@ -500,4 +503,3 @@ def test_chat_stream_enriches_started_and_final_mcp_receipt_on_https_502(
         assert isinstance(first_final, dict)
         assert first_final["last_error"] == "원격 MCP 서버 연결 불가 (HTTP 502)"
         assert first_final["available_tools"] == []
-    clear_https_mcp_probe_cache()

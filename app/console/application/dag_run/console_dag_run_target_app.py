@@ -460,8 +460,8 @@ async def verify_cli_providers_ready(
 def resolve_console_permissions(
     *,
     approval_mode: ConsoleChatApprovalModeEnum | None,
-    ceo_full_delegation: bool = False,
-    has_writable_mcp: bool = False,
+    ceo_full_delegation: bool,
+    has_writable_mcp: bool,
 ) -> ExecutionPermissionsSchema:
     """Map Console launch approval mode to explicit CLI execution permission flags.
 

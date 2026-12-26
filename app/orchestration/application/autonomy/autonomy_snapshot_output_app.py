@@ -23,6 +23,7 @@ from app.shared.api_calling_box.orchestration_calling import OrchestrationCallin
 from app.shared.filter_module.autonomy_filter import ExecutionSnapshotFilter
 from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
 from app.shared.ingredient_element.orchestration.autonomy_enums import LaunchLedgerStatusEnum
+from app.shared.types.upstream_exchange import DEFAULT_UPSTREAM_EXCHANGE_POLICY
 
 
 class AutonomySnapshotOutputApplication:
@@ -61,6 +62,8 @@ class AutonomySnapshotOutputApplication:
             method="GET",
             path=f"/internal/v1/workspaces/{workspace_id}/execution-snapshots/{snapshot_id}/output",
             params=params,
+            body=None,
+            policy=DEFAULT_UPSTREAM_EXCHANGE_POLICY,
         )
         result = _checked_output_response(
             status_code=response.status_code,

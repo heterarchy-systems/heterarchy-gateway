@@ -6,6 +6,7 @@ from uuid import UUID
 from fastapi import status
 from pydantic import JsonValue
 
+from app.orchestration.application.dag_run.dag_run_run_parsers import require_run_path_identity
 from app.orchestration.application.dag_run.dag_run_state_parsers import (
     parse_dag_run,
     parse_dag_run_event,
@@ -20,7 +21,6 @@ from app.orchestration.application.inner_dto.dag_run.dag_run_event_inner_dto imp
     DagRunEventsPageResponseDto,
     PostDagRunEventResponseDto,
 )
-from app.orchestration.application.inner_dto.dag_run.dag_run_state_inner_dto import DagRunDto
 from app.orchestration.application.inner_dto.types.dag_run.dag_run_event_types import (
     ConvergeDagRunResponseDict,
     DagRunEventsPageResponseDict,
@@ -60,32 +60,12 @@ _CONVERGENCE_REQUIRED_KEYS = ("run", "settled")
 _CONVERGENCE_OPTIONAL_KEYS = ("gate",)
 
 
-def _require_valid_run(run: DagRunDto, workspace_id: UUID, dag_run_id: UUID) -> None:
-    """Apply the source client run validity and path identity checks.
-
-    Args:
-        run: Parsed source run record.
-        workspace_id: Expected path workspace UUID.
-        dag_run_id: Expected path run UUID.
-    Return:
-        None.
-    """
-    if run.dag_run_id.int == 0 or run.workspace_id != workspace_id or run.dag_run_id != dag_run_id:
-        raise ValueError("DAG-run response path identity mismatch")
-    if not run.title or run.revision < 1 or run.created_at_ms < 0:
-        raise ValueError("DAG-run response failed source validity checks")
-    if run.updated_at_ms < run.created_at_ms:
-        raise ValueError("DAG-run response update time precedes creation time")
-
-
 def _validate_replay_status(status_code: int, replayed: bool) -> None:
     """Require status code to agree with source replay metadata.
 
     Args:
         status_code: Original Orchestration success status.
         replayed: Source idempotency replay flag.
-    Return:
-        None.
     """
     expected_status = status.HTTP_200_OK if replayed else status.HTTP_201_CREATED
     if status_code != expected_status:
@@ -101,8 +81,6 @@ def validate_post_event_status(
     Args:
         status_code: Original Orchestration success status.
         response: Typed event post response.
-    Return:
-        None.
     """
     _validate_replay_status(status_code=status_code, replayed=response["replayed"])
 
@@ -113,8 +91,6 @@ def validate_panel_status(status_code: int, response: DagRunVerificationPanelDic
     Args:
         status_code: Original Orchestration success status.
         response: Typed verification panel response.
-    Return:
-        None.
     """
     _validate_replay_status(status_code=status_code, replayed=response["replayed"])
 
@@ -125,8 +101,6 @@ def validate_verdict_status(status_code: int, response: DagRunVerdictDict) -> No
     Args:
         status_code: Original Orchestration success status.
         response: Typed verifier verdict response.
-    Return:
-        None.
     """
     _validate_replay_status(status_code=status_code, replayed=response["replayed"])
 
@@ -238,8 +212,6 @@ def _validate_events_page(
         expected_workspace_id: Exact Workspace path UUID.
         expected_dag_run_id: Exact DAG-run path UUID.
         filters: Validated request query filters.
-    Return:
-        None.
     """
     result_limit = filters.limit if filters.limit is not None else MAX_DAG_RUN_EVENTS_PAGE_SIZE
     after_seq = filters.after_seq if filters.after_seq is not None else 0
@@ -338,7 +310,11 @@ def parse_convergence_result(
         optional_keys=_CONVERGENCE_OPTIONAL_KEYS,
     )
     run = parse_dag_run(value=payload["run"])
-    _require_valid_run(run=run, workspace_id=expected_workspace_id, dag_run_id=expected_dag_run_id)
+    require_run_path_identity(
+        expected_workspace_id=expected_workspace_id,
+        expected_dag_run_id=expected_dag_run_id,
+        observed=run,
+    )
     gate = wire_optional(value=payload.get("gate"), parser=parse_dag_run_convergence_gate)
     result = ConvergeDagRunResponseDto(
         run=run,
@@ -389,6 +365,10 @@ def parse_abort_result(
         Complete typed DAG-run response.
     """
     run = parse_dag_run(value=value)
-    _require_valid_run(run=run, workspace_id=expected_workspace_id, dag_run_id=expected_dag_run_id)
+    require_run_path_identity(
+        expected_workspace_id=expected_workspace_id,
+        expected_dag_run_id=expected_dag_run_id,
+        observed=run,
+    )
     result = run.to_dict()
     return result

@@ -664,7 +664,7 @@ def test_mcp_create_organization_surfaces_unknown_project_as_is_error(
     with (
         GatewayTestClientBuilder()
         .with_test_redis()
-        .with_route_table(routes)
+        .with_route_table(routes, on_match=None)
         .build_client() as client
     ):
         is_err, text = _call_mcp_tool(

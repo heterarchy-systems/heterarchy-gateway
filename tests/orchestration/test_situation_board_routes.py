@@ -1,6 +1,7 @@
 """Boundary tests for G7 project Situation Board (Project-First Phase 3, Packet B)."""
 
 import asyncio
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -117,7 +118,6 @@ def _b7_item_wire(
     drill_down: dict[str, JsonValue],
     waiting_owner_since_ms: int | None = None,
     next_deadline_at_ms: int | None = None,
-    status_detail: str | None = None,
     team_id: str | None = None,
     team_name: str | None = None,
     organization_id: str | None = None,
@@ -130,7 +130,7 @@ def _b7_item_wire(
         "waitReason": wait_reason,
         "title": title,
         "stateLabel": state_label,
-        "statusDetail": status_detail,
+        "statusDetail": None,
         "teamId": team_id,
         "teamName": team_name,
         "organizationId": organization_id,
@@ -190,19 +190,18 @@ def _b7_board_wire(
     workspace_id: str,
     organization_id: str | None = _ORG_ID,
     organization_name: str | None = "Core Org",
-    generated_at_ms: int = 1_700_000_999_000,
-    counts: dict[str, JsonValue] | None = None,
-    items: list[dict[str, JsonValue]] | None = None,
-    upcoming: list[dict[str, JsonValue]] | None = None,
+    counts: dict[str, JsonValue],
+    items: Sequence[dict[str, JsonValue]] = (),
+    upcoming: Sequence[dict[str, JsonValue]] = (),
 ) -> dict[str, JsonValue]:
-    item_list: list[JsonValue] = list(items or [])
-    upcoming_list: list[JsonValue] = list(upcoming or [])
+    item_list: list[JsonValue] = list(items)
+    upcoming_list: list[JsonValue] = list(upcoming)
     result: dict[str, JsonValue] = {
         "workspaceId": workspace_id,
         "organizationId": organization_id,
         "organizationName": organization_name,
-        "generatedAtMs": generated_at_ms,
-        "counts": counts if counts is not None else _counts_wire(),
+        "generatedAtMs": 1700000999000,
+        "counts": counts,
         "items": item_list,
         "upcoming": upcoming_list,
     }
@@ -424,7 +423,8 @@ def test_adopted_project_merges_b7_and_all_schedule_states_in_canonical_order(
                         status.HTTP_200_OK,
                         b7_payload,
                     )
-                }
+                },
+                on_match=None,
             )
         )
         with builder.build_client() as client:
@@ -908,7 +908,10 @@ def test_g7_passes_through_upstream_errors_once_and_fails_closed_on_malformed_b7
         bad_payloads: dict[str, tuple[int, JsonValue]] = {
             "extra_root_key": (
                 status.HTTP_200_OK,
-                {**_b7_board_wire(workspace_id=_PROJECT_DIRECT_ID), "unexpectedKey": True},
+                {
+                    **_b7_board_wire(workspace_id=_PROJECT_DIRECT_ID, counts=_counts_wire()),
+                    "unexpectedKey": True,
+                },
             ),
             "schedule_leaked_from_b7": (
                 status.HTTP_200_OK,
@@ -922,6 +925,7 @@ def test_g7_passes_through_upstream_errors_once_and_fails_closed_on_malformed_b7
                 status.HTTP_200_OK,
                 _b7_board_wire(
                     workspace_id=_PROJECT_DIRECT_ID,
+                    counts=_counts_wire(),
                     upcoming=[
                         _b7_upcoming_wire(
                             event_id="schedule:leaked:NEXT",
@@ -942,7 +946,7 @@ def test_g7_passes_through_upstream_errors_once_and_fails_closed_on_malformed_b7
             ),
             "wrong_workspace_id": (
                 status.HTTP_200_OK,
-                _b7_board_wire(workspace_id=_PROJECT_OTHER_ID),
+                _b7_board_wire(workspace_id=_PROJECT_OTHER_ID, counts=_counts_wire()),
             ),
             "unpaired_organization": (
                 status.HTTP_200_OK,
@@ -950,6 +954,7 @@ def test_g7_passes_through_upstream_errors_once_and_fails_closed_on_malformed_b7
                     workspace_id=_PROJECT_DIRECT_ID,
                     organization_id=_ORG_ID,
                     organization_name=None,
+                    counts=_counts_wire(),
                 ),
             ),
             "missing_waiting_owner_since": (

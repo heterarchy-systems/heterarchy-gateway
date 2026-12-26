@@ -191,8 +191,6 @@ def _validate_list_session_scope(
     Args:
         session: Validated collaboration session schema.
         expected_organization_id: Organization UUID selected by the route path.
-    Return:
-        None.
     """
     if session.organization_id != expected_organization_id:
         raise ValueError("Collaboration session escaped its Organization path")
@@ -210,8 +208,6 @@ def _validate_inspect_session_scope(
         session: Validated collaboration session schema.
         expected_organization_id: Organization UUID selected by the route path.
         expected_collab_session_id: Session UUID selected by the inspect path.
-    Return:
-        None.
     """
     _validate_list_session_scope(
         session=session,
@@ -235,8 +231,6 @@ def _validate_launch_session_scope(
         expected_organization_id: Organization UUID selected by the route path.
         expected_workspace_id: Workspace UUID from the launch command.
         expected_request_id: Request UUID from the launch command.
-    Return:
-        None.
     """
     _validate_list_session_scope(
         session=session,
@@ -468,6 +462,8 @@ class OrganizationCollabApplication:
             body=command.to_dict(),
             result_statuses=(status.HTTP_200_OK, status.HTTP_201_CREATED),
             workspace_id=request.workspace_id,
+            params=None,
+            validate_result_status=None,
         )
         return result
 
@@ -497,6 +493,9 @@ class OrganizationCollabApplication:
                 max_result_count=max_count,
             ),
             params=filters.to_query_params(),
+            body=None,
+            validate_result_status=None,
+            workspace_id=None,
         )
         return result
 
@@ -524,6 +523,10 @@ class OrganizationCollabApplication:
                 expected_organization_id=organization_id,
                 expected_collab_session_id=collab_session_id,
             ),
+            body=None,
+            params=None,
+            validate_result_status=None,
+            workspace_id=None,
         )
         return result
 
@@ -554,6 +557,10 @@ class OrganizationCollabApplication:
                 expected_collab_session_id=collab_session_id,
             ),
             result_statuses=(status.HTTP_200_OK,),
+            body=None,
+            params=None,
+            validate_result_status=None,
+            workspace_id=None,
         )
         if outcome.body_kind is UpstreamReplyKind.RESULT and "deletedDagRunIds" in outcome.response:
             deleted_run_ids = outcome.response["deletedDagRunIds"]

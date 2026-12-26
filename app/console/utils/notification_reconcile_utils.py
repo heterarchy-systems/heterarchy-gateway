@@ -16,10 +16,8 @@ from app.console.utils.json_field_utils import (
 )
 from app.console.utils.notification_key_utils import (
     NotificationRecipientNamespace,
-    build_recipient_namespace,
 )
 from app.console.utils.notification_mutation_utils import persist_notification_atomically
-from app.console.utils.redis_resp_client import RedisEndpoint
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.exception import BaseExcept
 from app.shared.ingredient_element.gateway.console_discussion_enums import (
@@ -276,8 +274,6 @@ def _extract_requests_from_session_object(
 def _reconcile_policy() -> UpstreamExchangePolicy:
     """Build bounded Orchestration JSON read policy for completion reconciliation.
 
-    Args:
-        None.
     Return:
         UpstreamExchangePolicy bounded to Discussion response and reconcile timeout budgets.
     """
@@ -290,47 +286,58 @@ def _reconcile_policy() -> UpstreamExchangePolicy:
     return policy
 
 
+def _completion_read_unanswered_error(*, status_code: int) -> BaseExcept:
+    """Build the retryable error for a read that never told whether the session completed."""
+    return BaseExcept(
+        status_code=status_code,
+        code="NOTIFICATION_COMPLETION_READ_UNANSWERED",
+        message=f"Orchestration did not answer the completion read (HTTP {status_code})",
+        retryable=True,
+    )
+
+
 async def reconcile_session_completion(
     *,
-    endpoint: RedisEndpoint,
     orchestration_calling: OrchestrationCalling,
     session_id: str,
     now_ms: int,
     timeout_seconds: float,
     redis_pool: RedisConnectionPool,
-    namespace: NotificationRecipientNamespace | None = None,
-    is_missed_recovery: bool = False,
-    publish_pubsub: bool = True,
-    raise_on_redis_error: bool = False,
+    namespace: NotificationRecipientNamespace,
+    is_missed_recovery: bool,
 ) -> bool:
     """Query authoritative ``GET /v1/discussions/{session_id}`` and persist verified completions.
 
     Args:
-        endpoint: Parsed Redis TCP endpoint.
         orchestration_calling: Authorized Orchestration HTTP caller for the target recipient.
         session_id: Target Discussion session identifier.
         now_ms: Current Unix epoch milliseconds.
         timeout_seconds: Redis socket command timeout.
-        namespace: Optional recipient namespace isolating keys and Pub/Sub channel.
+        namespace: Recipient namespace isolating keys and Pub/Sub channel.
         is_missed_recovery: True when recovering offline history; False for live ``done`` trigger.
-        publish_pubsub: When True, emit Pub/Sub events for newly persisted completions.
-        raise_on_redis_error: When True, re-raise BaseExcept on before-store Redis failure.
     Return:
         True when one or more verified completion notifications were persisted into Redis.
+    Raises:
+        BaseExcept: Redis failed, or Orchestration was unreachable or refused the credential.
     """
-    resolved_ns = namespace if namespace is not None else build_recipient_namespace()
     segment = validate_discussion_path_segment(raw_id=session_id, label="session")
     try:
         exchange = await orchestration_calling.execute_json_exchange(
             method="GET",
             path=f"/v1/discussions/{segment}",
             policy=_reconcile_policy(),
+            params=None,
+            body=None,
         )
-    except Exception:
-        _LOGGER.debug(
-            "Skipping session completion sync for %s; Orchestration unavailable", session_id
-        )
-        return False
+    except Exception as error:
+        raise _completion_read_unanswered_error(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE
+        ) from error
+    if (
+        exchange.status_code in (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN)
+        or exchange.status_code >= status.HTTP_500_INTERNAL_SERVER_ERROR
+    ):
+        raise _completion_read_unanswered_error(status_code=exchange.status_code)
     if exchange.status_code != status.HTTP_200_OK:
         return False
     session_obj = as_json_object(value=exchange.payload)
@@ -342,56 +349,40 @@ async def reconcile_session_completion(
         now_ms=now_ms,
         is_missed_recovery=is_missed_recovery,
     )
-    if not requests:
-        return False
-
     wrote_any = False
     for request in requests:
-        try:
-            outcome = await persist_notification_atomically(
-                endpoint=endpoint,
-                request=request,
-                now_ms=now_ms,
-                timeout_seconds=timeout_seconds,
-                redis_pool=redis_pool,
-                namespace=resolved_ns,
-                publish_pubsub=publish_pubsub,
-            )
-            if outcome.persisted:
-                wrote_any = True
-        except BaseExcept:
-            if raise_on_redis_error:
-                raise
-            _LOGGER.debug("Skipping notification persist for %s due to Redis failure", session_id)
-            return wrote_any
+        outcome = await persist_notification_atomically(
+            request=request,
+            now_ms=now_ms,
+            timeout_seconds=timeout_seconds,
+            redis_pool=redis_pool,
+            namespace=namespace,
+            publish_pubsub=True,
+        )
+        wrote_any = wrote_any or outcome.persisted
     return wrote_any
 
 
 async def reconcile_missed_discussion_completions(
     *,
-    endpoint: RedisEndpoint,
     orchestration_calling: OrchestrationCalling,
     now_ms: int,
     timeout_seconds: float,
     redis_pool: RedisConnectionPool,
-    namespace: NotificationRecipientNamespace | None = None,
-    publish_pubsub: bool = False,
-    fetch_multi_epoch_details: bool = False,
+    namespace: NotificationRecipientNamespace,
+    publish_pubsub: bool,
 ) -> bool:
     """Page through durable Orchestration completions and backfill missed notifications.
 
     Args:
-        endpoint: Parsed Redis TCP endpoint.
         orchestration_calling: Authorized Orchestration HTTP client for the target recipient.
         now_ms: Current Unix epoch milliseconds.
         timeout_seconds: Redis socket command timeout.
-        namespace: Optional recipient namespace isolating keys and Pub/Sub channel.
+        namespace: Recipient namespace isolating keys and Pub/Sub channel.
         publish_pubsub: When True, emit Pub/Sub events for newly persisted completions.
-        fetch_multi_epoch_details: Retained compatibility option; history rows are self-contained.
     Return:
         True when one or more missed-completion notifications were written into Redis.
     """
-    resolved_ns = namespace if namespace is not None else build_recipient_namespace()
     policy = _reconcile_policy()
     requests: list[PublishConsoleNotificationRequest] = []
     cursor: str | None = None
@@ -408,6 +399,8 @@ async def reconcile_missed_discussion_completions(
                 method="GET",
                 path=path,
                 policy=policy,
+                params=None,
+                body=None,
             )
         except Exception as error:
             _LOGGER.debug(
@@ -480,12 +473,11 @@ async def reconcile_missed_discussion_completions(
     persisted_count = 0
     for request in ordered_requests:
         outcome = await persist_notification_atomically(
-            endpoint=endpoint,
             request=request,
             now_ms=now_ms,
             timeout_seconds=timeout_seconds,
             redis_pool=redis_pool,
-            namespace=resolved_ns,
+            namespace=namespace,
             publish_pubsub=publish_pubsub,
         )
         if outcome.persisted:

@@ -23,7 +23,10 @@ from tests.shared.gateway_test_builder import (
     GatewayTestClientBuilder,
     RequestHandler,
 )
-from tests.shared.postgres_test_schema import build_test_database_url, ensure_test_schema
+from tests.shared.postgres_test_schema import (
+    allocate_test_database_url,
+    ensure_test_schema,
+)
 
 
 class ScheduledTestBuilder:
@@ -31,7 +34,7 @@ class ScheduledTestBuilder:
 
     def __init__(self, root: Path) -> None:
         self._root = root
-        self.database_url, self.schema_name = build_test_database_url()
+        self.database_url, self.schema_name = allocate_test_database_url()
 
     def client(self) -> TestClient:
         return GatewayTestClientBuilder().with_database_url(value=self.database_url).build_client()
@@ -40,7 +43,7 @@ class ScheduledTestBuilder:
         self,
         *,
         handler: RequestHandler,
-        runner_config_handler: RequestHandler | None = None,
+        runner_config_handler: RequestHandler | None,
     ) -> TestClient:
         auth_dir = self._root / "gateway-auth"
         auth_dir.mkdir(parents=True, exist_ok=True)
@@ -99,7 +102,7 @@ class ScheduledTestBuilder:
         *,
         thread_id: str = "scheduled-thread",
         execution_status: ConsoleChatExecutionStatusEnum = ConsoleChatExecutionStatusEnum.COMPLETED,
-        error_code: ConsoleChatErrorCodeEnum | None = None,
+        error_code: ConsoleChatErrorCodeEnum | None,
     ) -> str:
         await ensure_test_schema(database_url=self.database_url)
         database = self.database()
@@ -118,6 +121,9 @@ class ScheduledTestBuilder:
                     execution_status=execution_status,
                     latency_ms=1,
                     error_code=error_code,
+                    events=(),
+                    reasoning_summary=None,
+                    mcp_receipt=None,
                 )
                 return response.turn_id
         finally:
@@ -174,7 +180,6 @@ def create_cron_chat_schedule(
     schedules_path: str = "/diagnostics/console/schedules",
     cron_expression: str = "*/5 * * * *",
     max_consecutive_failures: int = 3,
-    max_tick_duration_seconds: int | None = None,
 ) -> str:
     """Create one cron chat schedule through the HTTP API and return its schedule_id."""
     payload = builder.request(due_ms=base_now_ms)
@@ -185,8 +190,6 @@ def create_cron_chat_schedule(
     }
     payload["on_parked"] = on_parked.value
     payload["max_consecutive_failures"] = max_consecutive_failures
-    if max_tick_duration_seconds is not None:
-        payload["max_tick_duration_seconds"] = max_tick_duration_seconds
     created = client.post(schedules_path, json=payload)
     assert created.status_code == status.HTTP_200_OK, created.text
     parsed = SchedulesResponse.model_validate_json(created.content)

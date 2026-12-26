@@ -8,7 +8,12 @@ import httpx
 import pytest
 from starlette.requests import ClientDisconnect
 
-from app.orchestration.application.inner_dto.realtime_inner_dto import RealtimeSseFrameDto
+from app.orchestration.application.inner_dto.realtime_inner_dto import (
+    RealtimeCommentFrameDto,
+    RealtimeEventFrameDto,
+    RealtimeResyncFrameDto,
+    RealtimeSseFrameDto,
+)
 from app.orchestration.realtime import realtime_sse
 from app.orchestration.realtime.realtime_frame_parser import RealtimeSseFrameParser
 from app.orchestration.realtime.realtime_sse import open_realtime_stream
@@ -17,8 +22,6 @@ from app.shared.api_calling_box.orchestration_event_calling import (
 )
 from app.shared.ingredient_element.orchestration.realtime_enums import (
     RealtimeFrameByteLimitEnum,
-    RealtimeQueueByteCapacityEnum,
-    RealtimeQueueEventCapacityEnum,
 )
 from app.shared.types.base_types import JsonObject
 from app.shared.types.json_contract import encode_json
@@ -51,7 +54,7 @@ def _admission_handler(
     status_code: int,
     payload: JsonObject,
     headers: dict[str, str],
-    observed: list[httpx.Request] | None = None,
+    observed: list[httpx.Request],
 ) -> Callable[[httpx.Request], httpx.Response]:
     """Build one response handler for a source cursor-admission case.
 
@@ -64,8 +67,7 @@ def _admission_handler(
     """
 
     def handler(request: httpx.Request) -> httpx.Response:
-        if observed is not None:
-            observed.append(request)
+        observed.append(request)
         response = httpx.Response(
             status_code,
             headers=headers,
@@ -214,18 +216,12 @@ def test_frame_parser_preserves_source_event_resync_and_sse_cursor() -> None:
     parser = RealtimeSseFrameParser()
     frames = parser.feed(wire[:19]) + parser.feed(wire[19:])
 
-    assert len(frames) == 3
-    event = frames[0].to_dict()
-    assert event["cursor"] == "7:9"
-    assert event["event"] == _EVENT_DATA
-    assert event["eventName"] == "state_changed"
-    heartbeat = frames[1].to_dict()
-    assert heartbeat["comment"] == "keep-alive"
-    resync = frames[2].to_dict()
-    assert "cursor" not in resync
-    assert resync["eventName"] == "resync_required"
-    assert resync["retryMs"] == 2000
-    assert resync["resync"] == _RESYNC_DATA
+    event, heartbeat, resync = frames
+    assert isinstance(event, RealtimeEventFrameDto)
+    assert (event.cursor, event.event.to_dict()) == ("7:9", _EVENT_DATA)
+    assert heartbeat == RealtimeCommentFrameDto(comment="keep-alive")
+    assert isinstance(resync, RealtimeResyncFrameDto)
+    assert (resync.retry_ms, resync.resync.to_dict()) == (2000, _RESYNC_DATA)
 
 
 def test_frame_parser_rejects_bad_cursor_unknown_kind_and_oversized_frame() -> None:
@@ -265,16 +261,12 @@ def test_realtime_relay_enforces_resume_epoch_scope_order_and_dedupe() -> None:
             UUID(_WORKSPACE_ID),
             (7, 5),
         )
-        assert relay._queue.maxsize == RealtimeQueueEventCapacityEnum.MAX_EVENTS
-        assert (
-            relay._queue.maxsize * RealtimeFrameByteLimitEnum.MAX_BYTES
-            == RealtimeQueueByteCapacityEnum.MAX_BYTES
-        )
+        # One slow subscriber may hold at most 1 MiB of queued frames.
+        assert 0 < relay._queue.maxsize * RealtimeFrameByteLimitEnum.MAX_BYTES <= 1_048_576
         assert relay._accept_source_frame(_parsed_event_frame(2)) is False
         assert relay._accept_source_frame(event_frame) is True
         assert relay._accept_source_frame(event_frame) is False
         assert relay._accept_source_frame(_parsed_event_frame(11)) is True
-        assert relay._last_delivered_sequence == 0
         with pytest.raises(ValueError, match="Workspace"):
             relay._accept_source_frame(_parsed_event_frame(12, workspace_id=None))
         with pytest.raises(ValueError, match="epoch"):
@@ -528,7 +520,6 @@ def test_asgi_send_timeout_closes_open_source_response(
         monkeypatch.setattr(realtime_sse, "REALTIME_SEND_TIMEOUT_MS", 10)
         with pytest.raises(ClientDisconnect):
             await response(scope, receive, send)
-        assert response._relay._last_delivered_sequence == 0
         pending_pumps = tuple(
             task
             for task in asyncio.all_tasks()

@@ -7,8 +7,6 @@ from collections.abc import Sequence
 def now_epoch_ms() -> int:
     """Return the current wall-clock time in epoch milliseconds.
 
-    Args:
-        None.
     Return:
         Epoch milliseconds.
     """

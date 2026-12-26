@@ -31,7 +31,7 @@ from app.orchestration.schema.types.dag_run_types import (
 )
 from app.orchestration.schema.types.orchestration_types import UInt64
 from app.shared.base_schema import StrictSchemaModel
-from app.shared.types.wire_scalar_types import WireUUID
+from app.shared.types.wire_scalar_types import WireUUID, fill_optional_wire_keys
 from app.shared.utils.model_policy import require_active_model
 
 _SWITCH_OPTIONAL_KEYS: tuple[str, ...] = (
@@ -216,12 +216,10 @@ class SwitchDagRunMemberModelRequest(StrictSchemaModel):
         Return:
             Normalized payload ready for strict validation.
         """
-        if not isinstance(value, dict):
-            return value
-        normalized = dict(value)
-        for key in _SWITCH_OPTIONAL_KEYS:
-            normalized.setdefault(key, None)
-        result: JsonValue = normalized
+        result = fill_optional_wire_keys(
+            value=value,
+            defaults=(*((key, None) for key in _SWITCH_OPTIONAL_KEYS),),
+        )
         return result
 
     @model_validator(mode="after")

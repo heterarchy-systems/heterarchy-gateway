@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncGenerator
-from typing import override
 from uuid import UUID
 
-import anyio
 import httpx
 from fastapi import status
 from pydantic import ValidationError
@@ -16,7 +14,6 @@ from app.orchestration.application.inner_dto.realtime_inner_dto import (
     OrchestrationRealtimeEventDto,
     RealtimeCommentFrameDto,
     RealtimeEventFrameDto,
-    RealtimeQueuedFrameDto,
     RealtimeResyncFrameDto,
     RealtimeSseFrameDto,
 )
@@ -39,17 +36,14 @@ from app.shared.ingredient_element.orchestration.realtime_enums import (
     RealtimeAdmissionErrorByteLimitEnum,
     RealtimeContentEncodingEnum,
     RealtimeEventDispositionEnum,
-    RealtimeFrameByteLimitEnum,
     RealtimeHeaderNameEnum,
     RealtimeMediaTypeEnum,
-    RealtimeQueueByteCapacityEnum,
-    RealtimeQueueEventCapacityEnum,
     RealtimeSendTimeoutMsEnum,
     RealtimeSourceChunkByteLimitEnum,
-    RealtimeSseFrameKindEnum,
 )
+from app.shared.sse.owned_task import join_owned_task
 from app.shared.sse.sse_streaming import DeadlineStreamingResponse
-from app.shared.types.http_types import SseAsgiSend, is_http_error_status
+from app.shared.types.http_types import is_http_error_status
 from app.shared.types.json_contract import decode_json
 
 REALTIME_SEND_TIMEOUT_MS = RealtimeSendTimeoutMsEnum.TIMEOUT_MS
@@ -69,18 +63,7 @@ async def _cancel_and_join_task(
         return None
     if not task.done():
         task.cancel()
-    pending_cancel: asyncio.CancelledError | None = None
-    with anyio.CancelScope(shield=True):
-        while not task.done():
-            try:
-                await asyncio.wait({task})
-            except asyncio.CancelledError as cancel_error:
-                if pending_cancel is None:
-                    pending_cancel = cancel_error
-    if not task.cancelled():
-        task_error = task.exception()
-        if isinstance(task_error, BaseException) and not isinstance(task_error, Exception):
-            raise task_error
+    _, pending_cancel = await join_owned_task(task=task, timeout_seconds=None)
     return pending_cancel
 
 
@@ -95,19 +78,10 @@ async def _close_event_calling(
     Return:
         First external ``asyncio.CancelledError`` observed while closing, or None.
     """
-    pending_cancel: asyncio.CancelledError | None = None
-    close_task: asyncio.Task[None] = asyncio.create_task(calling.aclose())
-    with anyio.CancelScope(shield=True):
-        while not close_task.done():
-            try:
-                await asyncio.wait({close_task})
-            except asyncio.CancelledError as cancel_error:
-                if pending_cancel is None:
-                    pending_cancel = cancel_error
+    close_task = asyncio.create_task(calling.aclose())
+    _, pending_cancel = await join_owned_task(task=close_task, timeout_seconds=None)
     if not close_task.cancelled():
-        task_error = close_task.exception()
-        if task_error is not None:
-            raise task_error
+        close_task.result()
     return pending_cancel
 
 
@@ -128,18 +102,6 @@ class SendTimeoutStreamingResponse(DeadlineStreamingResponse):
             send_timeout_seconds=REALTIME_SEND_TIMEOUT_MS / 1000,
             on_close=relay.aclose,
         )
-
-    @override
-    async def stream_response(self, send: SseAsgiSend) -> None:
-        """Send headers and every body frame under the configured deadline.
-
-        Args:
-            send: ASGI send callable owned by Starlette.
-        Return:
-            None.
-        """
-        self._send_timeout_seconds = REALTIME_SEND_TIMEOUT_MS / 1000
-        await super().stream_response(send=send)
 
 
 class RealtimeStreamRelay:
@@ -170,73 +132,11 @@ class RealtimeStreamRelay:
         self._last_source_sequence = 0
         self._last_source_cursor: str | None = None
         self._last_source_event: OrchestrationRealtimeEventDto | None = None
-        self._last_delivered_sequence = 0
-        self._queue: asyncio.Queue[RealtimeQueuedFrameDto] = asyncio.Queue(maxsize=64)
-        if self._queue.maxsize != RealtimeQueueEventCapacityEnum.MAX_EVENTS:
-            raise RuntimeError("Realtime event queue capacity no longer matches its contract")
-        if (
-            RealtimeQueueEventCapacityEnum.MAX_EVENTS * RealtimeFrameByteLimitEnum.MAX_BYTES
-            != RealtimeQueueByteCapacityEnum.MAX_BYTES
-        ):
-            raise RuntimeError("Realtime event frame bounds exceed the queue byte budget")
+        self._queue: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=64)
         self._pump_task: asyncio.Task[None] | None = None
         self._failure: Exception | None = None
         self._pump_joined = False
         self._calling_closed = False
-
-    @staticmethod
-    def _end_frame() -> RealtimeQueuedFrameDto:
-        """Create the internal end marker for a completed source pump.
-
-        Args:
-            None.
-        Return:
-            Empty bounded-queue control frame.
-        """
-        result = RealtimeQueuedFrameDto(
-            kind=RealtimeSseFrameKindEnum.END,
-            cursor=None,
-            sequence=None,
-            last_delivered_sequence=None,
-            payload=b"",
-        )
-        return result
-
-    def _queue_frame(self, frame: RealtimeSseFrameDto) -> RealtimeQueuedFrameDto:
-        """Encode a validated frame and retain its source watermark metadata.
-
-        Args:
-            frame: Parsed source event, resync, or comment frame.
-        Return:
-            One bounded queue DTO retaining the exact wire payload.
-        """
-        payload = encode_realtime_sse_frame(frame=frame)
-        match frame:
-            case RealtimeEventFrameDto():
-                result = RealtimeQueuedFrameDto(
-                    kind=RealtimeSseFrameKindEnum.EVENT,
-                    cursor=frame.cursor,
-                    sequence=frame.sequence,
-                    last_delivered_sequence=None,
-                    payload=payload,
-                )
-            case RealtimeResyncFrameDto():
-                result = RealtimeQueuedFrameDto(
-                    kind=RealtimeSseFrameKindEnum.RESYNC,
-                    cursor=None,
-                    sequence=None,
-                    last_delivered_sequence=frame.resync.last_delivered_sequence,
-                    payload=payload,
-                )
-            case RealtimeCommentFrameDto():
-                result = RealtimeQueuedFrameDto(
-                    kind=RealtimeSseFrameKindEnum.COMMENT,
-                    cursor=None,
-                    sequence=None,
-                    last_delivered_sequence=None,
-                    payload=payload,
-                )
-        return result
 
     def _observe_epoch(self, epoch: int) -> None:
         """Bind the source epoch on first frame and enforce it thereafter.
@@ -364,19 +264,6 @@ class RealtimeStreamRelay:
                 result = True
         return result
 
-    def _record_downstream_delivery(self, frame: RealtimeQueuedFrameDto) -> None:
-        """Advance the client watermark only after ASGI send has completed.
-
-        Args:
-            frame: Encoded source event frame whose send completed.
-        Return:
-            None.
-        """
-        if frame.kind is RealtimeSseFrameKindEnum.EVENT:
-            if frame.sequence is None:
-                raise ValueError("Realtime queued event is missing its sequence")
-            self._last_delivered_sequence = frame.sequence
-
     def _raise_pump_failure(self) -> None:
         """Propagate a source pump failure after its queued prefix is sent.
 
@@ -389,7 +276,7 @@ class RealtimeStreamRelay:
             raise self._failure
 
     async def _pump_source(self) -> None:
-        """Read source chunks and backpressure into the bounded frame queue.
+        """Read source chunks into the bounded frame queue, ending it with None.
 
         Args:
             None.
@@ -406,19 +293,16 @@ class RealtimeStreamRelay:
                     for frame in parser.feed(chunk=chunk):
                         if not self._accept_source_frame(frame=frame):
                             continue
-                        queued = self._queue_frame(frame=frame)
-                        await self._queue.put(queued)
+                        await self._queue.put(encode_realtime_sse_frame(frame=frame))
                         if isinstance(frame, RealtimeResyncFrameDto):
-                            await self._queue.put(self._end_frame())
+                            await self._queue.put(None)
                             return
-            for frame in parser.finish():
-                queued = self._queue_frame(frame=frame)
-                await self._queue.put(queued)
+            parser.finish()
         except asyncio.CancelledError:
             raise
         except Exception as error:
             self._failure = error
-        await self._queue.put(self._end_frame())
+        await self._queue.put(None)
 
     async def _join_pump_if_needed(self) -> asyncio.CancelledError | None:
         """Cancel and join the upstream pump task once, tracking completion.
@@ -481,11 +365,10 @@ class RealtimeStreamRelay:
         try:
             while True:
                 frame = await self._queue.get()
-                if frame.kind is RealtimeSseFrameKindEnum.END:
+                if frame is None:
                     self._raise_pump_failure()
                     break
-                yield frame.payload
-                self._record_downstream_delivery(frame=frame)
+                yield frame
         finally:
             await self.aclose()
 
@@ -551,6 +434,92 @@ async def _source_admission_error(
     return result
 
 
+def _require_event_stream(response: httpx.Response, workspace_id: UUID) -> None:
+    """Require a successful source reply that carries an SSE body.
+
+    Args:
+        response: Open upstream response without an HTTP error status.
+        workspace_id: Workspace used to correlate the Gateway failure.
+    """
+    if response.status_code != status.HTTP_200_OK:
+        raise OrchestrationExcept(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            code="orchestration_invalid_event_stream_status",
+            message="Upstream orchestration returned an unexpected event-stream status",
+            retryable=False,
+            workspace_id=workspace_id,
+        )
+    content_type = (
+        response.headers.get(RealtimeHeaderNameEnum.CONTENT_TYPE.value, "")
+        .split(";", 1)[0]
+        .strip()
+        .lower()
+    )
+    if content_type != RealtimeMediaTypeEnum.EVENT_STREAM.value:
+        raise OrchestrationExcept(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            code="orchestration_invalid_event_stream",
+            message="Upstream orchestration did not return an event stream",
+            retryable=False,
+            workspace_id=workspace_id,
+        )
+
+
+async def _admit_event_source(
+    *,
+    calling: OrchestrationEventCalling,
+    workspace_id: UUID,
+    last_event_id: str | None,
+    session_id: str | None,
+) -> tuple[httpx.Response, tuple[int, int] | None]:
+    """Open the source stream and translate every admission failure.
+
+    Args:
+        calling: Request-owned Orchestration event caller.
+        workspace_id: Workspace scope selected by the Gateway route.
+        last_event_id: Optional source cursor supplied by the caller.
+        session_id: Optional source session-read selector.
+    Return:
+        Admitted source response and the parsed resume cursor.
+    """
+    try:
+        response = await calling.open_events(
+            workspace_id=workspace_id, last_event_id=last_event_id, session_id=session_id
+        )
+        _require_identity_encoding(response=response, workspace_id=workspace_id)
+        if is_http_error_status(status_code=response.status_code):
+            raise await _source_admission_error(response=response, workspace_id=workspace_id)
+        _require_event_stream(response=response, workspace_id=workspace_id)
+        resume_cursor = (
+            parse_event_cursor(value=last_event_id) if last_event_id is not None else None
+        )
+    except httpx.TimeoutException as error:
+        raise OrchestrationExcept(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            code="orchestration_timeout",
+            message="Upstream orchestration event stream timed out before admission",
+            retryable=True,
+            workspace_id=workspace_id,
+        ) from error
+    except httpx.HTTPError as error:
+        raise OrchestrationExcept(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            code="orchestration_transport_error",
+            message="Upstream orchestration event stream transport failed",
+            retryable=True,
+            workspace_id=workspace_id,
+        ) from error
+    except (ValidationError, ValueError) as error:
+        raise OrchestrationExcept(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            code="orchestration_invalid_event_stream_error",
+            message="Upstream orchestration returned an invalid event-stream admission error",
+            retryable=False,
+            workspace_id=workspace_id,
+        ) from error
+    return response, resume_cursor
+
+
 async def open_realtime_stream(
     calling: OrchestrationEventCalling,
     workspace_id: UUID,
@@ -568,64 +537,12 @@ async def open_realtime_stream(
         Managed streaming response whose owner closes every upstream resource.
     """
     try:
-        response = await calling.open_events(
-            workspace_id=workspace_id, last_event_id=last_event_id, session_id=session_id
-        )
-        _require_identity_encoding(response=response, workspace_id=workspace_id)
-        if is_http_error_status(status_code=response.status_code):
-            raise await _source_admission_error(response=response, workspace_id=workspace_id)
-        if response.status_code != status.HTTP_200_OK:
-            raise OrchestrationExcept(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                code="orchestration_invalid_event_stream_status",
-                message="Upstream orchestration returned an unexpected event-stream status",
-                retryable=False,
-                workspace_id=workspace_id,
-            )
-        content_type = (
-            response.headers.get(RealtimeHeaderNameEnum.CONTENT_TYPE.value, "")
-            .split(";", 1)[0]
-            .strip()
-            .lower()
-        )
-        if content_type != RealtimeMediaTypeEnum.EVENT_STREAM.value:
-            raise OrchestrationExcept(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                code="orchestration_invalid_event_stream",
-                message="Upstream orchestration did not return an event stream",
-                retryable=False,
-                workspace_id=workspace_id,
-            )
-        resume_cursor = (
-            parse_event_cursor(value=last_event_id) if last_event_id is not None else None
-        )
-    except httpx.TimeoutException as error:
-        await calling.aclose()
-        raise OrchestrationExcept(
-            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
-            code="orchestration_timeout",
-            message="Upstream orchestration event stream timed out before admission",
-            retryable=True,
+        response, resume_cursor = await _admit_event_source(
+            calling=calling,
             workspace_id=workspace_id,
-        ) from error
-    except httpx.HTTPError as error:
-        await calling.aclose()
-        raise OrchestrationExcept(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            code="orchestration_transport_error",
-            message="Upstream orchestration event stream transport failed",
-            retryable=True,
-            workspace_id=workspace_id,
-        ) from error
-    except (ValidationError, ValueError) as error:
-        await calling.aclose()
-        raise OrchestrationExcept(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            code="orchestration_invalid_event_stream_error",
-            message="Upstream orchestration returned an invalid event-stream admission error",
-            retryable=False,
-            workspace_id=workspace_id,
-        ) from error
+            last_event_id=last_event_id,
+            session_id=session_id,
+        )
     except BaseException:
         await calling.aclose()
         raise

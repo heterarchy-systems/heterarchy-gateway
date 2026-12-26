@@ -8,7 +8,7 @@ import time
 from uuid import UUID
 
 import httpx
-from fastapi import status
+from fastapi import HTTPException, status
 
 from app.console.application.hub.schedule.console_schedule_continuity_app import (
     report_occurrence_transition,
@@ -150,9 +150,9 @@ def _resolve_terminal_report(
     run_state: str,
     driver_status: str | None,
     terminal_disposition: str | None,
-    escalation_reason_code: str | None = None,
-    escalation_summary: str | None = None,
-    settlement_quality: SettlementQualityEnum | None = None,
+    escalation_reason_code: str | None,
+    escalation_summary: str | None,
+    settlement_quality: SettlementQualityEnum | None,
 ) -> tuple[ScheduleReportStatusEnum, str | None]:
     """Map final observed Orchestration DAG-run and driver states to a schedule receipt.
 
@@ -206,13 +206,15 @@ def _resolve_terminal_report(
     return (ScheduleReportStatusEnum.DISPATCH_UNKNOWN, detail)
 
 
+_POLL_RETRY_BASE_SECONDS = 0.5
+
+
 async def inspect_dag_run_with_backoff(
     *,
     run_app: DagRunApplication,
     workspace_id: UUID,
     dag_run_id: UUID,
-    retry_base_seconds: float = 0.5,
-    deadline: float | None = None,
+    deadline: float | None,
 ) -> OrchestrationOutcomeDto[DagRunInspectionResponseDict]:
     """Inspect a DAG run with up to 5 exponential retries on transient 502/503/504/network errors.
 
@@ -220,7 +222,6 @@ async def inspect_dag_run_with_backoff(
         run_app: Request-scoped DagRunApplication instance.
         workspace_id: Workspace UUID owning the DAG run.
         dag_run_id: Target DAG-run UUID.
-        retry_base_seconds: Base delay in seconds for exponential backoff.
         deadline: Optional monotonic deadline capping retry sleeps.
     Return:
         Validated OrchestrationOutcomeDto from inspect_dag_run.
@@ -251,11 +252,94 @@ async def inspect_dag_run_with_backoff(
             raise RuntimeError(
                 f"Orchestration inspection failed after transient retries (HTTP {transient_status})"
             )
-        backoff = min(8.0, retry_base_seconds * (2 ** (consecutive_transient_errors - 1)))
+        backoff = min(8.0, _POLL_RETRY_BASE_SECONDS * (2 ** (consecutive_transient_errors - 1)))
         if deadline is not None:
             backoff = min(deadline - time.monotonic(), backoff)
         if backoff > 0:
             await asyncio.sleep(backoff)
+
+
+async def _abort_timed_out_dag_run(
+    *,
+    database: ConsoleDatabase,
+    orchestration_calling: OrchestrationCalling,
+    run_app: DagRunApplication,
+    workspace_id: UUID,
+    dag_run_id: UUID,
+) -> tuple[ScheduleReportStatusEnum, str]:
+    """Abort an overdue run and report FAILED, or PARKED when its effects are indeterminate."""
+    failed = (
+        ScheduleReportStatusEnum.FAILED,
+        "Scheduled DAG exceeded max tick duration and was aborted",
+    )
+    try:
+        await DagRunConvergenceApplication(orchestration_calling=orchestration_calling).abort(
+            workspace_id=workspace_id,
+            dag_run_id=dag_run_id,
+            request=AbortDagRunRequest(),
+            database=database,
+        )
+    except BaseExcept, OSError, RuntimeError:
+        _LOGGER.warning("Failed explicit abort on timed-out DAG run %s", dag_run_id)
+    try:
+        inspected = await inspect_dag_run_with_backoff(
+            run_app=run_app, workspace_id=workspace_id, dag_run_id=dag_run_id, deadline=None
+        )
+    except RuntimeError, BaseExcept, OSError:
+        return failed
+    response = inspected.response
+    if (
+        inspected.status_code != status.HTTP_200_OK
+        or inspected.body_kind is not UpstreamReplyKind.RESULT
+        or "run" not in response
+    ):
+        return failed
+    reason_code, _ = extract_inspection_escalation_details(response=response)
+    if (
+        reason_code == DagRunEscalationReasonCodeEnum.EFFECTOR_INDETERMINATE.value
+        or extract_inspection_settlement_quality(response=response)
+        == SettlementQualityEnum.INDETERMINATE
+    ):
+        return ScheduleReportStatusEnum.PARKED, INDETERMINATE_PARKED_ERROR
+    return failed
+
+
+def scheduled_run_max_runtime_seconds(
+    *, timeout_floor_seconds: float, max_tick_duration_seconds: int | None
+) -> float:
+    """Return the schedule's own timebox, or the default runtime cap when it sets none."""
+    if max_tick_duration_seconds is not None:
+        return float(max_tick_duration_seconds)
+    return max(
+        float(timeout_floor_seconds),
+        int(ScheduleBudgetEnum.DAG_RUN_TURN_EXECUTION_TIMEOUT_MS) / 1000.0,
+    )
+
+
+async def report_dag_running_once(
+    *,
+    database: ConsoleDatabase,
+    orchestration_calling: OrchestrationCalling,
+    occurrence_id: str,
+    claim_token: str,
+    execution_id: str,
+) -> None:
+    """Report RUNNING; a 409 only means the source moved on, so monitoring may continue."""
+    try:
+        await report_occurrence_transition(
+            database=database,
+            orchestration_calling=orchestration_calling,
+            occurrence_id=occurrence_id,
+            claim_token=claim_token,
+            report_status=ScheduleReportStatusEnum.RUNNING,
+            execution_id=execution_id,
+            error=None,
+            result_summary=None,
+            settlement_quality=None,
+        )
+    except HTTPException as conflict:
+        if conflict.status_code != status.HTTP_409_CONFLICT:
+            raise
 
 
 async def monitor_scheduled_dag_until_terminal(
@@ -272,8 +356,7 @@ async def monitor_scheduled_dag_until_terminal(
     initial_terminal_summary: str | None,
     initially_reported_running: bool,
     timeout_floor_seconds: float,
-    max_tick_duration_seconds: int | None = None,
-    poll_retry_base_seconds: float = 0.5,
+    max_tick_duration_seconds: int | None,
 ) -> None:
     """Poll an active Orchestration DAG run until it settles, parks, aborts, or times out.
 
@@ -288,12 +371,9 @@ async def monitor_scheduled_dag_until_terminal(
         initial_driver_status: Initially observed driver status.
         initial_terminal_disposition: Initially observed terminal disposition.
         initial_terminal_summary: Initially observed terminal summary.
-        initially_reported_running: Whether RUNNING status was already persisted.
+        initially_reported_running: Whether RUNNING was already reported.
         timeout_floor_seconds: Baseline timeout floor in seconds.
         max_tick_duration_seconds: Optional per-schedule hard runtime timebox in seconds.
-        poll_retry_base_seconds: Base delay in seconds for transient poll retry backoff.
-    Return:
-        None.
     """
     recorded_run_id = str(dag_run_id)
     run_state, driver_status = initial_run_state, initial_driver_status
@@ -304,61 +384,22 @@ async def monitor_scheduled_dag_until_terminal(
     reported_running = initially_reported_running
     run_app = DagRunApplication(calling=orchestration_calling)
     poll_interval = max(0.05, int(ScheduleBudgetEnum.DISCUSSION_MONITOR_INTERVAL_MS) / 1000.0)
-    if max_tick_duration_seconds is not None:
-        max_runtime = float(max_tick_duration_seconds)
-    else:
-        max_runtime = max(
-            float(timeout_floor_seconds),
-            int(ScheduleBudgetEnum.DAG_RUN_TURN_EXECUTION_TIMEOUT_MS) / 1000.0,
-        )
-    deadline = time.monotonic() + max_runtime
+    deadline = time.monotonic() + scheduled_run_max_runtime_seconds(
+        timeout_floor_seconds=timeout_floor_seconds,
+        max_tick_duration_seconds=max_tick_duration_seconds,
+    )
     first_poll = True
 
     while run_state in _ACTIVE_DAG_STATES and driver_status not in _HALTED_DRIVER_STATES:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            try:
-                await DagRunConvergenceApplication(
-                    orchestration_calling=orchestration_calling
-                ).abort(
-                    workspace_id=workspace_id,
-                    dag_run_id=dag_run_id,
-                    request=AbortDagRunRequest(),
-                    database=database,
-                )
-            except BaseExcept, OSError, RuntimeError:
-                _LOGGER.warning(
-                    "Failed explicit abort on timed-out DAG run %s",
-                    recorded_run_id,
-                )
-            timeout_status = ScheduleReportStatusEnum.FAILED
-            timeout_error = "Scheduled DAG exceeded max tick duration and was aborted"
-            try:
-                post_abort = await inspect_dag_run_with_backoff(
-                    run_app=run_app,
-                    workspace_id=workspace_id,
-                    dag_run_id=dag_run_id,
-                    retry_base_seconds=poll_retry_base_seconds,
-                )
-                post_resp = post_abort.response
-                if (
-                    post_abort.status_code == status.HTTP_200_OK
-                    and post_abort.body_kind is UpstreamReplyKind.RESULT
-                    and "run" in post_resp
-                ):
-                    post_esc_code, _post_esc_summary = extract_inspection_escalation_details(
-                        response=post_resp
-                    )
-                    post_quality = extract_inspection_settlement_quality(response=post_resp)
-                    if (
-                        post_quality == SettlementQualityEnum.INDETERMINATE
-                        or post_esc_code
-                        == DagRunEscalationReasonCodeEnum.EFFECTOR_INDETERMINATE.value
-                    ):
-                        timeout_status = ScheduleReportStatusEnum.PARKED
-                        timeout_error = INDETERMINATE_PARKED_ERROR
-            except RuntimeError, BaseExcept, OSError:
-                pass
+            timeout_status, timeout_error = await _abort_timed_out_dag_run(
+                database=database,
+                orchestration_calling=orchestration_calling,
+                run_app=run_app,
+                workspace_id=workspace_id,
+                dag_run_id=dag_run_id,
+            )
             await report_occurrence_transition(
                 database=database,
                 orchestration_calling=orchestration_calling,
@@ -367,6 +408,8 @@ async def monitor_scheduled_dag_until_terminal(
                 report_status=timeout_status,
                 execution_id=recorded_run_id,
                 error=timeout_error,
+                result_summary=None,
+                settlement_quality=None,
             )
             return
         await asyncio.sleep(
@@ -377,7 +420,6 @@ async def monitor_scheduled_dag_until_terminal(
             run_app=run_app,
             workspace_id=workspace_id,
             dag_run_id=dag_run_id,
-            retry_base_seconds=poll_retry_base_seconds,
             deadline=deadline,
         )
         resp = inspected.response
@@ -402,14 +444,12 @@ async def monitor_scheduled_dag_until_terminal(
             and run_state == DagRunStateEnum.ACTIVE.value
             and driver_status == DagRunDriverStatusEnum.RUNNING.value
         ):
-            await report_occurrence_transition(
+            await report_dag_running_once(
                 database=database,
                 orchestration_calling=orchestration_calling,
                 occurrence_id=occurrence_id,
                 claim_token=claim_token,
-                report_status=ScheduleReportStatusEnum.RUNNING,
                 execution_id=recorded_run_id,
-                error=None,
             )
             reported_running = True
 

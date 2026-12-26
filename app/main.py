@@ -9,13 +9,7 @@ __all__ = ["create_app", "run"]
 
 
 def run() -> None:
-    """Run the gateway with uvicorn using explicit GatewayServerSettings.
-
-    Args:
-        None.
-    Return:
-        None.
-    """
+    """Run the gateway with uvicorn using explicit GatewayServerSettings."""
     server_settings = GatewayServerSettings()
     uvicorn.run(
         "app.bootstrap:create_app",

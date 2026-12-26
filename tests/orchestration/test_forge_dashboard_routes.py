@@ -37,12 +37,20 @@ _DAG_PROGRESS_REQUEST: JsonValue = {
     "activityId": _ACTIVITY_ID,
     "goalId": _GOAL_ID,
 }
+_ONE_STOPPED: JsonValue = {
+    "pending": 0,
+    "running": 0,
+    "stopped": 1,
+    "verified": 0,
+    "failed": 0,
+    "unknown": 0,
+}
 
 
-def _goal_wire(*, workspace_id: str = _WORKSPACE_ID) -> JsonValue:
+def _goal_wire() -> JsonValue:
     result: JsonValue = {
         "goalId": _GOAL_ID,
-        "workspaceId": workspace_id,
+        "workspaceId": _WORKSPACE_ID,
         "revision": 3,
         "status": {"kind": "active", "reason": None},
         "objective": "Complete the backend contract",
@@ -61,14 +69,12 @@ def _goal_wire(*, workspace_id: str = _WORKSPACE_ID) -> JsonValue:
 
 def _dag_progress_wire(
     *,
-    workspace_id: str = _WORKSPACE_ID,
-    activity_id: str = _ACTIVITY_ID,
     goal_id: str = _GOAL_ID,
-    counts: JsonValue | None = None,
+    counts: JsonValue = _ONE_STOPPED,
 ) -> JsonValue:
     result: JsonValue = {
-        "workspaceId": workspace_id,
-        "activityId": activity_id,
+        "workspaceId": _WORKSPACE_ID,
+        "activityId": _ACTIVITY_ID,
         "goalId": goal_id,
         "goalRevision": 3,
         "dagRevision": 4,
@@ -82,16 +88,7 @@ def _dag_progress_wire(
                 "status": "stopped",
             }
         ],
-        "counts": counts
-        if counts is not None
-        else {
-            "pending": 0,
-            "running": 0,
-            "stopped": 1,
-            "verified": 0,
-            "failed": 0,
-            "unknown": 0,
-        },
+        "counts": counts,
         "canonical": {"status": "pending"},
         "additiveSourceField": "ignored by the stable public projection",
     }
@@ -101,7 +98,7 @@ def _dag_progress_wire(
 def _client(
     routes: RouteResponseTable,
     *,
-    on_match: Callable[[httpx.Request], None] | None = None,
+    on_match: Callable[[httpx.Request], None] | None,
 ) -> TestClient:
     return (
         GatewayTestClientBuilder()
@@ -146,7 +143,8 @@ def test_goal_list_and_dag_progress_forward_exact_selectors_and_keep_settlement_
 
 def test_dag_progress_rejects_source_identity_mismatch_and_inconsistent_counts() -> None:
     mismatched_identity = _client(
-        {("POST", _DAG_PROGRESS_SOURCE_PATH): (200, _dag_progress_wire(goal_id=_ACTIVITY_ID))}
+        {("POST", _DAG_PROGRESS_SOURCE_PATH): (200, _dag_progress_wire(goal_id=_ACTIVITY_ID))},
+        on_match=None,
     )
     with mismatched_identity:
         identity_response = mismatched_identity.post(_DAG_PROGRESS_PATH, json=_DAG_PROGRESS_REQUEST)
@@ -169,7 +167,8 @@ def test_dag_progress_rejects_source_identity_mismatch_and_inconsistent_counts()
                     }
                 ),
             )
-        }
+        },
+        on_match=None,
     )
     with mismatched_counts:
         counts_response = mismatched_counts.post(_DAG_PROGRESS_PATH, json=_DAG_PROGRESS_REQUEST)
@@ -179,7 +178,7 @@ def test_dag_progress_rejects_source_identity_mismatch_and_inconsistent_counts()
 
 
 def test_dashboard_selectors_require_explicit_session_and_goal_fields() -> None:
-    client = _client({})
+    client = _client({}, on_match=None)
     with client:
         missing_session = client.post(
             _GOAL_LIST_PATH,

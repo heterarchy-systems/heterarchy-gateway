@@ -61,6 +61,7 @@ async def fetch_project_organization_route(
         outcome=outcome,
         response=response,
         response_model=ProjectOrganizationResponse,
+        workspace_id=None,
     )
     return result
 
@@ -87,6 +88,7 @@ async def fetch_project_organizations_route(
         outcome=outcome,
         response=response,
         response_model=ProjectOrganizationsResponse,
+        workspace_id=None,
     )
     return result
 
@@ -119,6 +121,7 @@ async def create_project_organization_route(
         outcome=outcome,
         response=response,
         response_model=OrganizationCreateResponse,
+        workspace_id=None,
     )
     return result
 
@@ -145,5 +148,6 @@ async def fetch_project_situation_board_route(
         outcome=outcome,
         response=response,
         response_model=ProjectSituationBoardResponse,
+        workspace_id=None,
     )
     return result

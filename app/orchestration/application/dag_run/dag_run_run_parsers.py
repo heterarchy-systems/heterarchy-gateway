@@ -27,6 +27,7 @@ from app.orchestration.application.inner_dto.dag_run.dag_run_run_inner_dto impor
 from app.orchestration.application.inner_dto.dag_run.dag_run_state_inner_dto import (
     DagRunDto,
     DagRunMemberDto,
+    DagRunVerificationPanelDto,
 )
 from app.orchestration.application.inner_dto.orchestration_execution_dto import (
     PrincipalIdentityDto,
@@ -46,8 +47,6 @@ from app.orchestration.schema.autonomy.orchestration_autonomy_scope_schema impor
     WorkspaceQueryScopeSchema,
 )
 from app.orchestration.schema.dag_run.orchestration_dag_run_run_schema import (
-    DagRunMemberScopeIdentity,
-    DagRunScopeIdentity,
     DeleteDagRunResponse,
 )
 from app.shared.exception import OrchestrationExcept
@@ -138,8 +137,6 @@ def validate_create_scope(
     Args:
         workspace_id: Workspace selected by the Gateway path.
         scope: Optional or required Workspace scope from a public DAG-run command.
-    Return:
-        None.
     """
     if scope is not None and (scope.workspace_id != workspace_id or scope.location_id.int == 0):
         raise OrchestrationExcept(
@@ -160,8 +157,6 @@ def validate_create_dag_run_status(
     Args:
         status_code: Original Orchestration HTTP status.
         result: Parsed create or replay result.
-    Return:
-        None.
     """
     expected_status = status.HTTP_200_OK if result["run"]["replayed"] else status.HTTP_201_CREATED
     if status_code != expected_status:
@@ -183,7 +178,7 @@ def parse_create_dag_run(
     """
     payload = require_wire_object(payload=value, required_keys=("run",), optional_keys=())
     run = parse_dag_run(value=payload["run"])
-    _require_run_scope(expected_workspace_id=expected_workspace_id, run=run)
+    require_run_scope(expected_workspace_id=expected_workspace_id, run=run)
     result = CreateDagRunInnerDto(run=run).to_dict()
     return result
 
@@ -217,7 +212,7 @@ def parse_forge_create_dag_run(
         kind=parse_wire_enum(enum_type=PrincipalKindEnum, value=principal_payload["kind"]),
         id=parse_wire_str(value=principal_payload["id"], label="DAG-run create principal id"),
     )
-    _require_run_scope(expected_workspace_id=expected_workspace_id, run=run)
+    require_run_scope(expected_workspace_id=expected_workspace_id, run=run)
     result = ForgeCreateDagRunInnerDto(run=run, principal=principal).to_dict()
     return result
 
@@ -243,7 +238,7 @@ def parse_dag_run_list(
         raise ValueError("DAG-run list exceeded the requested result limit")
     runs = tuple(threaded_map(function=parse_dag_run, values=raw_runs))
     for run in runs:
-        _require_run_scope(expected_workspace_id=expected_workspace_id, run=run)
+        require_run_scope(expected_workspace_id=expected_workspace_id, run=run)
     result = DagRunListInnerDto(runs=runs).to_dict()
     return result
 
@@ -277,11 +272,11 @@ def parse_dag_run_inspection(
         ),
     )
     run = parse_dag_run(value=payload["run"])
-    members = tuple(
-        threaded_map(
-            function=parse_dag_run_member,
-            values=parse_wire_array(value=payload["members"], label="members"),
-        )
+    members = parse_run_members(
+        value=payload["members"],
+        label="members",
+        expected_workspace_id=expected_workspace_id,
+        expected_dag_run_id=expected_dag_run_id,
     )
     panel = wire_optional(
         value=payload.get("verificationPanel"), parser=parse_dag_run_verification_panel
@@ -292,27 +287,19 @@ def parse_dag_run_inspection(
             values=parse_wire_array(value=payload["verdicts"], label="verdicts"),
         )
     )
-    _require_run_path_identity(
+    require_run_path_identity(
         expected_workspace_id=expected_workspace_id,
         expected_dag_run_id=expected_dag_run_id,
-        observed_workspace_id=run.workspace_id,
-        observed_dag_run_id=run.dag_run_id,
+        observed=run,
     )
-    for member in members:
-        _require_member_scope(
-            expected_workspace_id=expected_workspace_id,
-            expected_dag_run_id=expected_dag_run_id,
-            member=member,
-        )
     for verdict in verdicts:
         if verdict.dag_run_id != expected_dag_run_id:
             raise ValueError("DAG-run verdict run identity does not match its path")
     if panel is not None:
-        _require_run_path_identity(
+        require_run_path_identity(
             expected_workspace_id=expected_workspace_id,
             expected_dag_run_id=expected_dag_run_id,
-            observed_workspace_id=panel.workspace_id,
-            observed_dag_run_id=panel.dag_run_id,
+            observed=panel,
         )
     driver_status = wire_optional(
         value=payload.get("driverStatus"),
@@ -406,93 +393,75 @@ def parse_killed_members(
         Typed killed-member result.
     """
     payload = require_wire_object(payload=value, required_keys=("killedMembers",), optional_keys=())
-    members = tuple(
-        threaded_map(
-            function=parse_dag_run_member,
-            values=parse_wire_array(value=payload["killedMembers"], label="killedMembers"),
-        )
+    members = parse_run_members(
+        value=payload["killedMembers"],
+        label="killedMembers",
+        expected_workspace_id=expected_workspace_id,
+        expected_dag_run_id=expected_dag_run_id,
     )
-    for member in members:
-        _require_member_scope(
-            expected_workspace_id=expected_workspace_id,
-            expected_dag_run_id=expected_dag_run_id,
-            member=member,
-        )
     if not any(member.member_id == expected_member_id for member in members):
         raise ValueError("DAG-run kill response omitted the requested member")
     result = KillDagRunMemberInnerDto(killed_members=members).to_dict()
     return result
 
 
-def _require_run_scope(expected_workspace_id: UUID, run: DagRunDto) -> None:
-    """Require one source run to remain inside the requested Workspace.
+def require_run_scope(expected_workspace_id: UUID, run: DagRunDto) -> None:
+    """Require a source run to belong to the path Workspace and use a real identity.
 
     Args:
-        expected_workspace_id: Workspace selected by the Gateway path.
-        run: Parsed source run record.
-    Return:
-        None.
+        expected_workspace_id: Workspace UUID selected by the Gateway route.
+        run: Strict DAG-run readback.
     """
-    expected = DagRunScopeIdentity(
-        workspace_id=expected_workspace_id,
-        dag_run_id=run.dag_run_id,
-    )
-    observed = DagRunScopeIdentity(
-        workspace_id=run.workspace_id,
-        dag_run_id=run.dag_run_id,
-    )
-    if expected != observed or run.dag_run_id.int == 0:
+    if run.workspace_id != expected_workspace_id or run.dag_run_id.int == 0:
         raise ValueError("DAG-run response identity does not match its Workspace path")
 
 
-def _require_run_path_identity(
+def require_run_path_identity(
     expected_workspace_id: UUID,
     expected_dag_run_id: UUID,
-    observed_workspace_id: UUID,
-    observed_dag_run_id: UUID,
+    observed: DagRunDto | DagRunVerificationPanelDto,
 ) -> None:
-    """Require a source run identity to match both Gateway path coordinates.
+    """Require a source record to belong to the Workspace and run of its path.
 
     Args:
-        expected_workspace_id: Workspace selected by the Gateway path.
-        expected_dag_run_id: DAG run selected by the Gateway path.
-        observed_workspace_id: Workspace echoed by Orchestration.
-        observed_dag_run_id: DAG run echoed by Orchestration.
-    Return:
-        None.
+        expected_workspace_id: Workspace UUID selected by the Gateway route.
+        expected_dag_run_id: DAG-run UUID selected by the Gateway route.
+        observed: Strict run or panel readback.
     """
-    expected = DagRunScopeIdentity(
-        workspace_id=expected_workspace_id,
-        dag_run_id=expected_dag_run_id,
-    )
-    observed = DagRunScopeIdentity(
-        workspace_id=observed_workspace_id,
-        dag_run_id=observed_dag_run_id,
-    )
-    if expected != observed:
+    if (observed.workspace_id, observed.dag_run_id) != (expected_workspace_id, expected_dag_run_id):
         raise ValueError("DAG-run response identity does not match its Workspace and run path")
 
 
-def _require_member_scope(
+def parse_run_members(
+    *,
+    value: JsonValue,
+    label: str,
     expected_workspace_id: UUID,
     expected_dag_run_id: UUID,
-    member: DagRunMemberDto,
-) -> None:
-    """Require one source member to remain inside the requested run.
+) -> tuple[DagRunMemberDto, ...]:
+    """Parse a member array whose every entry must belong to one run.
 
     Args:
-        expected_workspace_id: Workspace selected by the Gateway path.
-        expected_dag_run_id: DAG run selected by the Gateway path.
-        member: Parsed source member record.
+        value: JSON array returned by Orchestration.
+        label: Wire field name used in parse errors.
+        expected_workspace_id: Workspace UUID of the run.
+        expected_dag_run_id: UUID of the run.
     Return:
-        None.
+        Validated members in source order.
     """
-    require_member_path_identity(
-        expected_workspace_id=expected_workspace_id,
-        expected_dag_run_id=expected_dag_run_id,
-        expected_member_id=member.member_id,
-        member=member,
+    members = tuple(
+        threaded_map(
+            function=parse_dag_run_member, values=parse_wire_array(value=value, label=label)
+        )
     )
+    for member in members:
+        require_member_path_identity(
+            expected_workspace_id=expected_workspace_id,
+            expected_dag_run_id=expected_dag_run_id,
+            expected_member_id=member.member_id,
+            member=member,
+        )
+    return members
 
 
 def require_member_path_identity(
@@ -508,19 +477,9 @@ def require_member_path_identity(
         expected_dag_run_id: DAG run selected by the Gateway path.
         expected_member_id: Member identity selected by the route or request.
         member: Parsed source member record.
-    Return:
-        None.
     """
-    expected = DagRunMemberScopeIdentity(
-        workspace_id=expected_workspace_id,
-        dag_run_id=expected_dag_run_id,
-        member_id=expected_member_id,
-    )
-    observed = DagRunMemberScopeIdentity(
-        workspace_id=member.workspace_id,
-        dag_run_id=member.dag_run_id,
-        member_id=member.member_id,
-    )
+    expected = (expected_workspace_id, expected_dag_run_id, expected_member_id)
+    observed = (member.workspace_id, member.dag_run_id, member.member_id)
     if expected != observed or member.member_id.int == 0:
         raise ValueError("DAG-run member response identity does not match its route and request")
 

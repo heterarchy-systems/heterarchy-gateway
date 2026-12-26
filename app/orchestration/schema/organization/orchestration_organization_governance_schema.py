@@ -390,8 +390,6 @@ def _validate_owner_decision_rules(*, decision: OrganizationOwnerDecisionSchema)
 
     Args:
         decision: Validated owner decision model under check.
-    Return:
-        None.
     """
     expected_allowed = _ALLOWED_OWNER_RESOLUTIONS[decision.kind]
     if tuple(decision.allowed_resolutions) != expected_allowed:

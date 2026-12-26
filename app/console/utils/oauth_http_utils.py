@@ -50,7 +50,6 @@ from app.console.utils.json_field_utils import (
 )
 from app.console.utils.oauth_crypto_utils import sha256_hex
 from app.console.utils.runtime_settings_utils import (
-    cached_public_domain,
     load_env_public_origin,
 )
 from app.shared.ingredient_element.gateway.oauth_mcp_enums import (
@@ -192,7 +191,7 @@ def resolve_public_origin(*, request: Request) -> str:
 def resolve_effective_mcp_origin(
     *,
     request: Request,
-    configured_public_domain: str | None = None,
+    configured_public_domain: str | None,
 ) -> str:
     """Resolve the effective origin for OAuth 2.0 discovery and remote MCP endpoints.
 
@@ -215,7 +214,7 @@ def json_stream_response(
     *,
     payload: OAuthAuthorizedReceiptWireDict | OAuthErrorWireDict,
     status_code: int,
-    headers: dict[str, str] | None = None,
+    headers: dict[str, str] | None,
 ) -> StreamingResponse:
     """Build a small JSON body response for spec-mandated non-model payloads.
 
@@ -331,7 +330,7 @@ async def extract_token_request_context(*, request: Request) -> OAuthTokenReques
 def build_mcp_info_context(
     *,
     request: Request,
-    configured_public_domain: str | None = None,
+    configured_public_domain: str | None,
 ) -> McpHttpRequestContext:
     """Extract transport metadata for GET /mcp without reading a body.
 
@@ -342,13 +341,10 @@ def build_mcp_info_context(
         Immutable McpHttpRequestContext.
     """
     proxied = not is_direct_local_request(request=request)
-    effective_domain = (
-        configured_public_domain if configured_public_domain is not None else cached_public_domain()
-    )
     result = McpHttpRequestContext(
         origin=resolve_effective_mcp_origin(
             request=request,
-            configured_public_domain=effective_domain,
+            configured_public_domain=configured_public_domain,
         ),
         authorization=request.headers.get("authorization", ""),
         accept=request.headers.get("accept", ""),
@@ -361,7 +357,7 @@ def build_mcp_info_context(
 async def read_mcp_request_context(
     *,
     request: Request,
-    configured_public_domain: str | None = None,
+    configured_public_domain: str | None,
 ) -> McpHttpRequestContext:
     """Extract transport metadata and raw body bytes for POST /mcp.
 
@@ -409,6 +405,7 @@ def build_authorize_http_response(*, outcome: OAuthAuthorizeResult) -> Streaming
             message="Heterarchy Gateway authorized this client; exchange the code at /oauth/token.",
         ),
         status_code=status.HTTP_200_OK,
+        headers=None,
     )
     return result
 
@@ -615,7 +612,6 @@ async def enforce_public_rate_limit(
         key=f"{key_prefix.value}{subject}",
         limit=limit,
         window_seconds=window_seconds,
-        fail_open=True,
     )
     if not decision.allowed:
         raise console_too_many_requests_error(

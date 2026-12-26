@@ -11,12 +11,15 @@ from app.shared.api_calling_box.base_calling import BaseCalling
 from app.shared.exception import ForgeExcept
 from app.shared.ingredient_element.forge.forge_enums import ForgeCommandOpEnum
 from app.shared.ingredient_element.gateway.request_trace_enums import (
-    FailureScenario,
     UpstreamOutcome,
 )
 from app.shared.tracing.request_trace import RequestTrace
 from app.shared.types.base_types import JsonValue
-from app.shared.types.upstream_exchange import UpstreamExchangePolicy, UpstreamJsonExchange
+from app.shared.types.upstream_exchange import (
+    DEFAULT_UPSTREAM_EXCHANGE_POLICY,
+    UpstreamExchangePolicy,
+    UpstreamJsonExchange,
+)
 
 
 class ForgeCalling(BaseCalling):
@@ -26,8 +29,7 @@ class ForgeCalling(BaseCalling):
         self,
         client: httpx.AsyncClient,
         base_url: str,
-        trace: RequestTrace | None = None,
-        failure_scenario: FailureScenario | None = None,
+        trace: RequestTrace | None,
         *,
         authorization: str | None,
     ) -> None:
@@ -37,17 +39,15 @@ class ForgeCalling(BaseCalling):
             client: Shared asynchronous HTTP client.
             base_url: Root URL for the upstream Forge API.
             trace: Optional request-scoped trace recorder.
-            failure_scenario: Optional development failure injection.
             authorization: Optional request-scoped bearer authorization value.
         Return:
             None.
         """
         super().__init__(
-            client,
-            base_url,
-            "forge",
-            trace,
-            failure_scenario,
+            client=client,
+            base_url=base_url,
+            service_name="forge",
+            trace=trace,
             authorization=authorization,
         )
 
@@ -71,6 +71,8 @@ class ForgeCalling(BaseCalling):
                 method="POST",
                 path=f"/commands/{quote(op.value, safe='')}",
                 body=envelope,
+                params=None,
+                policy=DEFAULT_UPSTREAM_EXCHANGE_POLICY,
             )
         except ForgeExcept as error:
             raise ForgeExcept(
@@ -101,7 +103,6 @@ class ForgeCalling(BaseCalling):
             client=self._client,
             base_url=origin_url,
             trace=self._trace,
-            failure_scenario=self._failure_scenario,
             authorization=None,
         )
         result = await probe_caller.execute_json_exchange(
@@ -113,6 +114,8 @@ class ForgeCalling(BaseCalling):
                 timeout_seconds=timeout_seconds,
                 unbounded_read_timeout=False,
             ),
+            params=None,
+            body=None,
         )
         return result
 
@@ -126,21 +129,19 @@ class ForgeCalling(BaseCalling):
         """
         if self._trace is not None:
             self._trace.record_upstream_outcome(
-                "forge",
-                UpstreamOutcome.UNKNOWN,
-                "Forge returned UNKNOWN_OUTCOME; readback is required",
+                service_name="forge",
+                outcome=UpstreamOutcome.UNKNOWN,
+                error="Forge returned UNKNOWN_OUTCOME; readback is required",
             )
 
     def with_trace(
         self,
         trace: RequestTrace,
-        failure_scenario: FailureScenario | None = None,
     ) -> ForgeCalling:
         """Create a request-traced Forge caller sharing this client and base URL.
 
         Args:
             trace: Request-scoped trace recorder.
-            failure_scenario: Optional development failure injection scenario.
         Return:
             Configured ForgeCalling bound to the trace.
         """
@@ -148,7 +149,6 @@ class ForgeCalling(BaseCalling):
             client=self._client,
             base_url=self._base_url,
             trace=trace,
-            failure_scenario=failure_scenario,
             authorization=self._authorization,
         )
         return caller
@@ -177,5 +177,6 @@ class ForgeCalling(BaseCalling):
             code=code,
             message=message,
             retryable=retryable,
+            request_id=None,
         )
         return result

@@ -129,7 +129,7 @@ async def test_broker_read_cache_coalesces_polls_and_invalidates_on_probe_update
         settings: StoredBrokerSettings,
         sync_status: str,
         orchestration_calling: OrchestrationCalling,
-        broker_probe_loopback_host: str | None = None,
+        broker_probe_loopback_host: str | None,
     ) -> BrokerSettingsResponse:
         nonlocal probe_calls
         probe_calls += 1
@@ -391,10 +391,10 @@ async def test_mcp_discovery_cache_skips_reparse_and_busts_instantly_on_file_edi
 
 
 @pytest.mark.asyncio
-async def test_workspace_skills_cache_hits_busts_on_skill_edit_and_preserves_bff_failure_sim(
+async def test_workspace_skills_cache_hits_and_busts_on_skill_edit(
     tmp_path: Path,
 ) -> None:
-    """Workspace skill catalog caches by mtime digest, busts on SKILL.md edit, and honors X-BFF-Failure."""
+    """Workspace skill catalog caches by mtime digest and busts on SKILL.md edit."""
     ws_root = tmp_path / "workspace"
     global_root = tmp_path / "global_skills"
     plugin_root = tmp_path / "plugin_skills"
@@ -512,7 +512,6 @@ async def test_workspace_skills_cache_hits_busts_on_skill_edit_and_preserves_bff
         async with _running_redis() as (redis_url, redis_server):
             app = (
                 GatewayTestClientBuilder()
-                .with_failure_simulation(enabled=True)
                 .with_global_skill_roots((str(global_root),))
                 .with_plugin_skill_roots((str(plugin_root),))
                 .with_redis_url(redis_url)
@@ -606,25 +605,5 @@ async def test_workspace_skills_cache_hits_busts_on_skill_edit_and_preserves_bff
                 assert scan_calls == 5
                 ws_by_name = {s["name"]: s["description"] for s in ws_3.json()["skills"]}
                 assert ws_by_name["ws-skill"] == "Workspace v2 updated"
-
-                # 4. X-BFF-Failure simulation is NEVER bypassed by cache and NEVER caches failures.
-                keys_before_sim = set(redis_server.kv)
-                sim = await client.get(
-                    "/mixed/workspace-skills",
-                    params={"workspaceId": _WORKSPACE_ID},
-                    headers={**ws_headers, "X-BFF-Failure": "forge_500"},
-                )
-                assert sim.status_code == 502
-                assert sim.json()["failures"][0]["kind"] == "forge_gateway"
-                assert set(redis_server.kv) == keys_before_sim
-
-                # Subsequent normal call still succeeds cleanly from cache.
-                ws_4 = await client.get(
-                    "/mixed/workspace-skills",
-                    params={"workspaceId": _WORKSPACE_ID},
-                    headers=ws_headers,
-                )
-                assert ws_4.status_code == 200
-                assert scan_calls == 5
     finally:
         mixed_workspace_skills_app.scan_skills_catalog = original_scan

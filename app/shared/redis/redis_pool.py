@@ -6,10 +6,6 @@ from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
-from app.shared.ingredient_element.gateway.redis_cache_enums import (
-    RedisKeyPrefixEnum,
-    RedisPoolBudgetEnum,
-)
 from app.shared.redis.resp_wire import (
     RedisEndpoint,
     RedisRespError,
@@ -23,9 +19,6 @@ from app.shared.redis.resp_wire import (
     parse_redis_endpoint,
     read_resp_frame,
 )
-
-_DEFAULT_CONNECT_TIMEOUT_SECONDS = float(RedisPoolBudgetEnum.DEFAULT_CONNECT_TIMEOUT_MS) / 1000.0
-_DEFAULT_COMMAND_TIMEOUT_SECONDS = float(RedisPoolBudgetEnum.DEFAULT_COMMAND_TIMEOUT_MS) / 1000.0
 
 
 class _StaleIdleSocketError(Exception):
@@ -88,7 +81,6 @@ class RedisPoolConfig:
     connect_timeout_seconds: float
     command_timeout_seconds: float
     key_prefix: str
-    enabled: bool
 
 
 def _build_pool_config(
@@ -98,7 +90,6 @@ def _build_pool_config(
     connect_timeout_seconds: float,
     command_timeout_seconds: float,
     key_prefix: str,
-    enabled: bool,
 ) -> RedisPoolConfig:
     """Validate and construct immutable RedisPoolConfig parameters.
 
@@ -108,7 +99,6 @@ def _build_pool_config(
         connect_timeout_seconds: Positive TCP connect/AUTH/SELECT timeout in seconds.
         command_timeout_seconds: Positive default per-command round-trip timeout in seconds.
         key_prefix: Namespace prefix applied by high-level stores (e.g. ``heterarchy:``).
-        enabled: When False, pool refuses connections immediately for isolated tests.
     Return:
         Validated RedisPoolConfig instance.
     """
@@ -128,7 +118,6 @@ def _build_pool_config(
         connect_timeout_seconds=connect_timeout_seconds,
         command_timeout_seconds=command_timeout_seconds,
         key_prefix=key_prefix,
-        enabled=enabled,
     )
     return result
 
@@ -192,6 +181,9 @@ async def _write_and_read_pipeline(
     try:
         writer.write(outbound)
         await asyncio.wait_for(writer.drain(), timeout=timeout_seconds)
+    except TimeoutError as error:
+        # Redis may still run the command, so a timeout must never resend it.
+        raise RedisRespError("Redis write timed out") from error
     except OSError as error:
         if detect_stale_before_reply:
             raise _StaleIdleSocketError("Idle pooled Redis socket failed before reply") from error
@@ -210,6 +202,8 @@ async def _write_and_read_pipeline(
                     "Idle pooled Redis socket hit EOF before any reply bytes"
                 ) from error
             raise RedisRespError("Unexpected EOF reading Redis RESP2 frame") from error
+        except TimeoutError as error:
+            raise RedisRespError("Redis read timed out") from error
         except OSError as error:
             if detect_stale_before_reply and index == 0:
                 raise _StaleIdleSocketError(
@@ -254,8 +248,6 @@ async def _acquire_socket(
     Return:
         Tuple ``(socket, was_reused)`` where ``was_reused`` is True for idle-queue hits.
     """
-    if not config.enabled:
-        raise RedisRespError("Redis connection pool is disabled")
     if state.closed:
         raise RedisRespError("Redis connection pool is closed")
 
@@ -288,8 +280,6 @@ async def _release_socket(
         state: Mutable pool state.
         socket: Checked-out pooled socket pair.
         healthy: False when the socket encountered an error, cancellation, or dirty state.
-    Return:
-        None.
     """
     can_reuse = (
         healthy
@@ -416,8 +406,6 @@ async def _drain_idle_sockets(*, config: RedisPoolConfig, state: _PoolState) -> 
     Args:
         config: Immutable pool settings.
         state: Mutable pool state.
-    Return:
-        None.
     """
     state.closed = True
     sockets: list[_PooledSocket] = []
@@ -495,11 +483,10 @@ class RedisConnectionPool:
         self,
         *,
         redis_url: str,
-        max_size: int = int(RedisPoolBudgetEnum.DEFAULT_MAX_SIZE),
-        connect_timeout_seconds: float = _DEFAULT_CONNECT_TIMEOUT_SECONDS,
-        command_timeout_seconds: float = _DEFAULT_COMMAND_TIMEOUT_SECONDS,
-        key_prefix: str = str(RedisKeyPrefixEnum.PRODUCTION_ROOT),
-        enabled: bool = True,
+        max_size: int,
+        connect_timeout_seconds: float,
+        command_timeout_seconds: float,
+        key_prefix: str,
     ) -> None:
         """Initialize a bounded async RESP2 socket pool for one Redis endpoint.
 
@@ -509,7 +496,6 @@ class RedisConnectionPool:
             connect_timeout_seconds: Connect/AUTH/SELECT handshake timeout in seconds.
             command_timeout_seconds: Default per-command drain/read timeout in seconds.
             key_prefix: Namespace prefix applied by high-level stores for key isolation.
-            enabled: When False, fails fast without opening TCP sockets (for unit-test isolation).
         Return:
             None.
         """
@@ -519,7 +505,6 @@ class RedisConnectionPool:
             connect_timeout_seconds=connect_timeout_seconds,
             command_timeout_seconds=command_timeout_seconds,
             key_prefix=key_prefix,
-            enabled=enabled,
         )
         self._semaphore = asyncio.Semaphore(self.config.max_size)
         self._state = _PoolState(
@@ -545,7 +530,7 @@ class RedisConnectionPool:
         self,
         *,
         commands: Sequence[Sequence[str]],
-        timeout_seconds: float | None = None,
+        timeout_seconds: float | None,
     ) -> list[RespValue]:
         """Execute one pipelined RESP2 command batch using a pooled connection.
 
@@ -568,7 +553,7 @@ class RedisConnectionPool:
         self,
         *,
         parts: Sequence[str],
-        timeout_seconds: float | None = None,
+        timeout_seconds: float | None,
     ) -> RespValue:
         """Execute a single RESP2 command using a pooled connection.
 
@@ -589,12 +574,12 @@ class RedisConnectionPool:
     async def checkout_session(
         self,
         *,
-        timeout_seconds: float | None = None,
+        timeout_seconds: float,
     ) -> AsyncGenerator[PooledRedisSession]:
         """Check out a pinned pooled session for multi-roundtrip transactions like WATCH/MULTI/EXEC.
 
         Args:
-            timeout_seconds: Optional positive per-call timeout override in seconds.
+            timeout_seconds: Positive per-call timeout in seconds.
         Return:
             Async context manager yielding a PooledRedisSession and returning or discarding it.
         """

@@ -71,18 +71,6 @@ def format_runner_target(*, logger_name: str) -> str:
     return target
 
 
-def _format_tracing_level(*, level_name: str) -> str:
-    """Map Python logging level names to Rust tracing level labels.
-
-    Args:
-        level_name: Python ``LogRecord.levelname``.
-    Return:
-        Canonical tracing level string (``DEBUG``, ``INFO``, ``WARN``, ``ERROR``, etc.).
-    """
-    mapped = _TRACING_LEVEL_MAP.get(level_name, level_name)
-    return mapped
-
-
 def _format_utc_timestamp(*, created: float) -> str:
     """Format a POSIX epoch timestamp as UTC ISO-8601 with 6-digit microseconds and ``Z``.
 
@@ -173,8 +161,6 @@ def _merge_extra_fields(
     Args:
         fields: Mutable target fields dictionary already containing ``"message"``.
         record: Source LogRecord carrying optional extra attributes.
-    Return:
-        None.
     """
     record_attrs = record.__dict__
     explicit_fields = record_attrs.get("fields")
@@ -212,7 +198,7 @@ class RunnerJsonLogFormatter(logging.Formatter):
             fields["error"] = self.formatException(record.exc_info)
         payload: dict[str, JsonValue] = {
             "timestamp": _format_utc_timestamp(created=record.created),
-            "level": _format_tracing_level(level_name=record.levelname),
+            "level": _TRACING_LEVEL_MAP.get(record.levelname, record.levelname),
             "fields": fields,
             "target": format_runner_target(logger_name=record.name),
         }

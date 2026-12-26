@@ -4,9 +4,6 @@ from typing import Annotated, Self
 
 from pydantic import Field, JsonValue, field_validator, model_validator
 
-from app.orchestration.application.inner_dto.autonomy.autonomy_scope_inner_dto import (
-    WorkspaceQueryScopeDto,
-)
 from app.orchestration.application.inner_dto.dag_run.dag_run_run_inner_dto import (
     AddDagRunMemberCommandDto,
     CreateDagRunCommandDto,
@@ -60,6 +57,7 @@ from app.shared.ingredient_element.orchestration.execution_contract_enums import
     StaffingPolicyKindEnum,
 )
 from app.shared.ingredient_element.orchestration.principal_enums import PrincipalKindEnum
+from app.shared.types.wire_scalar_types import fill_optional_wire_keys
 
 MAX_DAG_RUN_MEMBERS = 12
 
@@ -117,8 +115,6 @@ def _validate_dag_run_principal_id(kind: PrincipalKindEnum, principal_id: str) -
     Args:
         kind: Validated source principal kind.
         principal_id: Original source principal ID string.
-    Return:
-        None.
     """
     if kind is PrincipalKindEnum.TRUSTED_STDIO and principal_id != "":
         raise ValueError("trusted_stdio principal ID must be empty")
@@ -261,18 +257,7 @@ class CreateDagRunRequest(StrictSchemaModel):
         Return:
             Complete source-shaped DAG-run command.
         """
-        scope = self.scope
-        scope_dto = (
-            WorkspaceQueryScopeDto(
-                workspace_id=scope.workspace_id,
-                location_id=scope.location_id,
-                location_revision=scope.location_revision,
-                workspace_revision=scope.workspace_revision,
-                locator=scope.locator,
-            )
-            if scope is not None
-            else None
-        )
+        scope_dto = self.scope.to_inner_dto() if self.scope is not None else None
         staffing_policy = (
             StaffingPolicyKindEnum(self.staffing_policy)
             if self.staffing_policy is not None
@@ -392,13 +377,7 @@ class ForgeCreateDagRunRequest(StrictSchemaModel):
         Return:
             Complete Forge-backed DAG-run command.
         """
-        scope = WorkspaceQueryScopeDto(
-            workspace_id=self.scope.workspace_id,
-            location_id=self.scope.location_id,
-            location_revision=self.scope.location_revision,
-            workspace_revision=self.scope.workspace_revision,
-            locator=self.scope.locator,
-        )
+        scope = self.scope.to_inner_dto()
         staffing_policy = (
             StaffingPolicyKindEnum(self.staffing_policy)
             if self.staffing_policy is not None
@@ -465,12 +444,13 @@ class AddDagRunMemberRequest(StrictSchemaModel):
         Return:
             Normalized request payload.
         """
-        if not isinstance(value, dict):
-            return value
-        normalized = dict(value)
-        normalized.setdefault("parentMemberId", None)
-        normalized.setdefault("worktreePath", None)
-        result: JsonValue = normalized
+        result = fill_optional_wire_keys(
+            value=value,
+            defaults=(
+                ("parentMemberId", None),
+                ("worktreePath", None),
+            ),
+        )
         return result
 
     def to_inner_dto(self) -> AddDagRunMemberCommandDto:
@@ -584,12 +564,9 @@ class DagRunEscalationSchema(StrictSchemaModel):
         Return:
             Normalized escalation payload ready for strict validation.
         """
-        if not isinstance(value, dict):
-            return value
-        normalized = dict(value)
-        normalized.setdefault("resolvedAtMs", None)
-        normalized.setdefault("resolvedBy", None)
-        result: JsonValue = normalized
+        result = fill_optional_wire_keys(
+            value=value, defaults=(("resolvedAtMs", None), ("resolvedBy", None))
+        )
         return result
 
 
@@ -667,17 +644,18 @@ class DagRunInspectionResponse(StrictSchemaModel):
         Return:
             Normalized inspection payload ready for strict validation.
         """
-        if not isinstance(value, dict):
-            return value
-        normalized = dict(value)
-        normalized.setdefault("verificationPanel", None)
-        normalized.setdefault("driverStatus", None)
-        normalized.setdefault("terminalDisposition", None)
-        normalized.setdefault("terminalSummary", None)
-        normalized.setdefault("settlementMode", None)
-        normalized.setdefault("settlementQuality", None)
-        normalized.setdefault("activeEscalation", None)
-        result: JsonValue = normalized
+        result = fill_optional_wire_keys(
+            value=value,
+            defaults=(
+                ("verificationPanel", None),
+                ("driverStatus", None),
+                ("terminalDisposition", None),
+                ("terminalSummary", None),
+                ("settlementMode", None),
+                ("settlementQuality", None),
+                ("activeEscalation", None),
+            ),
+        )
         return result
 
 
@@ -712,11 +690,3 @@ class DagRunScopeIdentity(StrictSchemaModel):
 
     workspace_id: Annotated[DagRunUUID, Field(description="Workspace UUID.")]
     dag_run_id: Annotated[DagRunUUID, Field(description="DAG-run UUID.")]
-
-
-class DagRunMemberScopeIdentity(StrictSchemaModel):
-    """Comparable member identity used to check source path echoes."""
-
-    workspace_id: Annotated[DagRunUUID, Field(description="Workspace UUID.")]
-    dag_run_id: Annotated[DagRunUUID, Field(description="DAG-run UUID.")]
-    member_id: Annotated[DagRunUUID, Field(description="Member UUID.")]

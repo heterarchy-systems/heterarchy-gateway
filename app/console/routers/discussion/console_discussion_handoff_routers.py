@@ -47,7 +47,10 @@ from app.console.schema.discussion.console_discussion_handoff_schema import (
     VerifyDiscussionCitationsResponse,
 )
 from app.console.schema.discussion.console_discussion_schema import DiscussionSessionResponse
-from app.console.utils.cli_utils import ensure_local_cli_chat_request
+from app.console.utils.cli_utils import (
+    ensure_local_cli_chat_request,
+    explicit_orchestration_authorization,
+)
 from app.console.utils.discussion_citation_utils import (
     read_workspace_source_snippet,
     verify_workspace_citations,
@@ -259,16 +262,11 @@ async def extension_decision_discussion_route(
         request=payload,
     )
     if result.status == DiscussionStatusEnum.COMPLETED and result.latest_completion is not None:
-        orch_auth = request.headers.get("x-orchestration-authorization")
-        bearer_auth = request.headers.get("authorization")
-        recipient_id = local_notification_recipient_id()
-        raw_auth = orch_auth if orch_auth is not None and orch_auth.strip() else bearer_auth
-        cleaned_auth = raw_auth.strip() if raw_auth is not None and raw_auth.strip() else None
         await reconciler.reconcile_session_now(
             session_id=session_id,
             orchestration_calling=orchestration_calling,
-            recipient_id=recipient_id,
-            authorization=cleaned_auth,
+            recipient_id=local_notification_recipient_id(),
+            authorization=explicit_orchestration_authorization(request=request),
             is_missed_recovery=False,
         )
     return result

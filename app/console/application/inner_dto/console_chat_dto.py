@@ -18,10 +18,6 @@ from app.shared.ingredient_element.gateway.console_chat_enums import (
 class ConsoleLiveStatus:
     """Live Heterarchy counts used by MCP status tools."""
 
-    teams_count: int
-    leader_names: tuple[str, ...]
-    open_elections_count: int
-    open_proposals_count: int
     schedules_count: int
     enabled_schedules_count: int
     skill_package_ids: tuple[str, ...]
@@ -33,7 +29,6 @@ class ConsoleLiveStatus:
 class RunnerChatResult:
     """Validated CLI turn outcome decoded from heterarchy-runner CliRunResponse."""
 
-    run_id: str
     execution_status: ConsoleChatExecutionStatusEnum
     error_code: ConsoleChatErrorCodeEnum | None
     raw_error_code: str | None

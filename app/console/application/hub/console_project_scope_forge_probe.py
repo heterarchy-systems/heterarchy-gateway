@@ -263,7 +263,7 @@ def _validate_forge_workspace_fields(
     expected_resolved_dir: Path,
     expected_root_fingerprint: str,
     op: ForgeCommandOpEnum,
-) -> tuple[UUID, int, str]:
+) -> tuple[UUID, int]:
     """Strictly verify all 5 Forge workspace identity fields."""
     try:
         workspace_id = require_non_nil_uuid(value=parse_wire_uuid(value=ws_obj.get("workspace_id")))
@@ -273,6 +273,7 @@ def _validate_forge_workspace_fields(
             code="forge_invalid_payload",
             message=f"Forge {op.value} returned an invalid workspace_id",
             retryable=False,
+            request_id=None,
         ) from error
 
     workspace_revision = optional_strict_int(value=ws_obj.get("workspace_revision"))
@@ -282,6 +283,7 @@ def _validate_forge_workspace_fields(
             code="forge_invalid_payload",
             message=f"Forge {op.value} returned an invalid workspace_revision",
             retryable=False,
+            request_id=None,
         )
 
     try:
@@ -294,6 +296,7 @@ def _validate_forge_workspace_fields(
             code="forge_invalid_payload",
             message=f"Forge {op.value} returned an invalid location_id",
             retryable=False,
+            request_id=None,
         ) from error
     if reported_loc_id != expected_location_id:
         raise _ProvisionUncertainError(
@@ -337,7 +340,7 @@ def _validate_forge_workspace_fields(
             mark_delete_requested=False,
         )
 
-    return (workspace_id, workspace_revision, root_fingerprint)
+    return (workspace_id, workspace_revision)
 
 
 async def _probe_and_verify_forge_workspace(
@@ -372,6 +375,7 @@ async def _probe_and_verify_forge_workspace(
             code="forge_invalid_payload",
             message="Forge workspace.registration_probe omitted root_fingerprint",
             retryable=False,
+            request_id=None,
         )
     if expected_root_fingerprint is not None and probe_fingerprint != expected_root_fingerprint:
         raise _ProvisionUncertainError(
@@ -387,7 +391,7 @@ async def _probe_and_verify_forge_workspace(
     existing_ws = as_json_object(value=probe_result.get("workspace"))
     if existing_ws is None:
         return (None, probe_fingerprint)
-    ws_id, ws_rev, verified_fp = _validate_forge_workspace_fields(
+    ws_id, ws_rev = _validate_forge_workspace_fields(
         ws_obj=existing_ws,
         expected_location_id=location_id,
         expected_resolved_dir=resolved_dir,
@@ -400,7 +404,6 @@ async def _probe_and_verify_forge_workspace(
         workspace_id=ws_id,
         workspace_revision=ws_rev,
         locator=locator,
-        root_fingerprint=verified_fp,
     )
     return (resolved, probe_fingerprint)
 

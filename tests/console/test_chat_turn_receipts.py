@@ -46,6 +46,9 @@ async def test_chat_turn_receipt_survives_reopen_with_real_outcome() -> None:
                         execution_status=execution_status,
                         latency_ms=7,
                         error_code=error_code,
+                        events=(),
+                        reasoning_summary=None,
+                        mcp_receipt=None,
                     )
                     receipt_ids[name] = result.turn_id
         finally:
@@ -111,6 +114,10 @@ async def test_receipt_write_failure_does_not_commit_chat_messages() -> None:
                         reply="actual reply",
                         execution_status=ConsoleChatExecutionStatusEnum.COMPLETED,
                         latency_ms=1,
+                        events=(),
+                        reasoning_summary=None,
+                        error_code=None,
+                        mcp_receipt=None,
                     )
                 await session.rollback()
                 count = await session.scalar(text("SELECT count(*) FROM chat_messages"))
@@ -139,6 +146,10 @@ async def test_delete_chat_history_prunes_thread_turn_receipts_without_touching_
                     reply="drop reply",
                     execution_status=ConsoleChatExecutionStatusEnum.COMPLETED,
                     latency_ms=3,
+                    events=(),
+                    reasoning_summary=None,
+                    error_code=None,
+                    mcp_receipt=None,
                 )
                 await persist_chat_result(
                     session=session,
@@ -146,6 +157,10 @@ async def test_delete_chat_history_prunes_thread_turn_receipts_without_touching_
                     reply="keep reply",
                     execution_status=ConsoleChatExecutionStatusEnum.COMPLETED,
                     latency_ms=4,
+                    events=(),
+                    reasoning_summary=None,
+                    error_code=None,
+                    mcp_receipt=None,
                 )
                 deleted = await delete_chat_history(session=session, thread_id="thread-drop")
                 assert deleted == 2

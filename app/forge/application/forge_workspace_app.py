@@ -308,18 +308,13 @@ def _parse_dag_current_result(
     Return:
         Closed found-or-missing DAG result TypedDict.
     """
-    response = ForgeDagCurrentResult.model_validate(payload)
-    if (
-        isinstance(response.root, ForgeDagCurrentFoundResult)
-        and response.root.goal_id != expected_goal_id
-    ):
+    dag = ForgeDagCurrentResult.model_validate(payload).root
+    if not isinstance(dag, ForgeDagCurrentFoundResult):
+        missing: ForgeDagCurrentResultDict = ForgeDagCurrentMissingResultDto().to_dict()
+        return missing
+    if dag.goal_id != expected_goal_id:
         raise ValueError("Forge returned a current DAG for a different Goal")
-    if isinstance(response.root, ForgeDagCurrentFoundResult):
-        inner_dto = ForgeDagCurrentFoundResultDto.from_schema(dag=response.root)
-        result: ForgeDagCurrentResultDict = inner_dto.to_dict()
-    else:
-        inner_dto = ForgeDagCurrentMissingResultDto()
-        result = inner_dto.to_dict()
+    result: ForgeDagCurrentResultDict = ForgeDagCurrentFoundResultDto.from_schema(dag=dag).to_dict()
     return result
 
 

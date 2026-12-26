@@ -203,9 +203,9 @@ def resolve_role_mcp_mount(
     role: McpRoleScopeTargetEnum,
     servers: list[ConsoleMcpServerItem],
     requested_server_ids: list[str] | None,
-    workspace_id_str: str | None = None,
+    workspace_id_str: str | None,
     force_read_only: bool = False,
-    excluded_build_root: str | None = None,
+    excluded_build_root: str | None,
 ) -> ResolveMcpRoleMountResponse:
     """Enforce 2-stage workspace and role-scope MCP filtering and compute Runner mcpProfileHash.
 
@@ -284,7 +284,7 @@ async def resolve_chat_runner_mcp_mount(
     session: AsyncSession,
     workspace_id: str | None,
     approval_mode: ConsoleChatApprovalModeEnum,
-    configured_cli_paths: dict[str, str] | None = None,
+    configured_cli_paths: dict[str, str],
 ) -> tuple[str | None, RunnerMcpMountPolicyWireDict, RunnerCliConfigWireDict]:
     """Resolve workspace- and approval-scoped MCP mount policy and Runner sync payload for chat.
 
@@ -292,7 +292,7 @@ async def resolve_chat_runner_mcp_mount(
         session: Open async console database session.
         workspace_id: Optional target workspace identifier from ConsoleChatRequest.
         approval_mode: Chat execution approval mode governing read-only MCP confinement.
-        configured_cli_paths: Optional persisted CLI binary overrides loaded during DB read phase.
+        configured_cli_paths: Persisted CLI binary overrides loaded during DB read phase.
     Return:
         Tuple ``(mcp_profile_hash, mcp_mount_policy, runner_sync_body)`` with an explicit
         ``RunnerMcpMountPolicyWireDict`` even when no enabled sync-eligible servers exist.
@@ -309,7 +309,7 @@ async def resolve_chat_runner_mcp_mount(
         excluded_build_root=excluded_build_root,
     )
     runner_sync_body = build_runner_cli_config_body(
-        configured=configured_cli_paths if configured_cli_paths is not None else {},
+        configured=configured_cli_paths,
         excluded_build_root=excluded_build_root,
         mcp_servers=runner_mcp_payload,
     )

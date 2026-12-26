@@ -141,16 +141,32 @@ def test_json_exchange_preserves_statuses_root_arrays_and_typed_bodies() -> None
 
     async def exercise_exchanges() -> list[UpstreamJsonExchange]:
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            caller = OrchestrationCalling(client, "https://orchestration.test", authorization=None)
-            profile_list = await caller.execute_json_exchange("GET", "/profiles")
+            caller = OrchestrationCalling(
+                client,
+                "https://orchestration.test",
+                authorization=None,
+                trace=None,
+                session_id=None,
+            )
+            profile_list = await caller.execute_json_exchange(
+                "GET", "/profiles", params=None, body=None, policy=DEFAULT_UPSTREAM_EXCHANGE_POLICY
+            )
             created = await caller.execute_json_exchange(
                 "POST",
                 "/create",
                 body=typed_body,
+                params=None,
+                policy=DEFAULT_UPSTREAM_EXCHANGE_POLICY,
             )
-            replayed = await caller.execute_json_exchange("POST", "/replay")
-            unknown = await caller.execute_json_exchange("POST", "/unknown")
-            conflict = await caller.execute_json_exchange("POST", "/conflict")
+            replayed = await caller.execute_json_exchange(
+                "POST", "/replay", params=None, body=None, policy=DEFAULT_UPSTREAM_EXCHANGE_POLICY
+            )
+            unknown = await caller.execute_json_exchange(
+                "POST", "/unknown", params=None, body=None, policy=DEFAULT_UPSTREAM_EXCHANGE_POLICY
+            )
+            conflict = await caller.execute_json_exchange(
+                "POST", "/conflict", params=None, body=None, policy=DEFAULT_UPSTREAM_EXCHANGE_POLICY
+            )
         result = [profile_list, created, replayed, unknown, conflict]
         return result
 
@@ -159,10 +175,7 @@ def test_json_exchange_preserves_statuses_root_arrays_and_typed_bodies() -> None
     assert [exchange.status_code for exchange in exchanges] == [200, 201, 200, 202, 409]
     assert exchanges[0].payload == [{"profile_id": "profile-1"}]
     assert exchanges[3].payload == {"error": {"code": "UNKNOWN_OUTCOME"}}
-    assert exchanges[4].to_dict() == {
-        "status_code": 409,
-        "payload": {"code": "CONFLICT"},
-    }
+    assert exchanges[4].payload == {"code": "CONFLICT"}
     assert captured_bodies == [
         b'{"requestId":"11111111-1111-1111-1111-111111111111","expectedRevision":1}'
     ]
@@ -245,14 +258,26 @@ def test_upstream_request_ignores_shared_client_credentials() -> None:
                 client,
                 "https://orchestration.test",
                 authorization=None,
+                trace=None,
+                session_id=None,
             )
             bearer_caller = OrchestrationCalling(
                 client,
                 "https://orchestration.test",
                 authorization="Bearer request-scoped",
+                trace=None,
+                session_id=None,
             )
-            await anonymous_caller.execute_json_exchange("GET", "/without-auth")
-            await bearer_caller.execute_json_exchange("GET", "/with-auth")
+            await anonymous_caller.execute_json_exchange(
+                "GET",
+                "/without-auth",
+                params=None,
+                body=None,
+                policy=DEFAULT_UPSTREAM_EXCHANGE_POLICY,
+            )
+            await bearer_caller.execute_json_exchange(
+                "GET", "/with-auth", params=None, body=None, policy=DEFAULT_UPSTREAM_EXCHANGE_POLICY
+            )
 
     asyncio.run(exercise_requests())
 
@@ -277,9 +302,12 @@ def test_oversized_exchange_is_sanitized_and_not_recorded_as_raw_trace_data() ->
                 "https://orchestration.test",
                 trace=trace,
                 authorization=None,
+                session_id=None,
             )
             with pytest.raises(OrchestrationExcept) as captured_error:
-                await caller.execute_json_exchange("GET", "/large")
+                await caller.execute_json_exchange(
+                    "GET", "/large", params=None, body=None, policy=DEFAULT_UPSTREAM_EXCHANGE_POLICY
+                )
         result = captured_error.value, trace
         return result
 
@@ -363,9 +391,16 @@ def test_mutating_exchange_transport_failure_is_not_retryable() -> None:
                 "https://orchestration.test",
                 trace=trace,
                 authorization=None,
+                session_id=None,
             )
             with pytest.raises(OrchestrationExcept) as captured_error:
-                await caller.execute_json_exchange(method, f"/{trace_id}")
+                await caller.execute_json_exchange(
+                    method,
+                    f"/{trace_id}",
+                    params=None,
+                    body=None,
+                    policy=DEFAULT_UPSTREAM_EXCHANGE_POLICY,
+                )
         result = captured_error.value, trace.snapshot().events[0].status
         return result
 
@@ -393,8 +428,18 @@ def test_cancelled_streaming_exchange_closes_its_response() -> None:
             return result
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            caller = OrchestrationCalling(client, "https://orchestration.test", authorization=None)
-            pending_exchange = asyncio.create_task(caller.execute_json_exchange("GET", "/slow"))
+            caller = OrchestrationCalling(
+                client,
+                "https://orchestration.test",
+                authorization=None,
+                trace=None,
+                session_id=None,
+            )
+            pending_exchange = asyncio.create_task(
+                caller.execute_json_exchange(
+                    "GET", "/slow", params=None, body=None, policy=DEFAULT_UPSTREAM_EXCHANGE_POLICY
+                )
+            )
             await started.wait()
             pending_exchange.cancel()
             with pytest.raises(asyncio.CancelledError):
@@ -430,9 +475,16 @@ def test_compressed_response_is_rejected_before_body_iteration() -> None:
                 "https://orchestration.test",
                 trace=trace,
                 authorization=None,
+                session_id=None,
             )
             with pytest.raises(OrchestrationExcept) as captured_error:
-                await caller.execute_json_exchange("GET", "/compressed")
+                await caller.execute_json_exchange(
+                    "GET",
+                    "/compressed",
+                    params=None,
+                    body=None,
+                    policy=DEFAULT_UPSTREAM_EXCHANGE_POLICY,
+                )
         result = captured_error.value, trace
         return result
 
@@ -465,12 +517,19 @@ def test_dag_run_policy_enforces_encoded_request_body_boundary() -> None:
 
     async def exercise_requests() -> OrchestrationExcept:
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            caller = OrchestrationCalling(client, "https://orchestration.test", authorization=None)
+            caller = OrchestrationCalling(
+                client,
+                "https://orchestration.test",
+                authorization=None,
+                trace=None,
+                session_id=None,
+            )
             await caller.execute_json_exchange(
                 "POST",
                 "/at-limit",
                 body=request_at_limit,
                 policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
+                params=None,
             )
             with pytest.raises(OrchestrationExcept) as captured_error:
                 await caller.execute_json_exchange(
@@ -478,6 +537,7 @@ def test_dag_run_policy_enforces_encoded_request_body_boundary() -> None:
                     "/over-limit",
                     body=request_over_limit,
                     policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
+                    params=None,
                 )
         result = captured_error.value
         return result
@@ -502,17 +562,27 @@ def test_dag_run_policy_accepts_response_above_default_and_rejects_above_2mib() 
 
     async def exercise_responses() -> tuple[UpstreamJsonExchange, OrchestrationExcept]:
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            caller = OrchestrationCalling(client, "https://orchestration.test", authorization=None)
+            caller = OrchestrationCalling(
+                client,
+                "https://orchestration.test",
+                authorization=None,
+                trace=None,
+                session_id=None,
+            )
             accepted = await caller.execute_json_exchange(
                 "GET",
                 "/at-limit",
                 policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
+                params=None,
+                body=None,
             )
             with pytest.raises(OrchestrationExcept) as captured_error:
                 await caller.execute_json_exchange(
                     "GET",
                     "/over-limit",
                     policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
+                    params=None,
+                    body=None,
                 )
         result = accepted, captured_error.value
         return result
@@ -547,14 +617,34 @@ def test_explicit_timeout_override_does_not_mutate_client_default() -> None:
             transport=httpx.MockTransport(handler),
             timeout=httpx.Timeout(2.0),
         ) as client:
-            caller = OrchestrationCalling(client, "https://orchestration.test", authorization=None)
-            await caller.execute_json_exchange("GET", "/default-before")
+            caller = OrchestrationCalling(
+                client,
+                "https://orchestration.test",
+                authorization=None,
+                trace=None,
+                session_id=None,
+            )
+            await caller.execute_json_exchange(
+                "GET",
+                "/default-before",
+                params=None,
+                body=None,
+                policy=DEFAULT_UPSTREAM_EXCHANGE_POLICY,
+            )
             await caller.execute_json_exchange(
                 "POST",
                 "/custom",
                 policy=timeout_policy,
+                params=None,
+                body=None,
             )
-            await caller.execute_json_exchange("GET", "/default-after")
+            await caller.execute_json_exchange(
+                "GET",
+                "/default-after",
+                params=None,
+                body=None,
+                policy=DEFAULT_UPSTREAM_EXCHANGE_POLICY,
+            )
             result = client.timeout.read
         return result
 
@@ -590,12 +680,15 @@ def test_total_exchange_deadline_closes_stream_and_marks_mutation_unknown() -> N
                 "https://orchestration.test",
                 trace=trace,
                 authorization=None,
+                session_id=None,
             )
             with pytest.raises(OrchestrationExcept) as captured_error:
                 await caller.execute_json_exchange(
                     "POST",
                     "/dispatch",
                     policy=policy,
+                    params=None,
+                    body=None,
                 )
         result = captured_error.value, trace, closed.is_set()
         return result
@@ -622,11 +715,19 @@ def test_dag_run_exchange_policy_uses_30s_cold_cache_timeout() -> None:
             transport=httpx.MockTransport(handler),
             timeout=httpx.Timeout(10.0),
         ) as client:
-            caller = OrchestrationCalling(client, "https://orchestration.test", authorization=None)
+            caller = OrchestrationCalling(
+                client,
+                "https://orchestration.test",
+                authorization=None,
+                trace=None,
+                session_id=None,
+            )
             await caller.execute_json_exchange(
                 "POST",
                 "/v1/workspaces/11111111-1111-1111-1111-111111111111/dag-runs/launch",
                 policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
+                params=None,
+                body=None,
             )
 
     asyncio.run(exercise_dag_run_timeout())

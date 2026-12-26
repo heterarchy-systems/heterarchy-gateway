@@ -12,8 +12,6 @@ from app.console.schema.oauth_mcp.console_oauth_mcp_schema import (
 def list_schedules_input_schema() -> McpToolInputSchema:
     """Build input schema for heterarchy_list_schedules.
 
-    Args:
-        None.
     Return:
         McpToolInputSchema with optional workspace_id, team_id, and approval_state filters.
     """
@@ -187,8 +185,6 @@ def _shared_schedule_mutation_properties(*, is_update: bool) -> dict[str, McpToo
 def create_schedule_input_schema() -> McpToolInputSchema:
     """Build agent-friendly input schema for heterarchy_create_schedule.
 
-    Args:
-        None.
     Return:
         McpToolInputSchema declaring title, action_kind, prompt, cadence, team, and approval fields.
     """
@@ -266,8 +262,6 @@ def create_schedule_input_schema() -> McpToolInputSchema:
 def update_schedule_input_schema() -> McpToolInputSchema:
     """Build input schema for heterarchy_update_schedule.
 
-    Args:
-        None.
     Return:
         McpToolInputSchema declaring schedule_id and mutable schedule fields.
     """

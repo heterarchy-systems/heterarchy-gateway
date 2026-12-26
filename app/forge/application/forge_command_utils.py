@@ -107,33 +107,6 @@ def session_actor_dto(actor: ForgeSessionActor) -> ForgeSessionActorDto:
     return result
 
 
-async def execute_forge_command[ResultDictT](
-    calling: ForgeCalling,
-    envelope: ForgeCommandEnvelopeDto,
-    parse_result: Callable[[JsonValue], ResultDictT],
-) -> ForgeCommandOutcomeDto[ResultDictT]:
-    """Send and validate one versioned Forge command exchange.
-
-    Args:
-        calling: Request-scoped Forge HTTP caller.
-        envelope: Immutable command envelope with caller-supplied identity.
-        parse_result: Operation parser returning its concrete result TypedDict.
-    Return:
-        Typed Source response DTO with its original HTTP status.
-    """
-    exchange = await calling.call_command(
-        op=envelope.op,
-        request_id=envelope.request_id,
-        envelope=envelope.to_dict(),
-    )
-    result = validate_command_exchange(
-        exchange=exchange, envelope=envelope, parse_result=parse_result
-    )
-    if result.status_code == status.HTTP_202_ACCEPTED:
-        calling.record_unknown_outcome()
-    return result
-
-
 async def execute_forge_operation[
     PayloadSchema: StrictSchemaModel,
     PayloadValueT,
@@ -145,7 +118,6 @@ async def execute_forge_operation[
     operation: ForgeCommandOpEnum,
     payload: Mapping[str, PayloadValueT],
     parse_result: Callable[[JsonValue], ResultDictT],
-    mismatch_message: str = "Forge command operation does not match its route",
 ) -> ForgeCommandOutcomeDto[ResultDictT]:
     """Validate the command operation discriminator and execute one Forge operation.
 
@@ -155,18 +127,22 @@ async def execute_forge_operation[
         operation: Operation fixed by the selected route.
         payload: Closed TypedDict operation payload.
         parse_result: Source result parser returning an immutable DTO TypedDict.
-        mismatch_message: Error message raised when the op fails to match the route.
     Return:
         Immutable typed Source response preserving its original HTTP status.
     """
     if ForgeCommandOpEnum(request.op) is not operation:
-        raise ValueError(mismatch_message)
+        raise ValueError("Forge command operation does not match its route")
     envelope = request.to_inner_dto(payload=payload)
-    result = await execute_forge_command(
-        calling=calling,
-        envelope=envelope,
-        parse_result=parse_result,
+    exchange = await calling.call_command(
+        op=envelope.op,
+        request_id=envelope.request_id,
+        envelope=envelope.to_dict(),
     )
+    result = validate_command_exchange(
+        exchange=exchange, envelope=envelope, parse_result=parse_result
+    )
+    if result.status_code == status.HTTP_202_ACCEPTED:
+        calling.record_unknown_outcome()
     return result
 
 

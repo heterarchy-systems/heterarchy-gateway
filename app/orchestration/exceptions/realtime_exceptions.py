@@ -3,9 +3,6 @@
 from app.orchestration.application.inner_dto.orchestration_outcome_dto import (
     OrchestrationBackendErrorDto,
 )
-from app.orchestration.application.inner_dto.types.orchestration_outcome_types import (
-    OrchestrationBackendErrorDict,
-)
 from app.orchestration.exceptions.orchestration_exceptions import (
     ORCHESTRATION_ERROR_RESPONSES,
 )
@@ -34,17 +31,6 @@ class OrchestrationRealtimeAdmissionError(Exception):
         self.error = error
         self.retry_after = retry_after
         super().__init__(error.message)
-
-    def to_dict(self) -> OrchestrationBackendErrorDict:
-        """Serialize the source error body without adding Gateway fields.
-
-        Args:
-            None.
-        Return:
-            Typed backend-owned admission error.
-        """
-        result = self.error.to_dict()
-        return result
 
 
 REALTIME_RESPONSES: ResponseModels = build_sse_stream_responses(

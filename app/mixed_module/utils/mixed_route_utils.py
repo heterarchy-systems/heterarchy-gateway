@@ -42,7 +42,6 @@ from app.shared.filter_module.base_filter import BaseFilter
 from app.shared.filter_module.mixed_module_filter import MixedDagRunOverviewFilter
 from app.shared.ingredient_element.gateway.mixed_enums import MixedDependencyFailureTagEnum
 from app.shared.ingredient_element.gateway.request_trace_enums import (
-    FailureScenario,
     UpstreamOutcome,
 )
 from app.shared.settings_modules.gateway_settings import GatewayRuntimeSettings
@@ -70,37 +69,8 @@ def record_mixed_trace(*, trace_store: TraceStore, trace: RequestTrace) -> None:
     Args:
         trace_store: Shared request trace store.
         trace: Completed request trace.
-    Return:
-        None.
     """
     trace_store.record(snapshot=trace.snapshot())
-
-
-def enforce_failure_simulation_enabled(
-    *,
-    runtime_settings: GatewayRuntimeSettings,
-    trace_store: TraceStore,
-    failure_scenario: FailureScenario | None,
-    trace: RequestTrace,
-) -> None:
-    """Reject disabled failure injection before opening upstream calls.
-
-    Args:
-        runtime_settings: Configured runtime settings gating failure simulation.
-        trace_store: Shared request trace store.
-        failure_scenario: Optional development failure scenario.
-        trace: Request trace finished when simulation is disabled.
-    Return:
-        None when the request may proceed.
-    """
-    if failure_scenario is not None and not runtime_settings.failure_simulation_enabled:
-        trace.finish(status=status.HTTP_403_FORBIDDEN, inner_dto=None, public_response=None)
-        record_mixed_trace(trace_store=trace_store, trace=trace)
-        raise HTTPException(
-            status.HTTP_403_FORBIDDEN,
-            detail="Failure simulation is disabled",
-            headers={"X-Trace-ID": trace.trace_id},
-        )
 
 
 def checked_traced_query_filter[FilterT: BaseFilter](
@@ -143,8 +113,6 @@ def record_mixed_failure_outcomes(
     Args:
         trace: Request trace containing upstream exchanges.
         failure: Typed dependency failure set returned by the composition.
-    Return:
-        None.
     """
     for item in failure.failures:
         details = item.to_dict()
@@ -234,7 +202,7 @@ class MixedRouteExecutor:
         Args:
             forge_calling: Caller carrying the Forge authorization header.
             orchestration_calling: Caller carrying the Orchestration header.
-            runtime_settings: Timeout and development simulation policy.
+            runtime_settings: Configured request deadline.
             trace_store: Bounded request trace store.
         Return:
             None.
@@ -251,7 +219,6 @@ class MixedRouteExecutor:
         workspace_id: UUID,
         dag_run_id: UUID,
         filters: MixedDagRunOverviewFilter,
-        failure_scenario: FailureScenario | None,
     ) -> MixedDagRunOverviewResponse | MixedDependencyFailureResponse:
         """Execute the filtered Mixed DAG-run overview request.
 
@@ -261,17 +228,10 @@ class MixedRouteExecutor:
             workspace_id: Workspace identity selected by the route path.
             dag_run_id: DAG-run identity selected by the route path.
             filters: Required Forge caller context and optional observations.
-            failure_scenario: Optional development failure injection.
         Return:
             Validated overview or preserved dependency failure response.
         """
         trace = start_mixed_trace(response=response)
-        enforce_failure_simulation_enabled(
-            runtime_settings=self._runtime_settings,
-            trace_store=self._trace_store,
-            failure_scenario=failure_scenario,
-            trace=trace,
-        )
         checked_filters = checked_traced_query_filter(
             request=request,
             filters=filters,
@@ -279,12 +239,8 @@ class MixedRouteExecutor:
             trace=trace,
         )
         application = MixedDagRunOverviewApplication(
-            forge_calling=self._forge_calling.with_trace(
-                trace=trace, failure_scenario=failure_scenario
-            ),
-            orchestration_calling=self._orchestration_calling.with_trace(
-                trace=trace, failure_scenario=failure_scenario
-            ),
+            forge_calling=self._forge_calling.with_trace(trace=trace),
+            orchestration_calling=self._orchestration_calling.with_trace(trace=trace),
         )
         stage_started = perf_counter()
         try:
@@ -338,7 +294,6 @@ async def execute_forge_dispatch(
     *,
     forge_calling: ForgeCalling,
     orchestration_calling: OrchestrationCalling,
-    runtime_settings: GatewayRuntimeSettings,
     response: Response,
     workspace_id: UUID,
     dag_run_id: UUID,
@@ -352,7 +307,6 @@ async def execute_forge_dispatch(
     Args:
         forge_calling: Request-scoped Forge upstream caller.
         orchestration_calling: Request-scoped Orchestration upstream caller.
-        runtime_settings: Configured timeout policy.
         response: HTTP response retaining upstream status codes.
         workspace_id: Workspace identity selected by the route path.
         dag_run_id: DAG-run identity selected by the route path.
@@ -370,7 +324,6 @@ async def execute_forge_dispatch(
             dag_run_id=dag_run_id,
             member_id=member_id,
             request=payload,
-            timeout_floor_seconds=runtime_settings.http_timeout_seconds,
         )
     except MixedDependencyFailureError as error:
         failure = dependency_failure_set(errors=(error,))

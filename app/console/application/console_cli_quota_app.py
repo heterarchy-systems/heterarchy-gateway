@@ -55,8 +55,6 @@ def _runner_path_params(*, configured: dict[str, str]) -> dict[str, str] | None:
 def _unavailable_cli_quotas() -> CliQuotasResponse:
     """Construct an unavailable CliQuotasResponse when Runner is unreachable or failed.
 
-    Args:
-        None.
     Return:
         Degraded CliQuotasResponse matching public Gateway -> Page schema.
     """

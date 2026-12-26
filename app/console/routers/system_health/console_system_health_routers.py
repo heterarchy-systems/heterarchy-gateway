@@ -34,7 +34,6 @@ from app.shared.api_calling_box.forge_calling import ForgeCalling
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.api_calling_box.runner_calling import RunnerCalling
 from app.shared.redis.redis_pool import RedisConnectionPool
-from app.shared.settings_modules.gateway_settings import GatewayRuntimeSettings
 from app.shared.utils.query_validation import checked_query_filter
 
 router = APIRouter(
@@ -60,7 +59,6 @@ async def read_console_system_health_route(
     alexandria_calling: FromDishka[AlexandriaCalling],
     runner_calling: FromDishka[RunnerCalling],
     reconciler: FromDishka[ConsoleNotificationReconciler],
-    runtime_settings: FromDishka[GatewayRuntimeSettings],
     redis_pool: FromDishka[RedisConnectionPool],
     session: FromDishka[AsyncSession],
 ) -> ConsoleSystemHealthResponse:
@@ -74,7 +72,6 @@ async def read_console_system_health_route(
         alexandria_calling: Pooled Alexandria caller.
         runner_calling: Pooled local heterarchy-runner caller.
         reconciler: Application-scoped notification reconciler.
-        runtime_settings: Bound GatewayRuntimeSettings carrying Redis URL.
         redis_pool: Shared Redis connection pool.
         session: Request-scoped Console database session.
     Return:
@@ -87,7 +84,6 @@ async def read_console_system_health_route(
         alexandria_calling=alexandria_calling,
         runner_calling=runner_calling,
         reconciler=reconciler,
-        redis_url=runtime_settings.redis_url,
         redis_pool=redis_pool,
         session=session,
     ).read_system_health(project_id=validated.project_id)
@@ -111,7 +107,6 @@ async def run_console_doctor_playbook_route(
     orchestration_calling: FromDishka[OrchestrationCalling],
     alexandria_calling: FromDishka[AlexandriaCalling],
     reconciler: FromDishka[ConsoleNotificationReconciler],
-    runtime_settings: FromDishka[GatewayRuntimeSettings],
     redis_pool: FromDishka[RedisConnectionPool],
 ) -> ConsoleDoctorReceiptResponse:
     """Execute one idempotent 1-click Doctor playbook and return a structured execution receipt.
@@ -126,7 +121,6 @@ async def run_console_doctor_playbook_route(
         orchestration_calling: Request-scoped Orchestration caller.
         alexandria_calling: Pooled Alexandria caller.
         reconciler: Application-scoped notification reconciler.
-        runtime_settings: Bound GatewayRuntimeSettings carrying Redis URL.
         redis_pool: Shared Redis connection pool.
     Return:
         ConsoleDoctorReceiptResponse summarizing before/after health, steps, and commands.
@@ -139,7 +133,6 @@ async def run_console_doctor_playbook_route(
         orchestration_calling=orchestration_calling,
         alexandria_calling=alexandria_calling,
         reconciler=reconciler,
-        redis_url=runtime_settings.redis_url,
         redis_pool=redis_pool,
     ).execute_action(
         request=payload,

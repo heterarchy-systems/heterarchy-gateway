@@ -29,8 +29,8 @@ from app.shared.utils.model_policy import is_retired_model
 
 def collect_discussion_providers(
     *,
-    models: DiscussionModelsInputSchema | None = None,
-    participants: Sequence[DiscussionParticipantSpecInputSchema] | None = None,
+    models: DiscussionModelsInputSchema | None,
+    participants: Sequence[DiscussionParticipantSpecInputSchema] | None,
     participant_model_swaps: Sequence[ParticipantModelSwapInputSchema] = (),
 ) -> tuple[str, ...]:
     """Collect deduplicated CLI provider keys referenced by Discussion seats, assistants, and swaps.
@@ -89,8 +89,6 @@ def _validate_seat_base(*, role: str, seat: DiscussionSeatSpecInputSchema) -> No
     Args:
         role: Discussion seat role label (``a``, ``moderator``, ``b``, ``c``, ``d``, or ``e``).
         seat: Client-supplied seat configuration.
-    Return:
-        None.
     """
     if not seat.id.strip() or not seat.model_id.strip() or not seat.effect.strip():
         raise console_invalid_error(
@@ -111,8 +109,6 @@ def _validate_moderator_seat(*, seat: DiscussionSeatSpecInputSchema) -> None:
 
     Args:
         seat: Client-supplied Moderator seat configuration.
-    Return:
-        None.
     """
     if seat.assistant_count > 0 or seat.assistant is not None:
         raise console_invalid_error(
@@ -126,8 +122,6 @@ def _validate_assistant_spec(*, role: str, assistant: DiscussionSeatAssistantInp
     Args:
         role: Debater seat role label (``a``, ``b``, ``c``, ``d``, or ``e``).
         assistant: Configured backstage assistant model specification.
-    Return:
-        None.
     """
     if not assistant.id.strip() or not assistant.model_id.strip() or not assistant.effect.strip():
         raise console_invalid_error(
@@ -149,8 +143,6 @@ def _validate_debater_assistant(*, role: str, seat: DiscussionSeatSpecInputSchem
     Args:
         role: Debater seat role label (``a``, ``b``, ``c``, ``d``, or ``e``).
         seat: Client-supplied debater seat configuration.
-    Return:
-        None.
     """
     if seat.assistant_count == 0:
         return
@@ -289,6 +281,37 @@ def validate_and_serialize_discussion_models(*, models: DiscussionModelsInputSch
     return result
 
 
+def _require_valid_debater(
+    *, participant_id: str, seat: DiscussionParticipantSpecInputSchema
+) -> None:
+    """Reject a debater with a moderator prompt or an incomplete or retired assistant."""
+    if seat.moderator_system_prompt_id is not None and seat.moderator_system_prompt_id.strip():
+        raise console_invalid_error(
+            message=(
+                f"debater '{participant_id}' cannot set moderatorSystemPromptId; "
+                "only the Moderator seat may bind a system prompt"
+            )
+        )
+    if seat.assistant_count == 0:
+        return
+    assistant = seat.assistant
+    if assistant is None:
+        raise console_invalid_error(
+            message=f"debater '{participant_id}' requires assistant spec when assistantCount >= 1"
+        )
+    if not (assistant.id.strip() and assistant.model_id.strip() and assistant.effect.strip()):
+        raise console_invalid_error(
+            message=f"debater '{participant_id}' assistant id, modelId, and effect must be non-empty"
+        )
+    for field_name, candidate in (("id", assistant.id), ("modelId", assistant.model_id)):
+        if is_retired_model(model=candidate):
+            raise console_invalid_error(
+                message=(
+                    f"debater '{participant_id}' assistant {field_name} '{candidate}' is retired"
+                )
+            )
+
+
 def validate_and_serialize_discussion_participants(
     *, participants: list[DiscussionParticipantSpecInputSchema]
 ) -> list[JsonValue]:
@@ -335,41 +358,7 @@ def validate_and_serialize_discussion_participants(
                 )
         else:
             debater_count += 1
-            if (
-                seat.moderator_system_prompt_id is not None
-                and seat.moderator_system_prompt_id.strip()
-            ):
-                raise console_invalid_error(
-                    message=(
-                        f"debater '{pid}' cannot set moderatorSystemPromptId; "
-                        "only the Moderator seat may bind a system prompt"
-                    )
-                )
-            if seat.assistant_count > 0:
-                if seat.assistant is None:
-                    raise console_invalid_error(
-                        message=f"debater '{pid}' requires assistant spec when assistantCount >= 1"
-                    )
-                if (
-                    not seat.assistant.id.strip()
-                    or not seat.assistant.model_id.strip()
-                    or not seat.assistant.effect.strip()
-                ):
-                    raise console_invalid_error(
-                        message=(
-                            f"debater '{pid}' assistant id, modelId, and effect must be non-empty"
-                        )
-                    )
-                for field_name, candidate in (
-                    ("id", seat.assistant.id),
-                    ("modelId", seat.assistant.model_id),
-                ):
-                    if is_retired_model(model=candidate):
-                        raise console_invalid_error(
-                            message=(
-                                f"debater '{pid}' assistant {field_name} '{candidate}' is retired"
-                            )
-                        )
+            _require_valid_debater(participant_id=pid, seat=seat)
 
         normalized_assistant: JsonValue = None
         if role_str != "moderator" and seat.assistant_count > 0 and seat.assistant is not None:
@@ -443,8 +432,6 @@ def validate_discussion_call_budget(
     Args:
         debater_count: Validated debater count N (2..=8).
         total_call_budget: Optional user-requested total model call limit.
-    Return:
-        None.
     """
     if total_call_budget is None:
         return

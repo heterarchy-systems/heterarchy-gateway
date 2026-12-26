@@ -104,7 +104,6 @@ class RequestTrace:
         name: str,
         started: float,
         status: str,
-        error: str | None = None,
     ) -> None:
         """Record one BFF processing stage.
 
@@ -112,7 +111,6 @@ class RequestTrace:
             name: Stage label.
             started: Monotonic stage start time.
             status: Stage result.
-            error: Optional failure description.
         Return:
             None.
         """
@@ -125,7 +123,7 @@ class RequestTrace:
                 status=status,
                 http_status=None,
                 raw=None,
-                error=error,
+                error=None,
             )
         )
 
@@ -133,7 +131,7 @@ class RequestTrace:
         self,
         service_name: str,
         outcome: UpstreamOutcome,
-        error: str | None,
+        error: str,
     ) -> None:
         """Record the semantic outcome of the latest matching upstream exchange.
 
@@ -270,7 +268,7 @@ class TraceStore:
             result = self._traces.get(trace_id)
         return result
 
-    def list_recent(self, limit: int = 25) -> list[TraceSnapshot]:
+    def list_recent(self, limit: int) -> list[TraceSnapshot]:
         """Return up to limit most recent retained request traces, newest first.
 
         Args:

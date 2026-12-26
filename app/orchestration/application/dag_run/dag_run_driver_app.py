@@ -16,11 +16,13 @@ from app.console.application.mcp_registry.console_mcp_dag_launch_app import (
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.orchestration.application.dag_run.dag_run_run_parsers import (
     parse_dag_run_terminal_summary,
+    parse_run_members,
+    require_run_path_identity,
+    require_run_scope,
     validate_create_scope,
 )
 from app.orchestration.application.dag_run.dag_run_state_parsers import (
     parse_dag_run,
-    parse_dag_run_member,
 )
 from app.orchestration.application.inner_dto.dag_run.dag_run_driver_inner_dto import (
     DagRunDriverControlInnerDto,
@@ -47,10 +49,6 @@ from app.orchestration.schema.dag_run.orchestration_dag_run_driver_control_schem
 from app.orchestration.schema.dag_run.orchestration_dag_run_driver_schema import (
     LaunchAutonomousDagRunRequest,
 )
-from app.orchestration.schema.dag_run.orchestration_dag_run_run_schema import (
-    DagRunMemberScopeIdentity,
-    DagRunScopeIdentity,
-)
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.api_calling_box.runner_calling import RunnerCalling
 from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
@@ -58,10 +56,8 @@ from app.shared.ingredient_element.orchestration.dag_run_enums import (
     DagRunDriverStatusEnum,
     DagRunTerminalDispositionEnum,
 )
-from app.shared.types.threaded_mapping import threaded_map
 from app.shared.types.wire_scalar_types import parse_wire_enum
 from app.shared.utils.wire_type_validation import (
-    parse_wire_array,
     parse_wire_bool,
     require_wire_object,
     wire_optional,
@@ -77,8 +73,6 @@ def _validate_launch_dag_run_status(
     Args:
         status_code: Original Orchestration HTTP status.
         result: Parsed autonomous launch response.
-    Return:
-        None.
     """
     allowed = (
         (status.HTTP_200_OK,)
@@ -110,27 +104,13 @@ def _parse_launch_dag_run(
         optional_keys=(),
     )
     run = parse_dag_run(value=payload["run"])
-    if run.workspace_id != expected_workspace_id or run.dag_run_id.int == 0:
-        raise ValueError("Launched DAG-run identity does not match its Workspace path")
-    members = tuple(
-        threaded_map(
-            function=parse_dag_run_member,
-            values=parse_wire_array(value=payload["members"], label="members"),
-        )
+    require_run_scope(expected_workspace_id=expected_workspace_id, run=run)
+    members = parse_run_members(
+        value=payload["members"],
+        label="members",
+        expected_workspace_id=expected_workspace_id,
+        expected_dag_run_id=run.dag_run_id,
     )
-    for member in members:
-        expected_member = DagRunMemberScopeIdentity(
-            workspace_id=expected_workspace_id,
-            dag_run_id=run.dag_run_id,
-            member_id=member.member_id,
-        )
-        observed_member = DagRunMemberScopeIdentity(
-            workspace_id=member.workspace_id,
-            dag_run_id=member.dag_run_id,
-            member_id=member.member_id,
-        )
-        if expected_member != observed_member or member.member_id.int == 0:
-            raise ValueError("Launched DAG-run member identity does not match its run")
     driver_status = parse_wire_enum(
         enum_type=DagRunDriverStatusEnum,
         value=payload["driverStatus"],
@@ -166,35 +146,17 @@ def _parse_driver_control(
         optional_keys=("terminalDisposition", "terminalSummary"),
     )
     run = parse_dag_run(value=payload["run"])
-    expected_run = DagRunScopeIdentity(
-        workspace_id=expected_workspace_id,
-        dag_run_id=expected_dag_run_id,
+    require_run_path_identity(
+        expected_workspace_id=expected_workspace_id,
+        expected_dag_run_id=expected_dag_run_id,
+        observed=run,
     )
-    observed_run = DagRunScopeIdentity(
-        workspace_id=run.workspace_id,
-        dag_run_id=run.dag_run_id,
+    members = parse_run_members(
+        value=payload["members"],
+        label="members",
+        expected_workspace_id=expected_workspace_id,
+        expected_dag_run_id=expected_dag_run_id,
     )
-    if expected_run != observed_run:
-        raise ValueError("DAG-run driver control run identity does not match its path")
-    members = tuple(
-        threaded_map(
-            function=parse_dag_run_member,
-            values=parse_wire_array(value=payload["members"], label="members"),
-        )
-    )
-    for member in members:
-        expected_member = DagRunMemberScopeIdentity(
-            workspace_id=expected_workspace_id,
-            dag_run_id=expected_dag_run_id,
-            member_id=member.member_id,
-        )
-        observed_member = DagRunMemberScopeIdentity(
-            workspace_id=member.workspace_id,
-            dag_run_id=member.dag_run_id,
-            member_id=member.member_id,
-        )
-        if expected_member != observed_member or member.member_id.int == 0:
-            raise ValueError("DAG-run driver control member identity does not match its path")
     driver_status = parse_wire_enum(
         enum_type=DagRunDriverStatusEnum,
         value=payload["driverStatus"],
@@ -339,6 +301,7 @@ class DagRunDriverApplication:
             validate_result_status=_validate_launch_dag_run_status,
             workspace_id=workspace_id,
             exchange_policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
+            params=None,
         )
         return result
 
@@ -372,6 +335,8 @@ class DagRunDriverApplication:
             result_statuses=(status.HTTP_200_OK,),
             workspace_id=workspace_id,
             exchange_policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
+            params=None,
+            validate_result_status=None,
         )
         return result
 
@@ -408,6 +373,8 @@ class DagRunDriverApplication:
             result_statuses=(status.HTTP_200_OK, status.HTTP_202_ACCEPTED),
             workspace_id=workspace_id,
             exchange_policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
+            params=None,
+            validate_result_status=None,
         )
         if result.body_kind is UpstreamReplyKind.RESULT:
             await clear_parked_schedule_occurrences_for_dag_run(

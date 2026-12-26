@@ -16,7 +16,6 @@ from app.console.exceptions.console_exceptions import (
 )
 from app.console.utils.runtime_settings_utils import (
     cached_console_media_dir,
-    effective_forbidden_build_roots,
     is_under_forbidden_build_root,
 )
 from app.shared.types.wire_scalar_types import reject_control_chars
@@ -45,19 +44,6 @@ _JPEG_MAGIC: Final[bytes] = b"\xff\xd8\xff"
 _GIF_MAGICS: Final[tuple[bytes, bytes]] = (b"GIF87a", b"GIF89a")
 
 
-def _is_under_forbidden_build_prefix(*, path: Path) -> bool:
-    """Return True when ``path`` points inside any active excluded build root tree.
-
-    Args:
-        path: Resolved or raw filesystem path.
-    Return:
-        True when inside any active excluded build root, else False.
-    """
-    _ = effective_forbidden_build_roots
-    result = is_under_forbidden_build_root(path=path)
-    return result
-
-
 def resolve_media_staging_dir() -> Path:
     """Resolve the canonical local directory used to stage validated raster images.
 
@@ -65,8 +51,6 @@ def resolve_media_staging_dir() -> Path:
     configured, defaulting to ``~/.heterarchy/runtime/media``, and never permits paths inside
     configured excluded build root directories.
 
-    Args:
-        None.
     Return:
         Canonical Path object pointing to the media staging directory.
     """
@@ -76,7 +60,7 @@ def resolve_media_staging_dir() -> Path:
         if override is not None
         else Path.home() / ".heterarchy" / "runtime" / "media"
     )
-    if _is_under_forbidden_build_prefix(path=candidate):
+    if is_under_forbidden_build_root(path=candidate, extra_root=None):
         raise ValueError("Media staging directory cannot reside under an excluded build root")
     result = candidate
     return result
@@ -85,8 +69,6 @@ def resolve_media_staging_dir() -> Path:
 def ensure_media_staging_dir() -> Path:
     """Ensure the canonical media staging directory exists as a 0o700 non-symlink directory.
 
-    Args:
-        None.
     Return:
         Resolved canonical media staging directory Path.
     """
@@ -99,7 +81,7 @@ def ensure_media_staging_dir() -> Path:
     media_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(media_dir, 0o700)
     resolved = media_dir.resolve(strict=True)
-    if _is_under_forbidden_build_prefix(path=resolved) or not resolved.is_dir():
+    if is_under_forbidden_build_root(path=resolved, extra_root=None) or not resolved.is_dir():
         raise console_invalid_error(message="Media staging directory is unavailable")
     result = resolved
     return result
@@ -365,13 +347,15 @@ def _validate_single_staged_image_path(
         not cleaned
         or not candidate.is_absolute()
         or ".." in candidate.parts
-        or _is_under_forbidden_build_prefix(path=candidate)
+        or is_under_forbidden_build_root(path=candidate, extra_root=None)
     ):
         raise ValueError(f"{label} entries must be clean absolute paths inside staged media")
     if not is_regular_non_symlink_file(path=candidate):
         raise ValueError(f"{label} must reference an existing regular non-symlink staged image")
     resolved = candidate.resolve(strict=True)
-    if resolved.parent != media_dir_real or _is_under_forbidden_build_prefix(path=resolved):
+    if resolved.parent != media_dir_real or is_under_forbidden_build_root(
+        path=resolved, extra_root=None
+    ):
         raise ValueError(
             f"{label} must reside directly inside the canonical staged media directory"
         )
@@ -388,7 +372,7 @@ def _validate_single_staged_image_path(
 def validate_staged_image_paths(
     *,
     raw_paths: Sequence[str],
-    label: str = "imagePaths",
+    label: str,
 ) -> list[str]:
     """Validate up to 4 staged local raster image paths inside ``~/.heterarchy/runtime/media``.
 

@@ -13,7 +13,7 @@ from dishka.integrations.fastapi import FastapiProvider
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
-from app.bootstrap import create_app
+from app.bootstrap import build_gateway_app
 from app.bootstrap_providers import (
     SharedProvider,
     _forwarded_authorization,
@@ -35,7 +35,7 @@ from app.shared.settings_modules.orchestration_settings import OrchestrationSett
 from app.shared.types.base_types import JsonValue
 from tests.shared.postgres_test_schema import (
     acquire_pooled_test_schema,
-    build_test_database_url,
+    allocate_test_database_url,
     default_test_redis_url,
     ensure_test_schema,
     release_pooled_test_schema,
@@ -43,23 +43,6 @@ from tests.shared.postgres_test_schema import (
 
 type RequestHandler = Callable[[httpx.Request], httpx.Response]
 type RouteResponseTable = dict[tuple[str, str], tuple[int, JsonValue]]
-
-
-def runner_config_echoing_handler(handler: RequestHandler) -> RequestHandler:
-    """Model a healthy Runner config PUT while forwarding other upstream requests."""
-
-    def handle(request: httpx.Request) -> httpx.Response:
-        if request.method == "PUT" and request.url.path == "/v1/cli/config":
-            try:
-                payload: JsonValue = json.loads(request.content.decode("utf-8"))
-            except UnicodeDecodeError, json.JSONDecodeError:
-                return httpx.Response(400, json={"code": "INVALID_SYNTHETIC_RUNNER_CONFIG"})
-            if not isinstance(payload, dict):
-                return httpx.Response(400, json={"code": "INVALID_SYNTHETIC_RUNNER_CONFIG"})
-            return httpx.Response(200, json=payload)
-        return handler(request)
-
-    return handle
 
 
 def _default_handler(_request: httpx.Request) -> httpx.Response:
@@ -72,13 +55,11 @@ class _MockHttpProvider(Provider):
         handler: RequestHandler,
         *,
         redis_key_prefix: str,
-        redis_enabled: bool,
         owns_database_schema: bool,
     ) -> None:
         super().__init__()
         self._handler = handler
         self._redis_key_prefix = redis_key_prefix
-        self._redis_enabled = redis_enabled
         self._owns_database_schema = owns_database_schema
 
     @provide(scope=Scope.APP)
@@ -127,7 +108,9 @@ class _MockHttpProvider(Provider):
         pool = RedisConnectionPool(
             redis_url=runtime_settings.redis_url,
             key_prefix=self._redis_key_prefix,
-            enabled=self._redis_enabled,
+            max_size=4,
+            connect_timeout_seconds=1.0,
+            command_timeout_seconds=1.0,
         )
         try:
             yield pool
@@ -187,7 +170,6 @@ class GatewaySettingsBuilder:
         """
         self._forge_base_url = "https://forge.example.test/api/v1"
         self._orchestration_base_url = "https://orchestration.example.test"
-        self._failure_simulation_enabled = False
         self._schedule_daemon_execution_enabled = False
         self._mcp_require_oauth = False
         self._http_timeout_seconds = 5.0
@@ -207,32 +189,11 @@ class GatewaySettingsBuilder:
         self._redis_url = "redis://127.0.0.1:6379/0"
         self._host = "127.0.0.1"
         self._port = 7979
-        self._database_url, _ = build_test_database_url()
+        self._database_url, _ = allocate_test_database_url()
         self._database_pool_size = 2
         self._database_max_overflow = 2
         self._database_pool_timeout_seconds = 5.0
         self._database_echo = False
-
-    @classmethod
-    def unit_isolated(cls) -> Self:
-        """Create a unit-test settings builder with daemon execution and local auth disabled."""
-        return cls()
-
-    @classmethod
-    def prod_parity(
-        cls,
-        *,
-        auth_dir: Path,
-        redis_url: str | None = None,
-        mcp_require_oauth: bool = True,
-    ) -> Self:
-        """Create a production-parity settings builder with daemon, local auth, and Redis active."""
-        builder = cls()
-        builder.with_schedule_daemon_execution(enabled=True)
-        builder.with_mcp_require_oauth(enabled=mcp_require_oauth)
-        builder.with_local_auth_fallback_dir(path=auth_dir)
-        builder.with_redis_url(redis_url or default_test_redis_url())
-        return builder
 
     def with_forge_base_url(self, value: str) -> Self:
         self._forge_base_url = value
@@ -240,10 +201,6 @@ class GatewaySettingsBuilder:
 
     def with_orchestration_base_url(self, value: str) -> Self:
         self._orchestration_base_url = value
-        return self
-
-    def with_failure_simulation(self, *, enabled: bool) -> Self:
-        self._failure_simulation_enabled = enabled
         return self
 
     def with_schedule_daemon_execution(self, *, enabled: bool) -> Self:
@@ -334,7 +291,6 @@ class GatewaySettingsBuilder:
     def build_runtime(self) -> GatewayRuntimeSettings:
         return GatewayRuntimeSettings(
             _env_file=None,
-            failure_simulation_enabled=self._failure_simulation_enabled,
             schedule_daemon_execution_enabled=self._schedule_daemon_execution_enabled,
             mcp_require_oauth=self._mcp_require_oauth,
             http_timeout_seconds=self._http_timeout_seconds,
@@ -382,7 +338,6 @@ class GatewayTestClientBuilder:
     def __init__(self) -> None:
         self._settings_builder = GatewaySettingsBuilder()
         self._settings_builder.with_redis_url("redis://127.0.0.1:1/0")
-        self._redis_enabled = False
         self._redis_key_prefix = f"test:{uuid4().hex}:"
         self._owns_database_schema = True
         self._handler: RequestHandler = _default_handler
@@ -408,10 +363,6 @@ class GatewayTestClientBuilder:
             self.with_console_media_dir(tmp_path / "media")
         if clear_fallback_dir:
             self.with_local_auth_fallback_dir(path=None)
-        return self
-
-    def with_failure_simulation(self, *, enabled: bool) -> Self:
-        self._settings_builder.with_failure_simulation(enabled=enabled)
         return self
 
     def with_schedule_daemon_execution(self, *, enabled: bool) -> Self:
@@ -468,7 +419,6 @@ class GatewayTestClientBuilder:
 
     def with_redis_url(self, value: str) -> Self:
         self._settings_builder.with_redis_url(value)
-        self._redis_enabled = True
         return self
 
     def with_test_redis(self) -> Self:
@@ -491,7 +441,7 @@ class GatewayTestClientBuilder:
         self,
         routes: RouteResponseTable,
         *,
-        on_match: Callable[[httpx.Request], None] | None = None,
+        on_match: Callable[[httpx.Request], None] | None,
     ) -> Self:
         def handler(request: httpx.Request) -> httpx.Response:
             matched = routes.get((request.method, request.url.path))
@@ -527,12 +477,11 @@ class GatewayTestClientBuilder:
             _MockHttpProvider(
                 handle_upstream_request,
                 redis_key_prefix=self._redis_key_prefix,
-                redis_enabled=self._redis_enabled,
                 owns_database_schema=self._owns_database_schema,
             ),
             FastapiProvider(),
         )
-        return create_app(settings, container=container)
+        return build_gateway_app(settings=settings, container=container)
 
     def build_client(self) -> TestClient:
         client = TestClient(self.build_app())

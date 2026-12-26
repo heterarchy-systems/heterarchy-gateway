@@ -22,8 +22,6 @@ SSE_KEEPALIVE_BYTES: Final[bytes] = b": keepalive\n\n"
 def build_sse_response_headers() -> httpx.Headers:
     """Build standard unbuffered non-cached HTTP response headers for SSE streams.
 
-    Args:
-        None.
     Return:
         Headers setting ``Cache-Control: no-cache`` and ``X-Accel-Buffering: no``.
     """
@@ -111,9 +109,9 @@ def encode_sse_frame(
     *,
     event: str,
     data: str,
-    event_id: str | None = None,
-    retry_ms: int | None = None,
-    max_frame_bytes: int | None = None,
+    event_id: str | None,
+    retry_ms: int | None,
+    max_frame_bytes: int | None,
 ) -> bytes:
     """Encode one SSE event frame terminated by a blank line.
 
@@ -148,7 +146,7 @@ class DeadlineStreamingResponse(StreamingResponse):
         body: AsyncIterator[bytes],
         *,
         send_timeout_seconds: float,
-        on_close: Callable[[], Awaitable[None]] | None = None,
+        on_close: Callable[[], Awaitable[None]] | None,
     ) -> None:
         """Bind the response stream body, per-frame send deadline, and cleanup callback.
 

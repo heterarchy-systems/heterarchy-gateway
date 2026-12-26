@@ -13,7 +13,6 @@ from tests.shared.gateway_test_builder import (
 )
 
 _WORKSPACE_ID = "10000000-0000-7000-8000-000000000001"
-_OTHER_WORKSPACE_ID = "10000000-0000-7000-8000-000000000099"
 _GOAL_ID = "20000000-0000-7000-8000-000000000002"
 _NODE_ID = "30000000-0000-7000-8000-000000000003"
 _ASSIGNMENT_ID = "40000000-0000-7000-8000-000000000004"
@@ -26,13 +25,16 @@ _UPSTREAM_SNAPSHOT_PATH = f"/internal/v1/workspaces/{_WORKSPACE_ID}/execution-sn
 _UPSTREAM_OUTPUT_PATH = f"{_UPSTREAM_SNAPSHOT_PATH}/{_SNAPSHOT_ID}/output"
 
 
-def _attempt_query(*, from_offset: int | None = None, attempt: int = 0) -> dict[str, str]:
+def _attempt_query(
+    *,
+    from_offset: int | None = None,
+) -> dict[str, str]:
     params = {
         "goalId": _GOAL_ID,
         "dagRevision": "2",
         "nodeId": _NODE_ID,
         "assignmentId": _ASSIGNMENT_ID,
-        "attempt": str(attempt),
+        "attempt": str(0),
     }
     if from_offset is not None:
         params["fromOffset"] = str(from_offset)
@@ -42,10 +44,8 @@ def _attempt_query(*, from_offset: int | None = None, attempt: int = 0) -> dict[
 def _snapshot_record(
     *,
     snapshot_id: str = _SNAPSHOT_ID,
-    workspace_id: str = _WORKSPACE_ID,
     status: str = "SPAWNED",
     exit_code: int | None = None,
-    attempt: int = 0,
 ) -> JsonValue:
     ownership: JsonValue = (
         {"pid": 4242, "pgid": 4242, "startTime": "1700", "bootId": "boot-1"}
@@ -55,25 +55,25 @@ def _snapshot_record(
     state: JsonValue = {
         "status": status,
         "ownership": ownership,
-        "exitCode": (0 if exit_code is None else exit_code) if status == "EXITED" else None,
+        "exitCode": exit_code,
         "unknownReason": "EXECUTION_TIMED_OUT" if status == "UNKNOWN" else None,
         "observedAtMs": None if status == "PREPARED" else 2100,
     }
     return {
-        "workspaceId": workspace_id,
+        "workspaceId": _WORKSPACE_ID,
         "goalId": _GOAL_ID,
         "dagRevision": 2,
         "nodeId": _NODE_ID,
         "assignmentId": _ASSIGNMENT_ID,
-        "attempt": attempt,
+        "attempt": 0,
         "record": {
             "snapshotId": snapshot_id,
-            "workspaceId": workspace_id,
+            "workspaceId": _WORKSPACE_ID,
             "goalId": _GOAL_ID,
             "dagRevision": 2,
             "nodeId": _NODE_ID,
             "assignmentId": _ASSIGNMENT_ID,
-            "attempt": attempt,
+            "attempt": 0,
             "state": state,
             "revision": 2,
             "updatedAtMs": 2100,
@@ -84,7 +84,7 @@ def _snapshot_record(
 def _build_sync_client(
     *,
     routes: RouteResponseTable,
-    on_match: Callable[[httpx.Request], None] | None = None,
+    on_match: Callable[[httpx.Request], None] | None,
 ) -> TestClient:
     client = GatewayTestClientBuilder().with_route_table(routes, on_match=on_match).build_client()
     client.headers.update({"Authorization": "Bearer caller-token"})
@@ -92,7 +92,7 @@ def _build_sync_client(
 
 
 def test_output_stream_query_validation_rejects_invalid_and_unknown_params() -> None:
-    client = _build_sync_client(routes={})
+    client = _build_sync_client(routes={}, on_match=None)
     base_params = _attempt_query()
     cases: dict[str, dict[str, str]] = {
         "missing_attempt_keys": {"fromOffset": "0"},
@@ -191,7 +191,8 @@ def test_legacy_snapshot_output_only_emits_completion_for_terminal_attempts() ->
                     200,
                     _snapshot_record(status=status_name, exit_code=exit_code),
                 )
-            }
+            },
+            on_match=None,
         )
         with client:
             response = client.get(_STREAM_PATH, params=_attempt_query())
@@ -301,7 +302,8 @@ def test_source_output_stream_rejects_range_mismatch_before_streaming() -> None:
                     "diagnosticTruncated": False,
                 },
             ),
-        }
+        },
+        on_match=None,
     )
     with client:
         response = client.get(_STREAM_PATH, params=_attempt_query(from_offset=2))

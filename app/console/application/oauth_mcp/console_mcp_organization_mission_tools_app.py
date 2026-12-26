@@ -55,8 +55,6 @@ _MISSION_ID_PROPERTY = McpToolPropertySchema(
 def list_team_missions_input_schema() -> McpToolInputSchema:
     """Input schema of heterarchy_list_team_missions.
 
-    Args:
-        None.
     Return:
         McpToolInputSchema requiring organization_id and team_id.
     """
@@ -75,8 +73,6 @@ def list_team_missions_input_schema() -> McpToolInputSchema:
 def team_mission_input_schema() -> McpToolInputSchema:
     """Input schema of heterarchy_get_team_mission.
 
-    Args:
-        None.
     Return:
         McpToolInputSchema requiring organization_id, team_id and mission_id.
     """

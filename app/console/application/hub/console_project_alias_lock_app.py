@@ -61,8 +61,6 @@ def _record_alias_edge(
         workspace_to_projects: Reverse map from adopted workspace_id to project_ids.
         project_id: Canonical Console project identifier.
         workspace_id: Adopted Forge Workspace identifier.
-    Return:
-        None.
     """
     if not project_id or not workspace_id or project_id == workspace_id:
         return

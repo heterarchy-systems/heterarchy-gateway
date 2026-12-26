@@ -14,20 +14,23 @@ from app.console.schema.notifications.console_notification_target_normalizer imp
     normalize_legacy_notification_json_object,
 )
 from app.console.utils.json_field_utils import as_json_object
-from app.console.utils.redis_resp_client import RespValue
 from app.shared.exception import BaseExcept
 from app.shared.ingredient_element.gateway.console_notification_enums import (
     ConsoleNotificationBudgetEnum,
+    ConsoleNotificationCategoryEnum,
     ConsoleNotificationEventKindEnum,
     ConsoleNotificationRedisEnum,
+    ConsoleNotificationTargetModeEnum,
+    ConsoleNotificationToneEnum,
 )
+from app.shared.redis.resp_wire import RespValue
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class NotificationRecipientNamespace:
     """Isolated Redis keyspace and Pub/Sub channel bound to one recipient scope."""
 
-    recipient_id: str | None
+    recipient_id: str
     index_key: str
     item_key_prefix: str
     tombstone_key_prefix: str
@@ -77,8 +80,6 @@ def notification_store_unavailable_error(*, detail: str) -> BaseExcept:
 def local_notification_recipient_id() -> str:
     """Return a stable Redis recipient scope for the local OS account.
 
-    Args:
-        None.
     Return:
         Stable ``osuid-{uid}`` namespace independent of API credential rotation.
     """
@@ -88,29 +89,24 @@ def local_notification_recipient_id() -> str:
 
 def build_recipient_namespace(
     *,
-    recipient_id: str | None = None,
+    recipient_id: str,
 ) -> NotificationRecipientNamespace:
     """Construct canonical Redis key prefixes and channel name for one recipient scope.
 
     Args:
-        recipient_id: Optional opaque recipient identifier; None selects default local scope.
+        recipient_id: Opaque recipient identifier.
     Return:
         Immutable NotificationRecipientNamespace isolating keys and Pub/Sub channel.
     """
-    cleaned = (
-        recipient_id.strip()
-        if recipient_id is not None and recipient_id.strip()
-        else local_notification_recipient_id()
-    )
-    base_prefix = f"{ConsoleNotificationRedisEnum.RECIPIENT_PREFIX.value}{cleaned}:"
+    base_prefix = f"{ConsoleNotificationRedisEnum.RECIPIENT_PREFIX.value}{recipient_id}:"
     scoped_ns = NotificationRecipientNamespace(
-        recipient_id=cleaned,
+        recipient_id=recipient_id,
         index_key=f"{base_prefix}index",
         item_key_prefix=f"{base_prefix}item:",
         tombstone_key_prefix=f"{base_prefix}tombstone:",
         cleared_at_key=f"{base_prefix}cleared_at",
         revision_key=f"{base_prefix}rev",
-        pubsub_channel=f"{ConsoleNotificationRedisEnum.PUBSUB_CHANNEL.value}:{cleaned}",
+        pubsub_channel=f"{ConsoleNotificationRedisEnum.PUBSUB_CHANNEL.value}:{recipient_id}",
     )
     return scoped_ns
 
@@ -118,20 +114,17 @@ def build_recipient_namespace(
 def deterministic_notification_id(
     *,
     dedupe_key: str,
-    recipient_id: str | None = None,
+    recipient_id: str,
 ) -> str:
     """Derive a stable notification identifier for one recipient scope and deduplication key.
 
     Args:
         dedupe_key: Normalized deduplication key.
-        recipient_id: Optional opaque recipient identifier for shared-service isolation.
+        recipient_id: Opaque recipient identifier isolating shared-service IDs.
     Return:
         Canonical ``notif-{sha256[:16]}`` identifier.
     """
-    cleaned_recipient = (
-        recipient_id.strip() if recipient_id is not None and recipient_id.strip() else None
-    )
-    material = f"{cleaned_recipient}:{dedupe_key}" if cleaned_recipient is not None else dedupe_key
+    material = f"{recipient_id}:{dedupe_key}"
     digest = hashlib.sha256(material.encode("utf-8")).hexdigest()[:16]
     notif_id = f"notif-{digest}"
     return notif_id
@@ -140,44 +133,34 @@ def deterministic_notification_id(
 def tombstone_redis_key(
     *,
     key_suffix: str,
-    namespace: NotificationRecipientNamespace | None = None,
+    namespace: NotificationRecipientNamespace,
 ) -> str:
     """Format the Redis 3-day tombstone key protecting deleted/cleared notifications.
 
     Args:
         key_suffix: Notification ID or deduplication key.
-        namespace: Optional recipient namespace; defaults to unscoped local namespace.
+        namespace: Recipient namespace isolating keys and Pub/Sub channel.
     Return:
         Full Redis tombstone key.
     """
-    prefix = (
-        namespace.tombstone_key_prefix
-        if namespace is not None
-        else ConsoleNotificationRedisEnum.TOMBSTONE_KEY_PREFIX.value
-    )
-    full_key = f"{prefix}{key_suffix}"
+    full_key = f"{namespace.tombstone_key_prefix}{key_suffix}"
     return full_key
 
 
 def item_redis_key(
     *,
     notification_id: str,
-    namespace: NotificationRecipientNamespace | None = None,
+    namespace: NotificationRecipientNamespace,
 ) -> str:
     """Format the canonical Redis item key for one stored notification.
 
     Args:
         notification_id: Notification identifier.
-        namespace: Optional recipient namespace; defaults to unscoped local namespace.
+        namespace: Recipient namespace isolating keys and Pub/Sub channel.
     Return:
         Full Redis item key.
     """
-    prefix = (
-        namespace.item_key_prefix
-        if namespace is not None
-        else ConsoleNotificationRedisEnum.ITEM_KEY_PREFIX.value
-    )
-    full_key = f"{prefix}{notification_id}"
+    full_key = f"{namespace.item_key_prefix}{notification_id}"
     return full_key
 
 
@@ -258,3 +241,45 @@ def decode_notification_item(*, raw_json: str) -> ConsoleNotificationItem | None
     except ValueError:
         return None
     return parsed_legacy
+
+
+def copy_notification_with_state(
+    *,
+    item: ConsoleNotificationItem,
+    read: bool,
+    archived: bool,
+) -> ConsoleNotificationItem:
+    """Build a strictly validated ConsoleNotificationItem with updated triage state.
+
+    Args:
+        item: Existing persisted ConsoleNotificationItem.
+        read: Next read boolean flag.
+        archived: Next archived boolean flag.
+    Return:
+        Strictly validated ConsoleNotificationItem reflecting the triage update.
+    """
+    updated = ConsoleNotificationItem(
+        id=item.id,
+        title=item.title,
+        body=item.body,
+        category=ConsoleNotificationCategoryEnum(item.category),
+        tone=ConsoleNotificationToneEnum(item.tone),
+        createdAtMs=item.created_at_ms,
+        read=read,
+        archived=archived,
+        nativeDelivered=item.native_delivered,
+        targetMode=(
+            ConsoleNotificationTargetModeEnum(item.target_mode)
+            if item.target_mode is not None
+            else None
+        ),
+        projectId=item.project_id,
+        entityId=item.entity_id,
+        nodeId=item.node_id,
+        eventSeq=item.event_seq,
+        targetSessionId=item.target_session_id,
+        targetTurnSeq=item.target_turn_seq,
+        epochNumber=item.epoch_number,
+        dedupeKey=item.dedupe_key,
+    )
+    return updated

@@ -121,8 +121,6 @@ def orchestration_gateway_failure(
 def gateway_deadline_failure() -> MixedDependencyFailureError:
     """Create a Gateway-owned deadline failure without backend attribution.
 
-    Args:
-        None.
     Return:
         Typed 504 failure for the complete Mixed request deadline.
     """

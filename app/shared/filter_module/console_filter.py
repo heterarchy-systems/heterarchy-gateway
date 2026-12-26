@@ -92,23 +92,6 @@ class UpstreamDiscussionListFilter(BaseFilter):
     ] = None
 
 
-class RunnerRunOptionalFilter(BaseFilter):
-    """Optional Runner run fields omitted from request JSON when unset."""
-
-    env_context: Annotated[
-        dict[str, str] | None,
-        Field(description="Optional canonical workspace env context."),
-    ] = None
-    mcp_profile_hash: Annotated[
-        str | None,
-        Field(description="Optional MCP profile hash isolating warm sessions."),
-    ] = None
-    mcp_mount_policy: Annotated[
-        dict[str, JsonValue] | None,
-        Field(description="Optional per-run MCP mount policy."),
-    ] = None
-
-
 class ForkDiscussionSkillsOptionalFilter(BaseFilter):
     """Optional resolved skill fields omitted from ForkDiscussion request body when unset."""
 

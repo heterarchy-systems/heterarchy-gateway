@@ -40,6 +40,7 @@ from app.shared.ingredient_element.orchestration.organization_enums import (
     OrganizationOwnerDecisionStateEnum,
     OrganizationStateEnum,
 )
+from app.shared.types.wire_scalar_types import fill_optional_wire_keys
 
 
 def _effective_decision_id(
@@ -78,8 +79,6 @@ def _validate_team_decision_item(
         team_decision: Team owner decision payload.
         review: Recall review details, if any.
         leader: Named incumbent leader, if any.
-    Return:
-        None.
     """
     if team_id is None or team_name is None or not team_name.strip():
         raise ValueError("teamId and non-empty teamName are required for teamDecision")
@@ -118,8 +117,6 @@ def _validate_open_decision_item(
         review: Recall review details, if RECALL_REVIEW.
         leader: Named incumbent leader, if RECALL_REVIEW.
         orchestrator_decision: Orchestrator decision, if orchestrator-scoped.
-    Return:
-        None.
     """
     if organization.state != OrganizationStateEnum.ACTIVE:
         raise ValueError("open decision organization must be ACTIVE")
@@ -155,8 +152,6 @@ def _validate_gateway_project_pair(*, project_id: str | None, project_name: str 
     Args:
         project_id: Resolved Console project identifier, or None if orphaned.
         project_name: Resolved Console project display name, or None if orphaned.
-    Return:
-        None.
     """
     if (project_id is None) != (project_name is None):
         raise ValueError("projectId and projectName must both be null or both be non-null")
@@ -171,8 +166,6 @@ def _validate_unique_items(*, items: list[OpenOwnerDecisionItemSchema]) -> None:
 
     Args:
         items: List of B6 open decision items.
-    Return:
-        None.
     """
     seen: set[UUID] = set()
     for item in items:
@@ -190,8 +183,6 @@ def _validate_inbox_invariants(*, inbox: OwnerDecisionInboxResponse) -> None:
 
     Args:
         inbox: Full G6 owner decision inbox response.
-    Return:
-        None.
     """
     if inbox.total_count != len(inbox.decisions):
         raise ValueError("totalCount must equal len(decisions)")
@@ -495,12 +486,9 @@ class OpenDagRunEscalationItemSchema(StrictSchemaModel):
         Return:
             Normalized escalation payload ready for strict validation.
         """
-        if not isinstance(value, dict):
-            return value
-        normalized = dict(value)
-        normalized.setdefault("resolvedAtMs", None)
-        normalized.setdefault("resolvedBy", None)
-        result: JsonValue = normalized
+        result = fill_optional_wire_keys(
+            value=value, defaults=(("resolvedAtMs", None), ("resolvedBy", None))
+        )
         return result
 
     @model_validator(mode="after")
@@ -677,12 +665,13 @@ class GatewayOpenScheduleCircuitItemSchema(StrictSchemaModel):
         Return:
             Normalized payload with explicit degraded count and deadman timestamp keys.
         """
-        if not isinstance(value, dict):
-            return value
-        normalized = dict(value)
-        normalized.setdefault("consecutiveDegradedCount", 0)
-        normalized.setdefault("deadmanAlertedAtMs", None)
-        result: JsonValue = normalized
+        result = fill_optional_wire_keys(
+            value=value,
+            defaults=(
+                ("consecutiveDegradedCount", 0),
+                ("deadmanAlertedAtMs", None),
+            ),
+        )
         return result
 
     @model_validator(mode="after")

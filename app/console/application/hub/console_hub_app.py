@@ -6,10 +6,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.console_broker_app import load_broker_settings
-from app.console.application.hub.console_schedule_app import (
-    load_console_item_metadata,
-    load_schedules,
-)
+from app.console.application.hub.console_schedule_app import load_console_item_metadata
+from app.console.application.hub.schedule.console_schedule_projection_app import load_schedules
 from app.console.application.inner_dto.console_chat_dto import ConsoleLiveStatus
 from app.console.database.console_hub_orm import SkillPackageORM
 from app.console.exceptions.console_exceptions import console_bad_request_error
@@ -36,7 +34,6 @@ __all__ = [
     "delete_skill_package_db",
     "list_skill_packages_response",
     "load_skill_packages",
-    "read_skill_package_items",
     "upsert_skill_package_db",
     "upsert_skill_package_from_request",
 ]
@@ -236,32 +233,14 @@ async def delete_skill_package_and_list(
     return result
 
 
-async def read_skill_package_items(*, session: AsyncSession) -> list[SkillPackageItem]:
-    """Public reader of persisted Skill Packages.
-
-    Args:
-        session: Open async console database session.
-    Return:
-        SkillPackageItem list.
-    """
-    result = await load_skill_packages(session=session)
-    return result
-
-
-async def build_console_live_status(
-    *,
-    session: AsyncSession,
-    workspace_id: str,
-) -> ConsoleLiveStatus:
+async def build_console_live_status(*, session: AsyncSession) -> ConsoleLiveStatus:
     """Collect live Heterarchy counts from PostgreSQL for chat replies and MCP tools.
 
     Args:
         session: Open async console database session.
-        workspace_id: Workspace identifier requested by the caller.
     Return:
         ConsoleLiveStatus snapshot.
     """
-    _ = workspace_id
     schedules = await load_schedules(session=session)
     broker = await load_broker_settings(session=session)
     packages = await load_skill_packages(session=session)
@@ -271,10 +250,6 @@ async def build_console_live_status(
         else broker.broker_address
     )
     result = ConsoleLiveStatus(
-        teams_count=0,
-        leader_names=(),
-        open_elections_count=0,
-        open_proposals_count=0,
         schedules_count=len(schedules),
         enabled_schedules_count=sum(1 for item in schedules if item.enabled),
         skill_package_ids=tuple(pkg.package_id for pkg in packages),

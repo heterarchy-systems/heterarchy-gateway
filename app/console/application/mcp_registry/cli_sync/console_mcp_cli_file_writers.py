@@ -39,8 +39,6 @@ def write_text_atomic_private(*, target_path: Path, content: str) -> None:
     Args:
         target_path: Destination host CLI configuration path.
         content: Complete UTF-8 text content to persist.
-    Return:
-        None.
     """
     if target_path.is_symlink():
         raise console_bad_request_error(
@@ -196,8 +194,6 @@ def _sync_codex_file(*, server: ConsoleMcpServerItem, connect: bool) -> None:
     Args:
         server: Persisted ConsoleMcpServerItem snapshot.
         connect: True to upsert section, False to remove section.
-    Return:
-        None.
     """
     cfg_path = codex_config_path()
     if cfg_path.is_symlink():
@@ -240,8 +236,6 @@ def _connect_claude_root(
         root: Mutable root JSON object loaded from ``~/.claude.json``.
         server: Persisted ConsoleMcpServerItem snapshot.
         bound_host_paths: Bound project host paths when ``server.scope == "workspace"``.
-    Return:
-        None.
     """
     if server.scope == McpScopeEnum.WORKSPACE.value and bound_host_paths:
         projects_existing = as_json_object(value=root.get("projects"))
@@ -344,8 +338,6 @@ def _sync_claude_file(
         server: Persisted ConsoleMcpServerItem snapshot.
         bound_host_paths: Bound project host paths when ``server.scope == "workspace"``.
         connect: True to upsert into root or project ``mcpServers``, False to remove.
-    Return:
-        None.
     """
     cfg_path = claude_code_config_path()
     root, existed = _read_existing_json_root(cfg_path=cfg_path, label="Claude ~/.claude.json")
@@ -379,8 +371,6 @@ def _sync_single_gemini_json(
         server: Persisted ConsoleMcpServerItem snapshot.
         connect: True to upsert entry, False to remove entry.
         create_if_missing: When False, skip writing if the file does not already exist.
-    Return:
-        None.
     """
     root, existed = _read_existing_json_root(cfg_path=cfg_path, label=label)
     if not existed and (not connect or not create_if_missing):
@@ -412,8 +402,6 @@ def _sync_gemini_files(*, server: ConsoleMcpServerItem, connect: bool) -> None:
     Args:
         server: Persisted ConsoleMcpServerItem snapshot.
         connect: True to connect server, False to disconnect server.
-    Return:
-        None.
     """
     _sync_single_gemini_json(
         cfg_path=antigravity_config_path(),
@@ -447,8 +435,6 @@ def apply_cli_sync_mutations_sync(
         bound_host_paths: Bound project host paths for workspace-scoped servers.
         connect_clis: Deduplicated ordered CLI target names to connect.
         disconnect_clis: Deduplicated ordered CLI target names to disconnect.
-    Return:
-        None.
     """
     for cli_target in connect_clis:
         if cli_target == McpCliEngineTargetEnum.CODEX.value:

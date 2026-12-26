@@ -1,18 +1,16 @@
 """Low-level strictly typed asyncio RESP2 wire framing and cancellation-safe TCP helpers."""
 
 import asyncio
-import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final
 from urllib.parse import unquote, urlsplit
 
-import anyio
-
 from app.shared.ingredient_element.gateway.redis_cache_enums import (
     RedisPoolBudgetEnum,
     RedisRespCommandEnum,
 )
+from app.shared.sse.owned_task import join_owned_task
 
 type RespValue = str | int | list[RespValue] | None
 
@@ -193,20 +191,15 @@ def bounded_close_timeout(*, timeout_seconds: float) -> float:
 async def close_stream_writer(
     *,
     writer: asyncio.StreamWriter | None,
-    timeout_seconds: float = WRITER_CLOSE_TIMEOUT_SECONDS,
+    timeout_seconds: float,
 ) -> None:
     """Idempotently close a StreamWriter and await ``wait_closed()`` within a time bound.
 
-    Safe to call multiple times or with ``None``. Uses an owned task + ``anyio.CancelScope``
-    shield + re-cancellation deferral loop so disconnects and re-cancellations still finish
-    and join ``wait_closed()`` up to ``timeout_seconds``, then re-propagate any observed
-    re-cancellation.
+    Safe to call repeatedly or with ``None``. Caller cancellation is re-raised after the close.
 
     Args:
         writer: StreamWriter to close, or None when no socket was handed over.
         timeout_seconds: Bounded wait budget for ``writer.wait_closed()`` in seconds.
-    Return:
-        None.
     """
     if writer is None:
         return
@@ -216,37 +209,10 @@ async def close_stream_writer(
     except OSError:
         return
 
-    bounded_timeout = bounded_close_timeout(timeout_seconds=timeout_seconds)
-    deadline = time.monotonic() + bounded_timeout
-    pending_cancel: asyncio.CancelledError | None = None
-    wait_task: asyncio.Task[None] = asyncio.create_task(writer.wait_closed())
-    try:
-        with anyio.CancelScope(shield=True):
-            while not wait_task.done():
-                remaining = deadline - time.monotonic()
-                if remaining <= 0.0:
-                    break
-                try:
-                    await asyncio.wait({wait_task}, timeout=remaining)
-                except asyncio.CancelledError as cancel_error:
-                    if pending_cancel is None:
-                        pending_cancel = cancel_error
-    finally:
-        if not wait_task.done():
-            wait_task.cancel()
-            with anyio.CancelScope(shield=True):
-                while not wait_task.done():
-                    try:
-                        await asyncio.wait({wait_task})
-                    except asyncio.CancelledError as cancel_error:
-                        if pending_cancel is None:
-                            pending_cancel = cancel_error
-
-    if not wait_task.cancelled():
-        task_error = wait_task.exception()
-        if isinstance(task_error, BaseException) and not isinstance(task_error, Exception):
-            raise task_error
-
+    _, pending_cancel = await join_owned_task(
+        task=asyncio.create_task(writer.wait_closed()),
+        timeout_seconds=bounded_close_timeout(timeout_seconds=timeout_seconds),
+    )
     if pending_cancel is not None:
         raise pending_cancel
 

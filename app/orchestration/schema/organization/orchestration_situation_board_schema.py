@@ -79,8 +79,6 @@ def _validate_nullable_pair(
         first: First optional field value.
         second: Second optional field value.
         pair_label: Human-readable field pair name for error diagnostics.
-    Return:
-        None.
     """
     if (first is None) != (second is None):
         raise ValueError(f"{pair_label} must both be null or both be non-null")
@@ -91,8 +89,6 @@ def _validate_drill_down(*, drill_down: SituationBoardDrillDownSchema) -> None:
 
     Args:
         drill_down: Drill-down target schema instance.
-    Return:
-        None.
     """
     target = SituationBoardDrillDownTargetEnum(drill_down.target)
     if target == SituationBoardDrillDownTargetEnum.DAG_RUN and drill_down.dag_run_id is None:
@@ -153,8 +149,6 @@ def _validate_board_item(
         last_activity_at_ms: Latest subject activity timestamp in Unix milliseconds.
         drill_down: Validated drill-down target.
         forbid_schedule_target: When true (B7), reject SCHEDULE drill-down targets.
-    Return:
-        None.
     """
     _validate_nullable_pair(first=team_id, second=team_name, pair_label="teamId and teamName")
     if last_activity_at_ms < started_at_ms:
@@ -194,8 +188,6 @@ def _validate_board_invariants(
         counts: Declared bucket count histogram.
         items: Ordered Situation Board items.
         upcoming: Ordered upcoming deadlines/runs.
-    Return:
-        None.
     """
     _validate_nullable_pair(
         first=organization_id,

@@ -3,14 +3,6 @@
 from enum import IntEnum, StrEnum
 
 
-class FailureScenario(StrEnum):
-    FORGE_TIMEOUT = "forge_timeout"
-    FORGE_500 = "forge_500"
-    ORCHESTRATION_UNAVAILABLE = "orchestration_unavailable"
-    INVALID_JSON = "invalid_json"
-    SLOW_FORGE_3S = "slow_forge_3s"
-
-
 class DaemonServiceEnum(StrEnum):
     """Managed local daemon identifiers exposed by diagnostics log tails."""
 

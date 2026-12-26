@@ -33,6 +33,19 @@ from app.shared.utils.model_policy import require_active_model
 _PROFILE_OPTIONAL_WIRE_KEYS: tuple[tuple[str, JsonValue], ...] = (("personaSkillId", None),)
 
 
+def _require_active_profile_models(
+    *, preferred_model: str | None, execution_preference: ExecutionPreferenceSchema | None
+) -> None:
+    """Reject retired model tokens in either place a profile write can name a model."""
+    if preferred_model is not None:
+        require_active_model(model=preferred_model, label="preferredModel")
+    if execution_preference is not None:
+        require_active_model(
+            model=execution_preference.preferred_model,
+            label="executionPreference.preferredModel",
+        )
+
+
 class CreateProfileRequest(StrictSchemaModel):
     """Validated request to create or exactly replay an Agent Profile."""
 
@@ -84,15 +97,10 @@ class CreateProfileRequest(StrictSchemaModel):
         Return:
             Validated immutable Profile create request.
         """
-        if self.preferred_model is not None:
-            require_active_model(model=self.preferred_model, label="preferredModel")
-        if self.execution_preference is not None:
-            require_active_model(
-                model=self.execution_preference.preferred_model,
-                label="executionPreference.preferredModel",
-            )
-        result = self
-        return result
+        _require_active_profile_models(
+            preferred_model=self.preferred_model, execution_preference=self.execution_preference
+        )
+        return self
 
     def to_inner_dto(self) -> CreateProfileCommandDto:
         """Convert the validated request to an immutable command DTO.
@@ -276,15 +284,10 @@ class UpdateProfileConfigRequest(StrictSchemaModel):
         Return:
             Validated immutable Profile update request.
         """
-        if self.preferred_model is not None:
-            require_active_model(model=self.preferred_model, label="preferredModel")
-        if self.execution_preference is not None:
-            require_active_model(
-                model=self.execution_preference.preferred_model,
-                label="executionPreference.preferredModel",
-            )
-        result = self
-        return result
+        _require_active_profile_models(
+            preferred_model=self.preferred_model, execution_preference=self.execution_preference
+        )
+        return self
 
     def to_inner_dto(self) -> UpdateProfileConfigCommandDto:
         """Convert the validated configuration request to an immutable DTO.

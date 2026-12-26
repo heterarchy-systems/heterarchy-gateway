@@ -22,8 +22,6 @@ _CONTEXT_PACK_URL = "/diagnostics/console/dag-runs/context-pack"
 def _make_alexandria_brief_payload(
     *,
     entries: list[JsonObject],
-    already_delivered: list[JsonObject] | None = None,
-    omitted: list[JsonObject] | None = None,
 ) -> JsonObject:
     """Build a valid Alexandria ContextBriefResponse payload."""
     brief_md = "\n\n".join(str(item.get("title", "")) for item in entries)
@@ -34,8 +32,8 @@ def _make_alexandria_brief_payload(
         "total_bytes": len(brief_md.encode("utf-8")),
         "estimated_tokens": max(0, len(brief_md) // 4),
         "entries": entries,
-        "already_delivered": already_delivered or [],
-        "omitted": omitted or [],
+        "already_delivered": [],
+        "omitted": [],
         "context_brief": brief_md,
     }
 

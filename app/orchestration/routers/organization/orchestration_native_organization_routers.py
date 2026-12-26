@@ -55,6 +55,7 @@ async def fetch_organization_ledger_route(
         outcome=outcome,
         response=response,
         response_model=OrganizationLedgerResponse,
+        workspace_id=None,
     )
     return result
 
@@ -80,6 +81,7 @@ async def create_organization_team_route(
         outcome=outcome,
         response=response,
         response_model=OrganizationTeamMutationResponse,
+        workspace_id=None,
     )
     return result
 
@@ -107,6 +109,7 @@ async def add_organization_team_member_route(
         outcome=outcome,
         response=response,
         response_model=OrganizationTeamMutationResponse,
+        workspace_id=None,
     )
     return result
 
@@ -134,6 +137,7 @@ async def remove_organization_team_member_route(
         outcome=outcome,
         response=response,
         response_model=OrganizationTeamMutationResponse,
+        workspace_id=None,
     )
     return result
 
@@ -161,6 +165,7 @@ async def retire_organization_team_route(
         outcome=outcome,
         response=response,
         response_model=OrganizationTeamMutationResponse,
+        workspace_id=None,
     )
     return result
 
@@ -191,5 +196,6 @@ async def delete_organization_team_route(
         outcome=outcome,
         response=response,
         response_model=OrganizationTeamMutationResponse,
+        workspace_id=None,
     )
     return result

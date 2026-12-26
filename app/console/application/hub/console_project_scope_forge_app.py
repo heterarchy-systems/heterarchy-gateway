@@ -67,6 +67,7 @@ def _extract_location_identity(
                 code="forge_invalid_payload",
                 message="Forge location.register returned an invalid location_id",
                 retryable=False,
+                request_id=None,
             ) from error
     else:
         location_id = default_location_id
@@ -363,8 +364,9 @@ async def _ensure_forge_workspace(
             code="forge_invalid_payload",
             message="Forge workspace.register omitted workspace object",
             retryable=False,
+            request_id=None,
         )
-    ws_id, ws_rev, verified_fp = _validate_forge_workspace_fields(
+    ws_id, ws_rev = _validate_forge_workspace_fields(
         ws_obj=registered_ws,
         expected_location_id=location_id,
         expected_resolved_dir=resolved_dir,
@@ -377,6 +379,5 @@ async def _ensure_forge_workspace(
         workspace_id=ws_id,
         workspace_revision=ws_rev,
         locator=locator,
-        root_fingerprint=verified_fp,
     )
     return (resolved, intent)

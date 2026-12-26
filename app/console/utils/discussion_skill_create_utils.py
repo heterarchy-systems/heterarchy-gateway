@@ -118,8 +118,6 @@ def _append_triad_model_skill_requests(
         models: Validated 3-to-6-seat Discussion models configuration.
         room_desc: Effective normalized room workspace descriptor.
         scope_requests: Mutable scope request list to append resolved targets into.
-    Return:
-        None.
     """
     for legacy_pid, legacy_seat, is_moderator in _iter_active_model_seats(models=models):
         if legacy_seat.attached_skills:

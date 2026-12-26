@@ -21,7 +21,6 @@ class _RuntimeSettingsCache:
         "env_public_origin",
         "env_rust_build_root",
         "excluded_build_root",
-        "public_domain",
     )
 
     def __init__(self) -> None:
@@ -32,7 +31,6 @@ class _RuntimeSettingsCache:
         Return:
             None.
         """
-        self.public_domain: str | None = None
         self.excluded_build_root: str | None = None
         self.env_public_origin: str | None = None
         self.env_excluded_build_root: str | None = None
@@ -44,14 +42,7 @@ _CACHE: Final[_RuntimeSettingsCache] = _RuntimeSettingsCache()
 
 
 def reset_runtime_settings_cache() -> None:
-    """Clear process-local cached runtime settings on application startup or teardown.
-
-    Args:
-        None.
-    Return:
-        None.
-    """
-    _CACHE.public_domain = None
+    """Clear process-local cached runtime settings on application startup or teardown."""
     _CACHE.excluded_build_root = None
     _CACHE.env_public_origin = None
     _CACHE.env_excluded_build_root = None
@@ -73,8 +64,6 @@ def sync_runtime_env_defaults(
         excluded_build_root: Validated excluded build root override or None.
         rust_build_root: Validated Rust build root override or None.
         console_media_dir: Validated console media staging directory override or None.
-    Return:
-        None.
     """
     _CACHE.env_public_origin = public_origin
     _CACHE.env_excluded_build_root = excluded_build_root
@@ -85,8 +74,6 @@ def sync_runtime_env_defaults(
 def cached_console_media_dir() -> Path | None:
     """Read the settings-bound staged media directory override from memory.
 
-    Args:
-        None.
     Return:
         Configured absolute Path override or None.
     """
@@ -94,45 +81,18 @@ def cached_console_media_dir() -> Path | None:
     return result
 
 
-def sync_cached_public_domain(*, value: str | None) -> None:
-    """Synchronize the in-memory configured HTTPS public domain cache.
-
-    Args:
-        value: Normalized HTTPS origin without trailing slash, or None when cleared.
-    Return:
-        None.
-    """
-    _CACHE.public_domain = value
-
-
 def sync_cached_excluded_build_root(*, value: str | None) -> None:
     """Synchronize the in-memory excluded build root directory cache.
 
     Args:
         value: Normalized clean absolute POSIX directory path, or None when cleared.
-    Return:
-        None.
     """
     _CACHE.excluded_build_root = value
-
-
-def cached_public_domain() -> str | None:
-    """Read the last DB-synchronized HTTPS public domain from memory.
-
-    Args:
-        None.
-    Return:
-        Normalized HTTPS origin or None.
-    """
-    result = _CACHE.public_domain
-    return result
 
 
 def cached_excluded_build_root() -> str | None:
     """Read the last DB-synchronized excluded build root path from memory.
 
-    Args:
-        None.
     Return:
         Normalized absolute POSIX directory path or None.
     """
@@ -247,8 +207,6 @@ def normalize_excluded_build_root(*, raw: str | None) -> str | None:
 def load_env_public_origin() -> str | None:
     """Return the startup-validated GATEWAY_PUBLIC_ORIGIN bound from GatewayRuntimeSettings.
 
-    Args:
-        None.
     Return:
         Normalized HTTPS origin from GatewayRuntimeSettings, or None when unset.
     """
@@ -256,7 +214,7 @@ def load_env_public_origin() -> str | None:
     return result
 
 
-def effective_forbidden_build_roots(extra_root: str | None = None) -> tuple[Path, ...]:
+def effective_forbidden_build_roots(extra_root: str | None) -> tuple[Path, ...]:
     """Resolve active excluded build root directories from DB cache and GatewayRuntimeSettings.
 
     Args:
@@ -283,7 +241,7 @@ def effective_forbidden_build_roots(extra_root: str | None = None) -> tuple[Path
     return result
 
 
-def is_under_forbidden_build_root(*, path: Path, extra_root: str | None = None) -> bool:
+def is_under_forbidden_build_root(*, path: Path, extra_root: str | None) -> bool:
     """Return True when path resides at or inside any active excluded build root directory.
 
     Args:
@@ -304,8 +262,6 @@ def is_under_forbidden_build_root(*, path: Path, extra_root: str | None = None) 
 def _sensitive_workspace_roots() -> tuple[Path, ...]:
     """Return canonical system and credential directories forbidden as workspace roots.
 
-    Args:
-        None.
     Return:
         Tuple of canonical Path prefixes that must never be exposed as workspace roots.
     """
@@ -347,7 +303,7 @@ def is_forbidden_workspace_directory(*, resolved_dir: Path) -> bool:
     """
     if resolved_dir.parent == resolved_dir:
         return True
-    if is_under_forbidden_build_root(path=resolved_dir):
+    if is_under_forbidden_build_root(path=resolved_dir, extra_root=None):
         return True
     for forbidden_root in _sensitive_workspace_roots():
         if resolved_dir.is_relative_to(forbidden_root):

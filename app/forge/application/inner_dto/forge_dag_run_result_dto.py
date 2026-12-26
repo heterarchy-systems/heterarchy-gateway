@@ -108,6 +108,7 @@ class ForgeDagRunWorkspaceReceiptInnerDto:
     initial_tree_blake3: str
     initial_file_count: int
     input_commit_oid: str
+    source_scope_digest: str | None
     completed: ForgeDagRunMemberOutputInnerDto | None
 
     @classmethod
@@ -137,6 +138,7 @@ class ForgeDagRunWorkspaceReceiptInnerDto:
             initial_tree_blake3=response.initial_tree_blake3,
             initial_file_count=response.initial_file_count,
             input_commit_oid=response.input_commit_oid,
+            source_scope_digest=response.source_scope_digest,
             completed=completed_dto,
         )
         return result
@@ -159,6 +161,7 @@ class ForgeDagRunWorkspaceReceiptInnerDto:
             initial_tree_blake3=self.initial_tree_blake3,
             initial_file_count=self.initial_file_count,
             input_commit_oid=self.input_commit_oid,
+            source_scope_digest=self.source_scope_digest,
             completed=completed,
         )
         return result

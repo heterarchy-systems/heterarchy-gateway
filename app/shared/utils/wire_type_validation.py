@@ -103,7 +103,7 @@ def wire_optional[ValueT](
     return result
 
 
-def parse_wire_str(value: JsonValue, *, label: str = "Wire field") -> str:
+def parse_wire_str(value: JsonValue, *, label: str) -> str:
     """Parse one strict wire string without coercing other primitives.
 
     Args:
@@ -118,7 +118,7 @@ def parse_wire_str(value: JsonValue, *, label: str = "Wire field") -> str:
     return result
 
 
-def parse_wire_bool(value: JsonValue, *, label: str = "Wire field") -> bool:
+def parse_wire_bool(value: JsonValue, *, label: str) -> bool:
     """Parse one strict wire boolean without integer coercion.
 
     Args:
@@ -138,7 +138,7 @@ def parse_wire_int(
     *,
     minimum: int = INT64_MIN,
     maximum: int = INT64_MAX,
-    label: str = "Wire field",
+    label: str,
 ) -> int:
     """Parse one strict wire integer inside explicit inclusive bounds.
 
@@ -156,7 +156,7 @@ def parse_wire_int(
     return result
 
 
-def parse_wire_uint32(value: JsonValue, *, label: str = "Wire field") -> int:
+def parse_wire_uint32(value: JsonValue, *, label: str) -> int:
     """Parse one strict unsigned 32-bit wire integer.
 
     Args:
@@ -169,7 +169,7 @@ def parse_wire_uint32(value: JsonValue, *, label: str = "Wire field") -> int:
     return result
 
 
-def parse_wire_uint64(value: JsonValue, *, label: str = "Wire field") -> int:
+def parse_wire_uint64(value: JsonValue, *, label: str) -> int:
     """Parse one strict unsigned 64-bit wire integer.
 
     Args:
@@ -182,7 +182,7 @@ def parse_wire_uint64(value: JsonValue, *, label: str = "Wire field") -> int:
     return result
 
 
-def parse_wire_array(value: JsonValue, *, label: str = "Wire field") -> list[JsonValue]:
+def parse_wire_array(value: JsonValue, *, label: str) -> list[JsonValue]:
     """Parse one strict JSON array preserving original item order.
 
     Args:
@@ -200,7 +200,7 @@ def parse_wire_array(value: JsonValue, *, label: str = "Wire field") -> list[Jso
 def parse_wire_str_tuple(
     value: JsonValue,
     *,
-    label: str = "Wire field",
+    label: str,
 ) -> tuple[str, ...]:
     """Parse a strict tuple of wire strings without coercing elements.
 
@@ -218,7 +218,7 @@ def parse_wire_str_tuple(
 def parse_wire_uuid_tuple(
     value: JsonValue,
     *,
-    label: str = "Wire field",
+    label: str,
 ) -> tuple[UUID, ...]:
     """Parse a strict tuple of wire UUID strings.
 
@@ -237,7 +237,7 @@ def parse_wire_object_items[DtoT](
     value: JsonValue,
     parser: Callable[[JsonValue], DtoT],
     *,
-    label: str = "Wire field",
+    label: str,
 ) -> tuple[DtoT, ...]:
     """Parse a required wire JSON array into immutable parsed DTO items.
 

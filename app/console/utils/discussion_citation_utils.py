@@ -246,10 +246,10 @@ def _build_citation_item(
     kind: DiscussionCitationKindEnum,
     verified: bool,
     reason: str | None,
-    relative_path: str | None = None,
-    start_line: int | None = None,
-    end_line: int | None = None,
-    total_lines: int | None = None,
+    relative_path: str | None,
+    start_line: int | None,
+    end_line: int | None,
+    total_lines: int | None,
 ) -> DiscussionCitationCheckItem:
     return DiscussionCitationCheckItem(
         rawTarget=raw_target,
@@ -270,6 +270,10 @@ def _verify_url_target(*, raw_target: str, cleaned: str) -> DiscussionCitationCh
             kind=DiscussionCitationKindEnum.URL,
             verified=False,
             reason="URL contains invalid whitespace or control characters",
+            relative_path=None,
+            start_line=None,
+            end_line=None,
+            total_lines=None,
         )
     try:
         parsed = httpx.URL(cleaned)
@@ -279,6 +283,10 @@ def _verify_url_target(*, raw_target: str, cleaned: str) -> DiscussionCitationCh
             kind=DiscussionCitationKindEnum.URL,
             verified=False,
             reason="Malformed HTTP(S) URL",
+            relative_path=None,
+            start_line=None,
+            end_line=None,
+            total_lines=None,
         )
     valid = parsed.scheme in {"http", "https"} and bool(parsed.host)
     return _build_citation_item(
@@ -286,6 +294,10 @@ def _verify_url_target(*, raw_target: str, cleaned: str) -> DiscussionCitationCh
         kind=DiscussionCitationKindEnum.URL,
         verified=valid,
         reason=None if valid else "URL must specify http(s) scheme and host",
+        relative_path=None,
+        start_line=None,
+        end_line=None,
+        total_lines=None,
     )
 
 
@@ -302,6 +314,10 @@ def _verify_file_target(
             kind=DiscussionCitationKindEnum.FILE,
             verified=False,
             reason=decode_error,
+            relative_path=None,
+            start_line=None,
+            end_line=None,
+            total_lines=None,
         )
     parsed = _parse_line_range(raw_path=decoded)
     if parsed.error_reason is not None:
@@ -310,6 +326,10 @@ def _verify_file_target(
             kind=DiscussionCitationKindEnum.FILE,
             verified=False,
             reason=parsed.error_reason,
+            relative_path=None,
+            start_line=None,
+            end_line=None,
+            total_lines=None,
         )
     resolved_file, resolve_error = _resolve_candidate_path(
         workspace_root=workspace_root,
@@ -323,6 +343,8 @@ def _verify_file_target(
             start_line=parsed.start_line,
             end_line=parsed.end_line,
             reason=resolve_error,
+            relative_path=None,
+            total_lines=None,
         )
     loaded, read_error = _read_utf8_workspace_file(
         workspace_root=workspace_root,
@@ -336,6 +358,8 @@ def _verify_file_target(
             start_line=parsed.start_line,
             end_line=parsed.end_line,
             reason=read_error,
+            relative_path=None,
+            total_lines=None,
         )
     if parsed.start_line is not None and (
         parsed.start_line > loaded.total_lines

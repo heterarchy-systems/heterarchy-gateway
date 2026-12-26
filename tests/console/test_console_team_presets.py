@@ -6,10 +6,10 @@ from pathlib import Path
 import httpx
 import pytest
 from fastapi import status
-from fastapi.testclient import TestClient
 
-from app.shared.types.base_types import JsonObject, JsonValue
+from app.shared.types.base_types import JsonObject
 from app.shared.types.json_contract import decode_json
+from tests.shared.console_test_helpers import call_mcp_tool
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
 
 _ORG_ID = "00000000-0000-7000-8000-000000000401"
@@ -28,13 +28,12 @@ def _profile_wire(
     model_id: str,
     effort: str,
     persona_skill_id: str | None,
-    request_id: str | None = None,
+    request_id: str,
 ) -> JsonObject:
     """Build a strict ProfileResponse wire payload."""
-    resolved_request_id = request_id or f"00000000-0000-7000-8999-{profile_id[-12:]}"
     return {
         "profileId": profile_id,
-        "requestId": resolved_request_id,
+        "requestId": request_id,
         "stableName": f"stable-{profile_id[-4:]}",
         "displayName": display_name,
         "providerFamily": "unbound",
@@ -56,27 +55,6 @@ def _profile_wire(
             "rolePromptDigestHex": None,
         },
     }
-
-
-def _call_mcp(
-    client: TestClient,
-    *,
-    name: str,
-    arguments: dict[str, JsonValue],
-) -> tuple[bool, str]:
-    """Invoke POST /mcp tools/call and return (isError, text)."""
-    reply = client.post(
-        "/mcp",
-        json={
-            "jsonrpc": "2.0",
-            "id": name,
-            "method": "tools/call",
-            "params": {"name": name, "arguments": arguments},
-        },
-    )
-    assert reply.status_code == status.HTTP_200_OK, reply.text
-    payload = reply.json()["result"]
-    return bool(payload["isError"]), str(payload["content"][0]["text"])
 
 
 def test_team_presets_rest_and_mcp_crud_bounds_and_apply_reuses_only_unoccupied_profiles(
@@ -175,6 +153,7 @@ def test_team_presets_rest_and_mcp_crud_bounds_and_apply_reuses_only_unoccupied_
                 json=[
                     _profile_wire(
                         profile_id=_OCCUPIED_PROFILE_ID,
+                        request_id="00000000-0000-7000-8999-000000000411",
                         display_name="국제 정세 분석가",
                         cli_engine="claude",
                         model_id="claude-haiku-5-5",
@@ -183,6 +162,7 @@ def test_team_presets_rest_and_mcp_crud_bounds_and_apply_reuses_only_unoccupied_
                     ),
                     _profile_wire(
                         profile_id=_IDLE_PROFILE_ID,
+                        request_id="00000000-0000-7000-8999-000000000412",
                         display_name="거시경제 전략가",
                         cli_engine="agy",
                         model_id="gemini-4-neon",
@@ -311,7 +291,7 @@ def test_team_presets_rest_and_mcp_crud_bounds_and_apply_reuses_only_unoccupied_
         assert too_small.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
         # 2. Save valid 2-member preset via MCP tool.
-        save_err, save_text = _call_mcp(
+        save_err, save_text = call_mcp_tool(
             client,
             name="heterarchy_save_team_preset",
             arguments={
@@ -370,7 +350,7 @@ def test_team_presets_rest_and_mcp_crud_bounds_and_apply_reuses_only_unoccupied_
         ]
 
         # 4. Delete preset via MCP tool.
-        del_err, del_text = _call_mcp(
+        del_err, del_text = call_mcp_tool(
             client,
             name="heterarchy_delete_team_preset",
             arguments={"preset_id": "geo-macro-core"},

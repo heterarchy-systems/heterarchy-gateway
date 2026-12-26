@@ -6,141 +6,66 @@ from app.console.utils.notification_cas_utils import (
     open_notification_cas_session,
     publish_notification_event,
     run_notification_cas_retries,
+    update_item_on_session,
 )
 from app.console.utils.notification_key_utils import (
     NotificationRecipientNamespace,
-    build_recipient_namespace,
+    copy_notification_with_state,
     decode_notification_item,
     item_redis_key,
     notification_store_unavailable_error,
     parse_optional_non_negative_int,
-    remaining_notification_ttl_ms,
     tombstone_redis_key,
 )
-from app.console.utils.redis_resp_client import RedisEndpoint, RedisSession, RespValue
 from app.shared.ingredient_element.gateway.console_notification_enums import (
     ConsoleNotificationBudgetEnum,
-    ConsoleNotificationCategoryEnum,
     ConsoleNotificationEventKindEnum,
-    ConsoleNotificationTargetModeEnum,
-    ConsoleNotificationToneEnum,
 )
-from app.shared.redis.redis_pool import RedisConnectionPool
+from app.shared.redis.redis_pool import PooledRedisSession, RedisConnectionPool
+from app.shared.redis.resp_wire import RespValue
 
 
-def _copy_notification_as_read(*, item: ConsoleNotificationItem) -> ConsoleNotificationItem:
-    """Reconstruct a strict ConsoleNotificationItem with ``read=True``."""
-    return ConsoleNotificationItem(
-        id=item.id,
-        title=item.title,
-        body=item.body,
-        category=ConsoleNotificationCategoryEnum(item.category),
-        tone=ConsoleNotificationToneEnum(item.tone),
-        createdAtMs=item.created_at_ms,
-        read=True,
-        archived=item.archived,
-        nativeDelivered=item.native_delivered,
-        targetMode=(
-            ConsoleNotificationTargetModeEnum(item.target_mode)
-            if item.target_mode is not None
-            else None
-        ),
-        projectId=item.project_id,
-        entityId=item.entity_id,
-        nodeId=item.node_id,
-        eventSeq=item.event_seq,
-        targetSessionId=item.target_session_id,
-        targetTurnSeq=item.target_turn_seq,
-        epochNumber=item.epoch_number,
-        dedupeKey=item.dedupe_key,
-    )
-
-
-async def _mark_item_read_on_session(
-    *,
-    session: RedisSession,
-    item_id: str,
-    now_ms: int,
-    namespace: NotificationRecipientNamespace,
-    operation_label: str,
-) -> tuple[bool, tuple[ConsoleNotificationItem | None, int | None]]:
-    """Run one WATCH/MULTI/EXEC mark-read attempt for ``item_id`` on an open session."""
-    item_key = item_redis_key(notification_id=item_id, namespace=namespace)
-    tomb_key = tombstone_redis_key(key_suffix=item_id, namespace=namespace)
-    read_replies = await session.execute_pipeline(
-        commands=(
-            ("WATCH", item_key, tomb_key),
-            ("MGET", item_key, tomb_key),
-        )
-    )
-    mget_frame = read_replies[1] if len(read_replies) >= 2 else None
-    if not isinstance(mget_frame, list) or len(mget_frame) < 2:
-        await session.execute_command(parts=("UNWATCH",))
-        return (True, (None, None))
-    raw_item, tomb_val = mget_frame[0], mget_frame[1]
-    decoded = decode_notification_item(raw_json=raw_item) if isinstance(raw_item, str) else None
-    if tomb_val is not None or decoded is None or decoded.read:
-        await session.execute_command(parts=("UNWATCH",))
-        return (True, (None, None))
-    candidate = _copy_notification_as_read(item=decoded)
-    ttl_ms = str(remaining_notification_ttl_ms(created_at_ms=decoded.created_at_ms, now_ms=now_ms))
-    tx_replies = await session.execute_pipeline(
-        commands=(
-            ("MULTI",),
-            ("SET", item_key, candidate.model_dump_json(by_alias=True), "PX", ttl_ms),
-            ("INCR", namespace.revision_key),
-            ("PERSIST", namespace.revision_key),
-            ("EXEC",),
-        )
-    )
-    exec_reply = tx_replies[-1] if tx_replies else None
-    if exec_reply is None:
-        return (False, (None, None))
-    committed_revision = extract_cas_exec_revision(
-        exec_reply=exec_reply,
-        min_length=2,
-        revision_index=1,
-        operation_label=operation_label,
-    )
-    return (True, (candidate, committed_revision))
+def _mark_read(item: ConsoleNotificationItem) -> ConsoleNotificationItem | None:
+    """Return the read copy, or None when the item is already read."""
+    if item.read:
+        return None
+    return copy_notification_with_state(item=item, read=True, archived=item.archived)
 
 
 async def mark_single_item_read_atomically(
     *,
-    endpoint: RedisEndpoint,
     notification_id: str,
     now_ms: int,
     timeout_seconds: float,
     redis_pool: RedisConnectionPool,
-    namespace: NotificationRecipientNamespace | None = None,
+    namespace: NotificationRecipientNamespace,
 ) -> bool:
     """Atomically mark one stored notification read without resurrecting a deleted item.
 
     Args:
-        endpoint: Parsed Redis TCP endpoint.
         notification_id: Notification ID to mark read.
         now_ms: Current Unix epoch milliseconds.
         timeout_seconds: Redis socket command timeout.
         redis_pool: Shared RedisConnectionPool for Pub/Sub broadcast.
-        namespace: Optional recipient namespace; defaults to local namespace.
+        namespace: Recipient namespace isolating keys and Pub/Sub channel.
     Return:
         True when an unread item was updated; False when absent, tombstoned, or already read.
     """
-    resolved_ns = namespace if namespace is not None else build_recipient_namespace()
 
     async def _attempt(
-        session: RedisSession,
+        session: PooledRedisSession,
     ) -> tuple[bool, tuple[ConsoleNotificationItem | None, int | None] | None]:
-        return await _mark_item_read_on_session(
+        return await update_item_on_session(
             session=session,
             item_id=notification_id,
+            apply=_mark_read,
             now_ms=now_ms,
-            namespace=resolved_ns,
+            namespace=namespace,
             operation_label="mark-read",
         )
 
     outcome = await run_notification_cas_retries(
-        endpoint=endpoint,
+        redis_pool=redis_pool,
         timeout_seconds=timeout_seconds,
         operation_label="mark-read",
         attempt_fn=_attempt,
@@ -153,98 +78,95 @@ async def mark_single_item_read_atomically(
             detail="Notification mark-read commit revision was not retained"
         )
     await publish_notification_event(
-        endpoint=endpoint,
-        namespace=resolved_ns,
+        namespace=namespace,
         event_kind=ConsoleNotificationEventKindEnum.UPDATED,
         revision=committed_revision,
         now_ms=now_ms,
         timeout_seconds=timeout_seconds,
         redis_pool=redis_pool,
         item=updated_item,
+        deleted_id=None,
     )
     return True
 
 
 async def mark_all_unread_atomically(
     *,
-    endpoint: RedisEndpoint,
     active_ids: list[str],
     now_ms: int,
     timeout_seconds: float,
     redis_pool: RedisConnectionPool,
-    namespace: NotificationRecipientNamespace | None = None,
+    namespace: NotificationRecipientNamespace,
 ) -> int:
     """Atomically mark every active unread item read without resurrecting concurrent deletes.
 
     Args:
-        endpoint: Parsed Redis TCP endpoint.
         active_ids: Ordered notification IDs currently present in the recipient index.
         now_ms: Current Unix epoch milliseconds.
         timeout_seconds: Redis socket command timeout.
         redis_pool: Shared RedisConnectionPool for Pub/Sub broadcast.
-        namespace: Optional recipient namespace; defaults to local namespace.
+        namespace: Recipient namespace isolating keys and Pub/Sub channel.
     Return:
-        Remaining unread notification count (0 when completed).
+        Count of items left unread because every CAS attempt conflicted.
     """
-    resolved_ns = namespace if namespace is not None else build_recipient_namespace()
     committed_revision: int | None = None
+    still_unread = 0
     async with open_notification_cas_session(
-        endpoint=endpoint,
+        redis_pool=redis_pool,
         timeout_seconds=timeout_seconds,
         operation_label="mark-all-read",
     ) as session:
         for item_id in active_ids:
             for _attempt in range(int(ConsoleNotificationBudgetEnum.CAS_MAX_RETRIES)):
-                done, outcome = await _mark_item_read_on_session(
+                done, outcome = await update_item_on_session(
                     session=session,
                     item_id=item_id,
+                    apply=_mark_read,
                     now_ms=now_ms,
-                    namespace=resolved_ns,
+                    namespace=namespace,
                     operation_label="mark-all-read",
                 )
                 if done:
                     if outcome[1] is not None:
                         committed_revision = outcome[1]
                     break
+            else:
+                still_unread += 1
     if committed_revision is not None:
         await publish_notification_event(
-            endpoint=endpoint,
-            namespace=resolved_ns,
+            namespace=namespace,
             event_kind=ConsoleNotificationEventKindEnum.READ_ALL,
             revision=committed_revision,
             now_ms=now_ms,
             timeout_seconds=timeout_seconds,
             redis_pool=redis_pool,
+            item=None,
+            deleted_id=None,
         )
-    return 0
+    return still_unread
 
 
 async def delete_notification_with_tombstone(
     *,
-    endpoint: RedisEndpoint,
     cleaned_id: str,
     now_ms: int,
     timeout_seconds: float,
     redis_pool: RedisConnectionPool,
-    namespace: NotificationRecipientNamespace | None = None,
+    namespace: NotificationRecipientNamespace,
 ) -> None:
     """Atomically delete one notification, persist 3-day tombstones, and broadcast DELETED.
 
     Args:
-        endpoint: Parsed Redis TCP endpoint.
         cleaned_id: Stripped notification identifier.
         now_ms: Current Unix epoch milliseconds.
         timeout_seconds: Redis socket command timeout.
         redis_pool: Shared RedisConnectionPool for Pub/Sub broadcast.
-        namespace: Optional recipient namespace; defaults to local namespace.
-    Return:
-        None.
+        namespace: Recipient namespace isolating keys and Pub/Sub channel.
     """
-    resolved_ns = namespace if namespace is not None else build_recipient_namespace()
     ttl_sec = str(int(ConsoleNotificationBudgetEnum.RETENTION_SECONDS))
-    item_key = item_redis_key(notification_id=cleaned_id, namespace=resolved_ns)
+    item_key = item_redis_key(notification_id=cleaned_id, namespace=namespace)
 
-    async def _attempt(session: RedisSession) -> tuple[bool, int | None]:
+    async def _attempt(session: PooledRedisSession) -> tuple[bool, int | None]:
         read_replies = await session.execute_pipeline(
             commands=(("WATCH", item_key), ("GET", item_key))
         )
@@ -256,7 +178,7 @@ async def delete_notification_with_tombstone(
             ("MULTI",),
             (
                 "SET",
-                tombstone_redis_key(key_suffix=cleaned_id, namespace=resolved_ns),
+                tombstone_redis_key(key_suffix=cleaned_id, namespace=namespace),
                 "1",
                 "EX",
                 ttl_sec,
@@ -266,7 +188,7 @@ async def delete_notification_with_tombstone(
             tx_commands.append(
                 (
                     "SET",
-                    tombstone_redis_key(key_suffix=existing.dedupe_key, namespace=resolved_ns),
+                    tombstone_redis_key(key_suffix=existing.dedupe_key, namespace=namespace),
                     "1",
                     "EX",
                     ttl_sec,
@@ -275,9 +197,9 @@ async def delete_notification_with_tombstone(
         tx_commands.extend(
             (
                 ("DEL", item_key),
-                ("ZREM", resolved_ns.index_key, cleaned_id),
-                ("INCR", resolved_ns.revision_key),
-                ("PERSIST", resolved_ns.revision_key),
+                ("ZREM", namespace.index_key, cleaned_id),
+                ("INCR", namespace.revision_key),
+                ("PERSIST", namespace.revision_key),
                 ("EXEC",),
             )
         )
@@ -294,7 +216,7 @@ async def delete_notification_with_tombstone(
         return (True, revision)
 
     committed_revision = await run_notification_cas_retries(
-        endpoint=endpoint,
+        redis_pool=redis_pool,
         timeout_seconds=timeout_seconds,
         operation_label="delete",
         attempt_fn=_attempt,
@@ -304,46 +226,41 @@ async def delete_notification_with_tombstone(
             detail="Notification delete commit revision was not retained"
         )
     await publish_notification_event(
-        endpoint=endpoint,
-        namespace=resolved_ns,
+        namespace=namespace,
         event_kind=ConsoleNotificationEventKindEnum.DELETED,
         revision=committed_revision,
         now_ms=now_ms,
         timeout_seconds=timeout_seconds,
         redis_pool=redis_pool,
         deleted_id=cleaned_id,
+        item=None,
     )
 
 
 async def clear_all_notifications_with_tombstones(
     *,
-    endpoint: RedisEndpoint,
     now_ms: int,
     timeout_seconds: float,
     redis_pool: RedisConnectionPool,
-    namespace: NotificationRecipientNamespace | None = None,
+    namespace: NotificationRecipientNamespace,
 ) -> None:
     """Atomically clear all notifications, persist 3-day tombstones + clear watermark, and publish.
 
     Args:
-        endpoint: Parsed Redis TCP endpoint.
         now_ms: Current Unix epoch milliseconds.
         timeout_seconds: Redis socket command timeout.
         redis_pool: Shared RedisConnectionPool for Pub/Sub broadcast.
-        namespace: Optional recipient namespace; defaults to local namespace.
-    Return:
-        None.
+        namespace: Recipient namespace isolating keys and Pub/Sub channel.
     """
-    resolved_ns = namespace if namespace is not None else build_recipient_namespace()
-    index_key = resolved_ns.index_key
+    index_key = namespace.index_key
     ttl_sec = str(int(ConsoleNotificationBudgetEnum.RETENTION_SECONDS))
 
-    async def _attempt(session: RedisSession) -> tuple[bool, int | None]:
+    async def _attempt(session: PooledRedisSession) -> tuple[bool, int | None]:
         read_replies = await session.execute_pipeline(
             commands=(
-                ("WATCH", index_key, resolved_ns.cleared_at_key),
+                ("WATCH", index_key, namespace.cleared_at_key),
                 ("ZREVRANGE", index_key, "0", "-1"),
-                ("GET", resolved_ns.cleared_at_key),
+                ("GET", namespace.cleared_at_key),
             )
         )
         empty_replies: list[RespValue] = []
@@ -357,16 +274,16 @@ async def clear_all_notifications_with_tombstones(
         effective_cleared_at = max(now_ms, prev_cleared) if prev_cleared is not None else now_ms
         existing_ids = [entry for entry in raw_ids if isinstance(entry, str) and entry]
         item_keys = [
-            item_redis_key(notification_id=entry, namespace=resolved_ns) for entry in existing_ids
+            item_redis_key(notification_id=entry, namespace=namespace) for entry in existing_ids
         ]
         tombstone_commands: list[tuple[str, ...]] = [
             ("MULTI",),
-            ("SET", resolved_ns.cleared_at_key, str(effective_cleared_at), "EX", ttl_sec),
+            ("SET", namespace.cleared_at_key, str(effective_cleared_at), "EX", ttl_sec),
         ]
         tombstone_commands.extend(
             (
                 "SET",
-                tombstone_redis_key(key_suffix=entry, namespace=resolved_ns),
+                tombstone_redis_key(key_suffix=entry, namespace=namespace),
                 "1",
                 "EX",
                 ttl_sec,
@@ -384,9 +301,7 @@ async def clear_all_notifications_with_tombstones(
                     tombstone_commands.append(
                         (
                             "SET",
-                            tombstone_redis_key(
-                                key_suffix=decoded.dedupe_key, namespace=resolved_ns
-                            ),
+                            tombstone_redis_key(key_suffix=decoded.dedupe_key, namespace=namespace),
                             "1",
                             "EX",
                             ttl_sec,
@@ -395,8 +310,8 @@ async def clear_all_notifications_with_tombstones(
         tombstone_commands.extend(
             (
                 ("DEL", index_key, *item_keys),
-                ("INCR", resolved_ns.revision_key),
-                ("PERSIST", resolved_ns.revision_key),
+                ("INCR", namespace.revision_key),
+                ("PERSIST", namespace.revision_key),
                 ("EXEC",),
             )
         )
@@ -413,7 +328,7 @@ async def clear_all_notifications_with_tombstones(
         return (True, revision)
 
     committed_revision = await run_notification_cas_retries(
-        endpoint=endpoint,
+        redis_pool=redis_pool,
         timeout_seconds=timeout_seconds,
         operation_label="clear-all",
         attempt_fn=_attempt,
@@ -423,11 +338,12 @@ async def clear_all_notifications_with_tombstones(
             detail="Notification clear-all commit revision was not retained"
         )
     await publish_notification_event(
-        endpoint=endpoint,
-        namespace=resolved_ns,
+        namespace=namespace,
         event_kind=ConsoleNotificationEventKindEnum.CLEARED,
         revision=committed_revision,
         now_ms=now_ms,
         timeout_seconds=timeout_seconds,
         redis_pool=redis_pool,
+        item=None,
+        deleted_id=None,
     )

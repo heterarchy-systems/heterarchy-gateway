@@ -148,6 +148,7 @@ def _match_workspace_root(
                     code="forge_invalid_payload",
                     message="Forge workspace.inventory returned an invalid root path",
                     retryable=False,
+                    request_id=None,
                 )
                 raise forge_gateway_failure(error=invalid_root) from error
             if decoded_root.is_symlink():
@@ -347,7 +348,6 @@ async def _scan_skills_catalog_cached(
     global_skill_roots: tuple[str, ...],
     plugin_skill_roots: tuple[str, ...],
     cache_store: RedisCacheStore,
-    bypass_cache: bool,
 ) -> MixedWorkspaceSkillsResponseDto:
     """Read or compute the local skill catalog via mtime-keyed Redis single-flight caching.
 
@@ -357,17 +357,9 @@ async def _scan_skills_catalog_cached(
         global_skill_roots: Configured safe global skill roots.
         plugin_skill_roots: Configured safe plugin skill roots.
         cache_store: Shared RedisCacheStore.
-        bypass_cache: When True, skip cache lookup/write (e.g. failure simulation).
     Return:
         Cached or freshly scanned MixedWorkspaceSkillsResponseDto.
     """
-    if bypass_cache or not cache_store.pool.config.enabled:
-        return await _scan_skills_catalog_direct(
-            workspace_id=workspace_id,
-            workspace_root=workspace_root,
-            global_skill_roots=global_skill_roots,
-            plugin_skill_roots=plugin_skill_roots,
-        )
     fingerprint = await asyncio.to_thread(
         compute_skills_catalog_fingerprint,
         workspace_scope="" if workspace_id is None else str(workspace_id),
@@ -397,6 +389,7 @@ async def _scan_skills_catalog_cached(
         key=cache_key,
         ttl_seconds=int(MixedSkillsCacheBudgetEnum.CATALOG_CACHE_TTL_SECONDS),
         compute=_compute_json,
+        should_cache=None,
     )
     decoded = _deserialize_workspace_skills_dto(raw_json=cached_json)
     if decoded is not None:
@@ -460,8 +453,7 @@ class MixedWorkspaceSkillsApplication:
         workspace_id: UUID | None,
         global_skill_roots: tuple[str, ...],
         plugin_skill_roots: tuple[str, ...],
-        fallback_workspace_root: Path | None = None,
-        bypass_cache: bool = False,
+        fallback_workspace_root: Path | None,
     ) -> MixedWorkspaceSkillsResponseDto | MixedDependencyFailureSetDto:
         """Scan global/plugin skills and optional Forge or Console workspace skills.
 
@@ -470,7 +462,6 @@ class MixedWorkspaceSkillsApplication:
             global_skill_roots: Safe configured user skill root paths.
             plugin_skill_roots: Safe configured plugin skill root paths.
             fallback_workspace_root: Optional Console-registered project path.
-            bypass_cache: When True, bypass Redis skill cache lookup and write.
         Return:
             Sorted secret-free skill metadata catalog or Forge failure set.
         """
@@ -490,6 +481,5 @@ class MixedWorkspaceSkillsApplication:
             global_skill_roots=global_skill_roots,
             plugin_skill_roots=plugin_skill_roots,
             cache_store=self._cache_store,
-            bypass_cache=bypass_cache,
         )
         return result

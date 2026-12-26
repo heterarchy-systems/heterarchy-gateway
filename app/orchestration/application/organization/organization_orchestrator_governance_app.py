@@ -476,6 +476,10 @@ class OrchestratorGovernanceApplication:
             path=_governance_path(organization_id=organization_id),
             parse_result=partial(_parse_governance_read, organization_id=organization_id),
             result_statuses=(status.HTTP_200_OK,),
+            body=None,
+            params=None,
+            validate_result_status=None,
+            workspace_id=None,
         )
         return result
 
@@ -501,6 +505,10 @@ class OrchestratorGovernanceApplication:
                 motion_id=motion_id,
             ),
             result_statuses=(status.HTTP_200_OK,),
+            body=None,
+            params=None,
+            validate_result_status=None,
+            workspace_id=None,
         )
         return result
 
@@ -526,6 +534,10 @@ class OrchestratorGovernanceApplication:
                 selection_id=selection_id,
             ),
             result_statuses=(status.HTTP_200_OK,),
+            body=None,
+            params=None,
+            validate_result_status=None,
+            workspace_id=None,
         )
         return result
 
@@ -548,6 +560,9 @@ class OrchestratorGovernanceApplication:
             parse_result=partial(_parse_recall_open, organization_id=organization_id),
             body=request.to_inner_dto().to_dict(),
             result_statuses=(status.HTTP_201_CREATED,),
+            params=None,
+            validate_result_status=None,
+            workspace_id=None,
         )
         return result
 
@@ -574,6 +589,9 @@ class OrchestratorGovernanceApplication:
             ),
             body=request.to_inner_dto().to_dict(),
             result_statuses=(status.HTTP_200_OK,),
+            params=None,
+            validate_result_status=None,
+            workspace_id=None,
         )
         return result
 
@@ -605,5 +623,8 @@ class OrchestratorGovernanceApplication:
             ),
             body=request.to_inner_dto().to_dict(),
             result_statuses=(status.HTTP_200_OK,),
+            params=None,
+            validate_result_status=None,
+            workspace_id=None,
         )
         return result

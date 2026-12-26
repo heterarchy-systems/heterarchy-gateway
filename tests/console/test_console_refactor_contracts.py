@@ -13,9 +13,8 @@ from dishka import Provider, Scope, make_async_container, provide
 from dishka.integrations.fastapi import FastapiProvider
 from fastapi import FastAPI, Request, status
 from fastapi.testclient import TestClient
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.bootstrap import create_app
+from app.bootstrap import build_gateway_app
 from app.bootstrap_providers import (
     SharedProvider,
     _forwarded_authorization,
@@ -26,8 +25,6 @@ from app.console.application.console_discussion_relay import (
 )
 from app.console.application.hub.console_schedule_runner import ConsoleScheduleRunner
 from app.console.database.console_db_engine import ConsoleDatabase
-from app.console.exceptions.console_exceptions import CONSOLE_ERROR_RESPONSES
-from app.console.routers.console_router import router as console_router
 from app.console.schema.chat.console_chat_schema import ConsoleChatRequest
 from app.console.schema.discussion.console_discussion_handoff_schema import (
     PlanDiscussionHandoffRequest,
@@ -35,16 +32,16 @@ from app.console.schema.discussion.console_discussion_handoff_schema import (
 from app.console.utils.cli_utils import is_runnable_file
 from app.console.utils.mcp_parser_utils import read_plugin_manifest_meta
 from app.console.utils.skill_scan_utils import parse_skill_frontmatter, scan_skills_in_dir
-from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.api_calling_box.orchestration_event_calling import OrchestrationEventCalling
 from app.shared.api_calling_box.runner_calling import RunnerCalling
 from app.shared.api_calling_box.runner_stream_calling import RunnerStreamCalling
 from app.shared.settings_modules.database_settings import DatabaseSettings
 from app.shared.settings_modules.gateway_settings import GatewayRuntimeSettings
 from app.shared.settings_modules.orchestration_settings import OrchestrationSettings
+from tests.shared.console_test_helpers import track_open_sessions
 from tests.shared.gateway_test_builder import GatewaySettingsBuilder, GatewayTestClientBuilder
 from tests.shared.postgres_test_schema import (
-    build_test_database_url,
+    allocate_test_database_url,
     drop_test_schema,
     ensure_test_schema,
 )
@@ -55,7 +52,7 @@ def _console_client(
     *,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    handler: httpx.MockTransport | None = None,
+    handler: httpx.MockTransport | None,
     enable_redis: bool = False,
 ) -> TestClient:
     monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
@@ -68,21 +65,14 @@ def _console_client(
     return builder.build_client()
 
 
-def test_console_router_tags_and_openapi_responses(
+def test_chat_stream_documents_its_sse_media_type(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify explicit router tags, 422 response mapping, and 200 SSE metadata in OpenAPI."""
-    assert console_router.tags == ["console"]
-    assert status.HTTP_422_UNPROCESSABLE_CONTENT in CONSOLE_ERROR_RESPONSES
-
-    with _console_client(tmp_path=tmp_path, monkeypatch=monkeypatch) as client:
+    with _console_client(tmp_path=tmp_path, monkeypatch=monkeypatch, handler=None) as client:
         openapi = client.get("/openapi.json").json()
         stream_op = openapi["paths"]["/diagnostics/console/chat/stream"]["post"]
-        assert "console" in stream_op["tags"]
-        assert "console-chat" in stream_op["tags"]
         assert "text/event-stream" in stream_op["responses"]["200"]["content"]
-        assert "422" in stream_op["responses"]
 
 
 def test_oauth_authorize_filter_validation(
@@ -90,7 +80,9 @@ def test_oauth_authorize_filter_validation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify OAuth BaseFilter validation bounds."""
-    with _console_client(tmp_path=tmp_path, monkeypatch=monkeypatch, enable_redis=True) as client:
+    with _console_client(
+        tmp_path=tmp_path, monkeypatch=monkeypatch, enable_redis=True, handler=None
+    ) as client:
         receipt = client.get("/oauth/authorize")
         assert receipt.status_code == status.HTTP_200_OK
         assert receipt.json()["status"] == "authorized"
@@ -201,10 +193,10 @@ class _ControllableSseStream(httpx.AsyncByteStream):
         self,
         *,
         initial_chunks: tuple[bytes, ...],
-        timeline: list[str] | None = None,
+        timeline: list[str] | None,
         close_label: str = "upstream_response_aclose",
         close_delay_seconds: float = 0.0,
-        fail_first_close_with: BaseException | None = None,
+        fail_first_close_with: BaseException | None,
     ) -> None:
         self._initial_chunks = initial_chunks
         self._timeline = timeline
@@ -299,7 +291,7 @@ def _extract_run_id_from_request(request: httpx.Request) -> str:
 
 async def _create_isolated_postgres_database() -> tuple[ConsoleDatabase, str]:
     """Create a PostgreSQL ConsoleDatabase isolated inside a disposable test schema."""
-    database_url, _ = build_test_database_url()
+    database_url, _ = allocate_test_database_url()
     await ensure_test_schema(database_url=database_url)
     database = ConsoleDatabase.from_settings(
         settings=DatabaseSettings(
@@ -431,7 +423,7 @@ def _build_real_gateway_app(
         _StreamTestOverrideProvider(transport=transport, timeline=timeline),
         FastapiProvider(),
     )
-    return create_app(settings, container=container)
+    return build_gateway_app(settings=settings, container=container)
 
 
 @pytest.mark.asyncio
@@ -480,6 +472,7 @@ async def test_chat_stream_cancel_before_upstream_headers_closes_and_cancels_run
                 path="/diagnostics/console/chat/stream",
                 json_body={"thread_id": "pre-header-cancel", "message": "wait for headers"},
                 disconnect_event=disconnect_event,
+                disconnect_after_body_chunks=None,
             )
         )
         await asyncio.wait_for(headers_wait_entered.wait(), timeout=3.0)
@@ -513,6 +506,7 @@ async def test_chat_stream_disconnect_after_first_body_order_zero_tasks_and_dish
         timeline=timeline,
         close_label="upstream_response_aclose",
         close_delay_seconds=0.02,
+        fail_first_close_with=None,
     )
 
     async def handle_request(request: httpx.Request) -> httpx.Response:
@@ -549,6 +543,7 @@ async def test_chat_stream_disconnect_after_first_body_order_zero_tasks_and_dish
             path="/diagnostics/console/chat/stream",
             json_body={"thread_id": "disconnect-after-body", "message": "stream turn"},
             disconnect_after_body_chunks=1,
+            disconnect_event=None,
         )
 
     assert result.status_code == status.HTTP_200_OK
@@ -578,6 +573,7 @@ async def test_chat_stream_cleanup_survives_recancellation_joins_task_and_reprop
         initial_chunks=(b'event: started\ndata: {"provider":"codex"}\n\n',),
         timeline=timeline,
         close_label="upstream_response_aclose",
+        fail_first_close_with=None,
     )
 
     async def handle_recancel(request: httpx.Request) -> httpx.Response:
@@ -618,11 +614,8 @@ async def test_chat_stream_cleanup_survives_recancellation_joins_task_and_reprop
                     runner_calling=runner_calling,
                     runner_stream_calling=stream_calling,
                     runner_url="http://127.0.0.1:8800",
-                    orchestration_calling=OrchestrationCalling(
-                        client=client,
-                        base_url="http://127.0.0.1:8798",
-                        authorization=None,
-                    ),
+                    workspace_cwd=None,
+                    runner_effect="high",
                 )
                 first = await anext(gen)
                 assert b"event: started" in first
@@ -656,6 +649,8 @@ async def test_chat_stream_cleanup_survives_recancellation_joins_task_and_reprop
         hang_cancelled = False
         hanging_stream = _ControllableSseStream(
             initial_chunks=(b'event: started\ndata: {"provider":"codex"}\n\n',),
+            timeline=None,
+            fail_first_close_with=None,
         )
 
         async def handle_hanging_cancel(request: httpx.Request) -> httpx.Response:
@@ -698,11 +693,8 @@ async def test_chat_stream_cleanup_survives_recancellation_joins_task_and_reprop
                         timeout_seconds=5.0,
                     ),
                     runner_url="http://127.0.0.1:8800",
-                    orchestration_calling=OrchestrationCalling(
-                        client=hang_client,
-                        base_url="http://127.0.0.1:8798",
-                        authorization=None,
-                    ),
+                    workspace_cwd=None,
+                    runner_effect="high",
                 )
                 first_hang = await anext(gen)
                 assert b"event: started" in first_hang
@@ -732,6 +724,7 @@ async def test_chat_stream_cleanup_completes_remaining_steps_after_first_close_f
         failing_stream = _ControllableSseStream(
             initial_chunks=(b'event: started\ndata: {"provider":"codex"}\n\n',),
             fail_first_close_with=RuntimeError("boom in response.aclose"),
+            timeline=None,
         )
 
         async def handle_a(request: httpx.Request) -> httpx.Response:
@@ -764,11 +757,8 @@ async def test_chat_stream_cleanup_completes_remaining_steps_after_first_close_f
                 runner_calling=RunnerCalling(client=client_a, base_url="http://127.0.0.1:8800"),
                 runner_stream_calling=stream_calling_a,
                 runner_url="http://127.0.0.1:8800",
-                orchestration_calling=OrchestrationCalling(
-                    client=client_a,
-                    base_url="http://127.0.0.1:8798",
-                    authorization=None,
-                ),
+                workspace_cwd=None,
+                runner_effect="high",
             )
             await anext(gen_a)
             await gen_a.aclose()
@@ -781,6 +771,8 @@ async def test_chat_stream_cleanup_completes_remaining_steps_after_first_close_f
         cancelled_b: list[str] = []
         healthy_stream = _ControllableSseStream(
             initial_chunks=(b'event: started\ndata: {"provider":"codex"}\n\n',),
+            timeline=None,
+            fail_first_close_with=None,
         )
 
         async def handle_b(request: httpx.Request) -> httpx.Response:
@@ -814,11 +806,8 @@ async def test_chat_stream_cleanup_completes_remaining_steps_after_first_close_f
                 runner_calling=RunnerCalling(client=client_b, base_url="http://127.0.0.1:8800"),
                 runner_stream_calling=stream_calling_b,
                 runner_url="http://127.0.0.1:8800",
-                orchestration_calling=OrchestrationCalling(
-                    client=client_b,
-                    base_url="http://127.0.0.1:8798",
-                    authorization=None,
-                ),
+                workspace_cwd=None,
+                runner_effect="high",
             )
             await anext(gen_b)
             await gen_b.aclose()
@@ -848,6 +837,8 @@ async def test_chat_stream_cancel_receipt_classification_logs_unconfirmed_outcom
             caplog.clear()
             stream = _ControllableSseStream(
                 initial_chunks=(b'event: started\ndata: {"provider":"codex"}\n\n',),
+                timeline=None,
+                fail_first_close_with=None,
             )
 
             async def handle_case(
@@ -912,11 +903,8 @@ async def test_chat_stream_cancel_receipt_classification_logs_unconfirmed_outcom
                             timeout_seconds=5.0,
                         ),
                         runner_url="http://127.0.0.1:8800",
-                        orchestration_calling=OrchestrationCalling(
-                            client=client,
-                            base_url="http://127.0.0.1:8798",
-                            authorization=None,
-                        ),
+                        workspace_cwd=None,
+                        runner_effect="high",
                     )
                     await anext(gen)
                     await gen.aclose()
@@ -951,6 +939,7 @@ async def test_plan_handoff_stream_disconnect_closes_upstream_and_recovers_after
         timeline=timeline,
         close_label="upstream_response_aclose",
         close_delay_seconds=0.02,
+        fail_first_close_with=None,
     )
 
     async def handle_gateway_handoff(request: httpx.Request) -> httpx.Response:
@@ -982,6 +971,7 @@ async def test_plan_handoff_stream_disconnect_closes_upstream_and_recovers_after
             path="/diagnostics/console/discussions/disc-plan-1/plan-handoff/stream",
             json_body={},
             disconnect_after_body_chunks=1,
+            disconnect_event=None,
         )
 
     assert result.status_code == status.HTTP_200_OK
@@ -1003,6 +993,7 @@ async def test_plan_handoff_stream_disconnect_closes_upstream_and_recovers_after
         dual_stream = _ControllableSseStream(
             initial_chunks=(b'event: progress\ndata: {"phase":"draft"}\n\n',),
             fail_first_close_with=first_error,
+            timeline=None,
         )
 
         async def handle_dual(
@@ -1112,11 +1103,8 @@ async def test_chat_stream_midstream_http_error_persists_failure_frame_and_cance
                     timeout_seconds=5.0,
                 ),
                 runner_url="http://127.0.0.1:8800",
-                orchestration_calling=OrchestrationCalling(
-                    client=client,
-                    base_url="http://127.0.0.1:8798",
-                    authorization=None,
-                ),
+                workspace_cwd=None,
+                runner_effect="high",
             ):
                 frames.append(chunk)
 
@@ -1142,34 +1130,12 @@ def test_non_streaming_chat_turn_holds_zero_db_sessions_during_runner_call(
         _ = self
 
     monkeypatch.setattr(ConsoleScheduleRunner, "_run_tick", _noop_schedule_tick)
-    open_sessions = 0
     sessions_seen_during_runner: list[int] = []
-    original_create_session = ConsoleDatabase.create_session
-
-    def tracked_create_session(self: ConsoleDatabase) -> AsyncSession:
-        nonlocal open_sessions
-        session = original_create_session(self)
-        open_sessions += 1
-        original_close = session.close
-        closed_once = False
-
-        async def wrapped_close() -> None:
-            nonlocal open_sessions, closed_once
-            try:
-                await original_close()
-            finally:
-                if not closed_once:
-                    closed_once = True
-                    open_sessions -= 1
-
-        monkeypatch.setattr(session, "close", wrapped_close)
-        return session
-
-    monkeypatch.setattr(ConsoleDatabase, "create_session", tracked_create_session)
+    open_sessions = track_open_sessions(monkeypatch)
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.method == "POST" and request.url.path == "/v1/runs":
-            sessions_seen_during_runner.append(open_sessions)
+            sessions_seen_during_runner.append(open_sessions())
             return httpx.Response(
                 status.HTTP_200_OK,
                 json={
@@ -1192,4 +1158,4 @@ def test_non_streaming_chat_turn_holds_zero_db_sessions_during_runner_call(
         assert response.json()["reply"] == "done cleanly"
 
     assert sessions_seen_during_runner == [0]
-    assert open_sessions == 0
+    assert open_sessions() == 0

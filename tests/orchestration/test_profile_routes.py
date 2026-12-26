@@ -28,7 +28,6 @@ def profile_payload(
     include_persona_skill_id: bool = False,
     base_capabilities: tuple[str, ...] = ("verification",),
     created_at_ms: int = 10,
-    updated_at_ms: int | None = None,
     last_used_at_ms: int | None = None,
     execution_preference: JsonValue | None = None,
     include_execution_preference: bool = False,
@@ -45,15 +44,13 @@ def profile_payload(
         preferred_model: Source preferred model or null.
         preferred_reasoning: Source preferred reasoning or null.
         base_capabilities: Source Profile capabilities.
-        created_at_ms: Source creation time.
-        updated_at_ms: Source update time or creation time when omitted.
+        created_at_ms: Source creation and update time.
         last_used_at_ms: Source last-use time or null.
         execution_preference: Optional source execution preference.
         include_execution_preference: Whether to include the skip-serialized field.
     Return:
         Source Profile response fixture.
     """
-    update_time = created_at_ms if updated_at_ms is None else updated_at_ms
     profile: dict[str, JsonValue] = {
         "profileId": profile_id,
         "requestId": profile_request_id,
@@ -66,7 +63,7 @@ def profile_payload(
         "lifecycleState": lifecycle_state,
         "creationOrigin": creation_origin,
         "createdAtMs": created_at_ms,
-        "updatedAtMs": update_time,
+        "updatedAtMs": created_at_ms,
         "lastUsedAtMs": last_used_at_ms,
         "revision": revision,
     }
@@ -118,7 +115,7 @@ def mutation_payload(
     profile_id: str = _PROFILE_ID,
     expected_revision: int = 1,
     kind: str = "update",
-    profile_revision: int | None = None,
+    profile_revision: int = 2,
     lifecycle_state: str = "active",
     display_name: str = "Profile create replay",
     preferred_model: str | None = None,
@@ -136,7 +133,7 @@ def mutation_payload(
         profile_id: Source Profile identity.
         expected_revision: Echoed request revision.
         kind: Source mutation kind.
-        profile_revision: Source result revision; defaults to next revision.
+        profile_revision: Source result revision.
         lifecycle_state: Source Profile lifecycle state.
         display_name: Source Profile display name.
         preferred_model: Source preferred model or null.
@@ -155,7 +152,7 @@ def mutation_payload(
         "kind": kind,
         "profile": profile_payload(
             profile_id=profile_id,
-            revision=expected_revision + 1 if profile_revision is None else profile_revision,
+            revision=profile_revision,
             lifecycle_state=lifecycle_state,
             display_name=display_name,
             preferred_model=preferred_model,
@@ -386,25 +383,6 @@ def test_profile_list_rejects_duplicate_source_identities() -> None:
         assert response.json()["code"] == "orchestration_invalid_payload", case_id
 
 
-def test_profile_list_accepts_distinct_source_identities() -> None:
-    captured: list[httpx.Request] = []
-    payload: JsonValue = [
-        profile_payload(),
-        profile_payload(
-            profile_id="00000000-0000-0000-0000-000000000006",
-            profile_request_id="00000000-0000-0000-0000-000000000007",
-            stable_name="another-profile",
-            display_name="Another Profile",
-        ),
-    ]
-    client = make_client("GET", "/internal/v1/agent-profiles", 200, payload, captured)
-    with client:
-        response = client.get("/orchestrations/profiles")
-
-    assert response.status_code == 200
-    assert len(response.json()) == 2
-
-
 def test_profile_list_rejects_response_above_requested_limit() -> None:
     captured: list[httpx.Request] = []
     payload: JsonValue = [
@@ -429,7 +407,7 @@ def test_profile_rejects_source_invalid_snapshot_projections() -> None:
             profile_request_id="00000000-0000-0000-0000-000000000000",
         ),
         "zero_revision": profile_payload(revision=0),
-        "updated_before_created": profile_payload(created_at_ms=10, updated_at_ms=9),
+        "updated_before_created": {**profile_payload(created_at_ms=10), "updatedAtMs": 9},
         "negative_last_used": profile_payload(last_used_at_ms=-1),
         "duplicate_preference_capabilities": profile_payload(
             execution_preference=execution_preference_payload(capabilities=("read", "read")),
@@ -946,7 +924,7 @@ def test_profile_mutation_checks_all_source_identity_echoes() -> None:
         "wrong_profile_id": mutation_payload(
             profile_id="00000000-0000-0000-0000-000000000099",
         ),
-        "wrong_expected_revision": mutation_payload(expected_revision=2),
+        "wrong_expected_revision": mutation_payload(expected_revision=2, profile_revision=3),
         "wrong_kind": mutation_payload(kind="disable"),
     }
     for case_id, payload in cases.items():

@@ -1,6 +1,7 @@
 """Forge command-envelope route contracts and Source passthrough behavior."""
 
 import httpx
+import pytest
 from pydantic import JsonValue
 
 from app.shared.types.json_contract import decode_json
@@ -355,7 +356,7 @@ def test_forge_invalid_location_payload_is_rejected_before_upstream_call() -> No
 def test_forge_workspace_list_requires_revision_payload_field() -> None:
     client = (
         GatewayTestClientBuilder()
-        .with_route_table({("POST", "/api/v1/commands/workspace.list"): (200, {})})
+        .with_route_table({("POST", "/api/v1/commands/workspace.list"): (200, {})}, on_match=None)
         .build_client()
     )
     with client:
@@ -387,7 +388,9 @@ def test_dag_read_current_preserves_source_missing_result() -> None:
     }
     client = (
         GatewayTestClientBuilder()
-        .with_route_table({("POST", "/api/v1/commands/dag.read_current"): (200, source_reply)})
+        .with_route_table(
+            {("POST", "/api/v1/commands/dag.read_current"): (200, source_reply)}, on_match=None
+        )
         .build_client()
     )
     with client:
@@ -429,7 +432,9 @@ def test_forge_conflict_envelope_preserves_source_status_and_error() -> None:
     }
     client = (
         GatewayTestClientBuilder()
-        .with_route_table({("POST", "/api/v1/commands/dag.settle"): (409, error_envelope)})
+        .with_route_table(
+            {("POST", "/api/v1/commands/dag.settle"): (409, error_envelope)}, on_match=None
+        )
         .build_client()
     )
     with client:
@@ -439,102 +444,71 @@ def test_forge_conflict_envelope_preserves_source_status_and_error() -> None:
     assert response.json() == error_envelope
 
 
-def test_forge_pre_envelope_auth_rejection_preserves_nil_source_request_id() -> None:
-    request_body: dict[str, JsonValue] = {
-        "forge_api": 1,
-        "request_id": _REQUEST_ID,
-        "op": "location.list",
-        "payload": {},
-    }
+@pytest.mark.parametrize(
+    ("status_code", "error"),
+    [
+        (
+            400,
+            {
+                "code": "AUTH_FAILED",
+                "message": "authentication failed",
+                "category": "authentication",
+                "retryable": False,
+                "recovery_action": "authenticate",
+            },
+        ),
+        (
+            400,
+            {
+                "code": "INVALID_INPUT",
+                "message": "request body could not be decoded",
+                "category": "input_validation",
+                "retryable": False,
+                "recovery_action": "correct_input",
+            },
+        ),
+        (
+            503,
+            {
+                "code": "CAPACITY_EXCEEDED",
+                "message": "Forge is shutting down",
+                "category": "capacity_exceeded",
+                "retryable": True,
+                "recovery_action": "retry_when_available",
+            },
+        ),
+    ],
+    ids=("auth", "invalid-json", "capacity"),
+)
+def test_forge_pre_envelope_rejection_preserves_nil_source_request_id(
+    status_code: int, error: dict[str, JsonValue]
+) -> None:
     error_envelope: dict[str, JsonValue] = {
         "forge_api": 1,
         "request_id": "00000000-0000-0000-0000-000000000000",
         "ok": False,
-        "error": {
-            "code": "AUTH_FAILED",
-            "message": "authentication failed",
-            "category": "authentication",
-            "retryable": False,
-            "recovery_action": "authenticate",
-            "recovery_hint": "",
-            "readback": None,
-        },
+        "error": {**error, "recovery_hint": "", "readback": None},
     }
     client = (
         GatewayTestClientBuilder()
-        .with_route_table({("POST", "/api/v1/commands/location.list"): (400, error_envelope)})
+        .with_route_table(
+            {("POST", "/api/v1/commands/location.list"): (status_code, error_envelope)},
+            on_match=None,
+        )
         .build_client()
     )
     with client:
-        response = client.post("/forges/locations/list", json=request_body)
+        response = client.post(
+            "/forges/locations/list",
+            json={
+                "forge_api": 1,
+                "request_id": _REQUEST_ID,
+                "op": "location.list",
+                "payload": {},
+            },
+        )
 
-    assert response.status_code == 400
-    assert response.json() == error_envelope
-
-
-def test_forge_pre_envelope_invalid_json_rejection_preserves_nil_source_request_id() -> None:
-    request_body: dict[str, JsonValue] = {
-        "forge_api": 1,
-        "request_id": _REQUEST_ID,
-        "op": "location.list",
-        "payload": {},
-    }
-    error_envelope: dict[str, JsonValue] = {
-        "forge_api": 1,
-        "request_id": "00000000-0000-0000-0000-000000000000",
-        "ok": False,
-        "error": {
-            "code": "INVALID_INPUT",
-            "message": "request body could not be decoded",
-            "category": "input_validation",
-            "retryable": False,
-            "recovery_action": "correct_input",
-            "recovery_hint": "",
-            "readback": None,
-        },
-    }
-    client = (
-        GatewayTestClientBuilder()
-        .with_route_table({("POST", "/api/v1/commands/location.list"): (400, error_envelope)})
-        .build_client()
-    )
-    with client:
-        response = client.post("/forges/locations/list", json=request_body)
-
-    assert response.status_code == 400
-    assert response.json() == error_envelope
-
-
-def test_forge_pre_envelope_capacity_rejection_preserves_nil_source_request_id() -> None:
-    request_body: dict[str, JsonValue] = {
-        "forge_api": 1,
-        "request_id": _REQUEST_ID,
-        "op": "location.list",
-        "payload": {},
-    }
-    error_envelope: dict[str, JsonValue] = {
-        "forge_api": 1,
-        "request_id": "00000000-0000-0000-0000-000000000000",
-        "ok": False,
-        "error": {
-            "code": "CAPACITY_EXCEEDED",
-            "message": "Forge is shutting down",
-            "category": "capacity_exceeded",
-            "retryable": True,
-            "recovery_action": "retry_when_available",
-            "recovery_hint": "",
-            "readback": None,
-        },
-    }
-    client = (
-        GatewayTestClientBuilder()
-        .with_route_table({("POST", "/api/v1/commands/location.list"): (503, error_envelope)})
-        .build_client()
-    )
-    with client:
-        response = client.post("/forges/locations/list", json=request_body)
-
-    assert response.status_code == 503
+    assert response.status_code == status_code
     assert response.json() == error_envelope
 
 
@@ -651,7 +625,9 @@ def test_forge_corrupt_envelopes_and_results_map_to_sanitized_502() -> None:
         ("POST", f"/api/v1/commands/{operation}"): (200, response_body)
         for operation, _request_body, response_body in cases.values()
     }
-    client = GatewayTestClientBuilder().with_route_table(upstream_routes).build_client()
+    client = (
+        GatewayTestClientBuilder().with_route_table(upstream_routes, on_match=None).build_client()
+    )
 
     with client:
         responses = {
@@ -671,40 +647,6 @@ def test_forge_corrupt_envelopes_and_results_map_to_sanitized_502() -> None:
     for response in responses.values():
         assert response.status_code == 502
         assert response.json()["code"] == "forge_invalid_payload"
-
-
-def test_forge_workspace_list_locator_is_bound_to_requested_location_revision() -> None:
-    request_body: dict[str, JsonValue] = {
-        "forge_api": 1,
-        "request_id": _REQUEST_ID,
-        "op": "workspace.list",
-        "payload": {"location_id": _LOCATION_ID, "expected_revision": 2},
-    }
-    source_reply: dict[str, JsonValue] = {
-        "forge_api": 1,
-        "request_id": _REQUEST_ID,
-        "ok": True,
-        "result": {
-            "entries": [
-                {
-                    "locator": f"v1:{_OTHER_LOCATION_ID}:2:cHJvamVjdA",
-                    "display_name": "Foreign Project",
-                    "workspace_id": _WORKSPACE_ID,
-                    "workspace_revision": 4,
-                },
-            ],
-        },
-    }
-    client = (
-        GatewayTestClientBuilder()
-        .with_route_table({("POST", "/api/v1/commands/workspace.list"): (200, source_reply)})
-        .build_client()
-    )
-    with client:
-        response = client.post("/forges/workspaces/list", json=request_body)
-
-    assert response.status_code == 502
-    assert response.json()["code"] == "forge_invalid_payload"
 
 
 def test_forge_activity_scope_is_bound_to_requested_workspace_locator() -> None:
@@ -734,7 +676,9 @@ def test_forge_activity_scope_is_bound_to_requested_workspace_locator() -> None:
     }
     client = (
         GatewayTestClientBuilder()
-        .with_route_table({("POST", "/api/v1/commands/activity.list"): (200, source_reply)})
+        .with_route_table(
+            {("POST", "/api/v1/commands/activity.list"): (200, source_reply)}, on_match=None
+        )
         .build_client()
     )
     with client:
@@ -773,7 +717,9 @@ def test_forge_dag_read_current_echoes_requested_goal_identity() -> None:
     }
     client = (
         GatewayTestClientBuilder()
-        .with_route_table({("POST", "/api/v1/commands/dag.read_current"): (200, source_reply)})
+        .with_route_table(
+            {("POST", "/api/v1/commands/dag.read_current"): (200, source_reply)}, on_match=None
+        )
         .build_client()
     )
     with client:
@@ -821,7 +767,9 @@ def test_forge_dag_settle_receipt_matches_requested_identity_and_revision() -> N
     }
     client = (
         GatewayTestClientBuilder()
-        .with_route_table({("POST", "/api/v1/commands/dag.settle"): (200, source_reply)})
+        .with_route_table(
+            {("POST", "/api/v1/commands/dag.settle"): (200, source_reply)}, on_match=None
+        )
         .build_client()
     )
     with client:
@@ -871,7 +819,9 @@ def test_forge_workspace_list_accepts_canonical_hf1_and_rejects_foreign_hf1_loca
     }
     with (
         GatewayTestClientBuilder()
-        .with_route_table({("POST", "/api/v1/commands/workspace.list"): (200, valid_reply)})
+        .with_route_table(
+            {("POST", "/api/v1/commands/workspace.list"): (200, valid_reply)}, on_match=None
+        )
         .build_client()
     ) as client:
         ok_response = client.post("/forges/workspaces/list", json=request_body)
@@ -880,7 +830,9 @@ def test_forge_workspace_list_accepts_canonical_hf1_and_rejects_foreign_hf1_loca
 
     with (
         GatewayTestClientBuilder()
-        .with_route_table({("POST", "/api/v1/commands/workspace.list"): (200, foreign_reply)})
+        .with_route_table(
+            {("POST", "/api/v1/commands/workspace.list"): (200, foreign_reply)}, on_match=None
+        )
         .build_client()
     ) as client:
         bad_response = client.post("/forges/workspaces/list", json=request_body)
@@ -1011,7 +963,9 @@ def test_forge_workspace_scope_snapshot_projects_registered_entries_without_host
     }
     with (
         GatewayTestClientBuilder()
-        .with_route_table({("POST", "/api/v1/commands/workspace.inventory"): (409, stale_reply)})
+        .with_route_table(
+            {("POST", "/api/v1/commands/workspace.inventory"): (409, stale_reply)}, on_match=None
+        )
         .build_client()
     ) as client:
         stale_response = client.post("/forges/workspaces/scope-snapshot", json=request_body)

@@ -1,7 +1,5 @@
 """Application service managing local raster image staging and safe serving."""
 
-from pathlib import Path
-
 from app.console.exceptions.console_exceptions import console_invalid_error
 from app.console.schema.media.console_media_schema import (
     StageConsoleMediaRequest,
@@ -12,7 +10,6 @@ from app.console.utils.media_staging_utils import (
     MAX_TOTAL_IMAGE_BYTES,
     decode_and_verify_base64_image,
     ensure_media_staging_dir,
-    resolve_staged_media_file,
     write_staged_media_atomic,
 )
 
@@ -64,15 +61,4 @@ class ConsoleMediaApplication:
                 )
             )
         result = StageConsoleMediaResponse(items=staged_items)
-        return result
-
-    def resolve_media_file(self, *, media_id: str) -> tuple[Path, str]:
-        """Resolve and re-verify one staged raster media file for download.
-
-        Args:
-            media_id: 32-character lowercase hex media identifier.
-        Return:
-            Tuple of ``(canonical_file_path, verified_media_type)``.
-        """
-        result = resolve_staged_media_file(media_id=media_id)
         return result

@@ -92,9 +92,7 @@ def _read_workspace_skills(*, workspace_root: Path) -> list[ClientSkillItem]:
     return discovered
 
 
-def _discover_installed_skill_map(
-    *, workspace_root: Path | None = None
-) -> dict[str, ClientSkillItem]:
+def _discover_installed_skill_map(*, workspace_root: Path | None) -> dict[str, ClientSkillItem]:
     """Index workspace, Antigravity, and Codex skills by lowercase skill identifier.
 
     Workspace skills take precedence when ``workspace_root`` is supplied.
@@ -118,7 +116,7 @@ def _discover_installed_skill_map(
 def resolve_attached_skill_instructions(
     *,
     raw_skills: tuple[str, ...],
-    workspace_root: Path | None = None,
+    workspace_root: Path | None,
 ) -> tuple[list[tuple[str, str]], list[str]]:
     """Read bounded SKILL.md contents and report any requested skill that could not be resolved.
 
@@ -177,28 +175,8 @@ def resolve_attached_skill_instructions(
     return (loaded, unresolved)
 
 
-def load_attached_skill_instructions(
-    *,
-    raw_skills: tuple[str, ...],
-    workspace_root: Path | None = None,
-) -> list[tuple[str, str]]:
-    """Read bounded SKILL.md contents for each requested skill that exists locally.
-
-    Args:
-        raw_skills: Raw skill identifiers from the console chat request.
-        workspace_root: Optional workspace root scanned alongside global skill directories.
-    Return:
-        Ordered list of (skill_id, bounded_markdown_body) tuples.
-    """
-    loaded, _unresolved = resolve_attached_skill_instructions(
-        raw_skills=raw_skills,
-        workspace_root=workspace_root,
-    )
-    return loaded
-
-
 def prepend_skill_context(
-    *, prompt: str, attached_skills: tuple[str, ...], workspace_root: Path | None = None
+    *, prompt: str, attached_skills: tuple[str, ...], workspace_root: Path | None
 ) -> str:
     """Prepend resolved local SKILL.md instructions to a CLI prompt when matched.
 
@@ -209,7 +187,7 @@ def prepend_skill_context(
     Return:
         Prompt enriched with attached skill instructions, or unchanged prompt if none matched.
     """
-    loaded = load_attached_skill_instructions(
+    loaded, _unresolved = resolve_attached_skill_instructions(
         raw_skills=attached_skills, workspace_root=workspace_root
     )
     if not loaded:
@@ -323,21 +301,16 @@ def _cap_utf8_prompt(*, prompt: str, max_chars: int, max_bytes: int) -> str:
     return result
 
 
-def bound_cli_prompt_budget(
-    *,
-    prompt: str,
-    max_chars: int = int(ConsoleChatBudgetEnum.CONTEXT_CHARACTER_LIMIT),
-    max_bytes: int = int(ConsoleChatBudgetEnum.CLI_PROMPT_MAX_UTF8_BYTES),
-) -> str:
+def bound_cli_prompt_budget(*, prompt: str) -> str:
     """Apply backend-owned prompt context budgeting for local CLI execution.
 
     Args:
         prompt: Assembled CLI prompt including prior messages and attached skills.
-        max_chars: Maximum character budget before backend compaction.
-        max_bytes: Maximum UTF-8 byte budget before argv safe bounding.
     Return:
         Verbatim prompt when within budget, or backend-compacted prompt otherwise.
     """
+    max_chars = int(ConsoleChatBudgetEnum.CONTEXT_CHARACTER_LIMIT)
+    max_bytes = int(ConsoleChatBudgetEnum.CLI_PROMPT_MAX_UTF8_BYTES)
     if len(prompt) <= max_chars and len(prompt.encode("utf-8")) <= max_bytes:
         return prompt
     compacted = _compact_discussion_payload(prompt=prompt, max_chars=max_chars)

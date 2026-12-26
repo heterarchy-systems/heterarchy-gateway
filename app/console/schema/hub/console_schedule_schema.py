@@ -4,7 +4,7 @@ from typing import Annotated, Literal, Self
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import Field, JsonValue, field_validator, model_validator
+from pydantic import AfterValidator, Field, JsonValue, field_validator, model_validator
 
 from app.console.schema.chat.console_chat_schema import ConsoleChatRequest
 from app.console.schema.common.console_input_schema import ConsoleInputModel
@@ -508,6 +508,15 @@ class ScheduleTier0ThresholdsBps(StrictSchemaModel):
     ]
 
 
+def _require_non_blank_workspace_id(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError("workspace_id must be null or a nonblank identifier")
+    return cleaned
+
+
 class CreateScheduleRequest(ConsoleInputModel):
     """Create a schedule with one explicit action and one explicit time trigger."""
 
@@ -515,6 +524,7 @@ class CreateScheduleRequest(ConsoleInputModel):
     workspace_id: Annotated[
         str | None,
         Field(description="Optional local project/workspace identity.", max_length=160),
+        AfterValidator(_require_non_blank_workspace_id),
     ]
     workspace_name: Annotated[
         str, Field(description="Target workspace display label.", min_length=1, max_length=200)
@@ -615,25 +625,6 @@ class CreateScheduleRequest(ConsoleInputModel):
         Field(description="Optional initial Tier-0 observation/state JSON payload."),
     ] = None
 
-    @field_validator("workspace_id")
-    @classmethod
-    def validate_optional_workspace_id(cls, value: str | None) -> str | None:
-        """Normalize an optional workspace identity without inventing a local workspace.
-
-        Args:
-            value: Optional project/workspace identifier.
-        Return:
-            Null or the validated nonblank identifier.
-        """
-        if value is None:
-            result: str | None = None
-            return result
-        cleaned = value.strip()
-        if not cleaned:
-            raise ValueError("workspace_id must be null or a nonblank identifier")
-        result = cleaned
-        return result
-
 
 class UpdateScheduleRequest(ConsoleInputModel):
     """Replace mutable trigger, action, team assignment, and continuity settings on a schedule."""
@@ -642,6 +633,7 @@ class UpdateScheduleRequest(ConsoleInputModel):
     workspace_id: Annotated[
         str | None,
         Field(description="Optional local project/workspace identity.", max_length=160),
+        AfterValidator(_require_non_blank_workspace_id),
     ] = None
     workspace_name: Annotated[
         str, Field(description="Target workspace display label.", min_length=1, max_length=200)
@@ -730,25 +722,6 @@ class UpdateScheduleRequest(ConsoleInputModel):
         JsonObject | None,
         Field(description="Optional updated Tier-0 observation/state JSON payload."),
     ] = None
-
-    @field_validator("workspace_id")
-    @classmethod
-    def validate_optional_workspace_id(cls, value: str | None) -> str | None:
-        """Normalize an optional workspace identity without inventing a local workspace.
-
-        Args:
-            value: Optional project/workspace identifier.
-        Return:
-            Null or the validated nonblank identifier.
-        """
-        if value is None:
-            result: str | None = None
-            return result
-        cleaned = value.strip()
-        if not cleaned:
-            raise ValueError("workspace_id must be null or a nonblank identifier")
-        result = cleaned
-        return result
 
 
 class DecideScheduleApprovalRequest(ConsoleInputModel):

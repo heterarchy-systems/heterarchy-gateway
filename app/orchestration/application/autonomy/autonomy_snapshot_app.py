@@ -16,10 +16,6 @@ from app.orchestration.application.inner_dto.autonomy.autonomy_snapshot_inner_dt
     PurgeExecutionSnapshotsCommandDto,
     PurgeExecutionSnapshotsResultDto,
 )
-from app.orchestration.application.inner_dto.orchestration_execution_dto import (
-    ExecutionPermissionsDto,
-    ExecutionTimeoutsDto,
-)
 from app.orchestration.application.inner_dto.orchestration_outcome_dto import (
     OrchestrationOutcomeDto,
 )
@@ -247,16 +243,8 @@ def _source_snapshot_command(
         lease_revision=request.lease_revision,
         lease_expires_at_ms=request.lease_expires_at_ms,
         mcp_grant=mcp_grant,
-        permissions=ExecutionPermissionsDto(
-            allow_workspace_write=request.permissions.allow_workspace_write,
-            allow_local_shell=request.permissions.allow_local_shell,
-            allow_network=request.permissions.allow_network,
-        ),
-        timeouts=ExecutionTimeoutsDto(
-            startup_timeout_ms=request.timeouts.startup_timeout_ms,
-            execution_timeout_ms=request.timeouts.execution_timeout_ms,
-            termination_grace_ms=request.timeouts.termination_grace_ms,
-        ),
+        permissions=request.permissions.to_inner_dto(),
+        timeouts=request.timeouts.to_inner_dto(),
     )
     return result
 
@@ -345,6 +333,7 @@ class AutonomySnapshotApplication:
             result_statuses=(status.HTTP_200_OK, status.HTTP_409_CONFLICT),
             validate_result_status=_validate_snapshot_response_status,
             workspace_id=workspace_id,
+            params=None,
         )
         return result
 
@@ -369,6 +358,8 @@ class AutonomySnapshotApplication:
             params=filters.to_query_params(),
             result_statuses=(status.HTTP_200_OK,),
             workspace_id=workspace_id,
+            body=None,
+            validate_result_status=None,
         )
         return result
 
@@ -394,5 +385,7 @@ class AutonomySnapshotApplication:
             body=command.to_dict(),
             result_statuses=(status.HTTP_200_OK,),
             workspace_id=workspace_id,
+            params=None,
+            validate_result_status=None,
         )
         return result

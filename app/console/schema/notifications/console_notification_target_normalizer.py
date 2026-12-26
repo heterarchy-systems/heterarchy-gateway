@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from typing_extensions import TypedDict
 
+from app.console.utils.json_field_utils import optional_non_empty_str
 from app.shared.ingredient_element.gateway.console_notification_enums import (
     ConsoleNotificationCategoryEnum,
     ConsoleNotificationTargetModeEnum,
@@ -156,20 +157,6 @@ def notification_target_to_dict(
     return result
 
 
-def _clean_optional_id(*, value: str | None) -> str | None:
-    """Trim an optional identifier string, converting blanks to None.
-
-    Args:
-        value: Optional raw identifier string.
-    Return:
-        Non-empty trimmed identifier string or None.
-    """
-    if value is None:
-        return None
-    cleaned = value.strip()
-    return cleaned if cleaned else None
-
-
 def _clean_optional_seq(*, value: int | None) -> int | None:
     """Validate an optional 1-based sequence ordinal.
 
@@ -240,10 +227,10 @@ def normalize_notification_target(
     Return:
         Closed NotificationDeepLinkTargetDto variant, or None when untargeted.
     """
-    clean_project = _clean_optional_id(value=project_id)
-    clean_entity = _clean_optional_id(value=entity_id)
-    clean_node = _clean_optional_id(value=node_id)
-    clean_session = _clean_optional_id(value=target_session_id)
+    clean_project = optional_non_empty_str(value=project_id)
+    clean_entity = optional_non_empty_str(value=entity_id)
+    clean_node = optional_non_empty_str(value=node_id)
+    clean_session = optional_non_empty_str(value=target_session_id)
     clean_event_seq = _clean_optional_seq(value=event_seq)
     clean_turn_seq = _clean_optional_seq(value=target_turn_seq)
 

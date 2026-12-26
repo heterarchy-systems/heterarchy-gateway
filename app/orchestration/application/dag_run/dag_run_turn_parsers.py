@@ -17,9 +17,6 @@ from app.orchestration.application.dag_run.dag_run_turn_snapshot_parsers import 
     parse_committed_snapshot,
     parse_launch_ledger_record,
 )
-from app.orchestration.application.inner_dto.dag_run.dag_run_state_inner_dto import (
-    DagRunMemberDto,
-)
 from app.orchestration.application.inner_dto.dag_run.dag_run_turn_inner_dto import (
     DagRunClaimedTurnBatchDto,
     DagRunModelSwitchInnerDto,
@@ -131,40 +128,16 @@ def parse_model_switch_result(
         ),
         resolved_preference=preference,
     )
-    _require_member_scope(
+    require_member_path_identity(
         member=response.member,
-        workspace_id=workspace_id,
-        dag_run_id=dag_run_id,
-        member_id=member_id,
+        expected_workspace_id=workspace_id,
+        expected_dag_run_id=dag_run_id,
+        expected_member_id=member_id,
     )
     if response.profile_id.int == 0 or response.profile_revision <= 0:
         raise ValueError("Model-switch response contains an invalid Profile identity or revision")
     result = response.to_dict()
     return result
-
-
-def _require_member_scope(
-    member: DagRunMemberDto,
-    workspace_id: UUID,
-    dag_run_id: UUID,
-    member_id: UUID,
-) -> None:
-    """Enforce the source client member identity readback contract.
-
-    Args:
-        member: Parsed source member projection.
-        workspace_id: Workspace identity selected by the route.
-        dag_run_id: DAG-run identity selected by the route.
-        member_id: Member identity selected by the route.
-    Return:
-        None.
-    """
-    require_member_path_identity(
-        expected_workspace_id=workspace_id,
-        expected_dag_run_id=dag_run_id,
-        expected_member_id=member_id,
-        member=member,
-    )
 
 
 def _parse_claimed_batch(value: JsonValue) -> DagRunClaimedTurnBatchDto:
@@ -231,18 +204,16 @@ def _require_claimed_batch_context(
         dag_run_id: DAG-run identity selected by the route.
         member_id: Member identity selected by the route.
         snapshot_id: Snapshot identity supplied by the request.
-    Return:
-        None.
     """
     observed = (batch.dag_run_id, batch.snapshot_id)
     expected = (dag_run_id, snapshot_id)
     if observed != expected:
         raise ValueError("DAG-run claimed batch response escaped the requested run snapshot")
-    _require_member_scope(
+    require_member_path_identity(
         member=batch.member,
-        workspace_id=workspace_id,
-        dag_run_id=dag_run_id,
-        member_id=member_id,
+        expected_workspace_id=workspace_id,
+        expected_dag_run_id=dag_run_id,
+        expected_member_id=member_id,
     )
 
 
@@ -316,8 +287,6 @@ def _require_dispatch_context(
         dag_run_id: DAG-run identity selected by the route.
         member_id: Member identity selected by the route.
         snapshot_id: Snapshot identity supplied by the request.
-    Return:
-        None.
     """
     batch = response.claimed_batch
     _require_claimed_batch_context(
@@ -335,9 +304,9 @@ def _require_dispatch_context(
         raise ValueError("Launch ledger response escaped the requested snapshot scope")
     if not response.supervision.status or not response.disposition.kind:
         raise ValueError("Dispatch response contains an empty supervision or disposition kind")
-    _require_member_scope(
+    require_member_path_identity(
         member=response.disposition.member,
-        workspace_id=workspace_id,
-        dag_run_id=dag_run_id,
-        member_id=member_id,
+        expected_workspace_id=workspace_id,
+        expected_dag_run_id=dag_run_id,
+        expected_member_id=member_id,
     )

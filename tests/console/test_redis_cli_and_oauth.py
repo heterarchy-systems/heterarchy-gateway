@@ -13,7 +13,7 @@ from dishka import Provider, Scope, make_async_container, provide
 from dishka.integrations.fastapi import FastapiProvider
 from fastapi import FastAPI, status
 
-from app.bootstrap import create_app
+from app.bootstrap import build_gateway_app
 from app.bootstrap_providers import SharedProvider
 from app.console.application.oauth_mcp.console_oauth_mcp_store import create_authorization_code
 from app.console.database.console_db_engine import ConsoleDatabase
@@ -58,12 +58,10 @@ class _AsyncTestOverrideProvider(Provider):
         *,
         transport: httpx.AsyncBaseTransport,
         redis_key_prefix: str,
-        redis_enabled: bool,
     ) -> None:
         super().__init__()
         self._transport = transport
         self._redis_key_prefix = redis_key_prefix
-        self._redis_enabled = redis_enabled
 
     @provide(scope=Scope.APP)
     async def provide_console_database(
@@ -96,7 +94,7 @@ class _AsyncTestOverrideProvider(Provider):
             connect_timeout_seconds=0.5,
             command_timeout_seconds=1.0,
             key_prefix=self._redis_key_prefix,
-            enabled=self._redis_enabled,
+            max_size=4,
         )
         try:
             yield pool
@@ -122,26 +120,18 @@ def _build_async_gateway_app(
     transport: httpx.AsyncBaseTransport,
     redis_url: str,
     redis_key_prefix: str,
-    redis_enabled: bool,
-    local_auth_fallback_dir: Path | None = None,
 ) -> FastAPI:
     """Assemble a real FastAPI app backed by isolated PostgreSQL, async transport, and test Redis."""
-    settings = (
-        GatewaySettingsBuilder()
-        .with_redis_url(redis_url)
-        .with_local_auth_fallback_dir(path=local_auth_fallback_dir)
-        .build()
-    )
+    settings = GatewaySettingsBuilder().with_redis_url(redis_url).build()
     container = make_async_container(
         SharedProvider(settings),
         _AsyncTestOverrideProvider(
             transport=transport,
             redis_key_prefix=redis_key_prefix,
-            redis_enabled=redis_enabled,
         ),
         FastapiProvider(),
     )
-    return create_app(settings, container=container)
+    return build_gateway_app(settings=settings, container=container)
 
 
 @pytest.mark.asyncio
@@ -220,7 +210,6 @@ async def test_cli_quotas_singleflight_coalesces_concurrent_requests_and_skips_d
             transport=_AsyncTransportAdapter(lambda req: asyncio.create_task(handle_upstream(req))),
             redis_url=redis_url,
             redis_key_prefix=prefix,
-            redis_enabled=True,
         )
         async with (
             app.router.lifespan_context(app),
@@ -615,7 +604,9 @@ async def test_oauth_pkce_requires_active_redis_and_fails_closed_without_sql_fal
     disabled_pool = RedisConnectionPool(
         redis_url="redis://127.0.0.1:1/0",
         key_prefix="test:pkce-disabled:",
-        enabled=False,
+        max_size=4,
+        connect_timeout_seconds=1.0,
+        command_timeout_seconds=1.0,
     )
     disabled_coordination = RedisCoordinationStore(pool=disabled_pool)
     with pytest.raises(RedisRespError):

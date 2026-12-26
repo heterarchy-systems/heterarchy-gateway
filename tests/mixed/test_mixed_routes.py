@@ -32,11 +32,7 @@ _DAG_RUN_ID = "20000000-0000-0000-0000-000000000002"
 _LOCATION_ID = "30000000-0000-0000-0000-000000000003"
 _FORGE_REQUEST_ID = "40000000-0000-0000-0000-000000000004"
 _SECOND_FORGE_REQUEST_ID = "40000000-0000-0000-0000-000000000005"
-_GOAL_ID = "50000000-0000-0000-0000-000000000005"
-_REVISION_ID = "60000000-0000-0000-0000-000000000006"
-_MIGRATION_ID = "70000000-0000-0000-0000-000000000007"
 _SETTLEMENT_ID = "80000000-0000-0000-0000-000000000008"
-_COORDINATOR_ID = "90000000-0000-0000-0000-000000000009"
 _OVERVIEW_PATH = f"/mixed/workspaces/{_WORKSPACE_ID}/dag-runs/{_DAG_RUN_ID}/overview"
 _FORGE_SETTLEMENT_PATH = "/api/v1/commands/dag_run.settlement_get"
 _ORCHESTRATION_INSPECTION_PATH = f"/v1/workspaces/{_WORKSPACE_ID}/dag-runs/{_DAG_RUN_ID}"
@@ -111,7 +107,7 @@ def _settlement_receipt(state: str = "applied") -> JsonValue:
     return result
 
 
-def _settlement_result(receipt: JsonValue | None = None) -> JsonValue:
+def _settlement_result(receipt: JsonValue | None) -> JsonValue:
     result: dict[str, JsonValue] = {
         "workspace_id": _WORKSPACE_ID,
         "dag_run_id": _DAG_RUN_ID,
@@ -152,7 +148,7 @@ def _settlement_error(request_id: str) -> JsonValue:
 def _successful_handler(
     captured: list[httpx.Request],
     *,
-    receipt: JsonValue | None = None,
+    receipt: JsonValue | None,
 ) -> Callable[[httpx.Request], httpx.Response]:
     def handler(request: httpx.Request) -> httpx.Response:
         captured.append(request)
@@ -198,7 +194,12 @@ def _orchestration_source_error_handler(
                 raise AssertionError("Forge command request id should be text")
             return httpx.Response(
                 200,
-                json=_forge_success(request_id, _settlement_result()),
+                json=_forge_success(
+                    request_id,
+                    _settlement_result(
+                        receipt=None,
+                    ),
+                ),
             )
         if request.url.path == _ORCHESTRATION_INSPECTION_PATH:
             return httpx.Response(
@@ -221,7 +222,15 @@ def _transport_error_handler(
             request_id = source_request["request_id"]
             if not isinstance(request_id, str):
                 raise AssertionError("Forge command request id should be text")
-            return httpx.Response(200, json=_forge_success(request_id, _settlement_result()))
+            return httpx.Response(
+                200,
+                json=_forge_success(
+                    request_id,
+                    _settlement_result(
+                        receipt=None,
+                    ),
+                ),
+            )
         if request.url.path == _ORCHESTRATION_INSPECTION_PATH:
             return httpx.Response(200, json=_run_inspection())
         return httpx.Response(404, json={"detail": "unexpected upstream request"})
@@ -294,7 +303,7 @@ def test_dag_run_overview_preserves_some_and_none_settlement_observations() -> N
 
 def test_dag_run_overview_filter_mismatch_records_both_source_reads() -> None:
     captured: list[httpx.Request] = []
-    with _client(_successful_handler(captured)) as client:
+    with _client(_successful_handler(captured, receipt=None)) as client:
         response = client.get(
             _OVERVIEW_PATH,
             params={**_overview_query(), "settled_only": "true"},
@@ -322,7 +331,7 @@ def test_overview_query_shape_errors_return_422_without_backend_calls() -> None:
     }
     for raw_query in invalid_query.values():
         captured: list[httpx.Request] = []
-        with _client(_successful_handler(captured)) as client:
+        with _client(_successful_handler(captured, receipt=None)) as client:
             response = client.get(
                 f"{_OVERVIEW_PATH}?{raw_query}",
                 headers=_headers("forge-token", "orchestration-token"),
@@ -333,7 +342,7 @@ def test_overview_query_shape_errors_return_422_without_backend_calls() -> None:
 
 def test_backend_credentials_are_independent_and_required() -> None:
     captured: list[httpx.Request] = []
-    with _client(_successful_handler(captured)) as client:
+    with _client(_successful_handler(captured, receipt=None)) as client:
         responses = [
             client.get(
                 _OVERVIEW_PATH,
@@ -421,7 +430,7 @@ def test_orchestration_source_404_and_409_keep_original_status_and_body() -> Non
                 source_status,
                 code,
                 case_name,
-            )
+            ),
         ) as client:
             response = client.get(
                 _OVERVIEW_PATH,
@@ -627,7 +636,15 @@ def test_malformed_nested_orchestration_success_maps_to_correlated_502() -> None
             request_id = source_request["request_id"]
             if not isinstance(request_id, str):
                 raise AssertionError("Forge command request id should be text")
-            return httpx.Response(200, json=_forge_success(request_id, _settlement_result()))
+            return httpx.Response(
+                200,
+                json=_forge_success(
+                    request_id,
+                    _settlement_result(
+                        receipt=None,
+                    ),
+                ),
+            )
         if request.url.path == _ORCHESTRATION_INSPECTION_PATH:
             inspection = _json_object(_run_inspection())
             run = _json_object(inspection["run"])
@@ -687,9 +704,15 @@ def test_external_request_cancellation_propagates_after_child_cleanup() -> None:
             timeout=httpx.Timeout(60),
         ) as client:
             application = MixedDagRunOverviewApplication(
-                ForgeCalling(client, "https://forge.example.test/api/v1", authorization=None),
+                ForgeCalling(
+                    client, "https://forge.example.test/api/v1", authorization=None, trace=None
+                ),
                 OrchestrationCalling(
-                    client, "https://orchestration.example.test", authorization=None
+                    client,
+                    "https://orchestration.example.test",
+                    authorization=None,
+                    trace=None,
+                    session_id=None,
                 ),
             )
             filters = MixedDagRunOverviewFilter.model_validate(_overview_query())

@@ -50,8 +50,6 @@ def _validate_round_fast_fail_invariants(*, record: ConvergenceRoundRecordSchema
 
     Args:
         record: Parsed ConvergenceRoundRecordSchema awaiting cross-field checks.
-    Return:
-        None.
     """
     verdict = record.reviewer_verdict
     outcome = record.verifier_outcome
@@ -80,8 +78,6 @@ def _validate_receipt_digest_matches_prompt(
         to_node_id: Downstream recipient node identifier.
         assembled_cli_prompt: Full prompt text assembled and delivered to CLI runner.
         dispatched_prompt_sha256: Expected lowercase SHA-256 digest of ``assembled_cli_prompt``.
-    Return:
-        None.
     """
     require_non_blank_str(value=from_node_id, label="edgePromptReceipt.fromNodeId")
     require_non_blank_str(value=to_node_id, label="edgePromptReceipt.toNodeId")
@@ -98,8 +94,6 @@ def _validate_round_ordinals_monotone(*, rounds: list[ConvergenceRoundRecordSche
 
     Args:
         rounds: Ordered round records emitted for one DAG run.
-    Return:
-        None.
     """
     seen_rounds: set[int] = set()
     previous_round = 0

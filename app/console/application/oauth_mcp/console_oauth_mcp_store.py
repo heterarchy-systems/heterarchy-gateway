@@ -61,24 +61,6 @@ class _RedisOAuthPkceRecord(StrictSchemaModel):
     created_at_ms: Annotated[int, Field(description="Creation time in Unix milliseconds.", ge=0)]
 
 
-def _require_active_coordination(
-    *,
-    coordination_store: RedisCoordinationStore,
-) -> RedisCoordinationStore:
-    """Require an active Redis coordination store for single-use OAuth PKCE codes.
-
-    Args:
-        coordination_store: Shared RedisCoordinationStore.
-    Return:
-        Active RedisCoordinationStore bound to an enabled Redis pool.
-    Raises:
-        RedisRespError: Redis coordination is disabled.
-    """
-    if not coordination_store.pool.config.enabled:
-        raise RedisRespError("OAuth PKCE Redis coordination store is unavailable")
-    return coordination_store
-
-
 def _verify_pkce_binding(
     *,
     expected_client_id: str,
@@ -280,7 +262,6 @@ async def create_authorization_code(
     Raises:
         RedisRespError: Redis coordination is unavailable or rejected storage.
     """
-    active_store = _require_active_coordination(coordination_store=coordination_store)
     code = secrets.token_urlsafe(int(OAuthMcpBudgetEnum.AUTH_CODE_TOKEN_BYTES))
     code_hash = sha256_hex(value=code)
     now_ms = now_epoch_ms()
@@ -294,11 +275,10 @@ async def create_authorization_code(
         expires_at_ms=expires_at_ms,
         created_at_ms=now_ms,
     )
-    stored = await active_store.store_ephemeral_secret(
+    stored = await coordination_store.store_ephemeral_secret(
         key=f"{OAuthRedisKeyEnum.PKCE_CODE_PREFIX.value}{code_hash}",
         value=record.model_dump_json(),
         ttl_seconds=int(OAuthMcpBudgetEnum.AUTH_CODE_TTL_SECONDS),
-        fail_open=False,
     )
     if not stored:
         raise RedisRespError("Redis rejected OAuth PKCE authorization code storage")
@@ -323,8 +303,6 @@ def _stage_token(
         client_id: Owning client.
         scope: Granted scope.
         ttl_seconds: Lifetime.
-    Return:
-        None.
     """
     now_ms = now_epoch_ms()
     session.add(
@@ -346,8 +324,6 @@ async def _prune_inactive_tokens(*, session: AsyncSession, now_ms: int) -> None:
     Args:
         session: Open async console database session.
         now_ms: Current Unix epoch timestamp in milliseconds.
-    Return:
-        None.
     """
     await session.execute(
         delete(OAuthTokenORM)
@@ -421,7 +397,6 @@ async def _consume_pkce_record_redis(
     """
     raw_record = await coordination_store.consume_once_getdel(
         key=f"{OAuthRedisKeyEnum.PKCE_CODE_PREFIX.value}{code_hash}",
-        fail_open=False,
     )
     if raw_record is None:
         raise OAuthGrantError(
@@ -448,7 +423,7 @@ async def exchange_authorization_code(
     session: AsyncSession,
     code: str,
     client_id: str,
-    client_secret: str = "",
+    client_secret: str,
     redirect_uri: str,
     code_verifier: str,
     coordination_store: RedisCoordinationStore,
@@ -469,10 +444,9 @@ async def exchange_authorization_code(
         OAuthGrantError: The code is unknown, used, expired or fails PKCE/binding checks.
         RedisRespError: Redis coordination is unavailable.
     """
-    active_store = _require_active_coordination(coordination_store=coordination_store)
     code_hash = sha256_hex(value=code)
     record = await _consume_pkce_record_redis(
-        coordination_store=active_store,
+        coordination_store=coordination_store,
         code_hash=code_hash,
     )
     if record.client_id:
@@ -514,7 +488,7 @@ async def exchange_refresh_token(
     session: AsyncSession,
     refresh_token: str,
     client_id: str,
-    client_secret: str = "",
+    client_secret: str,
 ) -> IssuedTokens:
     """Atomically rotate a refresh token into a new access/refresh token pair.
 

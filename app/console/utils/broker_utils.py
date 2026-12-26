@@ -70,8 +70,6 @@ def build_broker_node(
 def default_broker_settings() -> StoredBrokerSettings:
     """Return default single-node settings with a three-node cluster template.
 
-    Args:
-        None.
     Return:
         Default StoredBrokerSettings.
     """
@@ -218,7 +216,7 @@ def _probe_address(
 async def probe_tcp_address(
     address: str,
     *,
-    broker_probe_loopback_host: str | None = None,
+    broker_probe_loopback_host: str | None,
 ) -> bool:
     """Check whether a TCP endpoint accepts a connection within the probe timeout.
 
@@ -251,7 +249,7 @@ async def probe_tcp_address(
 async def probe_broker_node(
     node: BrokerNodeStatusItem,
     *,
-    broker_probe_loopback_host: str | None = None,
+    broker_probe_loopback_host: str | None,
 ) -> BrokerNodeStatusItem:
     """Probe both ports of one node concurrently using structured TaskGroup ownership.
 

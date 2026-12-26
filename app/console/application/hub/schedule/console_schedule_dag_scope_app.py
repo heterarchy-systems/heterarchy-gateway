@@ -43,7 +43,6 @@ from app.shared.ingredient_element.forge.forge_enums import (
     WorkspaceInventoryEntryStatusEnum,
 )
 from app.shared.ingredient_element.gateway.console_hub_enums import (
-    ScheduleBudgetEnum,
     ScheduleComposerApprovalModeEnum,
 )
 
@@ -67,14 +66,9 @@ class ResolvedScheduledDagContext:
 
     query_scope: WorkspaceQueryScopeSchema
     worktree_path: str
-    activity_id: UUID
-    lease_id: UUID
-    lease_revision: int
-    lease_expires_at_ms: int
     forge_session_id: UUID | None
     participant_id: UUID
     permissions: ExecutionPermissionsSchema
-    requires_workspace_lock: bool
 
 
 def is_write_approval_mode(*, approval_mode: ScheduleComposerApprovalModeEnum | None) -> bool:
@@ -281,14 +275,9 @@ async def resolve_scheduled_dag_context(
             return ResolvedScheduledDagContext(
                 query_scope=query_scope,
                 worktree_path=effective_worktree,
-                activity_id=pinned.activity_id,
-                lease_id=pinned.lease_id,
-                lease_revision=pinned.lease_revision,
-                lease_expires_at_ms=pinned.lease_expires_at_ms,
                 forge_session_id=pinned.forge_session_id,
                 participant_id=request.authority.participant_id,
                 permissions=permissions,
-                requires_workspace_lock=write_requested,
             )
         if write_requested:
             await assert_no_conflicting_forge_lease(
@@ -301,16 +290,10 @@ async def resolve_scheduled_dag_context(
     except ConsoleDagRunPreflightError as error:
         raise ScheduleBlockedPreflightError(f"{error.schedule_prefix}: {error.message}") from error
 
-    ttl_ms = int(ScheduleBudgetEnum.EPHEMERAL_WRITE_LEASE_TTL_MS)
     return ResolvedScheduledDagContext(
         query_scope=query_scope,
         worktree_path=effective_worktree,
-        activity_id=uuid4(),
-        lease_id=uuid4(),
-        lease_revision=1,
-        lease_expires_at_ms=now_ms + ttl_ms,
         forge_session_id=None,
         participant_id=uuid4(),
         permissions=permissions,
-        requires_workspace_lock=write_requested,
     )

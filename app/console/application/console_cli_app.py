@@ -72,8 +72,6 @@ async def save_cli_path(*, session: AsyncSession, tool: str, path: str | None) -
         session: Open async console database session.
         tool: Tool key.
         path: Absolute executable path, or None to clear.
-    Return:
-        None.
     """
     key = f"{cli_utils.META_KEY_PREFIX}{tool}"
     existing = await session.get(HubMetaORM, key)
@@ -92,7 +90,7 @@ async def save_cli_path(*, session: AsyncSession, tool: str, path: str | None) -
 def validate_cli_path_update(
     request: UpdateCliPathRequest,
     *,
-    extra_forbidden_root: str | None = None,
+    extra_forbidden_root: str | None,
 ) -> str | None:
     """Validate a CLI path registration request without executing the binary.
 
@@ -153,8 +151,6 @@ async def save_cli_enabled(*, session: AsyncSession, tool: str, enabled: bool) -
         session: Open async console database session.
         tool: Validated CLI tool key (codex, agy, or claude).
         enabled: Whether this CLI tool is enabled.
-    Return:
-        None.
     """
     key = f"{cli_utils.CLI_ENABLED_META_KEY_PREFIX}{tool}"
     serialized = "true" if enabled else "false"
@@ -324,7 +320,7 @@ async def _fetch_runner_cli_settings(
     excluded_build_root: str | None,
     runner_calling: RunnerCalling,
     mcp_servers: Sequence[RunnerMcpServerWireDict],
-    push_config: bool = False,
+    push_config: bool,
 ) -> tuple[CliSettingsResponse, bool]:
     """Probe Runner live CLI detection snapshot, pushing config overrides only when requested.
 
@@ -449,7 +445,7 @@ async def _sync_orchestration_cli_config_checked(
     enabled_map: dict[str, bool],
     orchestration_calling: OrchestrationCalling,
     excluded_build_root: str | None,
-    force_put: bool = False,
+    force_put: bool,
 ) -> tuple[CliSettingsResponse, bool]:
     """Forward effective CLI paths and enabled flags to Orchestration and report sync health.
 
@@ -505,7 +501,7 @@ async def _exchange_orchestration_cli_config(
     payload: OrchestrationCliConfigWireDict,
     policy: UpstreamExchangePolicy,
     orchestration_calling: OrchestrationCalling,
-    force_put: bool = False,
+    force_put: bool,
 ) -> tuple[str, bool]:
     """Synchronize Orchestration /internal/v1/cli-config, skipping redundant PUTs on read probes.
 
@@ -523,6 +519,8 @@ async def _exchange_orchestration_cli_config(
                 method="GET",
                 path="/internal/v1/cli-config",
                 policy=policy,
+                params=None,
+                body=None,
             )
             if not is_http_2xx_success(status_code=current_res.status_code):
                 return f"Orchestration 동기화: HTTP {current_res.status_code}", False
@@ -537,6 +535,7 @@ async def _exchange_orchestration_cli_config(
             path="/internal/v1/cli-config",
             body=payload,
             policy=policy,
+            params=None,
         )
         if not is_http_2xx_success(status_code=put_res.status_code):
             return f"Orchestration 동기화: HTTP {put_res.status_code}", False
@@ -544,6 +543,8 @@ async def _exchange_orchestration_cli_config(
             method="GET",
             path="/internal/v1/cli-config",
             policy=policy,
+            params=None,
+            body=None,
         )
     except OrchestrationExcept as error:
         return f"Orchestration 동기화: unreachable ({error.code})", False
@@ -588,7 +589,7 @@ async def read_and_sync_cli_settings(
     orchestration_calling: OrchestrationCalling,
     runner_calling: RunnerCalling,
     cache_store: RedisCacheStore,
-    force_sync: bool = False,
+    force_sync: bool,
 ) -> CliSettingsResponse:
     """Load DB overrides, probe Runner CLI status, and sync Orchestration with single-flight cache.
 

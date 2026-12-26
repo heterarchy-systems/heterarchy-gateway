@@ -23,6 +23,7 @@ from app.console.schema.memory.console_dag_memory_schema import (
     DeferredMemoryDecisionItem,
     MemoryProvenanceSchema,
     PendingMemoryAdmissionsResponse,
+    StoredDagMemoryCandidateSchema,
 )
 from app.console.utils.discussion_request_validation_utils import normalize_adr_vault_path
 from app.console.utils.time_utils import now_epoch_ms
@@ -101,7 +102,7 @@ def _candidate_fingerprint(
             "markdownBody": candidate.markdown_body.strip(),
             "disposition": candidate.disposition,
             "rationale": candidate.rationale.strip(),
-            "alexandriaType": candidate.alexandria_type.strip(),
+            "alexandriaType": candidate.alexandria_type,
         },
     }
     encoded = json.dumps(canonical_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -139,7 +140,6 @@ def _compose_provenance_markdown(
 
 def _build_alexandria_body(
     *,
-    idempotency_key: str,
     title: str,
     target_path: str,
     project: str | None,
@@ -151,7 +151,6 @@ def _build_alexandria_body(
     """Construct verified ``ObsidianWriteNoteRequest`` body for Alexandria upsert.
 
     Args:
-        idempotency_key: Deterministic G5 idempotency key.
         title: Validated note title.
         target_path: Validated Vault-relative ``.md`` path.
         project: Optional Alexandria project slug.
@@ -176,14 +175,14 @@ def _build_alexandria_body(
     return {
         "title": clean_title,
         "body": enriched_body,
-        "alexandria_type": alexandria_type.strip(),
+        "alexandria_type": alexandria_type,
         "match_by": "path",
         "path": normalized_path,
         "project": clean_project,
         "tags": clean_tags,
         "status": "active",
         "source": "agent",
-        "idempotency_key": idempotency_key,
+        "upsert": True,
     }
 
 
@@ -234,7 +233,7 @@ def _row_to_deferred_item(*, row: DagMemoryAdmissionORM) -> DeferredMemoryDecisi
         Validated DeferredMemoryDecisionItem.
     """
     provenance = MemoryProvenanceSchema.model_validate_json(row.provenance_json)
-    candidate = DagMemoryCandidateInputSchema.model_validate_json(row.candidate_json)
+    candidate = StoredDagMemoryCandidateSchema.model_validate_json(row.candidate_json)
     decision_id = row.deferred_decision_id or _build_decision_id(
         dag_run_id=provenance.dag_run_id,
         candidate_slug=row.candidate_slug,
@@ -310,7 +309,6 @@ async def _admit_single_candidate(
 
     if disposition == MemoryAdmissionDispositionEnum.ADMITTED_AUTO:
         note_body = _build_alexandria_body(
-            idempotency_key=idempotency_key,
             title=candidate.title,
             target_path=candidate.target_path,
             project=candidate.project,
@@ -396,14 +394,13 @@ async def _apply_deferred_decision(
         )
 
     if action == MemoryDeferredDecisionActionEnum.PROMOTE_TO_ALEXANDRIA:
-        candidate = DagMemoryCandidateInputSchema.model_validate_json(row.candidate_json)
+        candidate = StoredDagMemoryCandidateSchema.model_validate_json(row.candidate_json)
         provenance = MemoryProvenanceSchema.model_validate_json(row.provenance_json)
         final_title = request.title.strip() if request.title else candidate.title
         final_path = request.target_path.strip() if request.target_path else candidate.target_path
         final_tags = request.tags if request.tags is not None else candidate.tags
         final_body = request.markdown_body if request.markdown_body else candidate.markdown_body
         note_body = _build_alexandria_body(
-            idempotency_key=row.idempotency_key,
             title=final_title,
             target_path=final_path,
             project=candidate.project,

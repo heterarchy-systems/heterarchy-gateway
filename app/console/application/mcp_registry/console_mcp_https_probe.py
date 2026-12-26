@@ -19,6 +19,7 @@ from app.shared.ingredient_element.gateway.console_mcp_registry_enums import (
     McpDiagnosticProbeStatusEnum,
 )
 from app.shared.types.base_types import JsonObject, JsonValue
+from app.shared.types.http_types import read_response_prefix
 from app.shared.types.json_contract import decode_json
 
 _HTTPS_PROBE_TIMEOUT_SECONDS = 2.5
@@ -77,18 +78,6 @@ _PROBE_CACHE_LOCK = threading.Lock()
 _PROBE_CACHE: dict[str, _CachedHttpsProbeEntry] = {}
 
 
-def clear_https_mcp_probe_cache() -> None:
-    """Clear all cached remote HTTPS MCP reachability probe results.
-
-    Args:
-        None.
-    Return:
-        None.
-    """
-    with _PROBE_CACHE_LOCK:
-        _PROBE_CACHE.clear()
-
-
 def is_remote_https_mcp_url(*, url: str | None) -> bool:
     """Report whether an MCP URL targets a remote HTTPS endpoint.
 
@@ -137,8 +126,6 @@ def _store_cached_probe(
         normalized_url: Trimmed HTTPS endpoint URL key.
         probe: Completed HttpsMcpProbeResult to cache.
         now_monotonic: Current monotonic clock timestamp in seconds.
-    Return:
-        None.
     """
     with _PROBE_CACHE_LOCK:
         if len(_PROBE_CACHE) >= _HTTPS_PROBE_CACHE_MAX_ENTRIES:
@@ -155,40 +142,17 @@ def _store_cached_probe(
         )
 
 
-def _build_https_probe_client(*, transport: httpx.AsyncBaseTransport | None) -> httpx.AsyncClient:
+def _build_https_probe_client() -> httpx.AsyncClient:
     """Create a bounded non-redirecting AsyncClient for remote HTTPS MCP probes.
 
-    Args:
-        transport: Optional httpx transport override used by deterministic unit tests.
     Return:
         Configured httpx.AsyncClient enforcing 2.5s timeout and no redirects.
     """
     client = httpx.AsyncClient(
         timeout=_HTTPS_PROBE_TIMEOUT_SECONDS,
         follow_redirects=False,
-        transport=transport,
     )
     return client
-
-
-async def _read_bounded_probe_body(*, response: httpx.Response) -> bytes:
-    """Read at most 256 KiB from an open streaming HTTPS probe response.
-
-    Args:
-        response: Open streaming httpx.Response from remote MCP endpoint.
-    Return:
-        Bounded response payload bytes.
-    """
-    buf = bytearray()
-    async for chunk in response.aiter_bytes():
-        remaining = _HTTPS_PROBE_MAX_RESPONSE_BYTES - len(buf)
-        if remaining <= 0:
-            break
-        buf.extend(chunk[:remaining])
-        if len(buf) >= _HTTPS_PROBE_MAX_RESPONSE_BYTES:
-            break
-    result = bytes(buf)
-    return result
 
 
 def _decode_json_object_bytes(*, payload: bytes) -> JsonObject | None:
@@ -333,7 +297,11 @@ async def _probe_tools_list(
             status_code = resp.status_code
             content_type = resp.headers.get("content-type", "").lower()
             is_2xx = status.HTTP_200_OK <= status_code < status.HTTP_300_MULTIPLE_CHOICES
-            body = await _read_bounded_probe_body(response=resp) if is_2xx else b""
+            body = (
+                await read_response_prefix(response=resp, max_bytes=_HTTPS_PROBE_MAX_RESPONSE_BYTES)
+                if is_2xx
+                else b""
+            )
     except httpx.HTTPError:
         return None
     if not is_2xx:
@@ -346,18 +314,16 @@ async def _probe_tools_list(
 async def _execute_https_mcp_probe(
     *,
     url: str,
-    transport: httpx.AsyncBaseTransport | None,
 ) -> HttpsMcpProbeResult:
     """Execute one uncached MCP JSON-RPC ``initialize`` (and optional ``tools/list``) probe.
 
     Args:
         url: Normalized remote HTTPS MCP endpoint URL.
-        transport: Optional httpx transport override for deterministic testing.
     Return:
         Structured HttpsMcpProbeResult without raising on network or HTTP failures.
     """
     try:
-        async with _build_https_probe_client(transport=transport) as client:
+        async with _build_https_probe_client() as client:
             async with client.stream(
                 "POST", url, json=_INITIALIZE_REQUEST_BODY, headers=_BASE_PROBE_HEADERS
             ) as resp:
@@ -365,7 +331,13 @@ async def _execute_https_mcp_probe(
                 content_type = resp.headers.get("content-type", "").lower()
                 session_id = optional_non_empty_str(value=resp.headers.get("mcp-session-id"))
                 is_2xx = status.HTTP_200_OK <= status_code < status.HTTP_300_MULTIPLE_CHOICES
-                body = await _read_bounded_probe_body(response=resp) if is_2xx else b""
+                body = (
+                    await read_response_prefix(
+                        response=resp, max_bytes=_HTTPS_PROBE_MAX_RESPONSE_BYTES
+                    )
+                    if is_2xx
+                    else b""
+                )
             if not is_2xx:
                 non_2xx = _classify_non_2xx_probe(status_code=status_code)
                 return non_2xx
@@ -400,48 +372,14 @@ async def _execute_https_mcp_probe(
         return failed
 
 
-async def _probe_and_cache(
-    *,
-    normalized_url: str,
-    transport: httpx.AsyncBaseTransport | None,
-    use_cache: bool,
-) -> HttpsMcpProbeResult:
-    """Resolve one HTTPS MCP probe through the optional 15-second TTL cache.
-
-    Args:
-        normalized_url: Validated ``https://`` URL key.
-        transport: Optional httpx transport override for deterministic tests.
-        use_cache: When True, reuse and populate the TTL cache.
-    Return:
-        Structured HttpsMcpProbeResult.
-    """
-    cached = (
-        _read_cached_probe(normalized_url=normalized_url, now_monotonic=time.monotonic())
-        if use_cache
-        else None
-    )
-    if cached is not None:
-        return cached
-    result = await _execute_https_mcp_probe(url=normalized_url, transport=transport)
-    if use_cache:
-        _store_cached_probe(
-            normalized_url=normalized_url, probe=result, now_monotonic=time.monotonic()
-        )
-    return result
-
-
 async def probe_https_mcp_server(
     *,
     url: str,
-    transport: httpx.AsyncBaseTransport | None = None,
-    use_cache: bool = True,
 ) -> HttpsMcpProbeResult:
     """Probe a remote HTTPS Streamable HTTP MCP URL using a bounded 15s TTL cache.
 
     Args:
         url: Registered Streamable HTTP ``https://`` endpoint URL.
-        transport: Optional httpx transport override used by tests.
-        use_cache: When True, reuse and populate the 15-second module-level TTL cache.
     Return:
         Structured HttpsMcpProbeResult capturing reachability, auth requirement, or error detail.
     """
@@ -457,9 +395,11 @@ async def probe_https_mcp_server(
             tool_names=(),
         )
         return invalid
-    result = await _probe_and_cache(
-        normalized_url=normalized_url, transport=transport, use_cache=use_cache
-    )
+    cached = _read_cached_probe(normalized_url=normalized_url, now_monotonic=time.monotonic())
+    if cached is not None:
+        return cached
+    result = await _execute_https_mcp_probe(url=normalized_url)
+    _store_cached_probe(normalized_url=normalized_url, probe=result, now_monotonic=time.monotonic())
     return result
 
 

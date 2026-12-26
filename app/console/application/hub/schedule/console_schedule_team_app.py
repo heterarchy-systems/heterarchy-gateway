@@ -13,7 +13,6 @@ from app.console.application.hub.schedule.console_schedule_continuity_app import
 from app.console.application.hub.schedule.console_schedule_dag_scope_app import (
     ScheduleBlockedPreflightError,
 )
-from app.console.schema.chat.console_chat_schema import ConsoleChatRequest
 from app.console.schema.discussion.console_discussion_multiparty_spec_schema import (
     DiscussionParticipantSpecInputSchema,
 )
@@ -158,27 +157,6 @@ async def fetch_profiles_by_id(
         except BaseExcept, RuntimeError, ValueError, ValidationError:
             continue
     return resolved
-
-
-async def apply_live_team_leader_to_chat_request(
-    *,
-    request: ConsoleChatRequest,
-    workspace_id: str | None,
-    team_id: str | None,
-    orchestration_calling: OrchestrationCalling | None,
-) -> ConsoleChatRequest:
-    """Return the configured scheduled chat request unchanged.
-
-    Args:
-        request: Base ConsoleChatRequest configured on the schedule.
-        workspace_id: Unused legacy workspace UUID string retained for call compatibility.
-        team_id: Unused legacy team UUID string retained for call compatibility.
-        orchestration_calling: Unused legacy Orchestration caller retained for call compatibility.
-    Return:
-        Original ConsoleChatRequest without legacy workspace-leadership lookup.
-    """
-    _ = (workspace_id, team_id, orchestration_calling)
-    return request
 
 
 def _default_codex_seat(*, model_id: str) -> DiscussionSeatSpecInputSchema:

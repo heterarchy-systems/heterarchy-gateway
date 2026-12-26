@@ -43,7 +43,6 @@ from app.orchestration.schema.organization.orchestration_native_organization_req
 from app.orchestration.schema.organization.orchestration_native_organization_schema import (
     OrganizationCreateResponse,
     OrganizationLedgerResponse,
-    OrganizationSchema,
     OrganizationTeamMutationResponse,
     WorkspaceOrganizationsResponse,
 )
@@ -196,8 +195,6 @@ async def _update_existing_ceo_profile(
         profile_app: Request-scoped ProfileApplication.
         orchestrator_profile_id: Existing CEO Agent Profile UUID.
         spec: Desired TeamPresetMemberSpec for the CEO Orchestrator.
-    Return:
-        None.
     """
     read_outcome = await profile_app.fetch_profile(profile_id=orchestrator_profile_id)
     _raise_on_upstream_rejection(outcome=read_outcome)
@@ -266,6 +263,62 @@ async def _resolve_or_provision_slot(
     return resolved_id
 
 
+async def _find_reusable_organization_id(
+    *,
+    org_app: OrganizationNativeApplication,
+    workspace_id: UUID,
+    requested_organization_id: str | None,
+) -> UUID | None:
+    """Return the requested active Organization, or the first active one of the workspace."""
+    outcome = await org_app.fetch_workspace_organizations(workspace_id=workspace_id)
+    active_ids: list[UUID] = []
+    if outcome.body_kind is UpstreamReplyKind.RESULT:
+        listing = WorkspaceOrganizationsResponse.model_validate(outcome.response)
+        active_ids = [
+            entry.organization.organization_id
+            for entry in listing.organizations
+            if entry.organization.state == OrganizationStateEnum.ACTIVE
+        ]
+    if requested_organization_id is None:
+        return active_ids[0] if active_ids else None
+    requested_id = UUID(requested_organization_id)
+    if requested_id not in active_ids:
+        raise console_not_found_error(
+            message=(
+                f"Active Organization '{requested_organization_id}' was not found "
+                f"in workspace '{workspace_id}'"
+            )
+        )
+    return requested_id
+
+
+async def _delete_active_teams(
+    *,
+    session: AsyncSession,
+    orchestration_calling: OrchestrationCalling,
+    org_app: OrganizationNativeApplication,
+    organization_id: UUID,
+    ledger: OrganizationLedgerResponse,
+) -> OrganizationLedgerResponse:
+    """Delete every team that is not retired and return the refreshed ledger."""
+    for entry in ledger.teams:
+        if entry.team.state == TeamStateEnum.RETIRED:
+            continue
+        outcome = await cascade_delete_organization_team(
+            session=session,
+            orchestration_calling=orchestration_calling,
+            organization_id=organization_id,
+            team_id=entry.team.team_id,
+            request=OrganizationTeamDeleteRequest.model_validate(
+                {"requestId": str(uuid4()), "expectedTeamRevision": entry.team.revision}
+            ),
+        )
+        _raise_on_upstream_rejection(outcome=outcome)
+    refreshed = await org_app.fetch_ledger(organization_id=organization_id)
+    _raise_on_upstream_rejection(outcome=refreshed)
+    return OrganizationLedgerResponse.model_validate(refreshed.response)
+
+
 async def apply_organization_preset(
     *,
     session: AsyncSession,
@@ -303,36 +356,15 @@ async def apply_organization_preset(
         raise console_bad_request_error(
             message="create_new and organization_id cannot both be specified"
         )
-    existing_org_id: UUID | None = None
-    if not payload.create_new:
-        ws_orgs_outcome = await org_app.fetch_workspace_organizations(workspace_id=workspace_uuid)
-        active_orgs: list[OrganizationSchema] = (
-            [
-                entry.organization
-                for entry in WorkspaceOrganizationsResponse.model_validate(
-                    ws_orgs_outcome.response
-                ).organizations
-                if entry.organization.state == OrganizationStateEnum.ACTIVE
-            ]
-            if ws_orgs_outcome.body_kind is UpstreamReplyKind.RESULT
-            else []
+    existing_org_id = (
+        None
+        if payload.create_new
+        else await _find_reusable_organization_id(
+            org_app=org_app,
+            workspace_id=workspace_uuid,
+            requested_organization_id=payload.organization_id,
         )
-        if payload.organization_id is not None:
-            requested_org_id = UUID(payload.organization_id)
-            matched = next(
-                (org for org in active_orgs if org.organization_id == requested_org_id),
-                None,
-            )
-            if matched is None:
-                raise console_not_found_error(
-                    message=(
-                        f"Active Organization '{payload.organization_id}' was not found "
-                        f"in workspace '{payload.workspace_id}'"
-                    )
-                )
-            existing_org_id = matched.organization_id
-        elif active_orgs:
-            existing_org_id = active_orgs[0].organization_id
+    )
 
     reused_profile_ids: list[str] = []
     created_profile_ids: list[str] = []
@@ -351,26 +383,13 @@ async def apply_organization_preset(
         )
         reused_profile_ids.append(orchestrator_profile_id)
         if payload.replace_existing_teams:
-            for team_entry in ledger.teams:
-                if team_entry.team.state == TeamStateEnum.RETIRED:
-                    continue
-                delete_req = OrganizationTeamDeleteRequest.model_validate(
-                    {
-                        "requestId": str(uuid4()),
-                        "expectedTeamRevision": team_entry.team.revision,
-                    }
-                )
-                del_outcome = await cascade_delete_organization_team(
-                    session=session,
-                    orchestration_calling=orchestration_calling,
-                    organization_id=existing_org_id,
-                    team_id=team_entry.team.team_id,
-                    request=delete_req,
-                )
-                _raise_on_upstream_rejection(outcome=del_outcome)
-            refreshed_outcome = await org_app.fetch_ledger(organization_id=existing_org_id)
-            _raise_on_upstream_rejection(outcome=refreshed_outcome)
-            ledger = OrganizationLedgerResponse.model_validate(refreshed_outcome.response)
+            ledger = await _delete_active_teams(
+                session=session,
+                orchestration_calling=orchestration_calling,
+                org_app=org_app,
+                organization_id=existing_org_id,
+                ledger=ledger,
+            )
         occupied_ids = _collect_occupied_org_profile_ids(ledger=ledger)
         organization_uuid = existing_org_id
     else:

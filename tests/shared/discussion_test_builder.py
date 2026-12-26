@@ -2,7 +2,6 @@
 
 import base64
 import hashlib
-import secrets
 from pathlib import Path
 
 import httpx
@@ -42,12 +41,11 @@ def write_executable(*, directory: Path, name: str) -> Path:
     return target
 
 
-def pkce_pair(*, verifier: str | None = None) -> tuple[str, str]:
-    """Generate an RFC 7636 S256 ``(code_verifier, code_challenge)`` pair."""
-    chosen = verifier if verifier is not None else secrets.token_urlsafe(48)
-    digest = hashlib.sha256(chosen.encode("ascii")).digest()
+def pkce_pair(*, verifier: str) -> tuple[str, str]:
+    """Return ``verifier`` with its RFC 7636 S256 code challenge."""
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
     challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
-    return chosen, challenge
+    return verifier, challenge
 
 
 def parse_sse_events(*, raw_text: str) -> list[tuple[str, JsonValue]]:

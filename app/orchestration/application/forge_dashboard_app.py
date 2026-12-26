@@ -1,14 +1,12 @@
 """Read-only Gateway pass-throughs for Forge Goal and DAG dashboard state."""
 
+from collections import Counter
 from functools import partial
 from uuid import UUID
 
 from fastapi import status
 from pydantic import JsonValue
 
-from app.orchestration.application.autonomy.autonomy_scope_app import (
-    scope_dto_from_schema,
-)
 from app.orchestration.application.inner_dto.forge_dashboard_inner_dto import (
     ForgeDagProgressRequestDto,
     ForgeGoalListRequestDto,
@@ -62,19 +60,15 @@ def _counts_match_nodes(response: ForgeDagProgressResponse) -> bool:
     Return:
         Whether every status count matches the node list.
     """
+    nodes = Counter(DashboardDagNodeStatusEnum(node.status) for node in response.nodes)
+    counts = response.counts
     return (
-        response.counts.pending
-        == sum(1 for node in response.nodes if node.status == DashboardDagNodeStatusEnum.PENDING)
-        and response.counts.running
-        == sum(1 for node in response.nodes if node.status == DashboardDagNodeStatusEnum.RUNNING)
-        and response.counts.stopped
-        == sum(1 for node in response.nodes if node.status == DashboardDagNodeStatusEnum.STOPPED)
-        and response.counts.verified
-        == sum(1 for node in response.nodes if node.status == DashboardDagNodeStatusEnum.VERIFIED)
-        and response.counts.failed
-        == sum(1 for node in response.nodes if node.status == DashboardDagNodeStatusEnum.FAILED)
-        and response.counts.unknown
-        == sum(1 for node in response.nodes if node.status == DashboardDagNodeStatusEnum.UNKNOWN)
+        counts.pending == nodes[DashboardDagNodeStatusEnum.PENDING]
+        and counts.running == nodes[DashboardDagNodeStatusEnum.RUNNING]
+        and counts.stopped == nodes[DashboardDagNodeStatusEnum.STOPPED]
+        and counts.verified == nodes[DashboardDagNodeStatusEnum.VERIFIED]
+        and counts.failed == nodes[DashboardDagNodeStatusEnum.FAILED]
+        and counts.unknown == nodes[DashboardDagNodeStatusEnum.UNKNOWN]
     )
 
 
@@ -134,7 +128,7 @@ class ForgeDashboardApplication:
         Return:
             Source status and identity-checked Goal choices.
         """
-        scope = scope_dto_from_schema(schema=request.scope)
+        scope = request.scope.to_inner_dto()
         command = ForgeGoalListRequestDto(
             scope=scope,
             session_id=request.session_id,
@@ -149,6 +143,8 @@ class ForgeDashboardApplication:
             body=command.to_dict(),
             result_statuses=(status.HTTP_200_OK,),
             workspace_id=workspace_id,
+            params=None,
+            validate_result_status=None,
         )
         return result
 
@@ -165,7 +161,7 @@ class ForgeDashboardApplication:
         Return:
             Source status and identity-checked DAG progress.
         """
-        scope = scope_dto_from_schema(schema=request.scope)
+        scope = request.scope.to_inner_dto()
         command = ForgeDagProgressRequestDto(
             scope=scope,
             session_id=request.session_id,
@@ -185,5 +181,7 @@ class ForgeDashboardApplication:
             body=command.to_dict(),
             result_statuses=(status.HTTP_200_OK,),
             workspace_id=workspace_id,
+            params=None,
+            validate_result_status=None,
         )
         return result

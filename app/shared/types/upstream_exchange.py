@@ -3,14 +3,6 @@
 from dataclasses import dataclass
 
 from pydantic import JsonValue
-from typing_extensions import TypedDict
-
-
-class UpstreamJsonExchangeDict(TypedDict, total=True, closed=True):
-    """Closed mapping representation of one decoded upstream response."""
-
-    status_code: int
-    payload: JsonValue
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -19,20 +11,6 @@ class UpstreamJsonExchange:
 
     status_code: int
     payload: JsonValue
-
-    def to_dict(self) -> UpstreamJsonExchangeDict:
-        """Create the typed representation for strict schema validation.
-
-        Args:
-            None.
-        Return:
-            Closed JSON exchange mapping.
-        """
-        result = UpstreamJsonExchangeDict(
-            status_code=self.status_code,
-            payload=self.payload,
-        )
-        return result
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

@@ -59,13 +59,15 @@ from app.shared.ingredient_element.orchestration.dag_run_enums import DagSettlem
 _LOGGER = logging.getLogger(__name__)
 
 
-def optional_mcp_bool(*, arguments: ToolArguments, key: str, default: bool) -> bool:
+def optional_mcp_bool[DefaultT: (bool, bool | None)](
+    *, arguments: ToolArguments, key: str, default: DefaultT
+) -> bool | DefaultT:
     """Read an optional strict boolean argument from MCP ToolArguments.
 
     Args:
         arguments: Parsed JSON object passed to the MCP tool call.
         key: Property key to inspect.
-        default: Default boolean returned when omitted or non-boolean.
+        default: Value returned when omitted or non-boolean.
     Return:
         Boolean value for the requested argument key.
     """
@@ -313,6 +315,30 @@ def synthesize_mcp_trigger(
     raise console_invalid_error(message="trigger_kind must be 'once' or 'cron'")
 
 
+def dag_approval_mode(*, full_access: bool, dag_write: bool) -> ScheduleComposerApprovalModeEnum:
+    """Map the MCP permission flags onto the DAG approval mode; full access wins."""
+    if full_access:
+        return ScheduleComposerApprovalModeEnum.FULL_ACCESS
+    if dag_write:
+        return ScheduleComposerApprovalModeEnum.APPROVE_FOR_ME
+    return ScheduleComposerApprovalModeEnum.ASK_FOR_APPROVAL
+
+
+def parse_settlement_mode(*, arguments: ToolArguments) -> DagSettlementModeEnum | None:
+    """Validate the optional ``settlement_mode`` argument; None when it is absent or blank."""
+    raw = optional_non_empty_str(value=arguments.get("settlement_mode"))
+    if raw is None:
+        return None
+    try:
+        return DagSettlementModeEnum(raw)
+    except ValueError as err:
+        raise console_invalid_error(
+            message=(
+                "settlement_mode must be 'FORGE_WORKTREE_COMMIT' or 'STRUCTURED_DECISION_RECEIPT'"
+            )
+        ) from err
+
+
 def patch_action_for_mcp_update(
     *,
     existing_action: ScheduledAction,
@@ -327,24 +353,18 @@ def patch_action_for_mcp_update(
         Updated ScheduledAction preserving immutable action fields.
     """
     new_prompt = optional_non_empty_str(value=arguments.get("prompt"))
-    has_full = "full_access" in arguments and isinstance(arguments.get("full_access"), bool)
-    has_write = "dag_write_access" in arguments and isinstance(
-        arguments.get("dag_write_access"), bool
-    )
-    full_access = bool(arguments.get("full_access")) if has_full else False
-    dag_write = bool(arguments.get("dag_write_access")) if has_write else False
+    full_access = optional_mcp_bool(arguments=arguments, key="full_access", default=None)
+    dag_write = optional_mcp_bool(arguments=arguments, key="dag_write_access", default=None)
 
     if isinstance(existing_action, ScheduledChatAction):
         req = existing_action.request
-        chat_approval = (
-            (
+        chat_approval = req.approval_mode
+        if full_access is not None:
+            chat_approval = (
                 ConsoleChatApprovalModeEnum.FULL_ACCESS
                 if full_access
                 else ConsoleChatApprovalModeEnum.READ_ONLY
             )
-            if has_full
-            else req.approval_mode
-        )
         updated_chat = ConsoleChatRequest(
             thread_id=req.thread_id,
             workspace_id=req.workspace_id,
@@ -387,43 +407,9 @@ def patch_action_for_mcp_update(
         )
         return ScheduledDiscussionAction(kind="discussion", request=updated_disc)
     req_dag = existing_action.request
-    if has_full or has_write:
-        dag_approval: ScheduleComposerApprovalModeEnum | None = (
-            ScheduleComposerApprovalModeEnum.FULL_ACCESS
-            if full_access
-            else (
-                ScheduleComposerApprovalModeEnum.APPROVE_FOR_ME
-                if dag_write
-                else ScheduleComposerApprovalModeEnum.ASK_FOR_APPROVAL
-            )
-        )
-    else:
-        dag_approval = req_dag.approval_mode
-    raw_settlement = optional_non_empty_str(value=arguments.get("settlement_mode"))
-    if raw_settlement is None:
-        updated_settlement: DagSettlementModeEnum | None = req_dag.settlement_mode
-    else:
-        try:
-            updated_settlement = DagSettlementModeEnum(raw_settlement)
-        except ValueError as err:
-            raise console_invalid_error(
-                message=(
-                    "settlement_mode must be 'FORGE_WORKTREE_COMMIT' or "
-                    "'STRUCTURED_DECISION_RECEIPT'"
-                )
-            ) from err
-    updated_ceo_delegation = (
-        arguments["ceo_full_delegation"]
-        if "ceo_full_delegation" in arguments
-        and isinstance(arguments.get("ceo_full_delegation"), bool)
-        else req_dag.ceo_full_delegation
-    )
-    updated_allow_degraded = (
-        arguments["allow_degraded_ceo_settlement"]
-        if "allow_degraded_ceo_settlement" in arguments
-        and isinstance(arguments.get("allow_degraded_ceo_settlement"), bool)
-        else req_dag.allow_degraded_ceo_settlement
-    )
+    dag_approval = req_dag.approval_mode
+    if full_access is not None or dag_write is not None:
+        dag_approval = dag_approval_mode(full_access=bool(full_access), dag_write=bool(dag_write))
     updated_dag = ScheduledDagRequest(
         scope=req_dag.scope,
         authority=req_dag.authority,
@@ -438,8 +424,14 @@ def patch_action_for_mcp_update(
         workspace_host_path=req_dag.workspace_host_path,
         staged_dag_waves=req_dag.staged_dag_waves,
         autonomous_coordinator=req_dag.autonomous_coordinator,
-        settlement_mode=updated_settlement,
-        ceo_full_delegation=updated_ceo_delegation,
-        allow_degraded_ceo_settlement=updated_allow_degraded,
+        settlement_mode=parse_settlement_mode(arguments=arguments) or req_dag.settlement_mode,
+        ceo_full_delegation=optional_mcp_bool(
+            arguments=arguments, key="ceo_full_delegation", default=req_dag.ceo_full_delegation
+        ),
+        allow_degraded_ceo_settlement=optional_mcp_bool(
+            arguments=arguments,
+            key="allow_degraded_ceo_settlement",
+            default=req_dag.allow_degraded_ceo_settlement,
+        ),
     )
     return ScheduledDagAction(kind="dag", request=updated_dag)

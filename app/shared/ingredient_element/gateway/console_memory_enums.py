@@ -28,6 +28,17 @@ class MemoryDeferredDecisionActionEnum(StrEnum):
     DISCARD = "discard"
 
 
+class AlexandriaNoteTypeEnum(StrEnum):
+    """Note types Alexandria accepts for managed Markdown notes."""
+
+    CONTEXT = "context"
+    MEMORY_COMPACT = "memory_compact"
+    SKILL = "skill"
+    PROMPT = "prompt"
+    JOB_PLAN = "job_plan"
+    IMPLEMENTATION_HISTORY = "implementation_history"
+
+
 class ConsoleMemoryBudgetEnum(IntEnum):
     """Bounded payload and timeout limits for G5 settlement memory admission APIs."""
 

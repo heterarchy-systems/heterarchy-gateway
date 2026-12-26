@@ -57,6 +57,7 @@ async def fetch_organization_team_governance_route(
         outcome=outcome,
         response=response,
         response_model=OrganizationTeamGovernanceReadResponse,
+        workspace_id=None,
     )
     return result
 
@@ -84,6 +85,7 @@ async def open_organization_team_recall_route(
         outcome=outcome,
         response=response,
         response_model=OrganizationGovernanceMutationResponse,
+        workspace_id=None,
     )
     return result
 
@@ -111,6 +113,7 @@ async def fetch_organization_team_motion_route(
         outcome=outcome,
         response=response,
         response_model=OrganizationMotionReadResponse,
+        workspace_id=None,
     )
     return result
 
@@ -138,6 +141,7 @@ async def fetch_organization_team_successor_selection_route(
         outcome=outcome,
         response=response,
         response_model=OrganizationSuccessorSelectionReadResponse,
+        workspace_id=None,
     )
     return result
 
@@ -165,6 +169,7 @@ async def advance_organization_team_governance_route(
         outcome=outcome,
         response=response,
         response_model=OrganizationGovernanceAdvanceResponse,
+        workspace_id=None,
     )
     return result
 
@@ -194,5 +199,6 @@ async def resolve_organization_team_owner_decision_route(
         outcome=outcome,
         response=response,
         response_model=OrganizationOwnerDecisionResolveResponse,
+        workspace_id=None,
     )
     return result

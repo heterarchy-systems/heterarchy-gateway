@@ -38,11 +38,11 @@ async def execute_orchestration_operation[ResultDictT, BodyValueT](
     path: str,
     parse_result: Callable[[JsonValue], ResultDictT],
     *,
-    body: Mapping[str, BodyValueT] | None = None,
-    params: Mapping[str, str] | None = None,
+    body: Mapping[str, BodyValueT] | None,
+    params: Mapping[str, str] | None,
     result_statuses: tuple[int, ...] = (status.HTTP_200_OK,),
-    validate_result_status: Callable[[int, ResultDictT], None] | None = None,
-    workspace_id: UUID | None = None,
+    validate_result_status: Callable[[int, ResultDictT], None] | None,
+    workspace_id: UUID | None,
     exchange_policy: UpstreamExchangePolicy = DEFAULT_UPSTREAM_EXCHANGE_POLICY,
 ) -> OrchestrationOutcomeDto[ResultDictT]:
     """Forward one operation and distinguish its declared result and error contracts.

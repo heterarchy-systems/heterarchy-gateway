@@ -80,8 +80,6 @@ def require_decision_table(
         kind: Decision kind.
         cause: Decision cause.
         resolutions: Applied and allowed resolutions the record names.
-    Return:
-        None.
     """
     if cause not in _CAUSES[kind]:
         raise ValueError(f"cause {cause} does not belong to decision kind {kind}")
@@ -103,8 +101,6 @@ def require_retention_rule(
         resolution: Applied resolution, if any.
         cause: Decision cause.
         counts_as_retention: Whether the answer retained the Orchestrator for signal purposes.
-    Return:
-        None.
     """
     kept = state == OrganizationOwnerDecisionStateEnum.RESOLVED and resolution in (
         _RETENTION_RESOLUTIONS
@@ -128,8 +124,6 @@ def require_uncounted_round(
         outcome: Selection outcome, if closed.
         not_selected_reason: Why nobody was selected, if NOT_SELECTED.
         counts_as_failed_round: Whether the round counts as failed.
-    Return:
-        None.
     """
     uncounted = (
         outcome == OrganizationSuccessorSelectionOutcomeEnum.VOIDED
@@ -151,8 +145,6 @@ def require_decided_outcome(
     Args:
         kind: Decided subject kind.
         outcome: Decided outcome.
-    Return:
-        None.
     """
     if outcome not in _DECIDED_OUTCOMES[kind]:
         raise ValueError(f"outcome {outcome} does not belong to decided kind {kind}")

@@ -32,7 +32,6 @@ def test_settings_boundaries_reject_missing_and_invalid_inputs(
     for env_key in (
         "GATEWAY_FORGE_BASE_URL",
         "GATEWAY_ORCHESTRATION_BASE_URL",
-        "GATEWAY_FAILURE_SIMULATION_ENABLED",
         "GATEWAY_HTTP_TIMEOUT_SECONDS",
         "GATEWAY_MAX_CONNECTIONS",
         "GATEWAY_MAX_KEEPALIVE_CONNECTIONS",
@@ -237,7 +236,6 @@ def test_runner_url_defaults_env_alias_and_loopback_validation(
     monkeypatch.setenv("ALEXANDRIA_API_URL", "http://127.0.0.1:8011/")
     env_runtime = GatewayRuntimeSettings(
         _env_file=None,
-        failure_simulation_enabled=False,
         schedule_daemon_execution_enabled=False,
         mcp_require_oauth=False,
         http_timeout_seconds=5.0,

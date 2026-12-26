@@ -11,11 +11,11 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.console.application.hub.console_project_lock_registry import KeyedProjectLockRegistry
 from app.console.application.hub.console_scheduled_run_app import admit_due_schedule_occurrences
 from app.console.application.hub.schedule.console_schedule_executor import (
-    reconcile_interrupted_schedule_occurrences,
     spawn_pending_schedule_occurrences,
 )
 from app.console.application.hub.schedule.console_schedule_reconciler_app import (
     reattach_orphaned_running_schedule_occurrences,
+    reconcile_interrupted_schedule_occurrences,
 )
 from app.console.application.hub.schedule.liveness.console_schedule_liveness_app import (
     scan_deadman_switches,
@@ -37,8 +37,6 @@ async def _wait_for_next_tick(*, wake_event: asyncio.Event, interval_seconds: fl
     Args:
         wake_event: Event triggered by schedule mutations or finishing occurrence tasks.
         interval_seconds: Maximum polling sleep interval in seconds.
-    Return:
-        None.
     """
     try:
         await asyncio.wait_for(wake_event.wait(), timeout=interval_seconds)
@@ -51,8 +49,6 @@ async def _admit_due_once(*, database: ConsoleDatabase) -> None:
 
     Args:
         database: Application-scoped ConsoleDatabase owner.
-    Return:
-        None.
     """
     session = database.create_session()
     try:
@@ -77,8 +73,6 @@ def _prune_finished_tasks(*, in_flight: dict[str, asyncio.Task[None]]) -> None:
 
     Args:
         in_flight: Mutable map of occurrence_id to tracked asyncio.Task.
-    Return:
-        None.
     """
     for occurrence_id, task in list(in_flight.items()):
         if not task.done():
@@ -94,26 +88,6 @@ def _prune_finished_tasks(*, in_flight: dict[str, asyncio.Task[None]]) -> None:
                 )
 
 
-def _register_tracked_tasks(
-    *,
-    in_flight: dict[str, asyncio.Task[None]],
-    new_tasks: dict[str, asyncio.Task[None]],
-    wake_event: asyncio.Event,
-) -> None:
-    """Track spawned occurrence tasks and wake the runner immediately upon completion.
-
-    Args:
-        in_flight: Mutable map of active occurrence tasks.
-        new_tasks: Newly spawned or re-attached occurrence tasks.
-        wake_event: Runner wake event signaled when any task finishes.
-    Return:
-        None.
-    """
-    for occurrence_id, task in new_tasks.items():
-        in_flight[occurrence_id] = task
-        task.add_done_callback(lambda _done: wake_event.set())
-
-
 async def _cancel_and_join_all_tasks(
     *,
     timer_task: asyncio.Task[None] | None,
@@ -124,8 +98,6 @@ async def _cancel_and_join_all_tasks(
     Args:
         timer_task: Optional runner polling loop task.
         in_flight: Mutable map of in-flight occurrence tasks to cancel and drain.
-    Return:
-        None.
     """
     if timer_task is not None:
         timer_task.cancel()
@@ -252,12 +224,25 @@ class ConsoleScheduleRunner:
                 await self._run_tick()
             except asyncio.CancelledError:
                 raise
-            except SQLAlchemyError, ValueError, RuntimeError, OSError:
+            except Exception:
+                # A failed tick must not end the daemon; the next tick retries from the database.
                 _LOGGER.exception("Schedule runner tick encountered a recoverable error")
             await _wait_for_next_tick(
                 wake_event=self._wake_event,
                 interval_seconds=interval_seconds,
             )
+
+    def _track_task(self, occurrence_id: str, task: asyncio.Task[None]) -> None:
+        """Own one occurrence task from creation and wake the runner when it finishes.
+
+        Args:
+            occurrence_id: Occurrence the task executes or monitors.
+            task: Newly created background task.
+        Return:
+            None.
+        """
+        self._in_flight_tasks[occurrence_id] = task
+        task.add_done_callback(lambda _done: self._wake_event.set())
 
     async def _run_tick(self) -> None:
         """Ensure schema, reconcile startup state once, admit due schedules, and spawn tasks.
@@ -270,32 +255,19 @@ class ConsoleScheduleRunner:
         await self._database.ensure_schema()
         _prune_finished_tasks(in_flight=self._in_flight_tasks)
         settings = self._runtime_settings
-        timeout_floor = settings.http_timeout_seconds
-        if not self._reconciled:
-            reattached = await reconcile_interrupted_schedule_occurrences(
-                database=self._database,
-                orchestration_caller_factory=self._orchestration_caller_factory,
-                timeout_floor_seconds=timeout_floor,
-                spawn_reattached=True,
-            )
-            _register_tracked_tasks(
-                in_flight=self._in_flight_tasks,
-                new_tasks=reattached,
-                wake_event=self._wake_event,
-            )
-            self._reconciled = True
-        else:
-            orphans = await reattach_orphaned_running_schedule_occurrences(
-                database=self._database,
-                orchestration_caller_factory=self._orchestration_caller_factory,
-                active_occurrence_ids=set(self._in_flight_tasks.keys()),
-                timeout_floor_seconds=timeout_floor,
-            )
-            _register_tracked_tasks(
-                in_flight=self._in_flight_tasks,
-                new_tasks=orphans,
-                wake_event=self._wake_event,
-            )
+        settle = (
+            reattach_orphaned_running_schedule_occurrences
+            if self._reconciled
+            else reconcile_interrupted_schedule_occurrences
+        )
+        await settle(
+            database=self._database,
+            orchestration_caller_factory=self._orchestration_caller_factory,
+            active_occurrence_ids=set(self._in_flight_tasks),
+            timeout_floor_seconds=settings.http_timeout_seconds,
+            track_task=self._track_task,
+        )
+        self._reconciled = True
         await _admit_due_once(database=self._database)
         self._last_deadman_scan_mono = await _scan_deadman_if_due(
             database=self._database,
@@ -306,7 +278,7 @@ class ConsoleScheduleRunner:
             available = int(ScheduleBudgetEnum.MAX_CONCURRENT_EXECUTIONS) - len(
                 self._in_flight_tasks
             )
-            spawned = await spawn_pending_schedule_occurrences(
+            await spawn_pending_schedule_occurrences(
                 database=self._database,
                 daemon_executor_id=self._executor_id,
                 runtime_settings=settings,
@@ -315,10 +287,6 @@ class ConsoleScheduleRunner:
                 forge_caller_factory=self._forge_caller_factory,
                 orchestration_caller_factory=self._orchestration_caller_factory,
                 max_to_claim=available,
-                active_occurrence_ids=set(self._in_flight_tasks.keys()),
-            )
-            _register_tracked_tasks(
-                in_flight=self._in_flight_tasks,
-                new_tasks=spawned,
-                wake_event=self._wake_event,
+                active_occurrence_ids=set(self._in_flight_tasks),
+                track_task=self._track_task,
             )

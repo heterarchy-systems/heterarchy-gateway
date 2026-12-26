@@ -20,6 +20,7 @@ from app.console.application.hub.schedule.console_schedule_dag_launch_app import
 from app.console.application.hub.schedule.console_schedule_dag_scope_app import (
     expected_forge_locator,
 )
+from app.console.database.console_hub_orm import ScheduledOccurrenceORM
 from app.console.schema.hub.console_schedule_schema import (
     ClaimScheduleOccurrenceResponse,
     PendingScheduleRunsResponse,
@@ -37,7 +38,7 @@ from app.shared.types.base_types import JsonObject
 from tests.console.test_discussion_v02_contracts import _minimal_session_response
 from tests.orchestration.test_dag_run_routes import member_payload, run_payload
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
-from tests.shared.scheduled_test_builder import ScheduledTestBuilder
+from tests.shared.scheduled_test_builder import ScheduledTestBuilder, build_dag_action_json
 
 _SCHEDULES = "/diagnostics/console/schedules"
 _RUNS = "/diagnostics/console/schedule-runs"
@@ -116,10 +117,16 @@ def test_completed_requires_exact_source_receipt_and_cannot_be_downgraded(tmp_pa
             "error": None,
         }
         assert client.post(report_path, json=report).status_code == status.HTTP_409_CONFLICT
-        unrelated = asyncio.run(builder.persist_receipt(thread_id="another-thread"))
+        unrelated = asyncio.run(
+            builder.persist_receipt(thread_id="another-thread", error_code=None)
+        )
         report["execution_id"] = unrelated
         assert client.post(report_path, json=report).status_code == status.HTTP_409_CONFLICT
-        turn_id = asyncio.run(builder.persist_receipt())
+        turn_id = asyncio.run(
+            builder.persist_receipt(
+                error_code=None,
+            )
+        )
         report["execution_id"] = turn_id
         completed = client.post(report_path, json=report)
         assert completed.status_code == status.HTTP_200_OK, completed.text
@@ -567,7 +574,7 @@ def test_daemon_executes_scheduled_chat_without_desktop_client(tmp_path: Path) -
             )
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
 
-    with builder.daemon_client(handler=handler) as client:
+    with builder.daemon_client(handler=handler, runner_config_handler=None) as client:
         created = client.post(_SCHEDULES, json=builder.request(due_ms=now_epoch_ms() + 86_400_000))
         assert created.status_code == status.HTTP_200_OK, created.text
         schedule_id = (
@@ -587,13 +594,22 @@ def test_daemon_executes_scheduled_chat_without_desktop_client(tmp_path: Path) -
         assert "Executed directly by Gateway daemon" in history.text
 
 
-def test_daemon_executes_scheduled_discussion_without_desktop_client(tmp_path: Path) -> None:
+@pytest.mark.parametrize("overdue", [False, True])
+def test_daemon_executes_scheduled_discussion_without_desktop_client(
+    tmp_path: Path, overdue: bool
+) -> None:
     builder = ScheduledTestBuilder(root=tmp_path)
     session_id = "disc-daemon-01"
     poll_count = [0]
+    stops: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         now_ms = now_epoch_ms()
+        if request.method == "POST" and request.url.path == f"/v1/discussions/{session_id}/stop":
+            stops.append(request.url.path)
+            doc = _minimal_session_response(session_id=session_id)
+            doc["status"] = "partial"
+            return httpx.Response(status.HTTP_200_OK, json=doc)
         if request.method == "POST" and request.url.path == "/v1/discussions":
             doc = _minimal_session_response(session_id=session_id)
             doc["workspaceId"] = None
@@ -607,7 +623,10 @@ def test_daemon_executes_scheduled_discussion_without_desktop_client(tmp_path: P
             doc = _minimal_session_response(session_id=session_id)
             doc["workspaceId"] = None
             doc["workspaceName"] = "General"
-            doc["status"] = "completed" if poll_count[0] >= 3 else "running"
+            if stops:
+                doc["status"] = "partial"
+            else:
+                doc["status"] = "completed" if poll_count[0] >= 3 and not overdue else "running"
             doc["createdAtMs"] = now_ms
             doc["updatedAtMs"] = now_ms
             return httpx.Response(status.HTTP_200_OK, json=doc)
@@ -643,7 +662,9 @@ def test_daemon_executes_scheduled_discussion_without_desktop_client(tmp_path: P
             },
         },
     }
-    with builder.daemon_client(handler=handler) as client:
+    if overdue:
+        payload["max_tick_duration_seconds"] = 1
+    with builder.daemon_client(handler=handler, runner_config_handler=None) as client:
         created = client.post(_SCHEDULES, json=payload)
         assert created.status_code == status.HTTP_200_OK, created.text
         schedule_id = (
@@ -655,8 +676,10 @@ def test_daemon_executes_scheduled_discussion_without_desktop_client(tmp_path: P
         )
         assert triggered.status_code == status.HTTP_200_OK, triggered.text
         final = _wait_for_terminal_occurrence(client=client)
-        assert str(final.status) == "completed"
+        assert str(final.status) == ("failed" if overdue else "completed")
         assert final.execution_id == session_id
+        assert len(stops) == int(overdue)
+        assert not overdue or (final.error is not None and "max tick duration" in final.error)
 
 
 def test_daemon_executes_lease_free_readonly_dag_and_blocks_conflicting_write_lease(
@@ -869,7 +892,7 @@ def test_daemon_executes_lease_free_readonly_dag_and_blocks_conflicting_write_le
             "autonomous_coordinator": True,
         },
     }
-    with ro_builder.daemon_client(handler=handler) as client:
+    with ro_builder.daemon_client(handler=handler, runner_config_handler=None) as client:
         created = client.post(_SCHEDULES, json=dag_payload)
         assert created.status_code == status.HTTP_200_OK, created.text
         sched_id = SchedulesResponse.model_validate_json(created.content).schedules[0].schedule_id
@@ -899,7 +922,7 @@ def test_daemon_executes_lease_free_readonly_dag_and_blocks_conflicting_write_le
     write_req["approval_mode"] = "approve_for_me"
     write_action["request"] = write_req
     write_payload["action"] = write_action
-    with rw_builder.daemon_client(handler=handler) as client:
+    with rw_builder.daemon_client(handler=handler, runner_config_handler=None) as client:
         created_rw = client.post(_SCHEDULES, json=write_payload)
         assert created_rw.status_code == status.HTTP_200_OK, created_rw.text
         rw_sched_id = (
@@ -933,6 +956,16 @@ def test_daemon_executes_lease_free_readonly_dag_and_blocks_conflicting_write_le
             "IDLE",
             "DELIVERED",
             "STAGED_DAG_WAVES",
+            "completed",
+        ),
+        (
+            "running_report_conflict",
+            False,
+            True,
+            "CANDIDATE_READY",
+            "IDLE",
+            "DELIVERED",
+            "AUTONOMOUS",
             "completed",
         ),
         (
@@ -1014,6 +1047,7 @@ def test_thin_scheduled_dag_executor_maps_styles_slots_and_terminal_states(
     }
     locator = expected_forge_locator(scope=ForgeWorkspaceScope.model_validate(scope_dict))
     captured_launches: list[JsonObject] = []
+    has_conflict = case_id == "running_report_conflict"
     inspect_calls = [0]
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -1109,7 +1143,10 @@ def test_thin_scheduled_dag_executor_maps_styles_slots_and_terminal_states(
             )
         if request.method == "GET" and path == f"/v1/workspaces/{workspace_id}/dag-runs/{run_id}":
             inspect_calls[0] += 1
-            settled_phase = inspect_calls[0] >= 3
+            # The second read verifies the RUNNING report; an idle run there answers it with 409.
+            refuse_running = has_conflict and inspect_calls[0] == 2
+            settled_phase = inspect_calls[0] >= (4 if has_conflict else 3)
+            active_driver_status = "IDLE" if refuse_running else "RUNNING"
             return httpx.Response(
                 status.HTTP_200_OK,
                 json={
@@ -1122,7 +1159,9 @@ def test_thin_scheduled_dag_executor_maps_styles_slots_and_terminal_states(
                     "members": [],
                     "verdicts": [],
                     "acceptanceCriteria": [],
-                    "driverStatus": terminal_driver_status if settled_phase else "RUNNING",
+                    "driverStatus": (
+                        terminal_driver_status if settled_phase else active_driver_status
+                    ),
                     "terminalDisposition": terminal_disposition if settled_phase else None,
                     "terminalSummary": (
                         "[hold] Verification failed after idle eviction."
@@ -1183,7 +1222,7 @@ def test_thin_scheduled_dag_executor_maps_styles_slots_and_terminal_states(
             "autonomous_coordinator": autonomous_coordinator,
         },
     }
-    with builder.daemon_client(handler=handler) as client:
+    with builder.daemon_client(handler=handler, runner_config_handler=None) as client:
         created = client.post(_SCHEDULES, json=payload)
         assert created.status_code == status.HTTP_200_OK, created.text
         sched_id = SchedulesResponse.model_validate_json(created.content).schedules[0].schedule_id
@@ -1192,6 +1231,8 @@ def test_thin_scheduled_dag_executor_maps_styles_slots_and_terminal_states(
         assert str(final.status) == expected_occurrence_status, (case_id, final.error)
         assert final.execution_id == run_id
 
+    # created, running, one active poll, one settled poll, completed: RUNNING is reported once.
+    assert not has_conflict or inspect_calls[0] == 5
     assert len(captured_launches) == 1
     launched = captured_launches[0]
     assert "scopedSource" not in launched
@@ -1218,6 +1259,92 @@ def test_thin_scheduled_dag_executor_maps_styles_slots_and_terminal_states(
             "writeFiles": ["src/main.py"],
         },
     ]
+
+
+def test_invalid_stored_action_is_blocked_without_hiding_other_pending_occurrences(
+    tmp_path: Path,
+) -> None:
+    builder = ScheduledTestBuilder(root=tmp_path)
+
+    async def _corrupt(occurrence_id: str) -> None:
+        database = builder.database()
+        try:
+            async with database.create_session() as session:
+                row = await session.get(ScheduledOccurrenceORM, occurrence_id)
+                assert row is not None
+                row.action_json = '{"kind": "removed"}'
+                await session.commit()
+        finally:
+            await database.dispose()
+
+    due_ms = now_epoch_ms() + 86_400_000
+    with builder.client() as client:
+        for thread_id in ("broken", "healthy"):
+            created = client.post(
+                _SCHEDULES, json=builder.request(due_ms=due_ms, thread_id=thread_id)
+            )
+            assert created.status_code == status.HTTP_200_OK, created.text
+        assert asyncio.run(builder.admit(now_ms=due_ms)) == 2
+        path = f"{_RUNS}/pending"
+        runs = PendingScheduleRunsResponse.model_validate_json(client.get(path).content).runs
+        assert len(runs) == 2
+        asyncio.run(_corrupt(runs[0].occurrence.occurrence_id))
+        remaining = client.get(path)
+        assert remaining.status_code == status.HTTP_200_OK, remaining.text
+        assert PendingScheduleRunsResponse.model_validate_json(remaining.content).runs == runs[1:]
+        schedules = SchedulesResponse.model_validate_json(client.get(_SCHEDULES).content).schedules
+        statuses = {
+            row.last_occurrence.occurrence_id: str(row.last_occurrence.status)
+            for row in schedules
+            if row.last_occurrence is not None
+        }
+        assert statuses == {
+            runs[0].occurrence.occurrence_id: "blocked",
+            runs[1].occurrence.occurrence_id: "waiting_executor",
+        }
+
+
+def test_transport_error_before_dag_launch_blocks_without_skipping_the_next_tick(
+    tmp_path: Path,
+) -> None:
+    """Forge being down launches nothing, so the write DAG schedule keeps ticking."""
+    workspace_id = str(uuid4())
+    launches: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.startswith("/api/v1/commands/"):
+            raise httpx.ConnectError("Forge is restarting", request=request)
+        if request.url.path.endswith("/dag-runs/launch"):
+            launches.append(request.url.path)
+        return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "unhandled"})
+
+    builder = ScheduledTestBuilder(root=tmp_path)
+    action: JsonObject = json.loads(
+        build_dag_action_json(workspace_id=workspace_id, workspace_host_path=str(tmp_path))
+    )
+    dag_request = action["request"]
+    assert isinstance(dag_request, dict)
+    dag_request["approval_mode"] = "approve_for_me"
+    payload = builder.request(due_ms=now_epoch_ms())
+    payload["workspace_id"] = workspace_id
+    payload["trigger"] = {"kind": "cron", "cron_expression": "0 0 1 1 *", "timezone": "UTC"}
+    payload["action"] = action
+    with builder.daemon_client(handler=handler, runner_config_handler=None) as client:
+        created = client.post(_SCHEDULES, json=payload)
+        assert created.status_code == status.HTTP_200_OK, created.text
+        schedule = SchedulesResponse.model_validate_json(created.content).schedules[0]
+        client.post(
+            f"{_SCHEDULES}/{schedule.schedule_id}/run-now", json={"request_id": str(uuid4())}
+        )
+        first = _wait_for_terminal_occurrence(client=client)
+        assert str(first.status) == "blocked", first.error
+        assert schedule.next_run_at_ms is not None
+        assert asyncio.run(builder.admit(now_ms=schedule.next_run_at_ms)) == 1
+        after = SchedulesResponse.model_validate_json(client.get(_SCHEDULES).content).schedules[0]
+        assert after.last_occurrence is not None
+        assert after.last_occurrence.occurrence_id != first.occurrence_id
+        assert str(after.last_occurrence.status) != "skipped"
+    assert launches == []
 
 
 def test_delete_schedule_prunes_dependent_occurrences_without_touching_others(

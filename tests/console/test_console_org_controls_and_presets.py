@@ -7,10 +7,10 @@ from uuid import uuid4
 import httpx
 import pytest
 from fastapi import status
-from fastapi.testclient import TestClient
 
 from app.shared.types.base_types import JsonObject, JsonValue
 from app.shared.types.json_contract import decode_json
+from tests.shared.console_test_helpers import call_mcp_tool
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
 
 _ORG_ID = "00000000-0000-7000-8000-000000000701"
@@ -36,14 +36,13 @@ def _profile_wire(
     model_id: str,
     effort: str,
     persona_skill_id: str | None,
-    request_id: str | None = None,
+    request_id: str,
     revision: int = 1,
 ) -> JsonObject:
     """Build a strict Orchestration ProfileResponse wire payload."""
-    resolved_req = request_id or f"00000000-0000-7000-8999-{profile_id[-12:]}"
     return {
         "profileId": profile_id,
-        "requestId": resolved_req,
+        "requestId": request_id,
         "stableName": f"profile-{profile_id[-4:]}",
         "displayName": display_name,
         "providerFamily": "unbound",
@@ -210,27 +209,6 @@ def _ledger_wire(
     }
 
 
-def _call_mcp(
-    client: TestClient,
-    *,
-    name: str,
-    arguments: dict[str, JsonValue],
-) -> tuple[bool, str]:
-    """Invoke POST /mcp tools/call and return (isError, text)."""
-    reply = client.post(
-        "/mcp",
-        json={
-            "jsonrpc": "2.0",
-            "id": name,
-            "method": "tools/call",
-            "params": {"name": name, "arguments": arguments},
-        },
-    )
-    assert reply.status_code == status.HTTP_200_OK, reply.text
-    payload = reply.json()["result"]
-    return bool(payload["isError"]), str(payload["content"][0]["text"])
-
-
 def test_org_controls_fail_closed_on_run_list_and_partial_abort_failures(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -364,7 +342,7 @@ def test_org_controls_fail_closed_on_run_list_and_partial_abort_failures(
         assert aborted_runs == [_DAG_RUN_ACTIVE_A]
 
         abort_error = True
-        is_error, delete_error = _call_mcp(
+        is_error, delete_error = call_mcp_tool(
             client,
             name="heterarchy_delete_organization_team",
             arguments={
@@ -784,6 +762,7 @@ def test_org_stop_cascade_delete_ceo_room_and_org_presets(
                     model_id="claude-fable-5-2",
                     effort="high",
                     persona_skill_id="persona-quant-ceo",
+                    request_id="00000000-0000-7000-8999-000000000731",
                 ),
             )
         if request.method == "POST" and path == "/internal/v1/agent-profiles":
@@ -817,6 +796,7 @@ def test_org_stop_cascade_delete_ceo_room_and_org_presets(
                 json=[
                     _profile_wire(
                         profile_id=_MEMBER_1_ID,
+                        request_id="00000000-0000-7000-8999-000000000732",
                         display_name="스카우트",
                         cli_engine="claude",
                         model_id="claude-haiku-5-5",
@@ -825,6 +805,7 @@ def test_org_stop_cascade_delete_ceo_room_and_org_presets(
                     ),
                     _profile_wire(
                         profile_id=_MEMBER_2_ID,
+                        request_id="00000000-0000-7000-8999-000000000733",
                         display_name="설계자",
                         cli_engine="agy",
                         model_id="gemini-4-neon",
@@ -987,7 +968,7 @@ def test_org_stop_cascade_delete_ceo_room_and_org_presets(
         assert stop_team_resp.json()["aborted_dag_run_ids"] == [_DAG_RUN_ACTIVE_A]
 
         # 2. Organization-wide stop via MCP
-        is_err, raw_stop = _call_mcp(
+        is_err, raw_stop = call_mcp_tool(
             client,
             name="heterarchy_stop_organization",
             arguments={"organization_id": _ORG_ID, "pause_schedules": True},

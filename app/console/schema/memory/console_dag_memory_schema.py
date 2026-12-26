@@ -6,6 +6,7 @@ from pydantic import Field, JsonValue, model_validator
 
 from app.console.schema.discussion.console_discussion_schema import DiscussionAdrReceiptSchema
 from app.console.schema.types.console_memory_types import (
+    WireAlexandriaNoteType,
     WireMemoryAdmissionDisposition,
     WireMemoryDeferredDecisionAction,
     WireMemoryDeferredResolutionStatus,
@@ -47,8 +48,6 @@ def _validate_vault_relative_path(*, raw_path: str, label: str) -> None:
     Args:
         raw_path: Candidate Vault-relative Markdown path.
         label: Field label included in validation errors.
-    Return:
-        None.
     """
     require_non_blank_str(value=raw_path, label=label)
     reject_control_chars(value=raw_path, allow_newlines=False, label=label)
@@ -56,18 +55,15 @@ def _validate_vault_relative_path(*, raw_path: str, label: str) -> None:
         raise ValueError(f"{label} must be a clean Vault-relative POSIX path")
 
 
-def _validate_candidate_inputs(*, candidate: DagMemoryCandidateInputSchema) -> None:
+def _validate_candidate_inputs(*, candidate: StoredDagMemoryCandidateSchema) -> None:
     """Reject blank fields, control characters, or malformed target paths on one candidate.
 
     Args:
-        candidate: Parsed DagMemoryCandidateInputSchema awaiting semantic validation.
-    Return:
-        None.
+        candidate: Parsed candidate awaiting semantic validation.
     """
     require_non_blank_str(value=candidate.title, label="candidate.title")
     require_non_blank_str(value=candidate.markdown_body, label="candidate.markdownBody")
     require_non_blank_str(value=candidate.rationale, label="candidate.rationale")
-    require_non_blank_str(value=candidate.alexandria_type, label="candidate.alexandriaType")
     _validate_vault_relative_path(raw_path=candidate.target_path, label="candidate.targetPath")
 
 
@@ -76,8 +72,6 @@ def _validate_optional_vault_path(*, target_path: str | None) -> None:
 
     Args:
         target_path: Optional operator-supplied Vault-relative path override.
-    Return:
-        None.
     """
     if target_path is None:
         return
@@ -89,8 +83,6 @@ def _validate_unique_candidate_slugs(*, candidates: list[DagMemoryCandidateInput
 
     Args:
         candidates: Candidate list supplied for a single DAG run settlement.
-    Return:
-        None.
     """
     seen: set[str] = set()
     for item in candidates:
@@ -145,8 +137,8 @@ class MemoryProvenanceSchema(StrictSchemaModel):
         return result
 
 
-class DagMemoryCandidateInputSchema(StrictSchemaModel):
-    """One settlement memory extraction candidate tagged with three-tier admission disposition."""
+class StoredDagMemoryCandidateSchema(StrictSchemaModel):
+    """One staged candidate; rows stored before the note type was narrowed hold any string."""
 
     candidate_slug: Annotated[
         str,
@@ -208,8 +200,6 @@ class DagMemoryCandidateInputSchema(StrictSchemaModel):
         str,
         Field(
             alias="alexandriaType",
-            min_length=1,
-            max_length=64,
             description="Alexandria note type for auto-admitted or promoted notes.",
         ),
     ]
@@ -234,11 +224,23 @@ class DagMemoryCandidateInputSchema(StrictSchemaModel):
         Args:
             None.
         Return:
-            Validated DagMemoryCandidateInputSchema instance.
+            Validated candidate instance.
         """
         _validate_candidate_inputs(candidate=self)
         result = self
         return result
+
+
+class DagMemoryCandidateInputSchema(StoredDagMemoryCandidateSchema):
+    """One settlement memory extraction candidate tagged with three-tier admission disposition."""
+
+    alexandria_type: Annotated[
+        WireAlexandriaNoteType,
+        Field(
+            alias="alexandriaType",
+            description="Alexandria note type for auto-admitted or promoted notes.",
+        ),
+    ]
 
 
 class AdmitDagSettlementMemoryRequest(StrictSchemaModel):

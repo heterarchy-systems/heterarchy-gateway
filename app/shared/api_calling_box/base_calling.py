@@ -10,7 +10,6 @@ from pydantic import ValidationError
 
 from app.shared.exception import BaseExcept
 from app.shared.ingredient_element.gateway.request_trace_enums import (
-    FailureScenario,
     UpstreamOutcome,
 )
 from app.shared.tracing.request_trace import RequestTrace
@@ -18,7 +17,6 @@ from app.shared.types.base_types import JsonValue
 from app.shared.types.http_types import is_http_error_status
 from app.shared.types.json_contract import decode_json, encode_json
 from app.shared.types.upstream_exchange import (
-    DEFAULT_UPSTREAM_EXCHANGE_POLICY,
     UpstreamExchangePolicy,
     UpstreamJsonExchange,
 )
@@ -47,22 +45,6 @@ class _UnsupportedResponseEncodingError(ValueError):
     """Signal that an upstream response used unsupported content encoding."""
 
 
-_FAILURE_RESPONSES: dict[tuple[FailureScenario | None, str], tuple[int, bytes]] = {
-    (FailureScenario.FORGE_500, "forge"): (
-        status.HTTP_500_INTERNAL_SERVER_ERROR,
-        b'{"message":"Simulated Forge error"}',
-    ),
-    (FailureScenario.INVALID_JSON, "forge"): (status.HTTP_200_OK, b"{invalid json"),
-}
-_FAILURE_EXCEPTIONS: dict[tuple[FailureScenario | None, str], type[httpx.RequestError]] = {
-    (FailureScenario.FORGE_TIMEOUT, "forge"): httpx.ReadTimeout,
-    (FailureScenario.ORCHESTRATION_UNAVAILABLE, "orchestration"): httpx.ConnectError,
-}
-_FAILURE_DELAYS: dict[tuple[FailureScenario | None, str], float] = {
-    (FailureScenario.SLOW_FORGE_3S, "forge"): 3.0,
-}
-
-
 async def provide_http_client(
     timeout_seconds: float,
     max_connections: int,
@@ -88,8 +70,7 @@ class BaseCalling:
         client: httpx.AsyncClient,
         base_url: str,
         service_name: str,
-        trace: RequestTrace | None = None,
-        failure_scenario: FailureScenario | None = None,
+        trace: RequestTrace | None,
         *,
         authorization: str | None,
     ) -> None:
@@ -100,7 +81,6 @@ class BaseCalling:
             base_url: Root URL for the upstream API.
             service_name: Name used in request traces.
             trace: Optional request-scoped trace recorder.
-            failure_scenario: Optional development failure injection.
             authorization: Optional request-scoped downstream authorization value.
         Return:
             None.
@@ -109,7 +89,6 @@ class BaseCalling:
         self._base_url = base_url.rstrip("/")
         self._service_name = service_name
         self._trace = trace
-        self._failure_scenario = failure_scenario
         self._authorization = authorization
 
     def authorization_present(self) -> bool:
@@ -128,9 +107,9 @@ class BaseCalling:
         method: str,
         path: str,
         *,
-        params: Mapping[str, str] | None = None,
-        body: Mapping[str, JsonValue] | None = None,
-        policy: UpstreamExchangePolicy = DEFAULT_UPSTREAM_EXCHANGE_POLICY,
+        params: Mapping[str, str] | None,
+        body: Mapping[str, JsonValue] | None,
+        policy: UpstreamExchangePolicy,
     ) -> UpstreamJsonExchange:
         """Send one JSON exchange while preserving its HTTP status and root value.
 
@@ -333,10 +312,10 @@ class BaseCalling:
         self,
         method: str,
         path: str,
-        params: Mapping[str, str] | None = None,
-        body: Mapping[str, JsonValue] | None = None,
+        params: Mapping[str, str] | None,
+        body: Mapping[str, JsonValue] | None,
         *,
-        policy: UpstreamExchangePolicy = DEFAULT_UPSTREAM_EXCHANGE_POLICY,
+        policy: UpstreamExchangePolicy,
     ) -> httpx.Response:
         """Send an upstream request and capture its raw response and timing.
 
@@ -420,7 +399,7 @@ class BaseCalling:
         body: Mapping[str, JsonValue] | None,
         policy: UpstreamExchangePolicy,
     ) -> httpx.Response:
-        """Send an actual request or its configured failure response.
+        """Send one upstream request and buffer its response within the byte bound.
 
         Args:
             method: HTTP method to send.
@@ -428,15 +407,12 @@ class BaseCalling:
             params: Optional query parameters.
             body: Optional JSON request body.
         Return:
-            HTTP response from upstream or failure simulator.
+            Buffered upstream HTTP response.
         """
-        response = await self._apply_failure_scenario(method=method, path=path)
-        if response is None:
-            request = self._build_http_request(
-                method=method, path=path, params=params, body=body, policy=policy
-            )
-            response = await self._client.send(request, stream=True, auth=None)
-
+        request = self._build_http_request(
+            method=method, path=path, params=params, body=body, policy=policy
+        )
+        response = await self._client.send(request, stream=True, auth=None)
         try:
             response_content = await self._read_bounded_response(
                 response=response,
@@ -574,30 +550,3 @@ class BaseCalling:
             content.extend(chunk)
         result = bytes(content)
         return result
-
-    async def _apply_failure_scenario(
-        self,
-        method: str,
-        path: str,
-    ) -> httpx.Response | None:
-        """Return the selected mock response or raise a transport failure.
-
-        Args:
-            method: HTTP method for the outbound request.
-            path: Relative upstream request path.
-        Return:
-            Mock response when the scenario represents an HTTP response.
-        """
-        scenario_key = (self._failure_scenario, self._service_name)
-        delay_seconds = _FAILURE_DELAYS.get(scenario_key, 0.0)
-        await asyncio.sleep(delay_seconds)
-        request = httpx.Request(method, f"{self._base_url}{path}")
-        response_config = _FAILURE_RESPONSES.get(scenario_key)
-        if response_config is not None:
-            status_code, content = response_config
-            response = httpx.Response(status_code, content=content, request=request)
-            return response
-        exception_type = _FAILURE_EXCEPTIONS.get(scenario_key)
-        if exception_type is not None:
-            raise exception_type(f"Simulated {self._service_name} transport failure")
-        return None

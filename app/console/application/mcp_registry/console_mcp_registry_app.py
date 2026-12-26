@@ -83,8 +83,6 @@ async def _upsert_server_row(
         server_id: Validated canonical server identifier slug.
         request: Validated MCP server registration request.
         excluded_build_root: Optional active excluded build root path.
-    Return:
-        None.
     """
     display_name = (
         request.display_name.strip()
@@ -258,22 +256,20 @@ def _mcp_probe_response(
 
 def _persisted_mcp_probe_status(
     *,
-    server: ConsoleMcpServerItem | None,
+    server: ConsoleMcpServerItem,
     workspace_id: UUID | None,
     excluded_build_root: str | None,
 ) -> McpDiagnosticProbeStatusEnum | None:
     """Classify persisted eligibility and workspace scope before contacting Runner.
 
     Args:
-        server: Exact persisted catalog row, or None when the ID is not registered.
+        server: Exact persisted catalog row.
         workspace_id: Optional selected workspace UUID.
         excluded_build_root: Persisted exclusion used by Runner eligibility checks.
     Return:
         Disabled or not_synced status, or None when one Runner check is allowed.
     """
-    if server is None:
-        result = McpDiagnosticProbeStatusEnum.NOT_SYNCED
-    elif not server.enabled:
+    if not server.enabled:
         result = McpDiagnosticProbeStatusEnum.DISABLED
     elif (
         server.scope == McpScopeEnum.WORKSPACE
@@ -390,7 +386,6 @@ async def _run_persisted_mcp_probe(
             server_id=server_id,
             workspace_id=str(workspace_id) if workspace_id is not None else None,
             body=validate_json_object(value=payloads[0]),
-            timeout_seconds=100.0,
         )
         decoded = _decode_mcp_probe_exchange(server_id=server_id, exchange=exchange)
         result = await _resolve_https_probe_if_unverified(
@@ -417,10 +412,10 @@ class ConsoleMcpCatalogReadApplication:
     async def list_registry(
         self,
         *,
-        workspace_id: UUID | None = None,
+        workspace_id: UUID | None,
         include_discovered: bool = False,
         runner_sync_status: McpRunnerSyncStatusEnum = McpRunnerSyncStatusEnum.NOT_CHECKED,
-        runner_sync_snapshot_hash: str | None = None,
+        runner_sync_snapshot_hash: str | None,
     ) -> ConsoleMcpRegistryResponse:
         """List registered MCP servers (optionally workspace-filtered) and discovered candidates.
 
@@ -647,6 +642,7 @@ class ConsoleMcpCatalogMutationApplication:
         result = await ConsoleMcpCatalogReadApplication(session=self._session).list_registry(
             runner_sync_status=runner_sync_status,
             runner_sync_snapshot_hash=runner_sync_snapshot_hash,
+            workspace_id=None,
         )
         return result
 
@@ -683,6 +679,7 @@ class ConsoleMcpCatalogMutationApplication:
         result = await ConsoleMcpCatalogReadApplication(session=self._session).list_registry(
             runner_sync_status=runner_sync_status,
             runner_sync_snapshot_hash=runner_sync_snapshot_hash,
+            workspace_id=None,
         )
         return result
 
@@ -708,5 +705,6 @@ class ConsoleMcpCatalogMutationApplication:
         result = await ConsoleMcpCatalogReadApplication(session=self._session).list_registry(
             runner_sync_status=runner_sync_status,
             runner_sync_snapshot_hash=runner_sync_snapshot_hash,
+            workspace_id=None,
         )
         return result

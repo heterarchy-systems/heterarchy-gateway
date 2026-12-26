@@ -68,8 +68,6 @@ async def save_broker_settings(*, session: AsyncSession, settings: StoredBrokerS
     Args:
         session: Open async console database session.
         settings: Settings to persist.
-    Return:
-        None.
     """
     nodes_json = encode_json(
         value=[model_to_json_value(model=node) for node in settings.cluster_nodes]
@@ -181,6 +179,8 @@ async def readback_orchestration_broker_config(
             method="GET",
             path="/internal/v1/broker-config",
             policy=_SYNC_EXCHANGE_POLICY,
+            params=None,
+            body=None,
         )
     except OrchestrationExcept as error:
         if error.code == "orchestration_invalid_payload":
@@ -215,6 +215,7 @@ async def forward_broker_settings(
             path="/internal/v1/broker-config",
             body=validate_json_object(value=build_orchestration_broker_payload(settings=settings)),
             policy=_SYNC_EXCHANGE_POLICY,
+            params=None,
         )
     except OrchestrationExcept as error:
         return f"failed: orchestration unreachable ({error.code})"
@@ -227,7 +228,7 @@ async def probe_broker_settings(
     settings: StoredBrokerSettings,
     sync_status: str,
     orchestration_calling: OrchestrationCalling,
-    broker_probe_loopback_host: str | None = None,
+    broker_probe_loopback_host: str | None,
 ) -> BrokerSettingsResponse:
     """Probe every active node, attempt upstream readback and build the settings response.
 
@@ -347,20 +348,18 @@ async def _probe_and_invalidate(
         orchestration_calling=orchestration_calling,
         broker_probe_loopback_host=broker_probe_loopback_host,
     )
-    if cache_store.pool.config.enabled:
-        keys = tuple(
-            dict.fromkeys(
-                _broker_read_cache_key(
-                    settings=snap,
-                    broker_probe_loopback_host=broker_probe_loopback_host,
-                    has_orchestration_auth=auth,
-                )
-                for snap in evict_snapshots
-                for auth in (False, True)
+    keys = tuple(
+        dict.fromkeys(
+            _broker_read_cache_key(
+                settings=snap,
+                broker_probe_loopback_host=broker_probe_loopback_host,
+                has_orchestration_auth=auth,
             )
+            for snap in evict_snapshots
+            for auth in (False, True)
         )
-        if keys:
-            await cache_store.delete_keys(keys=keys)
+    )
+    await cache_store.delete_keys(keys=keys)
     return probed
 
 
@@ -391,8 +390,6 @@ async def _read_broker_settings_cached(
             broker_probe_loopback_host=broker_probe_loopback_host,
         )
 
-    if not cache_store.pool.config.enabled:
-        return await _probe_live()
     cache_key = _broker_read_cache_key(
         settings=settings,
         broker_probe_loopback_host=broker_probe_loopback_host,
@@ -406,6 +403,7 @@ async def _read_broker_settings_cached(
         key=cache_key,
         ttl_seconds=int(ConsoleBrokerBudgetEnum.PROBE_CACHE_TTL_SECONDS),
         compute=_compute_json,
+        should_cache=None,
     )
     try:
         return BrokerSettingsResponse.model_validate_json(cached_json)
@@ -433,6 +431,7 @@ async def _request_broker_owner_recovery(
             path="/internal/v1/broker-config/recover-owner",
             body=None,
             policy=_SYNC_EXCHANGE_POLICY,
+            params=None,
         )
     except OrchestrationExcept as error:
         raise console_conflict_error(
@@ -464,7 +463,7 @@ class ConsoleBrokerApplication:
         session: AsyncSession,
         orchestration_calling: OrchestrationCalling,
         cache_store: RedisCacheStore,
-        broker_probe_loopback_host: str | None = None,
+        broker_probe_loopback_host: str | None,
     ) -> None:
         """Bind the request-scoped database session, Orchestration caller, and cache store.
 

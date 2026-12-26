@@ -51,8 +51,6 @@ def _validate_optional_role_effects(*, effects: ModelRecommendedEffectsSchema) -
 
     Args:
         effects: ModelRecommendedEffectsSchema containing optional Wave 1 role entries.
-    Return:
-        None.
     """
     optional_pairs: tuple[tuple[str, str | None], ...] = (
         ("RESEARCHER", effects.researcher),

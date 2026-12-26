@@ -4,6 +4,7 @@ from collections.abc import Awaitable, Callable, MutableMapping
 from dataclasses import dataclass
 from types import UnionType
 
+import httpx
 from fastapi import status
 from pydantic import BaseModel
 from typing_extensions import TypedDict
@@ -55,6 +56,24 @@ def is_http_busy_status(*, status_code: int) -> bool:
         True for HTTP 429 Too Many Requests or HTTP 503 Service Unavailable.
     """
     result = status_code in _BUSY_HTTP_STATUSES
+    return result
+
+
+async def read_response_prefix(*, response: httpx.Response, max_bytes: int) -> bytes:
+    """Read at most ``max_bytes`` of an open streaming response.
+
+    Args:
+        response: Open streaming HTTP response owned by the caller.
+        max_bytes: Largest body prefix to buffer.
+    Return:
+        Body prefix of at most ``max_bytes`` bytes.
+    """
+    prefix = bytearray()
+    async for chunk in response.aiter_bytes():
+        prefix.extend(chunk[: max_bytes - len(prefix)])
+        if len(prefix) >= max_bytes:
+            break
+    result = bytes(prefix)
     return result
 
 

@@ -28,19 +28,13 @@ from app.console.utils.notification_mutation_utils import (
 from app.console.utils.notification_reconcile_utils import (
     reconcile_missed_discussion_completions,
 )
-from app.console.utils.redis_resp_client import (
-    RedisEndpoint,
-    RedisRespError,
-    RespValue,
-    execute_redis_pipeline,
-    parse_redis_endpoint,
-)
 from app.console.utils.time_utils import now_epoch_ms
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.ingredient_element.gateway.console_notification_enums import (
     ConsoleNotificationBudgetEnum,
 )
 from app.shared.redis.redis_pool import RedisConnectionPool
+from app.shared.redis.resp_wire import RedisRespError, RespValue
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -48,8 +42,6 @@ _LOGGER = logging.getLogger(__name__)
 def notification_command_timeout_seconds() -> float:
     """Return the bounded Redis command socket timeout in seconds.
 
-    Args:
-        None.
     Return:
         Timeout in seconds.
     """
@@ -71,7 +63,6 @@ def _extract_string_list(*, frame: RespValue) -> list[str]:
 
 async def load_active_notification_items(
     *,
-    endpoint: RedisEndpoint,
     namespace: NotificationRecipientNamespace,
     now_ms: int,
     redis_pool: RedisConnectionPool,
@@ -79,7 +70,6 @@ async def load_active_notification_items(
     """Prune expired index entries and load active notifications within 3-day retention.
 
     Args:
-        endpoint: Parsed Redis TCP endpoint.
         namespace: Isolated recipient Redis namespace.
         now_ms: Current Unix timestamp in milliseconds.
         redis_pool: Shared RedisConnectionPool for socket reuse.
@@ -91,21 +81,18 @@ async def load_active_notification_items(
     index_key = namespace.index_key
     timeout = notification_command_timeout_seconds()
 
-    replies = await execute_redis_pipeline(
-        endpoint=endpoint,
+    replies = await redis_pool.execute_pipeline(
         commands=(
             ("ZREMRANGEBYSCORE", index_key, "-inf", str(cutoff_ms)),
             ("ZREVRANGE", index_key, "0", str(max_index)),
         ),
         timeout_seconds=timeout,
-        redis_pool=redis_pool,
     )
     ids: list[str] = _extract_string_list(frame=replies[1]) if len(replies) >= 2 else []
     if not ids:
         return []
 
-    mget_reply = await execute_redis_pipeline(
-        endpoint=endpoint,
+    mget_reply = await redis_pool.execute_pipeline(
         commands=(
             (
                 "MGET",
@@ -113,7 +100,6 @@ async def load_active_notification_items(
             ),
         ),
         timeout_seconds=timeout,
-        redis_pool=redis_pool,
     )
     raw_values = mget_reply[0] if mget_reply else None
     if not isinstance(raw_values, list):
@@ -133,18 +119,15 @@ async def load_active_notification_items(
             stale_ids.append(item_id)
 
     if stale_ids:
-        await execute_redis_pipeline(
-            endpoint=endpoint,
+        await redis_pool.execute_pipeline(
             commands=(("ZREM", index_key, *stale_ids),),
             timeout_seconds=timeout,
-            redis_pool=redis_pool,
         )
     return items
 
 
 async def load_active_notification_items_and_revision(
     *,
-    endpoint: RedisEndpoint,
     namespace: NotificationRecipientNamespace,
     now_ms: int,
     redis_pool: RedisConnectionPool,
@@ -152,7 +135,6 @@ async def load_active_notification_items_and_revision(
     """Load active notifications alongside the current durable mutation revision.
 
     Args:
-        endpoint: Parsed Redis TCP endpoint.
         namespace: Isolated recipient Redis namespace.
         now_ms: Current Unix epoch milliseconds.
         redis_pool: Shared RedisConnectionPool for socket reuse.
@@ -161,19 +143,16 @@ async def load_active_notification_items_and_revision(
     """
     for _attempt in range(int(ConsoleNotificationBudgetEnum.CAS_MAX_RETRIES)):
         revision_before = await read_notification_revision(
-            endpoint=endpoint,
             namespace=namespace,
             timeout_seconds=notification_command_timeout_seconds(),
             redis_pool=redis_pool,
         )
         items = await load_active_notification_items(
-            endpoint=endpoint,
             namespace=namespace,
             now_ms=now_ms,
             redis_pool=redis_pool,
         )
         revision_after = await read_notification_revision(
-            endpoint=endpoint,
             namespace=namespace,
             timeout_seconds=notification_command_timeout_seconds(),
             redis_pool=redis_pool,
@@ -187,7 +166,6 @@ async def load_active_notification_items_and_revision(
 
 async def count_unread_after_mutation(
     *,
-    endpoint: RedisEndpoint,
     namespace: NotificationRecipientNamespace,
     now_ms: int,
     redis_pool: RedisConnectionPool,
@@ -195,7 +173,6 @@ async def count_unread_after_mutation(
     """Count remaining unread notifications cleanly after an atomic mutation commits.
 
     Args:
-        endpoint: Parsed Redis TCP endpoint.
         namespace: Isolated recipient Redis namespace.
         now_ms: Current Unix epoch milliseconds.
         redis_pool: Shared RedisConnectionPool for socket reuse.
@@ -204,7 +181,6 @@ async def count_unread_after_mutation(
     """
     try:
         items = await load_active_notification_items(
-            endpoint=endpoint,
             namespace=namespace,
             now_ms=now_ms,
             redis_pool=redis_pool,
@@ -218,7 +194,6 @@ async def count_unread_after_mutation(
 
 async def load_reconciled_notification_snapshot(
     *,
-    endpoint: RedisEndpoint,
     namespace: NotificationRecipientNamespace,
     orchestration_calling: OrchestrationCalling,
     redis_pool: RedisConnectionPool,
@@ -226,7 +201,6 @@ async def load_reconciled_notification_snapshot(
     """Reconcile missed completions when possible and load active notifications plus revision.
 
     Args:
-        endpoint: Parsed Redis TCP endpoint.
         namespace: Isolated recipient Redis namespace.
         orchestration_calling: Orchestration caller for missed-completion backfill.
         redis_pool: Shared RedisConnectionPool for socket reuse.
@@ -236,15 +210,14 @@ async def load_reconciled_notification_snapshot(
     now_ms = now_epoch_ms()
     try:
         await reconcile_missed_discussion_completions(
-            endpoint=endpoint,
             orchestration_calling=orchestration_calling,
             now_ms=now_ms,
             timeout_seconds=notification_command_timeout_seconds(),
             redis_pool=redis_pool,
             namespace=namespace,
+            publish_pubsub=False,
         )
         loaded_items, revision = await load_active_notification_items_and_revision(
-            endpoint=endpoint,
             namespace=namespace,
             now_ms=now_ms,
             redis_pool=redis_pool,
@@ -261,22 +234,19 @@ class ConsoleNotificationReadApplication:
     def __init__(
         self,
         *,
-        redis_url: str,
         orchestration_calling: OrchestrationCalling,
         redis_pool: RedisConnectionPool,
-        recipient_id: str | None = None,
+        recipient_id: str,
     ) -> None:
         """Bind Redis endpoint, Orchestration backfill caller, pool, and recipient scope.
 
         Args:
-            redis_url: Validated redis:// endpoint string.
             orchestration_calling: Orchestration client for missed-completion backfill.
             redis_pool: Shared RedisConnectionPool for socket reuse.
-            recipient_id: Optional opaque recipient identifier isolating Redis keys and Pub/Sub.
+            recipient_id: Opaque recipient identifier isolating Redis keys and Pub/Sub.
         Return:
             None.
         """
-        self._endpoint = parse_redis_endpoint(redis_url=redis_url)
         self._orchestration_calling = orchestration_calling
         self._namespace = build_recipient_namespace(recipient_id=recipient_id)
         self._redis_pool = redis_pool
@@ -292,7 +262,6 @@ class ConsoleNotificationReadApplication:
             Tuple ``(ConsoleNotificationListResponse, durable_revision)``.
         """
         loaded_items, revision, redis_connected = await load_reconciled_notification_snapshot(
-            endpoint=self._endpoint,
             namespace=self._namespace,
             orchestration_calling=self._orchestration_calling,
             redis_pool=self._redis_pool,
@@ -314,20 +283,17 @@ class ConsoleNotificationMutationApplication:
     def __init__(
         self,
         *,
-        redis_url: str,
         redis_pool: RedisConnectionPool,
-        recipient_id: str | None = None,
+        recipient_id: str,
     ) -> None:
         """Bind the configured Redis endpoint, pool, and recipient scope.
 
         Args:
-            redis_url: Validated redis:// endpoint string.
             redis_pool: Shared RedisConnectionPool for socket reuse.
-            recipient_id: Optional opaque recipient identifier isolating Redis keys and Pub/Sub.
+            recipient_id: Opaque recipient identifier isolating Redis keys and Pub/Sub.
         Return:
             None.
         """
-        self._endpoint = parse_redis_endpoint(redis_url=redis_url)
         self._namespace = build_recipient_namespace(recipient_id=recipient_id)
         self._redis_pool = redis_pool
 
@@ -344,7 +310,6 @@ class ConsoleNotificationMutationApplication:
             Created or idempotently merged ConsoleNotificationItem.
         """
         result = await publish_notification_with_dedupe(
-            endpoint=self._endpoint,
             request=request,
             now_ms=now_epoch_ms(),
             timeout_seconds=notification_command_timeout_seconds(),
@@ -364,7 +329,6 @@ class ConsoleNotificationMutationApplication:
         now_ms = now_epoch_ms()
         cleaned_id = notification_id.strip()
         await mark_single_item_read_atomically(
-            endpoint=self._endpoint,
             notification_id=cleaned_id,
             now_ms=now_ms,
             timeout_seconds=notification_command_timeout_seconds(),
@@ -372,7 +336,6 @@ class ConsoleNotificationMutationApplication:
             namespace=self._namespace,
         )
         unread = await count_unread_after_mutation(
-            endpoint=self._endpoint,
             namespace=self._namespace,
             now_ms=now_ms,
             redis_pool=self._redis_pool,
@@ -395,7 +358,6 @@ class ConsoleNotificationMutationApplication:
         now_ms = now_epoch_ms()
         try:
             active_items = await load_active_notification_items(
-                endpoint=self._endpoint,
                 namespace=self._namespace,
                 now_ms=now_ms,
                 redis_pool=self._redis_pool,
@@ -405,7 +367,6 @@ class ConsoleNotificationMutationApplication:
                 detail="Notification Redis store is unavailable for mark-all-read"
             ) from error
         unread = await mark_all_unread_atomically(
-            endpoint=self._endpoint,
             active_ids=[item.id for item in active_items],
             now_ms=now_ms,
             timeout_seconds=notification_command_timeout_seconds(),
@@ -434,7 +395,6 @@ class ConsoleNotificationMutationApplication:
         now_ms = now_epoch_ms()
         cleaned_id = notification_id.strip()
         await delete_notification_with_tombstone(
-            endpoint=self._endpoint,
             cleaned_id=cleaned_id,
             now_ms=now_ms,
             timeout_seconds=notification_command_timeout_seconds(),
@@ -442,7 +402,6 @@ class ConsoleNotificationMutationApplication:
             namespace=self._namespace,
         )
         unread = await count_unread_after_mutation(
-            endpoint=self._endpoint,
             namespace=self._namespace,
             now_ms=now_ms,
             redis_pool=self._redis_pool,
@@ -463,7 +422,6 @@ class ConsoleNotificationMutationApplication:
             ConsoleNotificationMutationResponse with unreadCount=0.
         """
         await clear_all_notifications_with_tombstones(
-            endpoint=self._endpoint,
             now_ms=now_epoch_ms(),
             timeout_seconds=notification_command_timeout_seconds(),
             redis_pool=self._redis_pool,

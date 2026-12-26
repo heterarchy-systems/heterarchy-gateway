@@ -31,28 +31,13 @@ from app.orchestration.schema.dag_run.orchestration_dag_run_turn_schema import (
     SwitchDagRunMemberModelRequest,
 )
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
-from app.shared.types.upstream_exchange import UpstreamExchangePolicy
 
-
-def build_dispatch_exchange_policy(
-    request: DispatchDagRunTurnRequest,
-    timeout_floor_seconds: float,
-) -> UpstreamExchangePolicy:
-    """Build request-local byte bounds without a wall-clock turn execution timeout.
-
-    Args:
-        request: Strictly validated dispatch request.
-        timeout_floor_seconds: Unused baseline retained for caller signature stability.
-    Return:
-        Policy with DAG-run byte caps and unbounded read/write turn wait.
-    """
-    _ = (request, timeout_floor_seconds)
-    result = replace(
-        ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
-        timeout_seconds=None,
-        unbounded_read_timeout=True,
-    )
-    return result
+# A member turn may run for hours, so only its byte bounds are limited.
+DAG_RUN_DISPATCH_EXCHANGE_POLICY = replace(
+    ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
+    timeout_seconds=None,
+    unbounded_read_timeout=True,
+)
 
 
 class DagRunTurnApplication:
@@ -74,16 +59,14 @@ class DagRunTurnApplication:
         dag_run_id: UUID,
         member_id: UUID,
         request: DispatchDagRunTurnRequest,
-        timeout_floor_seconds: float,
     ) -> OrchestrationOutcomeDto[DispatchDagRunTurnResponseDict]:
-        """Dispatch one member turn under the request-local phase deadline.
+        """Dispatch one member turn without a wall-clock deadline.
 
         Args:
             workspace_id: Workspace identity selected by the route.
             dag_run_id: DAG-run identity selected by the route.
             member_id: Member identity selected by the route.
             request: Strict source-compatible dispatch request.
-            timeout_floor_seconds: Runtime-configured HTTP timeout baseline.
         Return:
             Original HTTP status and typed dispatch result or backend error.
         """
@@ -123,9 +106,9 @@ class DagRunTurnApplication:
             body=command.to_dict(),
             result_statuses=(status.HTTP_200_OK,),
             workspace_id=workspace_id,
-            exchange_policy=build_dispatch_exchange_policy(
-                request=request, timeout_floor_seconds=timeout_floor_seconds
-            ),
+            exchange_policy=DAG_RUN_DISPATCH_EXCHANGE_POLICY,
+            params=None,
+            validate_result_status=None,
         )
         return result
 
@@ -171,5 +154,7 @@ class DagRunTurnApplication:
             result_statuses=(status.HTTP_200_OK,),
             workspace_id=workspace_id,
             exchange_policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
+            params=None,
+            validate_result_status=None,
         )
         return result

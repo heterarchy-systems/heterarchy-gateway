@@ -69,6 +69,7 @@ async def list_mcp_registry_route(
     result = await ConsoleMcpCatalogReadApplication(session=session).list_registry(
         workspace_id=workspace_id,
         include_discovered=include_discovered,
+        runner_sync_snapshot_hash=None,
     )
     return result
 

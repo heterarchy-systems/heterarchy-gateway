@@ -5,9 +5,6 @@ from uuid import UUID
 
 from pydantic import Field, JsonValue, field_validator, model_validator
 
-from app.orchestration.application.inner_dto.autonomy.autonomy_scope_inner_dto import (
-    WorkspaceQueryScopeDto,
-)
 from app.orchestration.application.inner_dto.dag_run.dag_run_driver_inner_dto import (
     DagRunAcceptanceCriterionInputDto,
     DagRunCeoDelegationSpecDto,
@@ -740,18 +737,7 @@ class LaunchAutonomousDagRunRequest(StrictSchemaModel):
         Return:
             Immutable autonomous DAG-run launch command DTO.
         """
-        scope = self.scope
-        scope_dto = (
-            WorkspaceQueryScopeDto(
-                workspace_id=scope.workspace_id,
-                location_id=scope.location_id,
-                location_revision=scope.location_revision,
-                workspace_revision=scope.workspace_revision,
-                locator=scope.locator,
-            )
-            if scope is not None
-            else None
-        )
+        scope_dto = self.scope.to_inner_dto() if self.scope is not None else None
         scoped_source_dto = (
             self.scoped_source.to_inner_dto() if self.scoped_source is not None else None
         )

@@ -131,6 +131,7 @@ async def list_organization_collaborations_route(
         outcome=outcome,
         response=response,
         response_model=OrganizationCollabListResponse,
+        workspace_id=None,
     )
     return result
 
@@ -165,6 +166,7 @@ async def inspect_organization_collaboration_route(
         outcome=outcome,
         response=response,
         response_model=OrganizationCollabInspectionResponse,
+        workspace_id=None,
     )
     return result
 
@@ -202,5 +204,6 @@ async def delete_organization_collaboration_route(
         outcome=outcome,
         response=response,
         response_model=DeleteOrganizationCollabResponse,
+        workspace_id=None,
     )
     return result

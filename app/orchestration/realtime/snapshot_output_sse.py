@@ -61,7 +61,9 @@ def _encode_output_sse_frame(
         Encoded UTF-8 SSE frame terminated by a blank line.
     """
     data = encode_json(value=validate_json_object(value=payload)).decode("utf-8")
-    result = encode_sse_frame(event=event_name.value, data=data)
+    result = encode_sse_frame(
+        event=event_name.value, data=data, event_id=None, retry_ms=None, max_frame_bytes=None
+    )
     return result
 
 
@@ -181,7 +183,6 @@ class SourceSnapshotOutputStream:
                 yield SSE_KEEPALIVE_BYTES
 
         async for terminal_frame in self._stream_terminal_completion(
-            verified=verified,
             total_bytes=chunk.offset,
         ):
             yield terminal_frame
@@ -189,20 +190,18 @@ class SourceSnapshotOutputStream:
     async def _stream_terminal_completion(
         self,
         *,
-        verified: VerifiedExecutionSnapshotDto,
         total_bytes: int,
     ) -> AsyncGenerator[bytes]:
         """Poll until the source ledger reaches a terminal status, emitting keepalives.
 
         Args:
-            verified: Latest observed snapshot ledger projection.
             total_bytes: Total UTF-8 bytes streamed from the closed source output.
         Return:
             Keepalive comments followed by the terminal ``completed`` SSE frame.
         """
         snapshot_id = self._verified.snapshot_id
         workspace_id = self._verified.workspace_id
-        current = verified
+        current = self._verified
         terminal_idle_polls = 0
         while current.status not in _TERMINAL_LEDGER_STATUSES:
             await asyncio.sleep(_SOURCE_POLL_INTERVAL_SECONDS)
@@ -263,6 +262,7 @@ class SnapshotOutputStreamingResponse(DeadlineStreamingResponse):
         super().__init__(
             body=stream_relay.stream(),
             send_timeout_seconds=SnapshotOutputStreamLimitEnum.SEND_TIMEOUT_MS / 1000,
+            on_close=None,
         )
 
 

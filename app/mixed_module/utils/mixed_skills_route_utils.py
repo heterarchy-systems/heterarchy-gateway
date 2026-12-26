@@ -22,13 +22,11 @@ from app.mixed_module.utils.mixed_route_utils import (
     build_mixed_failure_response,
     build_mixed_timeout_response,
     checked_traced_query_filter,
-    enforce_failure_simulation_enabled,
     record_mixed_trace,
     start_mixed_trace,
 )
 from app.shared.api_calling_box.forge_calling import ForgeCalling
 from app.shared.filter_module.mixed_module_filter import MixedWorkspaceSkillsFilter
-from app.shared.ingredient_element.gateway.request_trace_enums import FailureScenario
 from app.shared.redis.redis_store import RedisCacheStore
 from app.shared.settings_modules.gateway_settings import GatewayRuntimeSettings
 from app.shared.tracing.request_trace import RequestTrace, TraceStore
@@ -51,7 +49,7 @@ class MixedSkillsRouteExecutor:
 
         Args:
             forge_calling: Request-scoped Forge caller carrying optional auth.
-            runtime_settings: Configured timeouts, simulation policy, and skill roots.
+            runtime_settings: Configured timeouts and skill roots.
             trace_store: Bounded request trace store.
             session: Open async console database session for local project lookup.
             cache_store: Shared RedisCacheStore for mtime-keyed skill catalog caching.
@@ -125,7 +123,6 @@ class MixedSkillsRouteExecutor:
         request: Request,
         response: Response,
         filters: MixedWorkspaceSkillsFilter,
-        failure_scenario: FailureScenario | None,
     ) -> MixedWorkspaceSkillsResponse | MixedDependencyFailureResponse:
         """Validate query/auth, resolve optional workspace via Forge or Console, and scan skills.
 
@@ -133,17 +130,10 @@ class MixedSkillsRouteExecutor:
             request: Incoming HTTP request retaining raw query parameters.
             response: HTTP response for trace and upstream failure status.
             filters: Validated query filter carrying optional ``workspaceId``.
-            failure_scenario: Optional development failure injection scenario.
         Return:
             Validated skills catalog or preserved dependency failure response.
         """
         trace = start_mixed_trace(response=response)
-        enforce_failure_simulation_enabled(
-            runtime_settings=self._runtime_settings,
-            trace_store=self._trace_store,
-            failure_scenario=failure_scenario,
-            trace=trace,
-        )
         checked = checked_traced_query_filter(
             request=request,
             filters=filters,
@@ -163,7 +153,6 @@ class MixedSkillsRouteExecutor:
             response=response,
             filters=checked,
             fallback_workspace_root=fallback_root,
-            failure_scenario=failure_scenario,
             trace=trace,
         )
         return result
@@ -174,7 +163,6 @@ class MixedSkillsRouteExecutor:
         response: Response,
         filters: MixedWorkspaceSkillsFilter,
         fallback_workspace_root: Path | None,
-        failure_scenario: FailureScenario | None,
         trace: RequestTrace,
     ) -> MixedWorkspaceSkillsResponse | MixedDependencyFailureResponse:
         """Execute bounded Forge/Console resolution and local filesystem skill scanning.
@@ -183,7 +171,6 @@ class MixedSkillsRouteExecutor:
             response: HTTP response receiving trace headers and dependency failure status.
             filters: Validated query parameters containing optional ``workspaceId``.
             fallback_workspace_root: Optional Console-registered project directory.
-            failure_scenario: Optional development failure injection header.
             trace: Bounded request trace recording upstream outcomes and stage status.
         Return:
             Validated skills catalog or preserved dependency failure response.
@@ -191,7 +178,6 @@ class MixedSkillsRouteExecutor:
         application = MixedWorkspaceSkillsApplication(
             forge_calling=self._forge_calling.with_trace(
                 trace=trace,
-                failure_scenario=failure_scenario,
             ),
             cache_store=self._cache_store,
         )
@@ -203,7 +189,6 @@ class MixedSkillsRouteExecutor:
                     global_skill_roots=tuple(self._runtime_settings.global_skill_roots),
                     plugin_skill_roots=tuple(self._runtime_settings.plugin_skill_roots),
                     fallback_workspace_root=fallback_workspace_root,
-                    bypass_cache=failure_scenario is not None,
                 )
         except MixedWorkspaceNotFoundError as error:
             trace.record_stage(name="BFF compose", started=stage_started, status="failed")

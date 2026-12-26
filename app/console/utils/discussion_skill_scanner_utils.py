@@ -18,6 +18,7 @@ from app.console.utils.discussion_skill_budget_utils import (
     build_resolved_skill_budget_entry,
     enforce_discussion_skill_token_budgets,
 )
+from app.console.utils.json_field_utils import optional_non_empty_str
 from app.console.utils.runtime_settings_utils import is_forbidden_workspace_directory
 from app.shared.ingredient_element.gateway.console_discussion_enums import (
     DiscussionBudgetEnum,
@@ -31,6 +32,7 @@ from app.shared.utils.file_safety import (
     parse_frontmatter_fields,
     read_bounded_utf8_prefix,
     read_bounded_utf8_text,
+    resolve_safe_skill_root_dir,
     sorted_confined_subdirs,
     strip_control_chars,
 )
@@ -115,18 +117,6 @@ def parse_frontmatter_name(*, text: str) -> str | None:
     return clean_name if clean_name else None
 
 
-def _resolve_safe_scan_root(*, root_path: Path, parent_bound: Path | None) -> Path | None:
-    if root_path.is_symlink() or not root_path.is_dir():
-        return None
-    try:
-        resolved = root_path.resolve(strict=True)
-    except OSError:
-        return None
-    if parent_bound is not None and not resolved.is_relative_to(parent_bound):
-        return None
-    return resolved
-
-
 def _validate_explicit_workspace_path(*, workspace_path: str) -> Path:
     """Validate an explicitly supplied workspacePath fail-closed."""
     cleaned = workspace_path.strip()
@@ -170,7 +160,7 @@ def _resolve_scope_workspace_root(
     if workspace_id is not None and workspace_id.strip():
         found = console_project_paths.get(workspace_id.strip())
         if found is not None:
-            return _resolve_safe_scan_root(root_path=found, parent_bound=None)
+            return resolve_safe_skill_root_dir(root_path=found, parent_bound=None)
     return None
 
 
@@ -182,14 +172,14 @@ def _build_scan_roots(
 ) -> tuple[_DiscussionSkillScanRootDto, ...]:
     roots: list[_DiscussionSkillScanRootDto] = []
     if workspace_root is not None:
-        resolved_ws = _resolve_safe_scan_root(root_path=workspace_root, parent_bound=None)
+        resolved_ws = resolve_safe_skill_root_dir(root_path=workspace_root, parent_bound=None)
         if resolved_ws is not None:
             for folder_name in (".agents", ".codex"):
                 parent_dir = workspace_root / folder_name
                 if parent_dir.is_symlink():
                     continue
                 skills_dir = parent_dir / "skills"
-                resolved_skills = _resolve_safe_scan_root(
+                resolved_skills = resolve_safe_skill_root_dir(
                     root_path=skills_dir,
                     parent_bound=resolved_ws,
                 )
@@ -433,7 +423,7 @@ def _resolve_scope_requests_sync(
     plugin_skill_roots: tuple[str, ...],
     console_project_paths: Mapping[str, Path],
     context_preset: DiscussionContextPresetEnum,
-    inherited_skill_count: int = 0,
+    inherited_skill_count: int,
 ) -> list[JsonValue]:
     """Resolve per-scope (participantId, skillId) instructions off the event loop."""
     max_skills = int(DiscussionBudgetEnum.MAX_ATTACHED_SKILLS)
@@ -502,13 +492,6 @@ def _resolve_scope_requests_sync(
     return resolved_items
 
 
-def _opt_trimmed(value: str | None) -> str | None:
-    if value is None:
-        return None
-    stripped = value.strip()
-    return stripped if stripped else None
-
-
 def _clean_str_tuple(items: Sequence[str] | None) -> tuple[str, ...]:
     if not items:
         return ()
@@ -530,11 +513,11 @@ def descriptor_from_scope(
     Return:
         Immutable _NormalizedScopeDescriptor.
     """
-    ws_id = _opt_trimmed(scope.workspace_id) if scope is not None else None
-    ws_path = _opt_trimmed(scope.workspace_path) if scope is not None else None
+    ws_id = optional_non_empty_str(scope.workspace_id) if scope is not None else None
+    ws_path = optional_non_empty_str(scope.workspace_path) if scope is not None else None
     return _NormalizedScopeDescriptor(
-        workspace_id=ws_id if ws_id is not None else _opt_trimmed(fallback_ws_id),
-        workspace_path=ws_path if ws_path is not None else _opt_trimmed(fallback_ws_path),
+        workspace_id=ws_id if ws_id is not None else optional_non_empty_str(fallback_ws_id),
+        workspace_path=ws_path if ws_path is not None else optional_non_empty_str(fallback_ws_path),
         attached_documents=_clean_str_tuple(
             scope.attached_documents if scope is not None else None
         ),
@@ -558,7 +541,7 @@ async def preload_console_project_paths(
     resolved: dict[str, Path] = {}
     seen: set[str] = set()
     for raw_id in workspace_ids:
-        cleaned = _opt_trimmed(raw_id)
+        cleaned = optional_non_empty_str(raw_id)
         if cleaned is None or cleaned in seen:
             continue
         seen.add(cleaned)

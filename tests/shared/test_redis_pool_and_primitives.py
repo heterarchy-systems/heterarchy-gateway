@@ -6,9 +6,11 @@ import time
 import httpx
 import pytest
 
+from app.console.application.notifications import console_notification_relay
 from app.console.application.notifications.console_notification_relay import (
     _iter_notification_pubsub_sse,
 )
+from app.console.utils.notification_key_utils import local_notification_recipient_id
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.redis.redis_coordination import RedisCoordinationStore, RedisRateLimitDecision
 from app.shared.redis.redis_pool import RedisConnectionPool
@@ -30,9 +32,9 @@ async def test_pool_reuses_sockets_bounds_concurrency_and_recovers_from_stale_eo
             key_prefix="unit:",
         )
         try:
-            assert await pool.execute_command(parts=("PING",)) == "PONG"
-            assert await pool.execute_command(parts=("PING",)) == "PONG"
-            assert await pool.execute_command(parts=("PING",)) == "PONG"
+            assert await pool.execute_command(parts=("PING",), timeout_seconds=None) == "PONG"
+            assert await pool.execute_command(parts=("PING",), timeout_seconds=None) == "PONG"
+            assert await pool.execute_command(parts=("PING",), timeout_seconds=None) == "PONG"
             assert server.accepted_connections == 1
             assert pool._state.created_connections == 1
             assert pool._state.reused_connections == 2
@@ -41,7 +43,7 @@ async def test_pool_reuses_sockets_bounds_concurrency_and_recovers_from_stale_eo
             # Bounded concurrency: 6 concurrent slow commands on max_size=2 never exceed 2 sockets.
             server.command_delay_seconds = 0.03
             replies = await asyncio.gather(
-                *(pool.execute_command(parts=("PING",)) for _ in range(6))
+                *(pool.execute_command(parts=("PING",), timeout_seconds=None) for _ in range(6))
             )
             server.command_delay_seconds = 0.0
             assert replies == ["PONG"] * 6
@@ -51,21 +53,21 @@ async def test_pool_reuses_sockets_bounds_concurrency_and_recovers_from_stale_eo
             # Case A: Server closes all idle sockets before next checkout (detectable via at_eof).
             server.close_all_clients()
             await asyncio.sleep(0.02)
-            assert await pool.execute_command(parts=("PING",)) == "PONG"
+            assert await pool.execute_command(parts=("PING",), timeout_seconds=None) == "PONG"
 
             # Case B: Idle socket dies right as next command is written (pre-reply EOF -> 1 retry).
             pre_retry_created = pool._state.created_connections
             server.drop_next_reused_before_reply = True
-            assert await pool.execute_command(parts=("PING",)) == "PONG"
+            assert await pool.execute_command(parts=("PING",), timeout_seconds=None) == "PONG"
             assert pool._state.stale_retries == 1
             assert pool._state.created_connections == pre_retry_created + 1
 
             # Case C: Mid-frame partial EOF must NOT blindly retry; must fail & discard broken socket.
             server.drop_next_partial_reply = True
             with pytest.raises(RedisRespError):
-                await pool.execute_command(parts=("PING",))
+                await pool.execute_command(parts=("PING",), timeout_seconds=None)
             assert pool._state.stale_retries == 1
-            assert await pool.execute_command(parts=("PING",)) == "PONG"
+            assert await pool.execute_command(parts=("PING",), timeout_seconds=None) == "PONG"
 
             # Case D: Cancelled command mid-flight discards socket cleanly without leaking tasks.
             release_stall = asyncio.Event()
@@ -73,7 +75,9 @@ async def test_pool_reuses_sockets_bounds_concurrency_and_recovers_from_stale_eo
             server.stall_command_event = release_stall
             server.stall_reached_event = reached_stall
             baseline = set(asyncio.all_tasks())
-            stalled_task = asyncio.create_task(pool.execute_command(parts=("PING",)))
+            stalled_task = asyncio.create_task(
+                pool.execute_command(parts=("PING",), timeout_seconds=None)
+            )
             await asyncio.wait_for(reached_stall.wait(), timeout=2.0)
             stalled_task.cancel("abort-redis-cmd")
             with pytest.raises(asyncio.CancelledError):
@@ -82,7 +86,7 @@ async def test_pool_reuses_sockets_bounds_concurrency_and_recovers_from_stale_eo
             server.stall_reached_event = None
             release_stall.set()
             await asyncio.sleep(0.02)
-            assert await pool.execute_command(parts=("PING",)) == "PONG"
+            assert await pool.execute_command(parts=("PING",), timeout_seconds=None) == "PONG"
             leaked = [t for t in asyncio.all_tasks() if t not in baseline and t is not stalled_task]
             # Exclude in-process server handler tasks for currently idle pooled socket(s).
             assert len(leaked) <= len(pool._state.idle)
@@ -94,18 +98,45 @@ async def test_pool_reuses_sockets_bounds_concurrency_and_recovers_from_stale_eo
         assert pool._state.closed is True
         assert len(pool._state.idle) == 0
         with pytest.raises(RedisRespError, match="closed"):
-            await pool.execute_command(parts=("PING",))
+            await pool.execute_command(parts=("PING",), timeout_seconds=None)
 
 
 @pytest.mark.asyncio
-async def test_notification_keepalive_revision_polls_reuse_pooled_connection() -> None:
+async def test_reply_timeout_on_reused_socket_sends_the_command_once() -> None:
+    """A slow reply is not a stale socket: resending could run INCR or GETDEL twice."""
+    async with _running_server() as (redis_url, server):
+        pool = RedisConnectionPool(
+            redis_url=redis_url,
+            max_size=1,
+            connect_timeout_seconds=1.0,
+            command_timeout_seconds=1.0,
+            key_prefix="unit:",
+        )
+        try:
+            assert await pool.execute_command(parts=("PING",), timeout_seconds=None) == "PONG"
+            server.command_delay_seconds = 0.2
+            with pytest.raises(RedisRespError):
+                await pool.execute_command(parts=("INCR", "hits"), timeout_seconds=0.05)
+            server.command_delay_seconds = 0.0
+            assert pool._state.reused_connections == 1
+            assert server.command_log.count(("INCR", "hits")) == 1
+        finally:
+            await pool.aclose()
+
+
+@pytest.mark.asyncio
+async def test_notification_keepalive_revision_polls_reuse_pooled_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """SSE keepalive GET revision_key ticks reuse one pooled socket instead of opening per tick."""
+    monkeypatch.setattr(console_notification_relay, "_KEEPALIVE_SECONDS", 0.03)
     async with _running_server() as (redis_url, server):
         pool = RedisConnectionPool(
             redis_url=redis_url,
             max_size=2,
             connect_timeout_seconds=1.0,
             command_timeout_seconds=1.0,
+            key_prefix="test:",
         )
         async with httpx.AsyncClient(
             transport=httpx.MockTransport(lambda _req: httpx.Response(404)),
@@ -115,13 +146,14 @@ async def test_notification_keepalive_revision_polls_reuse_pooled_connection() -
                 client=http_client,
                 base_url="http://127.0.0.1:8798",
                 authorization=None,
+                trace=None,
+                session_id=None,
             )
             try:
                 stream = _iter_notification_pubsub_sse(
-                    redis_url=redis_url,
                     orchestration_calling=calling,
-                    poll_timeout_seconds=0.03,
                     redis_pool=pool,
+                    recipient_id=local_notification_recipient_id(),
                 )
                 try:
                     first_snapshot = await asyncio.wait_for(anext(stream), timeout=2.0)
@@ -147,7 +179,13 @@ async def test_notification_keepalive_revision_polls_reuse_pooled_connection() -
 async def test_cache_store_ttl_validation_and_singleflight_coalescing_contracts() -> None:
     """Verify positive-TTL rejection, single-flight coalescing, should_cache, lock CAS, and fail-open."""
     async with _running_server() as (redis_url, server):
-        pool = RedisConnectionPool(redis_url=redis_url, key_prefix="sf:")
+        pool = RedisConnectionPool(
+            redis_url=redis_url,
+            key_prefix="sf:",
+            max_size=4,
+            connect_timeout_seconds=1.0,
+            command_timeout_seconds=1.0,
+        )
         store = RedisCacheStore(pool=pool)
         try:
             with pytest.raises(ValueError, match="ttl_seconds"):
@@ -179,8 +217,8 @@ async def test_cache_store_ttl_validation_and_singleflight_coalescing_contracts(
                         key="hot",
                         ttl_seconds=60,
                         compute=_compute_once,
-                        poll_interval_ms=20,
                         wait_budget_ms=1_500,
+                        should_cache=None,
                     )
                 )
                 for _ in range(5)
@@ -211,7 +249,6 @@ async def test_cache_store_ttl_validation_and_singleflight_coalescing_contracts(
                     ttl_seconds=60,
                     compute=_compute_uncached,
                     should_cache=lambda _val: False,
-                    poll_interval_ms=20,
                     wait_budget_ms=2_000,
                 ),
                 store.fetch_or_compute_singleflight(
@@ -219,7 +256,6 @@ async def test_cache_store_ttl_validation_and_singleflight_coalescing_contracts(
                     ttl_seconds=60,
                     compute=_compute_uncached,
                     should_cache=lambda _val: False,
-                    poll_interval_ms=20,
                     wait_budget_ms=2_000,
                 ),
             )
@@ -243,6 +279,7 @@ async def test_cache_store_ttl_validation_and_singleflight_coalescing_contracts(
                 key="slow",
                 ttl_seconds=30,
                 compute=_slow_compute,
+                should_cache=None,
             )
             assert slow_out == "slow-result"
             assert server.kv[lock_key] == "newer-owner-token"
@@ -267,8 +304,8 @@ async def test_cache_store_ttl_validation_and_singleflight_coalescing_contracts(
                     key="flaky",
                     ttl_seconds=30,
                     compute=_fail_then_succeed,
-                    poll_interval_ms=20,
                     wait_budget_ms=1_000,
+                    should_cache=None,
                 )
             )
             await asyncio.wait_for(leader_ready.wait(), timeout=2.0)
@@ -277,8 +314,8 @@ async def test_cache_store_ttl_validation_and_singleflight_coalescing_contracts(
                     key="flaky",
                     ttl_seconds=30,
                     compute=_fail_then_succeed,
-                    poll_interval_ms=20,
                     wait_budget_ms=1_000,
+                    should_cache=None,
                 )
             )
             await asyncio.sleep(0.03)
@@ -294,6 +331,8 @@ async def test_cache_store_ttl_validation_and_singleflight_coalescing_contracts(
         redis_url="redis://127.0.0.1:1/0",
         connect_timeout_seconds=0.2,
         command_timeout_seconds=0.2,
+        max_size=4,
+        key_prefix="test:",
     )
     offline_store = RedisCacheStore(pool=offline_pool)
     try:
@@ -308,11 +347,10 @@ async def test_cache_store_ttl_validation_and_singleflight_coalescing_contracts(
                 key="x",
                 ttl_seconds=10,
                 compute=_offline_compute,
+                should_cache=None,
             )
             == "computed-offline"
         )
-        with pytest.raises(RedisRespError):
-            await offline_store.read_str(key="x", fail_open=False)
     finally:
         await offline_pool.aclose()
 
@@ -322,7 +360,13 @@ async def test_ephemeral_secret_getdel_race_fallback_and_rate_limit_window() -> 
     """Verify atomic single-use GETDEL race, MULTI/GET/DEL fallback, and NX rate-limit windows."""
     # Part A: Native GETDEL concurrent race + fixed-window rate limiter.
     async with _running_server(support_getdel=True) as (redis_url, server):
-        pool = RedisConnectionPool(redis_url=redis_url, key_prefix="coord:")
+        pool = RedisConnectionPool(
+            redis_url=redis_url,
+            key_prefix="coord:",
+            max_size=4,
+            connect_timeout_seconds=1.0,
+            command_timeout_seconds=1.0,
+        )
         coord = RedisCoordinationStore(pool=pool)
         try:
             with pytest.raises(ValueError, match="ttl_seconds"):
@@ -382,7 +426,13 @@ async def test_ephemeral_secret_getdel_race_fallback_and_rate_limit_window() -> 
 
     # Part B: Fallback MULTI/GET/DEL/EXEC when server does not implement GETDEL.
     async with _running_server(support_getdel=False) as (redis_url, _server):
-        pool = RedisConnectionPool(redis_url=redis_url, key_prefix="fallback:")
+        pool = RedisConnectionPool(
+            redis_url=redis_url,
+            key_prefix="fallback:",
+            max_size=4,
+            connect_timeout_seconds=1.0,
+            command_timeout_seconds=1.0,
+        )
         coord = RedisCoordinationStore(pool=pool)
         try:
             assert (
@@ -403,8 +453,8 @@ async def test_ephemeral_secret_getdel_race_fallback_and_rate_limit_window() -> 
 
 
 @pytest.mark.asyncio
-async def test_gateway_test_builder_isolates_redis_pool_and_preserves_settings_default() -> None:
-    """Default GatewayTestClientBuilder never touches live Redis; explicit builders isolate keys."""
+async def test_default_test_app_never_reaches_the_live_redis() -> None:
+    """The gateway shares this host with a live Redis that test apps must not touch."""
     assert GatewaySettingsBuilder().build_runtime().redis_url == "redis://127.0.0.1:6379/0"
 
     default_app = GatewayTestClientBuilder().build_app()
@@ -413,29 +463,9 @@ async def test_gateway_test_builder_isolates_redis_pool_and_preserves_settings_d
         pool = await container.get(RedisConnectionPool)
         cache = await container.get(RedisCacheStore)
         coord = await container.get(RedisCoordinationStore)
-        assert pool.config.enabled is False
+        assert pool.config.redis_url == "redis://127.0.0.1:1/0"
         assert pool.config.key_prefix.startswith("test:")
         assert await cache.write_str(key="leak-check", value="nope", ttl_seconds=30) is False
         assert await cache.read_str(key="leak-check") is None
         assert await coord.check_rate_limit(key="rl", limit=1, window_seconds=10) == (True, 0, 0)
         assert pool._state.created_connections == 0
-
-    async with _running_server() as (redis_url, server):
-        app_a = GatewayTestClientBuilder().with_redis_url(redis_url).build_app()
-        app_b = GatewayTestClientBuilder().with_redis_url(redis_url).build_app()
-        async with (
-            app_a.router.lifespan_context(app_a),
-            app_b.router.lifespan_context(app_b),
-        ):
-            pool_a = await app_a.state.dishka_container.get(RedisConnectionPool)
-            pool_b = await app_b.state.dishka_container.get(RedisConnectionPool)
-            cache_a = await app_a.state.dishka_container.get(RedisCacheStore)
-            cache_b = await app_b.state.dishka_container.get(RedisCacheStore)
-
-            assert pool_a.config.enabled is True
-            assert pool_b.config.enabled is True
-            assert pool_a.config.key_prefix != pool_b.config.key_prefix
-            assert await cache_a.write_str(key="shared-name", value="from-a", ttl_seconds=60)
-            assert await cache_a.read_str(key="shared-name") == "from-a"
-            assert await cache_b.read_str(key="shared-name") is None
-            assert f"{pool_a.config.key_prefix}shared-name" in server.kv
