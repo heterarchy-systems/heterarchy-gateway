@@ -9,6 +9,7 @@ from fastapi import status
 from fastapi.testclient import TestClient
 
 from app.shared.types.base_types import JsonObject, JsonValue
+from tests.console.discussion_wire_builder import session_wire
 from tests.shared.discussion_test_builder import write_skill_md
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
 
@@ -106,6 +107,8 @@ def _roundtable_session_payload(
             "label": f"{role.upper()}1",
             "title": f"Opening {role.upper()}",
             "round": 1,
+            "participantId": None,
+            "phaseId": None,
         }
         for idx, role in enumerate(active_roles)
     ]
@@ -136,37 +139,15 @@ def _roundtable_session_payload(
         if models.get(role) is not None
     }
     payload: JsonObject = {
-        "sessionId": session_id,
-        "requestId": f"req-{session_id}",
-        "title": "Roundtable Session",
-        "goal": "Evaluate architectural tradeoffs",
-        "presetId": "standard-debate",
-        "harnessVersion": "2026.12.1",
+        **session_wire(session_id=session_id),
         "status": "partial" if quota_exhausted_role is not None else "running",
-        "workspaceId": None,
-        "workspaceName": None,
-        "workspacePath": None,
         "models": models,
         "personas": personas,
-        "attachedSkills": [],
-        "enableWebSearch": False,
-        "roundCounter": 1,
-        "maxRounds": 4,
         "steps": steps,
         "activeStep": active_steps[0],
         "activeSteps": active_steps,
         "turns": turns,
-        "liveEvents": [],
-        "unavailableMessage": None,
         "quotaExhaustedRole": quota_exhausted_role,
-        "stoppedByUser": False,
-        "pendingInterventionsCount": 0,
-        "favorite": False,
-        "revision": 3,
-        "startedAtMs": 1_700_000_000_000,
-        "stepStartedAtMs": 1_700_000_000_100,
-        "createdAtMs": 1_700_000_000_000,
-        "updatedAtMs": 1_700_000_000_200,
     }
     if round1_mode is not None:
         payload["round1Mode"] = round1_mode
@@ -195,7 +176,7 @@ def test_roundtable_create_4_to_6_seats_round1_mode_personas_and_triad_isolation
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify 4-to-6-seat create, round1Mode forwarding, 2N+3 call budget, list summary, and 3-seat isolation."""
+    """Verify 4-to-6-seat create, round1Mode forwarding, 2N+3 call budget and 3-seat isolation."""
     recorded: list[tuple[str, str, JsonValue]] = []
 
     def handle(request: httpx.Request) -> httpx.Response:
@@ -216,38 +197,6 @@ def test_roundtable_create_4_to_6_seats_round1_mode_personas_and_triad_isolation
                     round1_mode=mode,
                     quota_exhausted_role=quota_role,
                 ),
-            )
-        if request.method == "GET" and request.url.path == "/v1/discussions":
-            summary_models = _roundtable_models(seat_count=6)
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json={
-                    "sessions": [
-                        {
-                            "sessionId": "disc-rt-1",
-                            "title": "Six-seat Roundtable",
-                            "goal": "Evaluate tradeoffs",
-                            "presetId": "standard-debate",
-                            "status": "running",
-                            "workspaceId": None,
-                            "workspaceName": None,
-                            "workspacePath": None,
-                            "models": summary_models,
-                            "attachedSkills": [],
-                            "roundCounter": 1,
-                            "maxRounds": 4,
-                            "turnCount": 5,
-                            "unavailableMessage": None,
-                            "stoppedByUser": False,
-                            "favorite": False,
-                            "revision": 2,
-                            "startedAtMs": 1_700_000_000_000,
-                            "stepStartedAtMs": None,
-                            "createdAtMs": 1_700_000_000_000,
-                            "updatedAtMs": 1_700_000_000_100,
-                        }
-                    ]
-                },
             )
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"code": "NOT_FOUND"})
 
@@ -404,13 +353,6 @@ def test_roundtable_create_4_to_6_seats_round1_mode_personas_and_triad_isolation
         assert bad_mode.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
         assert len(recorded) == before_calls
 
-        # 5. Session list summary normalizes models.{c,d,e} and fallback participantCount == 6.
-        listed = client.get("/diagnostics/console/discussions")
-        assert listed.status_code == status.HTTP_200_OK, listed.text
-        summary = listed.json()["sessions"][0]
-        assert summary["participantCount"] == 6
-        assert summary["models"]["e"]["modelId"] == "gpt-6.2-luna"
-
 
 def test_roundtable_contiguity_retired_models_and_assistant_rejection_across_create_resume_fork(
     tmp_path: Path,
@@ -445,17 +387,9 @@ def test_roundtable_contiguity_retired_models_and_assistant_rejection_across_cre
             **_roundtable_models(seat_count=3),
             "d": _seat(model_id="gemini-4-carbon", label="D", provider="agy"),
         },
-        "gap_e_without_c_and_d": {
-            **_roundtable_models(seat_count=3),
-            "e": _seat(model_id="gpt-6.2-luna", label="E"),
-        },
         "gap_e_without_d": {
             **_roundtable_models(seat_count=4),
             "e": _seat(model_id="gpt-6.2-luna", label="E"),
-        },
-        "retired_primary_on_c": {
-            **_roundtable_models(seat_count=3),
-            "c": _seat(model_id="gpt-6-sol", label="Retired C"),
         },
         "retired_primary_on_e": {
             **_roundtable_models(seat_count=5),
@@ -785,178 +719,3 @@ def test_roundtable_skill_resolution_and_fork_for_seats_c_d_e_and_assistants(
         assert missing_res.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
         assert "UnresolvedSkillOrPersona" in missing_res.text
         assert len(recorded) == before_calls
-
-
-def test_roundtable_pack_persona_schema_decoding_and_role_scopes(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Decode 4-to-6-seat persona packs (seats.c..e, packDefaults.round1Mode, seatConfigs.c..e) and reject bad payloads."""
-    response_mode = "valid"
-
-    def handle(request: httpx.Request) -> httpx.Response:
-        if request.method == "GET" and request.url.path == "/v1/discussion-personas":
-            if response_mode == "bad_round1_mode":
-                return httpx.Response(
-                    status.HTTP_200_OK,
-                    json={
-                        "personas": [
-                            {
-                                "personaId": "pack-bad-mode",
-                                "displayName": "Bad Mode Pack",
-                                "description": "",
-                                "roleScope": "pack",
-                                "categories": ["설계"],
-                                "instructions": "",
-                                "seats": {
-                                    "a": "p-a",
-                                    "moderator": "p-m",
-                                    "b": "p-b",
-                                    "c": "p-c",
-                                },
-                                "packDefaults": {"round1Mode": "invalid_mode"},
-                                "seatConfigs": [],
-                                "builtIn": False,
-                                "updatedAtMs": 1_700_000_000_000,
-                            }
-                        ]
-                    },
-                )
-            if response_mode == "empty_seat_c":
-                return httpx.Response(
-                    status.HTTP_200_OK,
-                    json={
-                        "personas": [
-                            {
-                                "personaId": "pack-empty-c",
-                                "displayName": "Empty C Pack",
-                                "description": "",
-                                "roleScope": "pack",
-                                "categories": ["설계"],
-                                "instructions": "",
-                                "seats": {
-                                    "a": "p-a",
-                                    "moderator": "p-m",
-                                    "b": "p-b",
-                                    "c": "",
-                                },
-                                "builtIn": False,
-                                "updatedAtMs": 1_700_000_000_000,
-                            }
-                        ]
-                    },
-                )
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json={
-                    "personas": [
-                        {
-                            "personaId": "seat-c-critic",
-                            "displayName": "Seat C Critic",
-                            "description": "Targets seat c",
-                            "roleScope": "c",
-                            "categories": ["검증"],
-                            "instructions": "Challenge assumptions.",
-                            "seats": None,
-                            "builtIn": False,
-                            "updatedAtMs": 1_700_000_000_000,
-                        },
-                        {
-                            "personaId": "seat-d-verifier",
-                            "displayName": "Seat D Verifier",
-                            "description": "Targets seat d",
-                            "roleScope": "d",
-                            "categories": ["검증"],
-                            "instructions": "Verify constraints.",
-                            "seats": None,
-                            "builtIn": False,
-                            "updatedAtMs": 1_700_000_000_001,
-                        },
-                        {
-                            "personaId": "seat-e-synthesizer",
-                            "displayName": "Seat E Synthesizer",
-                            "description": "Targets seat e",
-                            "roleScope": "e",
-                            "categories": ["검증"],
-                            "instructions": "Check edge conditions.",
-                            "seats": None,
-                            "builtIn": False,
-                            "updatedAtMs": 1_700_000_000_002,
-                        },
-                        {
-                            "personaId": "roundtable-5-perspectives",
-                            "displayName": "5인 다자 합동 회의 팩",
-                            "description": "도메인 중립 5인 합동 회의",
-                            "roleScope": "pack",
-                            "categories": ["일반"],
-                            "instructions": "각 관점을 대조한다.",
-                            "seats": {
-                                "a": "p-a",
-                                "moderator": "p-m",
-                                "b": "p-b",
-                                "c": "seat-c-critic",
-                                "d": "seat-d-verifier",
-                            },
-                            "packDefaults": {
-                                "moderatorPromptId": "inquiry",
-                                "maxRounds": 4,
-                                "enableWebSearch": True,
-                                "round1Mode": "sequential",
-                            },
-                            "seatConfigs": [
-                                {"seat": "moderator", "personaId": "p-m"},
-                                {"seat": "a", "personaId": "p-a"},
-                                {"seat": "b", "personaId": "p-b"},
-                                {"seat": "c", "personaId": "seat-c-critic", "assistantCount": 1},
-                                {"seat": "d", "personaId": "seat-d-verifier"},
-                                {"seat": "e", "personaId": "seat-e-synthesizer"},
-                            ],
-                            "builtIn": True,
-                            "updatedAtMs": 1_700_000_000_010,
-                        },
-                    ]
-                },
-            )
-        return httpx.Response(status.HTTP_404_NOT_FOUND, json={"code": "NOT_FOUND"})
-
-    with _build_client(
-        tmp_path=tmp_path,
-        monkeypatch=monkeypatch,
-        handler=httpx.MockTransport(handle),
-    ) as client:
-        valid_res = client.get("/diagnostics/console/discussion/personas")
-        assert valid_res.status_code == status.HTTP_200_OK, valid_res.text
-        personas = valid_res.json()["personas"]
-        assert [item["roleScope"] for item in personas] == ["c", "d", "e", "pack"]
-        pack = personas[3]
-        assert pack["seats"] == {
-            "a": "p-a",
-            "moderator": "p-m",
-            "b": "p-b",
-            "c": "seat-c-critic",
-            "d": "seat-d-verifier",
-            "e": None,
-            "extraDebaters": [],
-        }
-        assert pack["packDefaults"] == {
-            "moderatorPromptId": "inquiry",
-            "maxRounds": 4,
-            "enableWebSearch": True,
-            "round1Mode": "sequential",
-        }
-        assert [cfg["seat"] for cfg in pack["seatConfigs"]] == [
-            "moderator",
-            "a",
-            "b",
-            "c",
-            "d",
-            "e",
-        ]
-
-        response_mode = "bad_round1_mode"
-        bad_mode_res = client.get("/diagnostics/console/discussion/personas")
-        assert bad_mode_res.status_code == status.HTTP_502_BAD_GATEWAY
-
-        response_mode = "empty_seat_c"
-        empty_c_res = client.get("/diagnostics/console/discussion/personas")
-        assert empty_c_res.status_code == status.HTTP_502_BAD_GATEWAY

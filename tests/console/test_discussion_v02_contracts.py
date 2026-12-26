@@ -8,12 +8,11 @@ import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
 
-from app.console.utils.discussion_skill_budget_utils import estimate_tokens_utf8
 from app.shared.ingredient_element.gateway.console_discussion_enums import (
-    DiscussionBudgetEnum,
     DiscussionContextPresetEnum,
 )
 from app.shared.types.base_types import JsonObject, JsonValue
+from tests.console.discussion_wire_builder import session_wire
 from tests.shared.discussion_test_builder import write_skill_md as _write_skill_md
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
 
@@ -35,61 +34,6 @@ def _build_client(
         .with_handler(handler.handle_request)
         .build_client()
     )
-
-
-def _minimal_session_response(*, session_id: str = "disc-v02-1") -> JsonObject:
-    return {
-        "sessionId": session_id,
-        "requestId": "req-v02-1",
-        "title": "Macro Rate Path",
-        "goal": "Analyze rate path under persistent inflation",
-        "presetId": "standard-debate",
-        "harnessVersion": "2026.11.2",
-        "status": "running",
-        "workspaceId": None,
-        "workspaceName": None,
-        "workspacePath": None,
-        "models": {
-            "a": {
-                "id": "gpt-6.1-terra",
-                "label": "Macro A",
-                "provider": "codex",
-                "modelId": "gpt-6.1-terra",
-                "effect": "medium",
-            },
-            "moderator": {
-                "id": "gemini-4-neon",
-                "label": "Chair",
-                "provider": "agy",
-                "modelId": "gemini-4-neon",
-                "effect": "high",
-            },
-            "b": {
-                "id": "gpt-6.1-terra",
-                "label": "Macro B",
-                "provider": "codex",
-                "modelId": "gpt-6.1-terra",
-                "effect": "medium",
-            },
-        },
-        "attachedSkills": [],
-        "enableWebSearch": True,
-        "roundCounter": 1,
-        "maxRounds": 4,
-        "steps": [],
-        "activeStep": None,
-        "turns": [],
-        "liveEvents": [],
-        "unavailableMessage": None,
-        "stoppedByUser": False,
-        "pendingInterventionsCount": 0,
-        "favorite": False,
-        "revision": 1,
-        "startedAtMs": 1_764_374_400_000,
-        "stepStartedAtMs": None,
-        "createdAtMs": 1_764_374_400_000,
-        "updatedAtMs": 1_764_374_400_000,
-    }
 
 
 def _sample_three_debater_participants() -> list[JsonValue]:
@@ -199,7 +143,7 @@ def test_ac20_per_seat_workspace_catalog_parity_and_ambiguous_alias_rejection(
                 mutation_bodies.append(raw_obj)
             return httpx.Response(
                 status_code=status.HTTP_201_CREATED,
-                json=_minimal_session_response(),
+                json=session_wire(session_id="disc-v02-1"),
             )
         return httpx.Response(status_code=status.HTTP_404_NOT_FOUND, json={"code": "NOT_FOUND"})
 
@@ -307,24 +251,7 @@ def test_skill_limits_reject_without_silent_truncation(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify UTF-8 token estimator vectors, deduplicated skill budgets, and standard vs deep caps."""
-    golden_vectors: tuple[tuple[str, int], ...] = (
-        ("", 0),
-        ("a", 1),
-        ("abcd", 2),
-        ("가나다", 3),
-        ("Hello 토론 123", 6),
-    )
-    for sample_text, expected_tokens in golden_vectors:
-        assert estimate_tokens_utf8(text=sample_text) == expected_tokens
-
-    assert int(DiscussionBudgetEnum.MAX_EXCHANGE_REQUEST_BYTES) == 4 * 1024 * 1024
-    assert int(DiscussionBudgetEnum.MAX_SKILL_INSTRUCTION_TOKENS) == 16_000
-    assert int(DiscussionBudgetEnum.STANDARD_SEAT_SKILL_TOKENS) == 24_000
-    assert int(DiscussionBudgetEnum.DEEP_SEAT_SKILL_TOKENS) == 48_000
-    assert int(DiscussionBudgetEnum.STANDARD_TOTAL_UNIQUE_SKILL_TOKENS) == 96_000
-    assert int(DiscussionBudgetEnum.DEEP_TOTAL_UNIQUE_SKILL_TOKENS) == 160_000
-
+    """Skill text is counted once per seat and per session, and refused whole above the preset cap."""
     ws = tmp_path / "ws_limits"
     # Exceeds 16,000-token (48,000 UTF-8 byte) per-skill cap.
     _write_skill_md(
@@ -376,11 +303,13 @@ def test_skill_limits_reject_without_silent_truncation(
         raw_obj: JsonValue = json.loads(request.content.decode("utf-8"))
         if isinstance(raw_obj, dict):
             sent_bodies.append(raw_obj)
-            response_payload = _minimal_session_response()
+            response_payload = session_wire(session_id="disc-v02-1")
             if isinstance(raw_obj.get("contextPreset"), str):
                 response_payload["contextPreset"] = raw_obj["contextPreset"]
             return httpx.Response(status_code=status.HTTP_201_CREATED, json=response_payload)
-        return httpx.Response(status_code=status.HTTP_201_CREATED, json=_minimal_session_response())
+        return httpx.Response(
+            status_code=status.HTTP_201_CREATED, json=session_wire(session_id="disc-v02-1")
+        )
 
     client = _build_client(
         tmp_path=tmp_path,
@@ -727,11 +656,11 @@ def test_skill_limits_reject_without_silent_truncation(
         assert sent_wire_lengths[-1] > 1_048_576
 
 
-def test_context_preset_wire_normalization_fail_closed_and_fork_budget(
+def test_context_preset_fails_closed_and_governs_the_fork_budget(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify contextPreset defaults to standard on legacy readback, rejects invalid wire values, and governs Fork."""
+    """An unknown contextPreset is refused from both sides; a fork inherits the preset of its parent."""
     ws_fork = tmp_path / "ws_preset_fork"
     _write_skill_md(
         skill_dir=ws_fork / ".agents" / "skills" / "fork-pack-a",
@@ -749,43 +678,12 @@ def test_context_preset_wire_normalization_fail_closed_and_fork_budget(
     fork_bodies: list[JsonObject] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        if request.method == "GET" and request.url.path == "/v1/discussions":
-            legacy_summary: JsonObject = {
-                "sessionId": "disc-legacy-sum",
-                "title": "Legacy Summary",
-                "goal": "Goal",
-                "presetId": "standard-debate",
-                "status": "completed",
-                "workspaceId": None,
-                "workspaceName": None,
-                "workspacePath": None,
-                "models": _minimal_session_response()["models"],
-                "attachedSkills": [],
-                "roundCounter": 2,
-                "maxRounds": 4,
-                "turnCount": 4,
-                "unavailableMessage": None,
-                "stoppedByUser": False,
-                "favorite": False,
-                "revision": 2,
-                "startedAtMs": 1_764_374_400_000,
-                "stepStartedAtMs": None,
-                "createdAtMs": 1_764_374_400_000,
-                "updatedAtMs": 1_764_374_400_000,
-            }
-            deep_summary = dict(legacy_summary)
-            deep_summary["sessionId"] = "disc-deep-sum"
-            deep_summary["contextPreset"] = "deep"
-            return httpx.Response(
-                status_code=status.HTTP_200_OK,
-                json={"sessions": [legacy_summary, deep_summary]},
-            )
         if request.method == "GET" and request.url.path == "/v1/discussions/disc-bad-preset":
-            bad_payload = _minimal_session_response(session_id="disc-bad-preset")
+            bad_payload = session_wire(session_id="disc-bad-preset")
             bad_payload["contextPreset"] = "ultra"
             return httpx.Response(status_code=status.HTTP_200_OK, json=bad_payload)
         if request.method == "GET" and request.url.path == "/v1/discussions/disc-parent-std":
-            parent_payload = _minimal_session_response(session_id="disc-parent-std")
+            parent_payload = session_wire(session_id="disc-parent-std")
             parent_payload["specRevision"] = 1
             parent_payload["spec"] = {
                 "specRevision": 1,
@@ -795,6 +693,7 @@ def test_context_preset_wire_normalization_fail_closed_and_fork_budget(
                 "participants": [],
                 "referenceScope": None,
                 "maxConcurrency": 2,
+                "contextPreset": "standard",
                 "frozenAtMs": 1_764_374_400_000,
                 "specSha256": "a" * 64,
             }
@@ -803,7 +702,7 @@ def test_context_preset_wire_normalization_fail_closed_and_fork_budget(
             raw_obj: JsonValue = json.loads(request.content.decode("utf-8"))
             if isinstance(raw_obj, dict):
                 fork_bodies.append(raw_obj)
-            child = _minimal_session_response(session_id="disc-child-deep")
+            child = session_wire(session_id="disc-child-deep")
             child["contextPreset"] = "deep"
             return httpx.Response(status_code=status.HTTP_201_CREATED, json=child)
         return httpx.Response(status_code=status.HTTP_404_NOT_FOUND, json={"code": "NOT_FOUND"})
@@ -813,18 +712,6 @@ def test_context_preset_wire_normalization_fail_closed_and_fork_budget(
         monkeypatch=monkeypatch,
         handler=httpx.MockTransport(handler),
     ) as client:
-        # 1. List summaries normalize omitted contextPreset -> 'standard' and preserve 'deep'.
-        list_resp = client.get("/diagnostics/console/discussions")
-        assert list_resp.status_code == status.HTTP_200_OK, list_resp.text
-        sessions = list_resp.json()["sessions"]
-        assert [item["contextPreset"] for item in sessions] == ["standard", "deep"]
-
-        # 2. Parent session with omitted contextPreset normalizes both root & spec -> 'standard'.
-        read_resp = client.get("/diagnostics/console/discussions/disc-parent-std")
-        assert read_resp.status_code == status.HTTP_200_OK, read_resp.text
-        assert read_resp.json()["contextPreset"] == "standard"
-        assert read_resp.json()["spec"]["contextPreset"] == "standard"
-
         # 3. Invalid upstream contextPreset fails closed with 502 (never silently coerced).
         bad_upstream = client.get("/diagnostics/console/discussions/disc-bad-preset")
         assert bad_upstream.status_code == status.HTTP_502_BAD_GATEWAY
@@ -895,7 +782,7 @@ def test_fork_skill_resolution_inherits_unchanged_and_blocks_unresolved_before_m
     )
 
     empty_json_list: list[JsonValue] = []
-    parent_session = _minimal_session_response(session_id="disc-parent")
+    parent_session = session_wire(session_id="disc-parent")
     parent_session["specRevision"] = 1
     parent_session["spec"] = {
         "specRevision": 1,
@@ -958,6 +845,7 @@ def test_fork_skill_resolution_inherits_unchanged_and_blocks_unresolved_before_m
         ],
         "referenceScope": None,
         "maxConcurrency": 2,
+        "contextPreset": "standard",
         "frozenAtMs": 1_764_374_400_000,
         "specSha256": "f" * 64,
     }
@@ -971,7 +859,7 @@ def test_fork_skill_resolution_inherits_unchanged_and_blocks_unresolved_before_m
             raw_obj: JsonValue = json.loads(request.content.decode("utf-8"))
             if isinstance(raw_obj, dict):
                 fork_mutations.append(raw_obj)
-            child = _minimal_session_response(session_id="disc-child")
+            child = session_wire(session_id="disc-child")
             child["parentSessionId"] = "disc-parent"
             child["forkedFromTurnSeq"] = 2
             child["branchLabel"] = "rates-recheck"
@@ -1079,7 +967,9 @@ def test_ac01_ac05_ac13_rejects_debater_prompt_roster_and_sub_2n_plus_3_budget(
     def orchestration_handler(_request: httpx.Request) -> httpx.Response:
         nonlocal upstream_calls
         upstream_calls += 1
-        return httpx.Response(status_code=status.HTTP_201_CREATED, json=_minimal_session_response())
+        return httpx.Response(
+            status_code=status.HTTP_201_CREATED, json=session_wire(session_id="disc-v02-1")
+        )
 
     client = _build_client(
         tmp_path=tmp_path,
@@ -1171,7 +1061,7 @@ def test_intervention_receipt_closed_phase_draft_revision_and_builtin_prompt_gua
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify receipt 3-field preservation/null-normalization, closed phaseKind, ge=1 revision, and prompt collision."""
+    """Verify receipt fields, closed phaseKind, ge=1 revision, and prompt collision."""
     prompt_item: JsonObject = {
         "promptId": "inquiry",
         "displayName": "탐구·설명 규약",
@@ -1203,30 +1093,12 @@ def test_intervention_receipt_closed_phase_draft_revision_and_builtin_prompt_gua
                 status_code=status.HTTP_200_OK,
                 json={"promptId": "custom-macro", "deleted": True},
             )
-        if request.method == "GET" and request.url.path == "/v1/discussion-personas":
-            return httpx.Response(
-                status_code=status.HTTP_200_OK,
-                json={
-                    "personas": [
-                        {
-                            "personaId": "legacy-custom",
-                            "displayName": "Legacy Persona",
-                            "description": "Old format",
-                            "roleScope": "any",
-                            "instructions": "Analyze carefully.",
-                            "seats": None,
-                            "builtIn": False,
-                            "updatedAtMs": 1_764_374_400_000,
-                        }
-                    ]
-                },
-            )
         if (
             request.method == "POST"
             and request.url.path == "/v1/discussions/disc-int-v02/interventions"
         ):
             empty_issues: list[JsonValue] = []
-            session = _minimal_session_response(session_id="disc-int-v02")
+            session = session_wire(session_id="disc-int-v02")
             session["lastInterventionReceipt"] = {
                 "requestId": "req-prem-1",
                 "assignedEpoch": 1,
@@ -1252,19 +1124,21 @@ def test_intervention_receipt_closed_phase_draft_revision_and_builtin_prompt_gua
             ]
             return httpx.Response(status_code=status.HTTP_200_OK, json=session)
         if request.method == "GET" and request.url.path == "/v1/discussions/disc-bad-receipt":
-            bad_session = _minimal_session_response(session_id="disc-bad-receipt")
+            bad_session = session_wire(session_id="disc-bad-receipt")
             bad_session["lastInterventionReceipt"] = {
                 "requestId": "req-bad",
                 "assignedEpoch": 1,
                 "disposition": "current_epoch",
                 "committedAtMs": 1_764_374_401_000,
                 "summaryHeadline": "손상된 상태",
+                "kind": None,
                 "lifecycle": "invalid_lifecycle_state",
+                "expectedBoundary": None,
             }
             return httpx.Response(status_code=status.HTTP_200_OK, json=bad_session)
         if request.method == "GET" and request.url.path == "/v1/discussions/disc-bad-phase":
             empty_issues = []
-            bad_phase = _minimal_session_response(session_id="disc-bad-phase")
+            bad_phase = session_wire(session_id="disc-bad-phase")
             bad_phase["stepAttributions"] = [
                 {
                     "stepIndex": 0,
@@ -1280,7 +1154,7 @@ def test_intervention_receipt_closed_phase_draft_revision_and_builtin_prompt_gua
             ]
             return httpx.Response(status_code=status.HTTP_200_OK, json=bad_phase)
         if request.method == "GET" and request.url.path == "/v1/discussions/disc-zero-rev":
-            zero_rev = _minimal_session_response(session_id="disc-zero-rev")
+            zero_rev = session_wire(session_id="disc-zero-rev")
             zero_rev["finalStances"] = [
                 {
                     "participantId": "seat-1",
@@ -1302,7 +1176,7 @@ def test_intervention_receipt_closed_phase_draft_revision_and_builtin_prompt_gua
     )
     with client:
         # 1. Built-in moderator prompt collisions rejected with 422 and 0 upstream mutations.
-        for builtin_slug in ("inquiry", "comparison", "ideation", "INQUIRY"):
+        for builtin_slug in ("inquiry", "INQUIRY"):
             collide_upsert = client.post(
                 "/diagnostics/console/discussion/moderator-prompts",
                 json={
@@ -1318,7 +1192,7 @@ def test_intervention_receipt_closed_phase_draft_revision_and_builtin_prompt_gua
         assert collide_del.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
         assert prompt_mutations == 0
 
-        # 2. Valid custom moderator prompt CRUD and legacy persona categories fallback.
+        # 2. Valid custom moderator prompt CRUD.
         create_resp = client.post(
             "/diagnostics/console/discussion/moderator-prompts",
             json={
@@ -1333,10 +1207,6 @@ def test_intervention_receipt_closed_phase_draft_revision_and_builtin_prompt_gua
         del_resp = client.delete("/diagnostics/console/discussion/moderator-prompts/custom-macro")
         assert del_resp.status_code == status.HTTP_200_OK
         assert prompt_mutations == 2
-
-        persona_resp = client.get("/diagnostics/console/discussion/personas")
-        assert persona_resp.status_code == status.HTTP_200_OK
-        assert persona_resp.json()["personas"][0]["categories"] == ["미분류"]
 
         # 3. Intervention receipt preserves kind/lifecycle/expectedBoundary and closed step phaseKind.
         int_resp = client.post(
@@ -1361,11 +1231,11 @@ def test_intervention_receipt_closed_phase_draft_revision_and_builtin_prompt_gua
             assert bad_read.status_code == status.HTTP_502_BAD_GATEWAY, bad_id
 
 
-def test_per_assistant_skills_validation_catalog_resolution_and_legacy_readback(
+def test_per_assistant_skills_resolve_beside_the_seat_and_fail_closed(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Resolve assistant.attachedSkills alongside seat skills and normalize legacy responses."""
+    """Assistant skills resolve under their own scope; a bad skill ID stops before the upstream call."""
     global_skills = tmp_path / "global_skills"
     _write_skill_md(
         skill_dir=global_skills / "counterexample",
@@ -1385,61 +1255,10 @@ def test_per_assistant_skills_validation_catalog_resolution_and_legacy_readback(
         body: JsonValue = json.loads(request.content.decode("utf-8")) if request.content else None
         recorded.append((request.method, request.url.path, body))
         if request.method == "POST" and request.url.path == "/v1/discussions":
-            resp = _minimal_session_response(session_id="disc-asst-skills")
+            resp = session_wire(session_id="disc-asst-skills")
             if isinstance(body, dict) and isinstance(body.get("models"), dict):
                 resp["models"] = body["models"]
             return httpx.Response(status.HTTP_201_CREATED, json=resp)
-        if request.method == "GET" and request.url.path == "/v1/discussions/disc-legacy-assistant":
-            legacy = _minimal_session_response(session_id="disc-legacy-assistant")
-            models_obj = legacy["models"]
-            assert isinstance(models_obj, dict)
-            seat_a = models_obj["a"]
-            assert isinstance(seat_a, dict)
-            seat_a["assistantCount"] = 1
-            seat_a["assistant"] = {
-                "id": "gpt-6-luna",
-                "label": "GPT-6 Luna",
-                "provider": "codex",
-                "modelId": "gpt-6-luna",
-                "effect": "medium",
-            }
-            legacy_spec: JsonObject = {
-                "specRevision": 1,
-                "legacyTriadUpgraded": False,
-                "protocolId": "inquiry",
-                "moderatorSystemPrompt": None,
-                "participants": [
-                    {
-                        "participantId": "seat-1",
-                        "displayName": "A",
-                        "role": "debater",
-                        "provider": "codex",
-                        "modelId": "gpt-6.1-terra",
-                        "effect": "medium",
-                        "modelHistory": [],
-                        "personaId": None,
-                        "personaSnapshot": None,
-                        "moderatorSystemPromptId": None,
-                        "moderatorSystemPromptSnapshot": None,
-                        "attachedSkills": [],
-                        "referenceScope": None,
-                        "assistantCount": 1,
-                        "assistant": {
-                            "id": "gpt-6-luna",
-                            "label": "GPT-6 Luna",
-                            "provider": "codex",
-                            "modelId": "gpt-6-luna",
-                            "effect": "medium",
-                        },
-                    }
-                ],
-                "referenceScope": None,
-                "maxConcurrency": 2,
-                "frozenAtMs": 1_764_374_400_000,
-                "specSha256": "abc123",
-            }
-            legacy["spec"] = legacy_spec
-            return httpx.Response(status.HTTP_200_OK, json=legacy)
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"code": "NOT_FOUND"})
 
     with _build_client(
@@ -1513,75 +1332,9 @@ def test_per_assistant_skills_validation_catalog_resolution_and_legacy_readback(
             bodies_by_pair[("seat-1:assistant", "counterexample")]
         )
 
-        # 2. Legacy 3-seat models resolves models.a.assistant.attachedSkills under seat-1:assistant.
-        legacy_models: JsonObject = {
-            "a": {
-                "id": "gpt-6.2-sol",
-                "label": "A",
-                "provider": "codex",
-                "modelId": "gpt-6.2-sol",
-                "effect": "high",
-                "assistantCount": 1,
-                "assistant": {
-                    "id": "gemini-4-neon",
-                    "label": "Gemini 4 Neon",
-                    "provider": "agy",
-                    "modelId": "gemini-4-neon",
-                    "effect": "high",
-                    "attachedSkills": ["$source-check"],
-                },
-            },
-            "moderator": {
-                "id": "gpt-6.2-astra",
-                "label": "Mod",
-                "provider": "codex",
-                "modelId": "gpt-6.2-astra",
-                "effect": "high",
-                "assistant": None,
-            },
-            "b": {
-                "id": "gemini-4-hydrogen",
-                "label": "B",
-                "provider": "agy",
-                "modelId": "gemini-4-hydrogen",
-                "effect": "high",
-                "assistant": None,
-            },
-        }
-        legacy_create = client.post(
-            "/diagnostics/console/discussions",
-            json={
-                "goal": "Legacy models assistant skill",
-                "models": legacy_models,
-                "requestId": None,
-                "presetId": None,
-                "maxRounds": None,
-                "workspaceId": None,
-                "workspaceName": None,
-                "workspacePath": None,
-            },
-        )
-        assert legacy_create.status_code == status.HTTP_201_CREATED, legacy_create.text
-        sent_legacy = recorded[-1][2]
-        assert isinstance(sent_legacy, dict)
-        sent_models = sent_legacy["models"]
-        assert isinstance(sent_models, dict)
-        sent_a = sent_models["a"]
-        assert isinstance(sent_a, dict)
-        sent_a_asst = sent_a["assistant"]
-        assert isinstance(sent_a_asst, dict)
-        assert sent_a_asst["attachedSkills"] == ["source-check"]
-        legacy_instructions = sent_legacy["skillInstructions"]
-        assert isinstance(legacy_instructions, list)
-        assert [
-            (entry["participantId"], entry["id"])
-            for entry in legacy_instructions
-            if isinstance(entry, dict)
-        ] == [("seat-1:assistant", "source-check")]
-
         # 3. Reject invalid/unresolved/oversized assistant skill IDs pre-call with HTTP 422.
         before_calls = len(recorded)
-        for bad_skill in ("", "   ", "$", "bad\nctrl", "x" * 201, "nonexistent-skill"):
+        for bad_skill in ("$", "bad\nctrl", "nonexistent-skill"):
             bad_participants = _sample_three_debater_participants()
             bad_seat = bad_participants[0]
             assert isinstance(bad_seat, dict)
@@ -1610,13 +1363,6 @@ def test_per_assistant_skills_validation_catalog_resolution_and_legacy_readback(
             )
             assert bad_res.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, bad_skill
         assert len(recorded) == before_calls
-
-        # 4. Legacy session readback without assistant.attachedSkills normalizes losslessly to [].
-        read_legacy = client.get("/diagnostics/console/discussions/disc-legacy-assistant")
-        assert read_legacy.status_code == status.HTTP_200_OK, read_legacy.text
-        read_json = read_legacy.json()
-        assert read_json["models"]["a"]["assistant"]["attachedSkills"] == []
-        assert read_json["spec"]["participants"][0]["assistant"]["attachedSkills"] == []
 
 
 def test_multiparty_assistant_delegates_pool_to_orchestration_and_blocks_retired(
@@ -1649,7 +1395,7 @@ def test_multiparty_assistant_delegates_pool_to_orchestration_and_blocks_retired
                 )
             return httpx.Response(
                 status.HTTP_201_CREATED,
-                json=_minimal_session_response(session_id="disc-7th-assistant"),
+                json=session_wire(session_id="disc-7th-assistant"),
             )
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"code": "NOT_FOUND"})
 

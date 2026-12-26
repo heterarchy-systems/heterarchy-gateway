@@ -12,7 +12,6 @@ from pydantic import JsonValue
 from sqlalchemy import text
 
 from app.console.application.oauth_mcp.console_oauth_mcp_store import (
-    OAuthTokenKindEnum,
     exchange_refresh_token,
     issue_tokens,
     register_client,
@@ -24,6 +23,7 @@ from app.console.utils.time_utils import now_epoch_ms
 from app.shared.ingredient_element.gateway.oauth_mcp_enums import (
     OAuthClientAuthMethodEnum,
     OAuthMcpBudgetEnum,
+    OAuthTokenKindEnum,
 )
 from tests.shared.console_test_helpers import call_mcp_tool
 from tests.shared.discussion_test_builder import pkce_pair
@@ -726,6 +726,8 @@ def test_authorize_and_token_support_rfc8707_resource_and_reject_foreign_target(
     )
     assert mismatched.status_code == 400
     assert "invalid_target" in mismatched.json()["detail"]
+    implicit_flow = client.get("/oauth/authorize", params={"response_type": "token"})
+    assert implicit_flow.status_code == 400
 
     authorized = client.get(
         "/oauth/authorize",

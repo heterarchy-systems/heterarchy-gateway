@@ -15,7 +15,13 @@ from app.console.schema.chat.console_chat_schema import ConsoleChatRequest
 from app.console.utils import (
     skill_scan_utils as console_skill_scan_utils,
 )
-from app.shared.types.base_types import JsonValue
+from app.shared.types.base_types import JsonObject, JsonValue
+from tests.console.discussion_wire_builder import (
+    harness_wire,
+    session_wire,
+    summary_wire,
+    triad_models_wire,
+)
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
 from tests.shared.postgres_test_schema import IsolatedPostgresSchema
 
@@ -2262,127 +2268,16 @@ def test_discussion_bff_proxies_orchestration_harness_skills_lifecycle_and_sse(
 
     recorded_requests: list[tuple[str, str, JsonValue]] = []
 
-    sample_harness = {
-        "schemaVersion": 1,
-        "harnessId": "discussion-arena",
-        "version": "2026.11.1",
-        "activePresetId": "architecture-critique",
-        "presets": [
-            {
-                "id": "standard-debate",
-                "displayName": "표준 3자 심층 토론",
-                "description": "표준 토론",
-                "defaultMaxRounds": 4,
-            },
-            {
-                "id": "architecture-critique",
-                "displayName": "아키텍처·리스크 검증",
-                "description": "리스크 검증",
-                "defaultMaxRounds": 3,
-            },
-        ],
-        "defaultMaxRounds": 3,
-        "system": {
-            "participantPreamble": "읽기 전용 참가자",
-            "untrustedTurnsGuard": "human_to_moderator 경계",
-            "citationHarness": "근거 인용 필수",
-            "injectedSteeringPrefix": "직접 개입 최우선",
-        },
-        "convergenceGate": {
-            "concludedTag": "CONCLUDED",
-            "continueTag": "CONTINUE_ROUND",
-            "gateInstructionTemplate": "ROUND {current_round}/{max_rounds} CONCLUDED CONTINUE_ROUND",
-            "finalSynthesisInstruction": "최종 결론 작성",
-        },
-        "initialSteps": [
-            {
-                "stepIndex": 0,
-                "round": 1,
-                "role": "a",
-                "opening": True,
-                "convergenceGate": False,
-                "shortLabel": "A 1차",
-                "title": "A 제안",
-                "instruction": "설계 제안",
-            }
-        ],
-        "adaptiveRoundSteps": [
-            {
-                "role": "moderator",
-                "convergenceGate": True,
-                "shortLabel": "게이트 {round}",
-                "title": "게이트 {round}",
-                "finalShortLabel": "최종 결론",
-                "finalTitle": "최종 합의",
-                "instruction": "판정",
-            }
-        ],
-        "humanFollowupSteps": [
-            {
-                "role": "moderator",
-                "convergenceGate": True,
-                "shortLabel": "후속 정리",
-                "title": "후속 결론",
-                "instruction": "정리",
-            }
-        ],
-        "injectedSteeringStep": {
-            "role": "moderator",
-            "shortLabel": "중재 스티어링",
-            "title": "사용자 개입 스티어링",
-            "instruction": "방향 지시",
-        },
-    }
-
-    sample_models = {
-        "a": {
-            "id": "gpt-6.2-sol",
-            "label": "Sol",
-            "provider": "codex",
-            "modelId": "gpt-6.2-sol",
-            "effect": "xhigh",
-            "assistant": None,
-        },
-        "moderator": {
-            "id": "gpt-6.2-astra",
-            "label": "Astra",
-            "provider": "codex",
-            "modelId": "gpt-6.2-astra",
-            "effect": "high",
-            "assistant": None,
-        },
-        "b": {
-            "id": "gemini-4-hydrogen",
-            "label": "Hydrogen",
-            "provider": "agy",
-            "modelId": "gemini-4-hydrogen",
-            "effect": "high",
-            "assistant": None,
-        },
-    }
-
-    sample_session = {
-        "sessionId": "disc-01",
-        "requestId": "req-01",
-        "title": "아키텍처 경계 검증",
-        "goal": "아키텍처 경계 검증",
-        "presetId": "architecture-critique",
-        "harnessVersion": "2026.11.1",
-        "status": "running",
-        "workspaceId": "ws-1",
-        "workspaceName": "Workspace One",
-        "workspacePath": str(tmp_path),
-        "models": sample_models,
-        "attachedSkills": ["architecture-audit"],
-        "enableWebSearch": True,
-        "roundCounter": 1,
-        "maxRounds": 3,
+    sample_models = triad_models_wire()
+    sample_session: JsonObject = {
+        **session_wire(session_id="disc-01"),
         "steps": [
             {
                 "stepIndex": 0,
                 "round": 1,
                 "role": "a",
                 "opening": True,
+                "blindParallel": False,
                 "convergenceGate": False,
                 "isSteering": False,
                 "shortLabel": "A 1차",
@@ -2391,25 +2286,6 @@ def test_discussion_bff_proxies_orchestration_harness_skills_lifecycle_and_sse(
                 "status": "running",
             }
         ],
-        "activeStep": {
-            "stepIndex": 0,
-            "role": "a",
-            "model": "gpt-6.2-sol",
-            "label": "A 1차",
-            "title": "A 제안",
-            "round": 1,
-        },
-        "turns": [],
-        "liveEvents": [],
-        "unavailableMessage": None,
-        "stoppedByUser": False,
-        "pendingInterventionsCount": 0,
-        "favorite": False,
-        "revision": 1,
-        "startedAtMs": 1_700_000_000_000,
-        "stepStartedAtMs": 1_700_000_000_000,
-        "createdAtMs": 1_700_000_000_000,
-        "updatedAtMs": 1_700_000_000_000,
     }
 
     def handle(request: httpx.Request) -> httpx.Response:
@@ -2420,40 +2296,11 @@ def test_discussion_bff_proxies_orchestration_harness_skills_lifecycle_and_sse(
 
         if request.method == "GET" and request.url.path == "/v1/discussion-harness":
             assert request.url.params.get("preset") == "architecture-critique"
-            return httpx.Response(200, json=sample_harness)
+            return httpx.Response(200, json=harness_wire())
         if request.method == "POST" and request.url.path == "/v1/discussions":
             return httpx.Response(201, json=sample_session)
         if request.method == "GET" and request.url.path == "/v1/discussions":
-            return httpx.Response(
-                200,
-                json={
-                    "sessions": [
-                        {
-                            "sessionId": "disc-01",
-                            "title": "아키텍처 경계 검증",
-                            "goal": "아키텍처 경계 검증",
-                            "presetId": "architecture-critique",
-                            "status": "running",
-                            "workspaceId": "ws-1",
-                            "workspaceName": "Workspace One",
-                            "workspacePath": str(tmp_path),
-                            "models": sample_models,
-                            "attachedSkills": ["architecture-audit"],
-                            "roundCounter": 1,
-                            "maxRounds": 3,
-                            "turnCount": 0,
-                            "unavailableMessage": None,
-                            "stoppedByUser": False,
-                            "favorite": False,
-                            "revision": 1,
-                            "startedAtMs": 1_700_000_000_000,
-                            "stepStartedAtMs": 1_700_000_000_000,
-                            "createdAtMs": 1_700_000_000_000,
-                            "updatedAtMs": 1_700_000_000_000,
-                        }
-                    ]
-                },
-            )
+            return httpx.Response(200, json={"sessions": [summary_wire(session_id="disc-01")]})
         if request.method == "GET" and request.url.path == "/v1/discussions/disc-01/stream":
             sse_payload = (
                 f"event: snapshot\ndata: {json.dumps(sample_session)}\n\n"
@@ -2492,7 +2339,7 @@ def test_discussion_bff_proxies_orchestration_harness_skills_lifecycle_and_sse(
             params={"preset": "architecture-critique"},
         )
         assert harness_res.status_code == 200
-        assert harness_res.json()["activePresetId"] == "architecture-critique"
+        assert harness_res.json() == harness_wire()
 
         create_res = client.post(
             "/diagnostics/console/discussions",

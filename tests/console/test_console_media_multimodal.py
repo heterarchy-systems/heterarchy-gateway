@@ -12,11 +12,7 @@ from fastapi.testclient import TestClient
 
 from app.console.utils.runtime_settings_utils import sync_runtime_env_defaults
 from app.shared.types.base_types import JsonObject, JsonValue
-from tests.console.test_discussion_v2_contracts import (
-    _legacy_session_payload,
-    _sample_models,
-    _v2_session_payload,
-)
+from tests.console.discussion_wire_builder import session_wire, triad_models_wire
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
 
 _VALID_PNG_BYTES = (
@@ -242,7 +238,7 @@ def test_chat_and_discussion_forward_validated_image_paths_and_reject_unsafe_pat
             "/v1/discussions",
             "/v1/discussions/disc-img-1/interventions",
         }:
-            session = _v2_session_payload(session_id="disc-img-1")
+            session = session_wire(session_id="disc-img-1")
             if isinstance(body, dict) and isinstance(body.get("imagePaths"), list):
                 session["imagePaths"] = body["imagePaths"]
             code = (
@@ -251,11 +247,6 @@ def test_chat_and_discussion_forward_validated_image_paths_and_reject_unsafe_pat
                 else status.HTTP_200_OK
             )
             return httpx.Response(code, json=session)
-        if request.method == "GET" and request.url.path == "/v1/discussions/disc-legacy-no-img":
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json=_legacy_session_payload(session_id="disc-legacy-no-img"),
-            )
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"code": "NOT_FOUND"})
 
     client, media_dir = _build_client(
@@ -315,7 +306,7 @@ def test_chat_and_discussion_forward_validated_image_paths_and_reject_unsafe_pat
                 "/diagnostics/console/discussions",
                 json={
                     "goal": "Bad image discussion",
-                    "models": _sample_models(),
+                    "models": triad_models_wire(),
                     "imagePaths": bad_paths,
                     "requestId": None,
                     "presetId": None,
@@ -362,12 +353,12 @@ def test_chat_and_discussion_forward_validated_image_paths_and_reject_unsafe_pat
         assert isinstance(stream_body, dict)
         assert stream_body["image_paths"] == [staged_path]
 
-        # Valid Discussion create & intervention forward imagePaths; legacy read normalizes to [].
+        # Valid Discussion create & intervention forward imagePaths.
         disc_ok = client.post(
             "/diagnostics/console/discussions",
             json={
                 "goal": "Review UI screenshot",
-                "models": _sample_models(),
+                "models": triad_models_wire(),
                 "imagePaths": [staged_path],
                 "requestId": None,
                 "presetId": None,
@@ -392,7 +383,3 @@ def test_chat_and_discussion_forward_validated_image_paths_and_reject_unsafe_pat
         int_body = recorded[-1][2]
         assert isinstance(int_body, dict)
         assert int_body["imagePaths"] == [staged_path]
-
-        legacy_read = client.get("/diagnostics/console/discussions/disc-legacy-no-img")
-        assert legacy_read.status_code == status.HTTP_200_OK
-        assert legacy_read.json()["imagePaths"] == []

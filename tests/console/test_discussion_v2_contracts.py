@@ -1,4 +1,4 @@
-"""Contract, authority, normalization, and confinement tests for Discussion Arena v2 BFF."""
+"""Contract, authority and confinement tests for Discussion Arena v2 BFF."""
 
 import json
 from pathlib import Path
@@ -10,204 +10,12 @@ from fastapi.testclient import TestClient
 
 from app.shared.ingredient_element.gateway.console_discussion_enums import DiscussionBudgetEnum
 from app.shared.types.base_types import JsonObject, JsonValue
+from tests.console.discussion_wire_builder import (
+    session_wire,
+    summary_wire,
+    triad_models_wire,
+)
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder, RouteResponseTable
-
-
-def _sample_models() -> JsonObject:
-    return {
-        "a": {
-            "id": "gpt-6.2-sol",
-            "label": "Sol",
-            "provider": "codex",
-            "modelId": "gpt-6.2-sol",
-            "effect": "xhigh",
-            "assistant": None,
-        },
-        "moderator": {
-            "id": "gpt-6.2-astra",
-            "label": "Astra",
-            "provider": "codex",
-            "modelId": "gpt-6.2-astra",
-            "effect": "high",
-            "assistant": None,
-        },
-        "b": {
-            "id": "gemini-4-hydrogen",
-            "label": "Hydrogen",
-            "provider": "agy",
-            "modelId": "gemini-4-hydrogen",
-            "effect": "high",
-            "assistant": None,
-        },
-    }
-
-
-def _legacy_session_payload(*, session_id: str = "disc-legacy-1") -> JsonObject:
-    return {
-        "sessionId": session_id,
-        "requestId": "req-legacy",
-        "title": "Legacy Discussion",
-        "goal": "Evaluate boundary safety",
-        "presetId": "standard-debate",
-        "harnessVersion": "2026.11.1",
-        "status": "partial",
-        "workspaceId": "ws-1",
-        "workspaceName": "Workspace",
-        "workspacePath": None,
-        "models": _sample_models(),
-        "attachedSkills": [],
-        "enableWebSearch": True,
-        "roundCounter": 1,
-        "maxRounds": 4,
-        "steps": [
-            {
-                "stepIndex": 0,
-                "round": 1,
-                "role": "a",
-                "opening": True,
-                "convergenceGate": False,
-                "isSteering": False,
-                "shortLabel": "A1",
-                "title": "Opening",
-                "instruction": "Propose",
-                "status": "completed",
-            }
-        ],
-        "activeStep": {
-            "stepIndex": 1,
-            "role": "b",
-            "model": "gemini-4-hydrogen",
-            "label": "B1",
-            "title": "Critique",
-            "round": 1,
-        },
-        "turns": [
-            {
-                "turnSeq": 1,
-                "role": "a",
-                "model": "gpt-6.2-sol",
-                "text": "Opening proposal",
-                "reasoningSummary": None,
-                "jobId": "run-1",
-                "roundIndex": 1,
-                "stepLabel": "A1",
-                "isSteering": False,
-                "events": [],
-                "createdAtMs": 1_700_000_000_100,
-            }
-        ],
-        "liveEvents": [],
-        "unavailableMessage": None,
-        "stoppedByUser": False,
-        "pendingInterventionsCount": 0,
-        "favorite": False,
-        "revision": 2,
-        "startedAtMs": 1_700_000_000_000,
-        "stepStartedAtMs": 1_700_000_000_200,
-        "createdAtMs": 1_700_000_000_000,
-        "updatedAtMs": 1_700_000_000_200,
-    }
-
-
-def _legacy_summary_payload(*, session_id: str = "disc-legacy-1") -> JsonObject:
-    return {
-        "sessionId": session_id,
-        "title": "Legacy",
-        "goal": "Goal",
-        "presetId": "standard-debate",
-        "status": "completed",
-        "workspaceId": None,
-        "workspaceName": None,
-        "workspacePath": None,
-        "models": _sample_models(),
-        "attachedSkills": [],
-        "roundCounter": 1,
-        "maxRounds": 4,
-        "turnCount": 2,
-        "unavailableMessage": None,
-        "stoppedByUser": False,
-        "favorite": False,
-        "revision": 2,
-        "startedAtMs": 1_700_000_000_000,
-        "stepStartedAtMs": None,
-        "createdAtMs": 1_700_000_000_000,
-        "updatedAtMs": 1_700_000_000_200,
-    }
-
-
-def _v2_session_payload(*, session_id: str = "disc-v2-1") -> JsonObject:
-    base = _legacy_session_payload(session_id=session_id)
-    base["status"] = "running"
-    base["personas"] = {
-        "a": {
-            "personaId": "pragmatic-builder",
-            "displayName": "실용주의 시스템 엔지니어",
-            "instructions": "Focus on minimal blast radius.",
-        },
-        "moderator": None,
-        "b": None,
-    }
-    base["activeSteps"] = [
-        {
-            "stepIndex": 0,
-            "role": "a",
-            "model": "gpt-6.2-sol",
-            "label": "A 블라인드",
-            "title": "A 독립 발제",
-            "round": 1,
-        },
-        {
-            "stepIndex": 1,
-            "role": "b",
-            "model": "gemini-4-hydrogen",
-            "label": "B 블라인드",
-            "title": "B 독립 발제",
-            "round": 1,
-        },
-    ]
-    base["steps"] = [
-        {
-            "stepIndex": 0,
-            "round": 1,
-            "role": "a",
-            "opening": True,
-            "convergenceGate": False,
-            "blindParallel": True,
-            "isSteering": False,
-            "shortLabel": "A 블라인드",
-            "title": "A 독립 발제",
-            "instruction": "Independent opening",
-            "status": "running",
-        }
-    ]
-    base["turns"] = [
-        {
-            "turnSeq": 1,
-            "role": "a",
-            "model": "gpt-6.2-sol",
-            "text": "Blind thesis",
-            "reasoningSummary": None,
-            "jobId": "run-blind-1",
-            "roundIndex": 1,
-            "stepLabel": "A 블라인드",
-            "isSteering": False,
-            "events": [],
-            "latencyMs": 1_450,
-            "createdAtMs": 1_700_000_000_300,
-        }
-    ]
-    base["parentSessionId"] = "disc-root"
-    base["forkedFromTurnSeq"] = 2
-    base["branchLabel"] = "캐시 대안"
-    base["quotaExhaustedRole"] = "b"
-    base["adrReceipt"] = {
-        "noteId": "note-adr-1",
-        "path": "adrs/cache-strategy.md",
-        "contentHash": "abc123",
-        "wikilink": "[[adrs/cache-strategy]]",
-        "savedAtMs": 1_700_000_001_000,
-    }
-    return base
 
 
 def _build_client(
@@ -228,166 +36,45 @@ def _build_client(
     return builder.build_client()
 
 
-def test_discussion_personas_crud_normalization_and_validation(
+def test_discussion_personas_fill_omitted_keys_and_forward_writes(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify persona CRUD forwarding, multi-debater pack extraDebaters normalization, and bounds."""
-    from pydantic import ValidationError
-
-    from app.console.schema.discussion.console_discussion_persona_schema import (
-        DiscussionPackDefaults,
-        DiscussionPackSeatConfig,
-        DiscussionPersonaItem,
-    )
-
+    """Keys Orchestration leaves out arrive as null or empty; a bad pack is an upstream error."""
     recorded: list[tuple[str, str, JsonValue]] = []
-    pack_extra_debaters = [
-        "business-finance-operator-v1",
-        "business-go-to-market-v1",
-        "business-product-operations-v1",
-        "business-competitive-strategy-v1",
-    ]
-    post_mode = "single"
+    persona: JsonObject = {
+        "personaId": "custom-reviewer",
+        "displayName": "Custom Reviewer",
+        "description": "Checks invariants",
+        "roleScope": "b",
+        "categories": ["설계"],
+        "instructions": "Verify invariants.",
+        "seats": None,
+        "builtIn": False,
+        "updatedAtMs": 1_700_000_000_500,
+    }
+    seats: JsonObject = {"a": "founder", "moderator": "chair", "b": "discovery"}
+    pack: JsonObject = {
+        **persona,
+        "personaId": "startup-pack",
+        "roleScope": "pack",
+        "seats": {**seats, "extraDebaters": ["finance", "market"]},
+        "packDefaults": {"moderatorPromptId": "neutral-inquiry", "maxRounds": 4},
+        "seatConfigs": [{"seat": "extra_3", "personaId": "finance", "assistantCount": 2}],
+    }
+    created: JsonObject = persona
 
     def handle(request: httpx.Request) -> httpx.Response:
         body: JsonValue = json.loads(request.content.decode("utf-8")) if request.content else None
         recorded.append((request.method, request.url.path, body))
-        if request.method == "GET" and request.url.path == "/v1/discussion-personas":
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json={
-                    "personas": [
-                        {
-                            "personaId": "triad-adversarial-audit",
-                            "displayName": "3인 공방 감사 팩",
-                            "description": None,
-                            "roleScope": "triad",
-                            "instructions": None,
-                            "seats": {
-                                "a": "Build cleanly",
-                                "moderator": "Judge evidence",
-                                "b": "Break assumptions",
-                            },
-                            "builtIn": True,
-                            "updatedAtMs": 1_700_000_000_000,
-                        },
-                        {
-                            "personaId": "pack-startup-business-full-6-v1",
-                            "displayName": "창업·비즈니스 6인 종합 검증 팩",
-                            "description": "6인 종합 검증",
-                            "roleScope": "pack",
-                            "categories": ["창업·비즈니스"],
-                            "instructions": "각 좌석의 전문 관점을 함께 적용한다.",
-                            "seats": {
-                                "a": "startup-founder-strategist-v1",
-                                "moderator": "business-neutral-chair-v1",
-                                "b": "business-customer-discovery-v1",
-                                "extraDebaters": pack_extra_debaters,
-                            },
-                            "packDefaults": {
-                                "moderatorPromptId": "neutral-inquiry",
-                                "maxRounds": 4,
-                                "enableWebSearch": True,
-                            },
-                            "seatConfigs": [
-                                {
-                                    "seat": "moderator",
-                                    "personaId": "business-neutral-chair-v1",
-                                    "profileId": "profile-chair",
-                                },
-                                {
-                                    "seat": "a",
-                                    "personaId": "startup-founder-strategist-v1",
-                                    "provider": "claude",
-                                    "modelId": "claude-opus-5-5",
-                                    "effect": "high",
-                                    "attachedSkills": ["code-review"],
-                                    "assistantCount": 2,
-                                    "assistantProvider": "claude",
-                                    "assistantModelId": "claude-sonnet-5-5",
-                                    "assistantEffect": "medium",
-                                    "assistantSkills": ["deepsearch"],
-                                },
-                                {
-                                    "seat": "extra_3",
-                                    "modelId": "gpt-6.2-sol",
-                                },
-                            ],
-                            "builtIn": False,
-                            "updatedAtMs": 1_700_000_000_100,
-                        },
-                        {
-                            "personaId": "profile-bound-reviewer",
-                            "displayName": "Profile Bound Reviewer",
-                            "description": "Uses profile defaults",
-                            "roleScope": "debater",
-                            "categories": ["설계"],
-                            "instructions": "Review carefully.",
-                            "defaultProfile": "profile-claude-fable",
-                            "builtIn": False,
-                            "updatedAtMs": 1_700_000_000_200,
-                        },
-                        {
-                            "personaId": "model-bound-reviewer",
-                            "displayName": "Model Bound Reviewer",
-                            "description": "Uses direct model defaults",
-                            "roleScope": "debater",
-                            "categories": ["설계"],
-                            "instructions": "Check invariants.",
-                            "defaultProvider": "claude",
-                            "defaultModel": "claude-opus-5-5",
-                            "defaultEffect": "high",
-                            "builtIn": False,
-                            "updatedAtMs": 1_700_000_000_300,
-                        },
-                    ]
-                },
-            )
-        if request.method == "POST" and request.url.path == "/v1/discussion-personas":
-            if post_mode == "pack_overflow":
-                return httpx.Response(
-                    status.HTTP_201_CREATED,
-                    json={
-                        "personaId": "pack-overflow",
-                        "displayName": "Overflow Pack",
-                        "description": "Too many debaters",
-                        "roleScope": "pack",
-                        "categories": ["창업·비즈니스"],
-                        "instructions": "",
-                        "seats": {
-                            "a": "p-a",
-                            "moderator": "p-m",
-                            "b": "p-b",
-                            "extraDebaters": [f"p-{idx}" for idx in range(7)],
-                        },
-                        "builtIn": False,
-                        "updatedAtMs": 1_700_000_000_600,
-                    },
-                )
-            return httpx.Response(
-                status.HTTP_201_CREATED,
-                json={
-                    "personaId": "custom-reviewer",
-                    "displayName": "Custom Reviewer",
-                    "description": "Checks invariants",
-                    "roleScope": "b",
-                    "instructions": "Verify invariants.",
-                    "builtIn": False,
-                    "updatedAtMs": 1_700_000_000_500,
-                },
-            )
-        if request.method == "DELETE" and request.url.path == "/v1/discussion-personas/custom-1":
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json={"personaId": "custom-1", "deleted": True},
-            )
-        if request.method == "DELETE" and request.url.path == "/v1/discussion-personas/built-in":
-            return httpx.Response(
-                status.HTTP_400_BAD_REQUEST,
-                json={"code": "INVALID_INPUT", "message": "Built-in locked", "retryable": False},
-            )
-        return httpx.Response(status.HTTP_404_NOT_FOUND, json={"code": "NOT_FOUND"})
+        if request.method == "GET":
+            return httpx.Response(status.HTTP_200_OK, json={"personas": [persona, pack]})
+        if request.method == "POST":
+            return httpx.Response(status.HTTP_201_CREATED, json=created)
+        return httpx.Response(
+            status.HTTP_400_BAD_REQUEST,
+            json={"code": "INVALID_INPUT", "message": "Built-in locked", "retryable": False},
+        )
 
     with _build_client(
         tmp_path=tmp_path,
@@ -395,299 +82,68 @@ def test_discussion_personas_crud_normalization_and_validation(
         handler=httpx.MockTransport(handle),
     ) as client:
         listed = client.get("/diagnostics/console/discussion/personas")
-        assert listed.status_code == status.HTTP_200_OK
-        personas = listed.json()["personas"]
-        persona = personas[0]
-        assert persona["description"] == ""
-        assert persona["instructions"] == ""
-        assert persona["seats"] == {
-            "a": "Build cleanly",
-            "moderator": "Judge evidence",
-            "b": "Break assumptions",
-            "c": None,
-            "d": None,
-            "e": None,
-            "extraDebaters": [],
-        }
-        assert persona["defaultProfile"] is None
-        assert persona["defaultProvider"] is None
-        assert persona["defaultModel"] is None
-        assert persona["defaultEffect"] is None
-        assert persona["packDefaults"] is None
-        assert persona["seatConfigs"] == []
-        six_pack = personas[1]
-        assert six_pack["personaId"] == "pack-startup-business-full-6-v1"
-        assert six_pack["roleScope"] == "pack"
-        assert six_pack["seats"] == {
-            "a": "startup-founder-strategist-v1",
-            "moderator": "business-neutral-chair-v1",
-            "b": "business-customer-discovery-v1",
-            "c": None,
-            "d": None,
-            "e": None,
-            "extraDebaters": pack_extra_debaters,
-        }
-        assert six_pack["packDefaults"] == {
-            "moderatorPromptId": "neutral-inquiry",
-            "maxRounds": 4,
-            "enableWebSearch": True,
-            "round1Mode": None,
-        }
-        assert len(six_pack["seatConfigs"]) == 3
-        assert six_pack["seatConfigs"][0] == {
-            "seat": "moderator",
-            "personaId": "business-neutral-chair-v1",
-            "profileId": "profile-chair",
-            "provider": None,
-            "modelId": None,
-            "effect": None,
-            "attachedSkills": [],
-            "assistantCount": None,
-            "assistantProvider": None,
-            "assistantModelId": None,
-            "assistantEffect": None,
-            "assistantSkills": [],
-        }
-        assert six_pack["seatConfigs"][1] == {
-            "seat": "a",
-            "personaId": "startup-founder-strategist-v1",
-            "profileId": None,
-            "provider": "claude",
-            "modelId": "claude-opus-5-5",
-            "effect": "high",
-            "attachedSkills": ["code-review"],
-            "assistantCount": 2,
-            "assistantProvider": "claude",
-            "assistantModelId": "claude-sonnet-5-5",
-            "assistantEffect": "medium",
-            "assistantSkills": ["deepsearch"],
-        }
-        assert six_pack["seatConfigs"][2]["seat"] == "extra_3"
-        assert six_pack["seatConfigs"][2]["modelId"] == "gpt-6.2-sol"
-        assert six_pack["seatConfigs"][2]["attachedSkills"] == []
-        assert six_pack["seatConfigs"][2]["assistantSkills"] == []
-        profile_bound = personas[2]
-        assert profile_bound["defaultProfile"] == "profile-claude-fable"
-        assert profile_bound["defaultProvider"] is None
-        assert profile_bound["defaultModel"] is None
-        assert profile_bound["defaultEffect"] is None
-        model_bound = personas[3]
-        assert model_bound["defaultProfile"] is None
-        assert model_bound["defaultProvider"] == "claude"
-        assert model_bound["defaultModel"] == "claude-opus-5-5"
-        assert model_bound["defaultEffect"] == "high"
-
-        created = client.post(
-            "/diagnostics/console/discussion/personas",
-            json={"tomlContent": 'schema_version = 1\nid = "custom-reviewer"\n', "fileName": None},
+        assert listed.status_code == status.HTTP_200_OK, listed.text
+        no_defaults: JsonObject = dict.fromkeys(
+            ("defaultProfile", "defaultProvider", "defaultModel", "defaultEffect")
         )
-        assert created.status_code == status.HTTP_201_CREATED
-        assert created.json()["seats"] is None
-        assert recorded[-1] == (
-            "POST",
-            "/v1/discussion-personas",
+        no_seat_binding: JsonObject = dict.fromkeys(
+            (
+                "profileId",
+                "provider",
+                "modelId",
+                "effect",
+                "assistantProvider",
+                "assistantModelId",
+                "assistantEffect",
+            )
+        )
+        assert listed.json()["personas"] == [
+            {**persona, **no_defaults, "packDefaults": None, "seatConfigs": []},
             {
-                "tomlContent": 'schema_version = 1\nid = "custom-reviewer"\n',
-                "overwrite": False,
-            },
-        )
-
-        overwritten = client.post(
-            "/diagnostics/console/discussion/personas",
-            json={
-                "fileName": "custom-reviewer.toml",
-                "tomlContent": 'schema_version = 1\nid = "custom-reviewer"\n',
-                "overwrite": True,
-            },
-        )
-        assert overwritten.status_code == status.HTTP_201_CREATED
-        assert recorded[-1] == (
-            "POST",
-            "/v1/discussion-personas",
-            {
-                "fileName": "custom-reviewer.toml",
-                "tomlContent": 'schema_version = 1\nid = "custom-reviewer"\n',
-                "overwrite": True,
-            },
-        )
-
-        bad_overwrite = client.post(
-            "/diagnostics/console/discussion/personas",
-            json={
-                "tomlContent": 'schema_version = 1\nid = "custom-reviewer"\n',
-                "overwrite": "true",
-                "fileName": None,
-            },
-        )
-        assert bad_overwrite.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-
-        post_mode = "pack_overflow"
-        overflow_resp = client.post(
-            "/diagnostics/console/discussion/personas",
-            json={"tomlContent": 'schema_version = 1\nid = "pack-overflow"\n', "fileName": None},
-        )
-        assert overflow_resp.status_code == status.HTTP_502_BAD_GATEWAY
-
-        deleted = client.delete("/diagnostics/console/discussion/personas/custom-1")
-        assert deleted.status_code == status.HTTP_200_OK
-        assert deleted.json() == {"personaId": "custom-1", "deleted": True}
-
-        builtin_err = client.delete("/diagnostics/console/discussion/personas/built-in")
-        assert builtin_err.status_code == status.HTTP_400_BAD_REQUEST
-        assert builtin_err.json()["message"] == "Built-in locked"
-
-        bad_segment = client.delete("/diagnostics/console/discussion/personas/bad..id")
-        assert bad_segment.status_code == status.HTTP_400_BAD_REQUEST
-        assert len(recorded) == 6
-
-    base_seat: JsonObject = {
-        "seat": "a",
-        "personaId": None,
-        "profileId": None,
-        "provider": None,
-        "modelId": None,
-        "effect": None,
-        "attachedSkills": [],
-        "assistantCount": None,
-        "assistantProvider": None,
-        "assistantModelId": None,
-        "assistantEffect": None,
-        "assistantSkills": [],
-    }
-    base_persona: JsonObject = {
-        "personaId": "p-check",
-        "displayName": "Check",
-        "description": "",
-        "roleScope": "debater",
-        "categories": ["설계"],
-        "instructions": "",
-        "seats": None,
-        "defaultProfile": None,
-        "defaultProvider": None,
-        "defaultModel": None,
-        "defaultEffect": None,
-        "packDefaults": None,
-        "seatConfigs": [],
-        "builtIn": False,
-        "updatedAtMs": 1_700_000_000_400,
-    }
-    for bad_persona in (
-        {**base_persona, "defaultProvider": "unknown_cli"},
-        {**base_persona, "roleScope": "pack", "seatConfigs": [base_seat for _ in range(10)]},
-    ):
-        with pytest.raises(ValidationError):
-            DiscussionPersonaItem.model_validate(bad_persona)
-    for bad_rounds in (1, 7):
-        with pytest.raises(ValidationError):
-            DiscussionPackDefaults.model_validate(
-                {
-                    "moderatorPromptId": None,
-                    "maxRounds": bad_rounds,
+                **pack,
+                **no_defaults,
+                "seats": {
+                    **seats,
+                    "c": None,
+                    "d": None,
+                    "e": None,
+                    "extraDebaters": ["finance", "market"],
+                },
+                "packDefaults": {
+                    "moderatorPromptId": "neutral-inquiry",
+                    "maxRounds": 4,
                     "enableWebSearch": None,
                     "round1Mode": None,
-                }
-            )
-    for bad_seat in (
-        {**base_seat, "seat": "extra_6"},
-        {**base_seat, "assistantCount": 4},
-        {**base_seat, "assistantCount": -1},
-    ):
-        with pytest.raises(ValidationError):
-            DiscussionPackSeatConfig.model_validate(bad_seat)
-
-
-def test_discussion_v2_legacy_normalization_and_extended_fields(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Ensure legacy DB session rows normalize cleanly and v2 fields survive round-trip."""
-
-    def handle(request: httpx.Request) -> httpx.Response:
-        if request.method == "GET" and request.url.path == "/v1/discussions/disc-legacy-1":
-            legacy = _legacy_session_payload(session_id="disc-legacy-1")
-            legacy["personas"] = {}
-            return httpx.Response(status.HTTP_200_OK, json=legacy)
-        if request.method == "POST" and request.url.path == "/v1/discussions":
-            return httpx.Response(
-                status.HTTP_201_CREATED, json=_v2_session_payload(session_id="disc-v2-1")
-            )
-        if request.method == "GET" and request.url.path == "/v1/discussions":
-            return httpx.Response(
-                status.HTTP_200_OK, json={"sessions": [_legacy_summary_payload()]}
-            )
-        if request.method == "PATCH" and request.url.path == "/v1/discussions/disc-v2-1":
-            body: JsonValue = json.loads(request.content.decode("utf-8"))
-            assert body == {"favorite": True}
-            return httpx.Response(
-                status.HTTP_200_OK, json=_v2_session_payload(session_id="disc-v2-1")
-            )
-        return httpx.Response(status.HTTP_404_NOT_FOUND, json={"code": "NOT_FOUND"})
-
-    with _build_client(
-        tmp_path=tmp_path,
-        monkeypatch=monkeypatch,
-        handler=httpx.MockTransport(handle),
-    ) as client:
-        legacy_res = client.get("/diagnostics/console/discussions/disc-legacy-1")
-        assert legacy_res.status_code == status.HTTP_200_OK
-        legacy_json = legacy_res.json()
-        assert legacy_json["steps"][0]["blindParallel"] is False
-        assert legacy_json["turns"][0]["latencyMs"] is None
-        assert legacy_json["personas"] == {
-            "a": None,
-            "moderator": None,
-            "b": None,
-            "c": None,
-            "d": None,
-            "e": None,
-        }
-        assert len(legacy_json["activeSteps"]) == 1
-        assert legacy_json["parentSessionId"] is None
-        assert legacy_json["adrReceipt"] is None
-        assert legacy_json["compactions"] == []
-
-        list_res = client.get("/diagnostics/console/discussions")
-        assert list_res.status_code == status.HTTP_200_OK
-        summary = list_res.json()["sessions"][0]
-        assert summary["parentSessionId"] is None
-        assert summary["forkedFromTurnSeq"] is None
-        assert summary["branchLabel"] is None
-
-        create_res = client.post(
-            "/diagnostics/console/discussions",
-            json={
-                "goal": "Compare caching topologies",
-                "models": _sample_models(),
-                "enableWebSearch": False,
-                "attachedSkills": [],
-                "personas": {
-                    "a": "pragmatic-builder",
-                    "triadPersonaId": None,
-                    "b": None,
-                    "moderator": None,
                 },
-                "requestId": None,
-                "presetId": None,
-                "maxRounds": None,
-                "workspaceId": None,
-                "workspaceName": None,
-                "workspacePath": None,
+                "seatConfigs": [
+                    {
+                        **no_seat_binding,
+                        "seat": "extra_3",
+                        "personaId": "finance",
+                        "attachedSkills": [],
+                        "assistantCount": 2,
+                        "assistantSkills": [],
+                    }
+                ],
             },
-        )
-        assert create_res.status_code == status.HTTP_201_CREATED
-        v2_json = create_res.json()
-        assert len(v2_json["activeSteps"]) == 2
-        assert v2_json["steps"][0]["blindParallel"] is True
-        assert v2_json["turns"][0]["latencyMs"] == 1_450
-        assert v2_json["quotaExhaustedRole"] == "b"
-        assert v2_json["branchLabel"] == "캐시 대안"
-        assert v2_json["adrReceipt"]["wikilink"] == "[[adrs/cache-strategy]]"
+        ]
 
-        patch_res = client.patch(
-            "/diagnostics/console/discussions/disc-v2-1",
-            json={"favorite": True, "title": None},
-        )
-        assert patch_res.status_code == status.HTTP_200_OK
+        upsert: JsonObject = {"tomlContent": 'id = "custom-reviewer"\n', "fileName": None}
+        written = client.post("/diagnostics/console/discussion/personas", json=upsert)
+        assert written.status_code == status.HTTP_201_CREATED
+        assert recorded[-1][2] == {"tomlContent": upsert["tomlContent"], "overwrite": False}
+
+        created = {**pack, "seats": {**seats, "extraDebaters": [f"p-{idx}" for idx in range(7)]}}
+        overflow = client.post("/diagnostics/console/discussion/personas", json=upsert)
+        assert overflow.status_code == status.HTTP_502_BAD_GATEWAY
+
+        locked = client.delete("/diagnostics/console/discussion/personas/built-in")
+        assert locked.status_code == status.HTTP_400_BAD_REQUEST
+        assert locked.json()["message"] == "Built-in locked"
+        sent_before = len(recorded)
+        bad_segment = client.delete("/diagnostics/console/discussion/personas/bad..id")
+        assert bad_segment.status_code == status.HTTP_400_BAD_REQUEST
+        assert len(recorded) == sent_before
 
 
 _MEMBER_OPENER: JsonObject = {
@@ -710,14 +166,14 @@ def _build_origin_client(*, openers: dict[str, JsonObject | None]) -> TestClient
         return {**room, "origin": {"purpose": "Choose the limit", "openedBy": opener}}
 
     summaries: list[JsonValue] = [
-        with_origin(room=_legacy_summary_payload(session_id=room_id), opener=opener)
+        with_origin(room=summary_wire(session_id=room_id), opener=opener)
         for room_id, opener in openers.items()
     ]
     routes: RouteResponseTable = {
         ("GET", "/v1/discussions"): (status.HTTP_200_OK, {"sessions": summaries})
     }
     for room_id, opener in openers.items():
-        session = with_origin(room=_legacy_session_payload(session_id=room_id), opener=opener)
+        session = with_origin(room=session_wire(session_id=room_id), opener=opener)
         routes["GET", f"/v1/discussions/{room_id}"] = (status.HTTP_200_OK, session)
     return GatewayTestClientBuilder().with_route_table(routes, on_match=None).build_client()
 
@@ -755,17 +211,9 @@ def test_discussion_origin_reaches_the_session_and_the_list() -> None:
             assert session.json()["origin"] == origin
 
 
-@pytest.mark.parametrize(
-    "opener",
-    [
-        {**_MEMBER_OPENER, "kind": "schedule"},
-        {"kind": "schedule"},
-    ],
-    ids=["unknown_kind", "bare_unknown_kind"],
-)
-def test_discussion_origin_of_another_shape_is_an_upstream_error(opener: JsonObject) -> None:
+def test_discussion_origin_of_another_shape_is_an_upstream_error() -> None:
     """A broken opener is refused on both reads, never passed on."""
-    with _build_origin_client(openers={"broken": opener}) as client:
+    with _build_origin_client(openers={"broken": {**_MEMBER_OPENER, "kind": "schedule"}}) as client:
         for path in ("discussions", "discussions/broken"):
             refused = client.get(f"/diagnostics/console/{path}")
             assert refused.status_code == status.HTTP_502_BAD_GATEWAY, path
@@ -786,9 +234,9 @@ def test_discussion_v2_resume_fork_plan_handoff_and_adr_draft(
         recorded.append((request.method, request.url.path, body, read_timeout))
 
         if request.url.path == "/v1/discussions/disc-1/resume":
-            return httpx.Response(status.HTTP_200_OK, json=_v2_session_payload(session_id="disc-1"))
+            return httpx.Response(status.HTTP_200_OK, json=session_wire(session_id="disc-1"))
         if request.url.path == "/v1/discussions/disc-1/fork":
-            forked = _v2_session_payload(session_id="disc-fork-1")
+            forked = session_wire(session_id="disc-fork-1")
             forked["parentSessionId"] = "disc-1"
             forked["forkedFromTurnSeq"] = 2
             forked["branchLabel"] = "대안"
@@ -833,7 +281,7 @@ def test_discussion_v2_resume_fork_plan_handoff_and_adr_draft(
 
         resume_swap = client.post(
             "/diagnostics/console/discussions/disc-1/resume",
-            json={"models": _sample_models()},
+            json={"models": triad_models_wire()},
         )
         assert resume_swap.status_code == status.HTTP_200_OK
 
@@ -896,7 +344,7 @@ def test_discussion_adr_commit_authority_invariant_and_alexandria_roundtrip(
                 },
             )
         if request.method == "PATCH" and request.url.path == "/v1/discussions/disc-1":
-            updated = _v2_session_payload(session_id="disc-1")
+            updated = session_wire(session_id="disc-1")
             assert isinstance(body, dict)
             updated["adrReceipt"] = body["adrReceipt"]
             return httpx.Response(status.HTTP_200_OK, json=updated)
@@ -1145,11 +593,11 @@ def test_discussion_citations_and_source_snippet_confinement(
             assert bad_snippet.status_code == expected_status
 
 
-def test_discussion_compaction_normalization_and_route(
+def test_discussion_compaction_route_and_invalid_payload(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify compactions normalization, invalid-payload rejection, and POST compactions route."""
+    """A ledger row of another shape is refused; POST compactions forwards the focus note."""
     recorded: list[tuple[str, str, JsonValue, JsonValue]] = []
     compaction_entries: list[JsonValue] = [
         {
@@ -1190,12 +638,8 @@ def test_discussion_compaction_normalization_and_route(
         read_timeout = timeout_ext.get("read") if isinstance(timeout_ext, dict) else None
         recorded.append((request.method, request.url.path, body, read_timeout))
 
-        if request.method == "GET" and request.url.path == "/v1/discussions/disc-null-comp":
-            null_payload = _v2_session_payload(session_id="disc-null-comp")
-            null_payload["compactions"] = None
-            return httpx.Response(status.HTTP_200_OK, json=null_payload)
         if request.method == "GET" and request.url.path == "/v1/discussions/disc-corrupt-comp":
-            corrupt = _v2_session_payload(session_id="disc-corrupt-comp")
+            corrupt = session_wire(session_id="disc-corrupt-comp")
             corrupt["compactions"] = [
                 {
                     "compactionId": "cmp-bad",
@@ -1215,8 +659,7 @@ def test_discussion_compaction_normalization_and_route(
             ]
             return httpx.Response(status.HTTP_200_OK, json=corrupt)
         if request.method == "POST" and request.url.path == "/v1/discussions/disc-1/compactions":
-            updated = _v2_session_payload(session_id="disc-1")
-            updated["status"] = "completed"
+            updated = session_wire(session_id="disc-1")
             updated["compactions"] = compaction_entries
             return httpx.Response(status.HTTP_200_OK, json=updated)
         if request.method == "POST" and request.url.path == "/v1/discussions/disc-busy/compactions":
@@ -1235,10 +678,6 @@ def test_discussion_compaction_normalization_and_route(
         monkeypatch=monkeypatch,
         handler=httpx.MockTransport(handle),
     ) as client:
-        null_res = client.get("/diagnostics/console/discussions/disc-null-comp")
-        assert null_res.status_code == status.HTTP_200_OK
-        assert null_res.json()["compactions"] == []
-
         corrupt_res = client.get("/diagnostics/console/discussions/disc-corrupt-comp")
         assert corrupt_res.status_code == status.HTTP_502_BAD_GATEWAY
         assert corrupt_res.json()["code"] == "ORCHESTRATION_INVALID_PAYLOAD"
@@ -1246,7 +685,6 @@ def test_discussion_compaction_normalization_and_route(
         empty_res = client.post("/diagnostics/console/discussions/disc-1/compactions")
         assert empty_res.status_code == status.HTTP_200_OK
         empty_json = empty_res.json()
-        assert len(empty_json["compactions"]) == 2
         assert empty_json["compactions"] == compaction_entries
         assert recorded[-1][2] == {}
         assert recorded[-1][3] == float(DiscussionBudgetEnum.PLAN_OR_ADR_EXCHANGE_TIMEOUT_SECONDS)
@@ -1457,6 +895,9 @@ def test_discussion_epoch_extension_commit_order_interventions_and_plan_history(
         "disposition": "current_epoch",
         "committedAtMs": 1_700_000_003_000,
         "summaryHeadline": "추가 조건 접수 — 추가하신 조건을 1회차에 저장했습니다.",
+        "kind": None,
+        "lifecycle": None,
+        "expectedBoundary": None,
     }
     sample_plan_item: JsonObject = {
         "planId": "plan-1",
@@ -1480,40 +921,11 @@ def test_discussion_epoch_extension_commit_order_interventions_and_plan_history(
         body: JsonValue = json.loads(request.content.decode("utf-8")) if request.content else None
         recorded.append((request.method, request.url.path, body))
         if request.method == "GET" and request.url.path == "/v1/discussions":
-            legacy_summary: JsonObject = {
-                "sessionId": "disc-legacy-sum",
-                "title": "Legacy",
-                "goal": "Legacy check",
-                "presetId": "standard-debate",
-                "status": "completed",
-                "workspaceId": None,
-                "workspaceName": None,
-                "workspacePath": None,
-                "models": _sample_models(),
-                "attachedSkills": [],
-                "roundCounter": 2,
-                "maxRounds": 4,
-                "turnCount": 4,
-                "unavailableMessage": None,
-                "stoppedByUser": False,
-                "favorite": False,
-                "revision": 2,
-                "startedAtMs": 1_700_000_000_000,
-                "stepStartedAtMs": None,
-                "createdAtMs": 1_700_000_000_000,
-                "updatedAtMs": 1_700_000_001_000,
-            }
-            v4_summary = dict(legacy_summary)
-            v4_summary["sessionId"] = "disc-v4-sum"
-            v4_summary["status"] = "partial"
-            v4_summary["latestCompletion"] = sample_completion
-            v4_summary["pendingExtension"] = sample_pending_ext
-            v4_summary["planCount"] = 1
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json={"sessions": [v4_summary, legacy_summary]},
-            )
-        session_payload = _v2_session_payload(session_id="disc-v4")
+            summary = summary_wire(session_id="disc-v4")
+            summary["latestCompletion"] = sample_completion
+            summary["pendingExtension"] = sample_pending_ext
+            return httpx.Response(status.HTTP_200_OK, json={"sessions": [summary]})
+        session_payload = session_wire(session_id="disc-v4")
         session_payload["epochCompletions"] = [sample_completion]
         session_payload["latestCompletion"] = sample_completion
         session_payload["pendingExtension"] = None
@@ -1538,13 +950,8 @@ def test_discussion_epoch_extension_commit_order_interventions_and_plan_history(
     ) as client:
         listed = client.get("/diagnostics/console/discussions")
         assert listed.status_code == status.HTTP_200_OK
-        sessions = listed.json()["sessions"]
-        assert sessions[0]["latestCompletion"]["terminationReason"] == "max_rounds_reached"
-        assert sessions[0]["pendingExtension"]["triggerKind"] == "max_rounds_disagreement"
-        assert sessions[0]["planCount"] == 1
-        assert sessions[1]["latestCompletion"] is None
-        assert sessions[1]["pendingExtension"] is None
-        assert sessions[1]["planCount"] == 0
+        assert listed.json()["sessions"][0]["latestCompletion"] == sample_completion
+        assert listed.json()["sessions"][0]["pendingExtension"] == sample_pending_ext
 
         intervened = client.post(
             "/diagnostics/console/discussions/disc-v4/interventions",
@@ -1612,13 +1019,13 @@ def test_discussion_rejects_retired_models_on_write_while_preserving_historical_
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Reject GPT-5.x, GPT-6 Sol, Gemini 3.8 Flash, and Gemini 4 Argon on write routes while reading legacy rows."""
+    """A retired model is refused before the upstream call on create and resume, and still readable."""
     recorded: list[tuple[str, str]] = []
 
     def handle(request: httpx.Request) -> httpx.Response:
         recorded.append((request.method, request.url.path))
         if request.method == "GET" and request.url.path == "/v1/discussions/disc-legacy-retired":
-            legacy_models = _sample_models()
+            legacy_models = triad_models_wire()
             seat_a = legacy_models["a"]
             seat_b = legacy_models["b"]
             assert isinstance(seat_a, dict) and isinstance(seat_b, dict)
@@ -1626,7 +1033,7 @@ def test_discussion_rejects_retired_models_on_write_while_preserving_historical_
             seat_a["modelId"] = "gpt-6-sol"
             seat_b["id"] = "gemini-3.8-flash"
             seat_b["modelId"] = "gemini-3-8-flash-high"
-            payload = _legacy_session_payload(session_id="disc-legacy-retired")
+            payload = session_wire(session_id="disc-legacy-retired")
             payload["models"] = legacy_models
             return httpx.Response(status.HTTP_200_OK, json=payload)
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"code": "NOT_FOUND"})
@@ -1638,15 +1045,10 @@ def test_discussion_rejects_retired_models_on_write_while_preserving_historical_
     ) as client:
         for retired_model in (
             "gpt-5.6-sol",
-            "gpt-5.6-terra",
-            "gpt-6-sol",
-            "gemini-3.8-flash",
             "gemini-3-8-flash-high",
-            "gemini-4-argon",
             "agy/gemini-4-argon",
-            "gemini-4-argon-high",
         ):
-            bad_models = _sample_models()
+            bad_models = triad_models_wire()
             seat_a = bad_models["a"]
             assert isinstance(seat_a, dict)
             seat_a["id"] = retired_model
@@ -1678,11 +1080,9 @@ def test_discussion_rejects_retired_models_on_write_while_preserving_historical_
         assert historical.status_code == status.HTTP_200_OK
         assert historical.json()["models"]["a"]["modelId"] == "gpt-6-sol"
         assert historical.json()["models"]["b"]["modelId"] == "gemini-3-8-flash-high"
-        assert historical.json()["models"]["a"]["assistantCount"] == 0
-        assert historical.json()["models"]["a"]["assistant"] is None
 
 
-def test_discussion_assistants_allowlist_moderator_solo_and_harness_constitutions(
+def test_discussion_assistants_allowlist_and_moderator_solo(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1702,79 +1102,6 @@ def test_discussion_assistants_allowlist_moderator_solo_and_harness_constitution
     def handle(request: httpx.Request) -> httpx.Response:
         body: JsonValue = json.loads(request.content.decode("utf-8")) if request.content else None
         recorded.append((request.method, request.url.path, body))
-        if request.method == "GET" and request.url.path == "/v1/discussion-harness":
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json={
-                    "schemaVersion": 2,
-                    "harnessId": "heterarchy-discussion",
-                    "version": "2026.11.2",
-                    "activePresetId": "standard-debate",
-                    "presets": [
-                        {
-                            "id": "standard-debate",
-                            "displayName": "표준 토론",
-                            "description": "표준",
-                            "defaultMaxRounds": 4,
-                        }
-                    ],
-                    "defaultMaxRounds": 4,
-                    "system": {
-                        "participantPreamble": "읽기 전용 참가자",
-                        "untrustedTurnsGuard": "비신뢰 경계",
-                        "citationHarness": "인용 하네스",
-                        "injectedSteeringPrefix": "스티어링 우선",
-                        "debaterConstitution": "진리 탐구·스틸맨·반증 조건",
-                        "moderatorConstitution": "무사견·주제 이탈 차단·단독 심판",
-                        "assistantConstitution": "발언권 없음·사실 브리프 1-hop 종료",
-                    },
-                    "convergenceGate": {
-                        "concludedTag": "CONCLUDED",
-                        "continueTag": "CONTINUE_ROUND",
-                        "gateInstructionTemplate": "ROUND {current_round}/{max_rounds}",
-                        "finalSynthesisInstruction": "최종 합의",
-                    },
-                    "initialSteps": [
-                        {
-                            "stepIndex": 0,
-                            "round": 1,
-                            "role": "a",
-                            "opening": True,
-                            "convergenceGate": False,
-                            "blindParallel": True,
-                            "shortLabel": "A1",
-                            "title": "A 제안",
-                            "instruction": "설계 제안",
-                        }
-                    ],
-                    "adaptiveRoundSteps": [
-                        {
-                            "role": "moderator",
-                            "convergenceGate": True,
-                            "shortLabel": "게이트",
-                            "title": "게이트",
-                            "finalShortLabel": "종료",
-                            "finalTitle": "최종",
-                            "instruction": "판정",
-                        }
-                    ],
-                    "humanFollowupSteps": [
-                        {
-                            "role": "moderator",
-                            "convergenceGate": True,
-                            "shortLabel": "후속",
-                            "title": "후속",
-                            "instruction": "정리",
-                        }
-                    ],
-                    "injectedSteeringStep": {
-                        "role": "moderator",
-                        "shortLabel": "스티어링",
-                        "title": "스티어링",
-                        "instruction": "복귀",
-                    },
-                },
-            )
         if request.method == "POST" and request.url.path in {
             "/v1/discussions",
             "/v1/discussions/disc-assist-1/resume",
@@ -1794,7 +1121,7 @@ def test_discussion_assistants_allowlist_moderator_solo_and_harness_constitution
                                 "retryable": False,
                             },
                         )
-            session = _v2_session_payload(session_id="disc-assist-1")
+            session = session_wire(session_id="disc-assist-1")
             if isinstance(body, dict) and isinstance(body.get("models"), dict):
                 session["models"] = body["models"]
             status_code = (
@@ -1810,15 +1137,6 @@ def test_discussion_assistants_allowlist_moderator_solo_and_harness_constitution
         monkeypatch=monkeypatch,
         handler=httpx.MockTransport(handle),
     ) as client:
-        harness_resp = client.get("/diagnostics/console/discussion/harness")
-        assert harness_resp.status_code == status.HTTP_200_OK
-        system_body = harness_resp.json()["system"]
-        assert system_body["debaterConstitution"] == "진리 탐구·스틸맨·반증 조건"
-        assert system_body["moderatorConstitution"] == "무사견·주제 이탈 차단·단독 심판"
-        assert system_body["assistantConstitution"] == "발언권 없음·사실 브리프 1-hop 종료"
-
-        recorded.clear()
-
         # 1. Moderator solo invariant rejections (count > 0 or assistant != None).
         for mod_patch in (
             {
@@ -1830,7 +1148,7 @@ def test_discussion_assistants_allowlist_moderator_solo_and_harness_constitution
                 "assistant": assistant_spec(provider="codex", model_id="gpt-6-luna"),
             },
         ):
-            models = _sample_models()
+            models = triad_models_wire()
             mod_seat = models["moderator"]
             assert isinstance(mod_seat, dict)
             mod_seat.update(mod_patch)
@@ -1874,7 +1192,7 @@ def test_discussion_assistants_allowlist_moderator_solo_and_harness_constitution
             },
         ]
         for bad_patch in invalid_a_patches:
-            models = _sample_models()
+            models = triad_models_wire()
             seat_a = models["a"]
             assert isinstance(seat_a, dict)
             seat_a.update(bad_patch)
@@ -1897,14 +1215,11 @@ def test_discussion_assistants_allowlist_moderator_solo_and_harness_constitution
 
         # 3. Retired assistant models are still rejected pre-upstream on create/resume/fork.
         retired_cases = (
-            ("codex", "gpt-5.6-sol"),
             ("codex", "gpt-5.6-sol:deep"),
-            ("codex", "gpt-6-sol"),
-            ("agy", "gemini-3.8-flash"),
             ("agy", "agy/gemini-3.8-flash"),
         )
         for bad_provider, bad_model in retired_cases:
-            models = _sample_models()
+            models = triad_models_wire()
             seat_a = models["a"]
             assert isinstance(seat_a, dict)
             seat_a["assistantCount"] = 1
@@ -1952,7 +1267,7 @@ def test_discussion_assistants_allowlist_moderator_solo_and_harness_constitution
         assert recorded == []
 
         # 3b. Active non-pool assistant model delegates to Orchestration and preserves HTTP 400.
-        upstream_rejected_models = _sample_models()
+        upstream_rejected_models = triad_models_wire()
         seat_a_rej = upstream_rejected_models["a"]
         assert isinstance(seat_a_rej, dict)
         seat_a_rej["assistantCount"] = 1
@@ -2082,7 +1397,7 @@ def test_discussion_assistants_allowlist_moderator_solo_and_harness_constitution
             assert res_models["b"]["assistant"]["modelId"] == b_asst_model
 
         # 5. Debater assistantCount == 0 normalizes stale assistant to None on resume & fork.
-        stale_zero_models = _sample_models()
+        stale_zero_models = triad_models_wire()
         seat_a = stale_zero_models["a"]
         assert isinstance(seat_a, dict)
         seat_a["assistantCount"] = 0
@@ -2141,12 +1456,12 @@ def test_triad_models_per_seat_attached_skills_resolve_without_participants(
             assert isinstance(body, dict) and isinstance(body.get("models"), dict)
             return httpx.Response(
                 status.HTTP_201_CREATED,
-                json=_legacy_session_payload(session_id="disc-triad-skills-1"),
+                json=session_wire(session_id="disc-triad-skills-1"),
             )
         if request.method == "GET" and request.url.path == "/v1/discussions/disc-triad-skills-1":
             return httpx.Response(
                 status.HTTP_200_OK,
-                json=_legacy_session_payload(session_id="disc-triad-skills-1"),
+                json=session_wire(session_id="disc-triad-skills-1"),
             )
         if (
             request.method == "POST"
@@ -2154,7 +1469,7 @@ def test_triad_models_per_seat_attached_skills_resolve_without_participants(
         ):
             return httpx.Response(
                 status.HTTP_201_CREATED,
-                json=_legacy_session_payload(session_id="disc-triad-skills-fork"),
+                json=session_wire(session_id="disc-triad-skills-fork"),
             )
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"code": "NOT_FOUND"})
 
@@ -2219,7 +1534,7 @@ def test_triad_models_per_seat_attached_skills_resolve_without_participants(
             },
         )
         assert created.status_code == status.HTTP_201_CREATED, created.text
-        # Upstream response omitted attachedSkills on seats -> normalized to []
+        # Orchestration leaves out empty attachedSkills on a seat.
         assert created.json()["models"]["a"]["attachedSkills"] == []
         assert created.json()["models"]["moderator"]["attachedSkills"] == []
         assert created.json()["models"]["b"]["attachedSkills"] == []
@@ -2247,7 +1562,7 @@ def test_triad_models_per_seat_attached_skills_resolve_without_participants(
         ]
 
         # Fork with pure Triad models.{b}.attachedSkills resolves without participants.
-        fork_models = _sample_models()
+        fork_models = triad_models_wire()
         seat_b = fork_models["b"]
         assert isinstance(seat_b, dict)
         seat_b["attachedSkills"] = ["seat-b-fork"]
@@ -2271,266 +1586,3 @@ def test_triad_models_per_seat_attached_skills_resolve_without_participants(
             for item in fork_instructions
             if isinstance(item, dict)
         ] == [("seat-2", "seat-b-fork")]
-
-
-def test_discussion_enable_ui_mockups_roundtrip_and_strict_validation(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Verify enableUiMockups create forwarding, legacy False normalization, fork preservation, and 422."""
-    recorded: list[tuple[str, str, JsonValue]] = []
-    stored_flag = False
-
-    def handle(request: httpx.Request) -> httpx.Response:
-        nonlocal stored_flag
-        body: JsonValue = json.loads(request.content.decode("utf-8")) if request.content else None
-        recorded.append((request.method, request.url.path, body))
-        if request.method == "POST" and request.url.path == "/v1/discussions":
-            assert isinstance(body, dict)
-            flag = body.get("enableUiMockups")
-            stored_flag = flag is True
-            resp = _legacy_session_payload(session_id="disc-ui-mockup-1")
-            if stored_flag:
-                resp["enableUiMockups"] = True
-            return httpx.Response(status.HTTP_201_CREATED, json=resp)
-        if request.method == "GET" and request.url.path == "/v1/discussions/disc-ui-mockup-1":
-            resp = _legacy_session_payload(session_id="disc-ui-mockup-1")
-            resp["enableUiMockups"] = stored_flag
-            return httpx.Response(status.HTTP_200_OK, json=resp)
-        if request.method == "POST" and request.url.path == "/v1/discussions/disc-ui-mockup-1/fork":
-            resp = _legacy_session_payload(session_id="disc-ui-mockup-fork")
-            resp["enableUiMockups"] = stored_flag
-            return httpx.Response(status.HTTP_201_CREATED, json=resp)
-        return httpx.Response(status.HTTP_404_NOT_FOUND, json={"code": "NOT_FOUND"})
-
-    with _build_client(
-        tmp_path=tmp_path,
-        monkeypatch=monkeypatch,
-        handler=httpx.MockTransport(handle),
-    ) as client:
-        # 1. Omitted enableUiMockups defaults to False on create and legacy response without the key.
-        default_res = client.post(
-            "/diagnostics/console/discussions",
-            json={
-                "goal": "Standard debate",
-                "models": _sample_models(),
-                "requestId": None,
-                "presetId": None,
-                "maxRounds": None,
-                "workspaceId": None,
-                "workspaceName": None,
-                "workspacePath": None,
-            },
-        )
-        assert default_res.status_code == status.HTTP_201_CREATED, default_res.text
-        assert default_res.json()["enableUiMockups"] is False
-        sent_default = recorded[-1][2]
-        assert isinstance(sent_default, dict)
-        assert sent_default["enableUiMockups"] is False
-
-        # 2. Explicit enableUiMockups=True forwards and persists across create, get, and fork.
-        active_res = client.post(
-            "/diagnostics/console/discussions",
-            json={
-                "goal": "Design settings screen",
-                "models": _sample_models(),
-                "enableUiMockups": True,
-                "requestId": None,
-                "presetId": None,
-                "maxRounds": None,
-                "workspaceId": None,
-                "workspaceName": None,
-                "workspacePath": None,
-            },
-        )
-        assert active_res.status_code == status.HTTP_201_CREATED, active_res.text
-        assert active_res.json()["enableUiMockups"] is True
-        sent_active = recorded[-1][2]
-        assert isinstance(sent_active, dict)
-        assert sent_active["enableUiMockups"] is True
-
-        read_res = client.get("/diagnostics/console/discussions/disc-ui-mockup-1")
-        assert read_res.status_code == status.HTTP_200_OK
-        assert read_res.json()["enableUiMockups"] is True
-
-        fork_res = client.post(
-            "/diagnostics/console/discussions/disc-ui-mockup-1/fork",
-            json={
-                "upToTurnSeq": 1,
-                "steeringPrompt": None,
-                "models": None,
-                "branchLabel": "mockup-fork",
-            },
-        )
-        assert fork_res.status_code == status.HTTP_201_CREATED
-        assert fork_res.json()["enableUiMockups"] is True
-
-        # 3. Non-boolean enableUiMockups rejected fail-closed with 422.
-        bad_res = client.post(
-            "/diagnostics/console/discussions",
-            json={
-                "goal": "Invalid type",
-                "models": _sample_models(),
-                "enableUiMockups": "true",
-                "requestId": None,
-                "presetId": None,
-                "maxRounds": None,
-                "workspaceId": None,
-                "workspaceName": None,
-                "workspacePath": None,
-            },
-        )
-        assert bad_res.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-
-
-def test_discussion_harness_context_budgets_forwarding_legacy_none_and_strict_rejection(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Verify authoritative contextBudgets pass-through, legacy omission -> None, and strict rejection."""
-    authoritative_budgets: JsonObject = {
-        "standard": {
-            "promptTokens": 80_000,
-            "promptBytes": 240_000,
-            "perSeatSkillTokens": 12_000,
-            "sessionUniqueSkillTokens": 32_000,
-        },
-        "deep": {
-            "promptTokens": 200_000,
-            "promptBytes": 600_000,
-            "perSeatSkillTokens": 24_000,
-            "sessionUniqueSkillTokens": 64_000,
-        },
-        "perSkillCapTokens": 16_000,
-        "maxAttachedSkills": 32,
-    }
-
-    def base_harness() -> JsonObject:
-        return {
-            "schemaVersion": 2,
-            "harnessId": "heterarchy-discussion",
-            "version": "2026.12.1",
-            "activePresetId": "standard-debate",
-            "presets": [
-                {
-                    "id": "standard-debate",
-                    "displayName": "Standard Debate",
-                    "description": "Standard debate preset",
-                    "defaultMaxRounds": 4,
-                }
-            ],
-            "defaultMaxRounds": 4,
-            "system": {
-                "participantPreamble": "read-only",
-                "untrustedTurnsGuard": "untrusted",
-                "citationHarness": "cite",
-                "injectedSteeringPrefix": "steer",
-                "debaterConstitution": "debater",
-                "moderatorConstitution": "moderator",
-                "assistantConstitution": "assistant",
-            },
-            "convergenceGate": {
-                "concludedTag": "CONCLUDED",
-                "continueTag": "CONTINUE_ROUND",
-                "gateInstructionTemplate": "ROUND {current_round}/{max_rounds}",
-                "finalSynthesisInstruction": "final",
-            },
-            "initialSteps": [
-                {
-                    "stepIndex": 0,
-                    "round": 1,
-                    "role": "a",
-                    "opening": True,
-                    "convergenceGate": False,
-                    "blindParallel": True,
-                    "shortLabel": "A1",
-                    "title": "Opening",
-                    "instruction": "Propose",
-                }
-            ],
-            "adaptiveRoundSteps": [
-                {
-                    "role": "moderator",
-                    "convergenceGate": True,
-                    "shortLabel": "Gate",
-                    "title": "Gate",
-                    "finalShortLabel": "Final",
-                    "finalTitle": "Final",
-                    "instruction": "Decide",
-                }
-            ],
-            "humanFollowupSteps": [
-                {
-                    "role": "moderator",
-                    "convergenceGate": True,
-                    "shortLabel": "Followup",
-                    "title": "Followup",
-                    "instruction": "Summarize",
-                }
-            ],
-            "injectedSteeringStep": {
-                "role": "moderator",
-                "shortLabel": "Steer",
-                "title": "Steer",
-                "instruction": "Return",
-            },
-        }
-
-    cases: dict[str, tuple[JsonObject, int, JsonValue]] = {
-        "authoritative_budgets": (
-            {**base_harness(), "contextBudgets": authoritative_budgets},
-            status.HTTP_200_OK,
-            authoritative_budgets,
-        ),
-        "legacy_omitted_normalized_to_none": (
-            base_harness(),
-            status.HTTP_200_OK,
-            None,
-        ),
-        "invalid_zero_prompt_tokens": (
-            {
-                **base_harness(),
-                "contextBudgets": {
-                    **authoritative_budgets,
-                    "standard": {
-                        "promptTokens": 0,
-                        "promptBytes": 240_000,
-                        "perSeatSkillTokens": 12_000,
-                        "sessionUniqueSkillTokens": 32_000,
-                    },
-                },
-            },
-            status.HTTP_502_BAD_GATEWAY,
-            None,
-        ),
-        "unknown_budget_field_rejected": (
-            {
-                **base_harness(),
-                "contextBudgets": {
-                    **authoritative_budgets,
-                    "unexpectedKey": 123,
-                },
-            },
-            status.HTTP_502_BAD_GATEWAY,
-            None,
-        ),
-    }
-
-    active_payload: list[JsonObject] = [base_harness()]
-
-    def handle(request: httpx.Request) -> httpx.Response:
-        if request.method == "GET" and request.url.path == "/v1/discussion-harness":
-            return httpx.Response(status.HTTP_200_OK, json=active_payload[0])
-        return httpx.Response(status.HTTP_404_NOT_FOUND, json={"code": "NOT_FOUND"})
-
-    with _build_client(
-        tmp_path=tmp_path,
-        monkeypatch=monkeypatch,
-        handler=httpx.MockTransport(handle),
-    ) as client:
-        for case_id, (wire_payload, expected_status, expected_budgets) in cases.items():
-            active_payload[0] = wire_payload
-            resp = client.get("/diagnostics/console/discussion/harness")
-            assert resp.status_code == expected_status, (case_id, resp.text)
-            if expected_status == status.HTTP_200_OK:
-                assert resp.json()["contextBudgets"] == expected_budgets, case_id

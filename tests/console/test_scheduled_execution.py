@@ -35,7 +35,7 @@ from app.shared.ingredient_element.gateway.console_chat_enums import (
     ConsoleChatExecutionStatusEnum,
 )
 from app.shared.types.base_types import JsonObject
-from tests.console.test_discussion_v02_contracts import _minimal_session_response
+from tests.console.discussion_wire_builder import session_wire
 from tests.orchestration.test_dag_run_routes import member_payload, run_payload
 from tests.shared.console_test_helpers import forge_failure_reply
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
@@ -269,7 +269,7 @@ def test_discussion_reports_follow_real_source_lifecycle(
     tmp_path: Path, terminal_source_status: str, terminal_report_status: str
 ) -> None:
     builder = ScheduledTestBuilder(root=tmp_path)
-    source = _minimal_session_response(session_id="scheduled-discussion-source")
+    source = session_wire(session_id="scheduled-discussion-source")
     source["workspaceId"] = None
     source["workspaceName"] = "General"
 
@@ -647,11 +647,11 @@ def test_daemon_executes_scheduled_discussion_without_desktop_client(
                 return httpx.Response(status.HTTP_503_SERVICE_UNAVAILABLE, json={"code": "DOWN"})
             if scenario == "completed_but_stop_refused":
                 return httpx.Response(status.HTTP_409_CONFLICT, json={"code": "INVALID_STATE"})
-            doc = _minimal_session_response(session_id=session_id)
+            doc = session_wire(session_id=session_id)
             doc["status"] = ended_status
             return httpx.Response(status.HTTP_200_OK, json=doc)
         if request.method == "POST" and request.url.path == "/v1/discussions":
-            doc = _minimal_session_response(session_id=session_id)
+            doc = session_wire(session_id=session_id)
             doc["workspaceId"] = None
             doc["workspaceName"] = "General"
             doc["status"] = "running"
@@ -663,7 +663,7 @@ def test_daemon_executes_scheduled_discussion_without_desktop_client(
             # Reads 1 and 2 confirm the RUN_CREATED and RUNNING reports; read 3 is the monitor's.
             if scenario == "one_read_fails" and poll_count[0] == 3:
                 return httpx.Response(status.HTTP_503_SERVICE_UNAVAILABLE, json={"code": "DOWN"})
-            doc = _minimal_session_response(session_id=session_id)
+            doc = session_wire(session_id=session_id)
             doc["workspaceId"] = None
             doc["workspaceName"] = "General"
             if overdue and len(stops) == expected_stops:

@@ -52,46 +52,11 @@ def _console_client(
     *,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    handler: httpx.MockTransport | None,
-    enable_redis: bool = False,
+    handler: httpx.MockTransport,
 ) -> TestClient:
     monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
-    builder = GatewayTestClientBuilder()
-    if enable_redis:
-        builder = builder.with_test_redis()
-    if handler is not None:
-        return builder.with_handler(handler.handle_request).build_client()
-    return builder.build_client()
-
-
-def test_chat_stream_documents_its_sse_media_type(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    with _console_client(tmp_path=tmp_path, monkeypatch=monkeypatch, handler=None) as client:
-        openapi = client.get("/openapi.json").json()
-        stream_op = openapi["paths"]["/diagnostics/console/chat/stream"]["post"]
-        assert "text/event-stream" in stream_op["responses"]["200"]["content"]
-
-
-def test_oauth_authorize_filter_validation(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Verify OAuth BaseFilter validation bounds."""
-    with _console_client(
-        tmp_path=tmp_path, monkeypatch=monkeypatch, enable_redis=True, handler=None
-    ) as client:
-        receipt = client.get("/oauth/authorize")
-        assert receipt.status_code == status.HTTP_200_OK
-        assert receipt.json()["status"] == "authorized"
-
-        bad_type = client.get("/oauth/authorize", params={"response_type": "token"})
-        assert bad_type.status_code == status.HTTP_400_BAD_REQUEST
-
-        too_long_client = client.get("/oauth/authorize", params={"client_id": "x" * 201})
-        assert too_long_client.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    return GatewayTestClientBuilder().with_handler(handler.handle_request).build_client()
 
 
 def test_file_safety_symlink_policies_across_cli_mcp_and_skills(tmp_path: Path) -> None:

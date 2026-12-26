@@ -47,7 +47,7 @@ from app.shared.ingredient_element.gateway.console_chat_enums import (
 )
 from app.shared.settings_modules.database_settings import DatabaseSettings
 from app.shared.types.base_types import JsonObject, JsonValue
-from tests.console.test_discussion_v02_contracts import _minimal_session_response
+from tests.console.discussion_wire_builder import session_wire
 from tests.orchestration.test_dag_run_routes import member_payload, run_payload
 from tests.shared.console_test_helpers import forge_failure_reply
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
@@ -776,7 +776,7 @@ def test_team_roster_resolution_prior_summary_continuity_and_fail_closed_blockin
             disc_creates.append(body)
             sess_id = f"disc-team-run-{len(disc_creates)}"
             disc_created_ms[sess_id] = now_ms
-            doc = _minimal_session_response(session_id=sess_id)
+            doc = session_wire(session_id=sess_id)
             doc["workspaceId"] = ws_id
             doc["workspaceName"] = "Core Workspace"
             doc["status"] = "completed"
@@ -801,7 +801,7 @@ def test_team_roster_resolution_prior_summary_continuity_and_fail_closed_blockin
             return httpx.Response(status.HTTP_201_CREATED, json=doc)
         if request.method == "GET" and path.startswith("/v1/discussions/disc-team-run-"):
             sess_id = path.rsplit("/", 1)[-1]
-            doc = _minimal_session_response(session_id=sess_id)
+            doc = session_wire(session_id=sess_id)
             doc["workspaceId"] = ws_id
             doc["workspaceName"] = "Core Workspace"
             doc["status"] = "completed"
@@ -1399,7 +1399,7 @@ def test_native_organization_team_schedules_resolve_from_ledger_without_fallback
                 )
             if request.method == "POST":
                 disc_creates.append(json.loads(request.content.decode("utf-8")))
-            doc = _minimal_session_response(session_id=f"disc-native-{len(disc_creates)}")
+            doc = session_wire(session_id=f"disc-native-{len(disc_creates)}")
             doc["workspaceId"] = ws_id
             doc["status"] = "completed"
             doc["createdAtMs"] = now_ms
@@ -1744,7 +1744,7 @@ def test_concurrent_non_blocking_runner_startup_reattach_and_unknown_resolution(
             is_slow = "SLOW_TASK" in str(body.get("goal", ""))
             sess_id = "disc-slow" if is_slow else "disc-fast"
             conc_created_ms[sess_id] = now_ms
-            doc = _minimal_session_response(session_id=sess_id)
+            doc = session_wire(session_id=sess_id)
             doc["workspaceId"] = None
             doc["workspaceName"] = "Core Workspace"
             doc["status"] = "running" if is_slow else "completed"
@@ -1759,7 +1759,7 @@ def test_concurrent_non_blocking_runner_startup_reattach_and_unknown_resolution(
             sess_id = "disc-slow" if is_slow else "disc-fast"
             if is_slow:
                 slow_polling.set()
-            doc = _minimal_session_response(session_id=sess_id)
+            doc = session_wire(session_id=sess_id)
             doc["workspaceId"] = None
             doc["workspaceName"] = "Core Workspace"
             doc["status"] = (
@@ -1865,7 +1865,7 @@ def test_concurrent_non_blocking_runner_startup_reattach_and_unknown_resolution(
         if request.method == "GET" and path == f"/v1/discussions/{disc_sess_id}":
             disc_polls[0] += 1
             settled = disc_polls[0] >= 2
-            doc = _minimal_session_response(session_id=disc_sess_id)
+            doc = session_wire(session_id=disc_sess_id)
             doc["workspaceId"] = ws_id
             doc["workspaceName"] = "Core Workspace"
             doc["status"] = "completed" if settled else "running"
@@ -2360,7 +2360,7 @@ def test_discussion_schedule_handoff_route_and_mcp_schedule_tools(tmp_path: Path
                 },
             )
         if request.method == "POST" and path == "/v1/discussions":
-            doc = _minimal_session_response(session_id="disc-mcp-executed")
+            doc = session_wire(session_id="disc-mcp-executed")
             doc["workspaceId"] = ws_id
             doc["workspaceName"] = "Core Workspace"
             doc["status"] = "completed"
@@ -2368,7 +2368,7 @@ def test_discussion_schedule_handoff_route_and_mcp_schedule_tools(tmp_path: Path
             doc["updatedAtMs"] = now_ms
             return httpx.Response(status.HTTP_201_CREATED, json=doc)
         if request.method == "GET" and path == "/v1/discussions/disc-mcp-executed":
-            doc = _minimal_session_response(session_id="disc-mcp-executed")
+            doc = session_wire(session_id="disc-mcp-executed")
             doc["workspaceId"] = ws_id
             doc["workspaceName"] = "Core Workspace"
             doc["status"] = "completed"

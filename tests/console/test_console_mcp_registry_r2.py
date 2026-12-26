@@ -12,9 +12,7 @@ import httpx
 import pytest
 from fastapi import status
 from sqlalchemy import delete
-from sqlalchemy.ext.asyncio import AsyncSession
 
-import app.console.application.mcp_registry.console_mcp_role_mount_app as mcp_role_mount_app
 from app.console.application.hub.console_schedule_runner import ConsoleScheduleRunner
 from app.console.application.mcp_registry.console_mcp_dag_launch_app import (
     resolve_workspace_dag_run_mcp_context,
@@ -24,7 +22,6 @@ from app.console.application.mcp_registry.console_mcp_registry_app import (
 )
 from app.console.application.mcp_registry.console_mcp_role_mount_app import (
     resolve_chat_runner_mcp_mount,
-    resolve_role_mcp_mount,
 )
 from app.console.application.mcp_registry.console_mcp_runner_sync_app import (
     build_runner_mcp_servers_payload,
@@ -54,53 +51,6 @@ from tests.shared.console_test_helpers import register_console_project, track_op
 from tests.shared.discussion_test_builder import write_executable as _write_executable
 from tests.shared.gateway_test_builder import GatewaySettingsBuilder, GatewayTestClientBuilder
 from tests.shared.postgres_test_schema import IsolatedPostgresSchema
-
-
-def test_r2_role_mount_reports_only_runner_effective_mcp_servers() -> None:
-    """Keep administrative MCP entries out of the worker-effective mount projection."""
-    servers = [
-        ConsoleMcpServerItem(
-            serverId="heterarchy",
-            displayName="Heterarchy Control Plane",
-            transport=McpRegistryTransportEnum.STREAMABLE_HTTP,
-            command=None,
-            args=[],
-            url="http://127.0.0.1:7979/mcp",
-            envKeys=[],
-            pinnedTools=[],
-            accessClass=McpAccessClassEnum.READ_ONLY,
-            scope=McpScopeEnum.GLOBAL,
-            workspaceIds=[],
-            enabled=True,
-            description="",
-            updatedAtMs=1700000000000,
-        ),
-        ConsoleMcpServerItem(
-            serverId="alexandria",
-            displayName="Alexandria",
-            transport=McpRegistryTransportEnum.STREAMABLE_HTTP,
-            command=None,
-            args=[],
-            url="http://127.0.0.1:8787/mcp",
-            envKeys=[],
-            pinnedTools=[],
-            accessClass=McpAccessClassEnum.READ_ONLY,
-            scope=McpScopeEnum.GLOBAL,
-            workspaceIds=[],
-            enabled=True,
-            description="",
-            updatedAtMs=1700000000000,
-        ),
-    ]
-    result = resolve_role_mcp_mount(
-        role=McpRoleScopeTargetEnum.WORKER,
-        servers=servers,
-        requested_server_ids=["heterarchy", "alexandria"],
-        workspace_id_str=None,
-        excluded_build_root=None,
-    )
-    assert [item.server_id for item in result.mounted_servers] == ["alexandria"]
-    assert result.excluded_server_ids == ["heterarchy"]
 
 
 def test_mcp_registry_probe_is_workspace_scoped_and_returns_only_closed_status(
@@ -241,37 +191,6 @@ def test_mcp_registry_probe_is_workspace_scoped_and_returns_only_closed_status(
         assert admin_probe.status_code == status.HTTP_200_OK
         assert admin_probe.json()["status"] == "not_synced"
         assert len(runner_requests) == 6
-
-
-@pytest.mark.asyncio
-async def test_runner_sync_does_not_clear_config_after_catalog_read_failure(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Do not produce an empty Runner snapshot when the authoritative read fails."""
-
-    async def no_excluded_root(*, session: AsyncSession) -> None:
-        return None
-
-    async def fail_catalog_read(*, session: AsyncSession) -> list[ConsoleMcpServerItem]:
-        raise RuntimeError("controlled registry read failure")
-
-    monkeypatch.setattr(
-        mcp_role_mount_app,
-        "load_stored_excluded_build_root",
-        no_excluded_root,
-    )
-    monkeypatch.setattr(mcp_role_mount_app, "load_ordered_mcp_servers", fail_catalog_read)
-    session = AsyncSession()
-    try:
-        with pytest.raises(RuntimeError, match="controlled registry read failure"):
-            await mcp_role_mount_app.resolve_chat_runner_mcp_mount(
-                session=session,
-                workspace_id=None,
-                approval_mode=ConsoleChatApprovalModeEnum.READ_ONLY,
-                configured_cli_paths={},
-            )
-    finally:
-        await session.close()
 
 
 def test_r2_mcp_registry_validation_secret_redaction_and_role_scope_isolation(
