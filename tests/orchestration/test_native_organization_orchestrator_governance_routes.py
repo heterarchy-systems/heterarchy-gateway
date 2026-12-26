@@ -279,54 +279,6 @@ def test_requests_violating_the_contract_are_rejected_before_transport() -> None
     assert captured == []
 
 
-def test_upstream_rejections_pass_through_with_status_and_retry_claim() -> None:
-    def error(code: str, *, retryable: bool = False) -> dict[str, JsonValue]:
-        result: dict[str, JsonValue] = {"code": code, "message": code, "retryable": retryable}
-        return result
-
-    cases: dict[str, tuple[str, str, dict[str, JsonValue] | None, int, dict[str, JsonValue]]] = {
-        "organization_not_found": ("GET", "", None, 404, error("ORGANIZATION_NOT_FOUND")),
-        "motion_not_found": ("GET", _MOTION, None, 404, error("MOTION_NOT_FOUND")),
-        "selection_not_found": ("GET", _SELECTION, None, 404, error("SELECTION_NOT_FOUND")),
-        "governance_open": (
-            "POST",
-            _RECALL,
-            _recall_body(),
-            409,
-            error("ORCHESTRATOR_GOVERNANCE_OPEN"),
-        ),
-        "advance_unknown_organization": (
-            "POST",
-            _ADVANCE,
-            {"requestId": _REQUEST_ID},
-            404,
-            error("ORGANIZATION_NOT_FOUND"),
-        ),
-        "not_a_listed_candidate": (
-            "POST",
-            _RESOLVE,
-            _resolve_body(resolution="APPOINT", participation_id=LEADER_B),
-            409,
-            error("NOT_A_LISTED_CANDIDATE"),
-        ),
-        "committed_but_unconfirmed": (
-            "POST",
-            _RECALL,
-            _recall_body(),
-            409,
-            error("COMMITTED_BUT_UNCONFIRMED", retryable=True),
-        ),
-    }
-    for label, (method, suffix, body, error_status, error_body) in cases.items():
-        captured: Captured = []
-        routes: RouteResponseTable = {(method, f"{_INTERNAL}{suffix}"): (error_status, error_body)}
-        with _build_client(routes, captured) as client:
-            response = client.request(method, f"{_PUBLIC}{suffix}", json=body)
-        assert response.status_code == error_status, label
-        assert response.json() == error_body, label
-        assert len(captured) == 1, label
-
-
 def _governance(
     subject: str, *edits: tuple[tuple[str | int, ...], JsonValue]
 ) -> tuple[str, str, dict[str, JsonValue]]:

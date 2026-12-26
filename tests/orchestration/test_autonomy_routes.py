@@ -578,22 +578,12 @@ def test_snapshot_prepare_rejects_retired_models_and_allows_active_models() -> N
             "terminationGraceMs": 5000,
         },
     }
-    for retired_model in (
-        "gpt-5.6-sol",
-        "gpt-6-sol",
-        "gpt-6-sol-high",
-        "gemini-3.8-flash",
-        "gemini-3-8-flash-high",
-        "gemini-4-argon",
-        "agy/gemini-4-argon",
-        "gemini-4-argon-high",
-    ):
-        forwarded: list[httpx.Request] = []
-        client = _build_client({}, on_match=forwarded.append)
-        with client:
-            response = client.post(public_path, json={**base_body, "resolvedModel": retired_model})
-        assert response.status_code == 422, retired_model
-        assert forwarded == [], retired_model
+    # test_profile_routes.py pins the full retired and active lists of the shared model policy.
+    forwarded: list[httpx.Request] = []
+    with _build_client({}, on_match=forwarded.append) as client:
+        response = client.post(public_path, json={**base_body, "resolvedModel": "gpt-6-sol"})
+    assert response.status_code == 422
+    assert forwarded == []
 
     source_result: dict[str, JsonValue] = {
         "committed": True,
@@ -618,19 +608,6 @@ def test_snapshot_prepare_rejects_retired_models_and_allows_active_models() -> N
             "updatedAtMs": 1900,
         },
     }
-    for active_model in (
-        "gpt-6.1-sol",
-        "gpt-6.2-sol",
-        "gemini-helium",
-        "claude-opus-5-6",
-        "claude-sonnet-5-6",
-    ):
-        captured: list[httpx.Request] = []
-        client = _build_client(
-            {("POST", source_path): (200, source_result)},
-            on_match=captured.append,
-        )
-        with client:
-            response = client.post(public_path, json={**base_body, "resolvedModel": active_model})
-        assert response.status_code == 200, active_model
-        assert len(captured) == 1, active_model
+    with _build_client({("POST", source_path): (200, source_result)}, on_match=None) as client:
+        response = client.post(public_path, json={**base_body, "resolvedModel": "gpt-6.1-sol"})
+    assert response.status_code == 200, response.text

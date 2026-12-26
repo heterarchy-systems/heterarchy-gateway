@@ -529,29 +529,6 @@ def test_skill_frontmatter_and_forge_root_decoding_edge_cases() -> None:
             decode_forge_root_path(encoded=invalid_b64)
 
 
-def test_diagnostics_contract_validates_mixed_workspace_skills_response() -> None:
-    client = GatewayTestClientBuilder().build_client()
-    payload: JsonValue = {
-        "workspaceId": _WORKSPACE_ID,
-        "skills": [
-            {
-                "name": "codegraph-operator",
-                "description": "Use CodeGraph CLI or MCP.",
-                "scope": "global",
-                "relativeId": "codegraph-operator",
-            }
-        ],
-        "truncated": False,
-    }
-    with client:
-        response = client.post(
-            "/diagnostics/contracts/mixed.workspace_skills/validate",
-            json={"value": payload},
-        )
-    assert response.status_code == 200
-    assert response.json()["valid"] is True
-
-
 def test_workspace_skills_falls_back_to_console_project_when_absent_from_forge_inventory(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

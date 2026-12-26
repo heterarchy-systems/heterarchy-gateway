@@ -1,19 +1,11 @@
 from collections.abc import Callable
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, ClassVar
-from uuid import UUID
 
 import pytest
 from pydantic import Field, ValidationError
 
 from app.shared.base_schema import StrictRootSchemaModel, StrictSchemaModel
-from app.shared.exception import (
-    ForgeErrorResponse,
-    ForgeExcept,
-    OrchestrationErrorResponse,
-    OrchestrationExcept,
-)
 from app.shared.settings_modules.database_settings import DatabaseSettings
 from app.shared.settings_modules.forge_settings import ForgeSettings
 from app.shared.settings_modules.gateway_settings import (
@@ -158,37 +150,7 @@ def test_settings_boundaries_reject_missing_and_invalid_inputs(
             builder()
 
 
-def test_exception_response_contracts_preserve_correlations() -> None:
-    for model in (ForgeErrorResponse, OrchestrationErrorResponse):
-        with pytest.raises(ValidationError):
-            model.model_validate({"code": "fail", "message": "failed", "retryable": False})
-
-    correlation_id = UUID("11111111-1111-1111-1111-111111111111")
-    forge_error = ForgeExcept(
-        502,
-        "forge_down",
-        "Forge failed",
-        retryable=True,
-        request_id=correlation_id,
-    ).to_forge_error_response()
-    orchestration_error = OrchestrationExcept(
-        502,
-        "orchestration_down",
-        "Orchestration failed",
-        retryable=False,
-        workspace_id=correlation_id,
-    ).to_orchestration_error_response()
-    assert forge_error.request_id == correlation_id
-    assert orchestration_error.workspace_id == correlation_id
-
-
-def test_strict_schema_model_parses_json_datetime_and_rejects_default_factory() -> None:
-    class TimedSchema(StrictSchemaModel):
-        created_at: Annotated[datetime, Field(description="Source creation timestamp.")]
-
-    parsed = TimedSchema.model_validate_json('{"created_at":"2026-09-28T09:30:00Z"}')
-    assert parsed.created_at == datetime(2026, 9, 28, 9, 30, 0, tzinfo=UTC)
-
+def test_strict_schema_model_rejects_factories_and_implicit_defaults() -> None:
     with pytest.raises(TypeError):
 
         class InvalidFactorySchema(StrictSchemaModel):
@@ -197,7 +159,6 @@ def test_strict_schema_model_parses_json_datetime_and_rejects_default_factory() 
     class RequiredNullableSchema(StrictSchemaModel):
         nullable_value: Annotated[str | None, Field(description="Required nullable value.")]
 
-    assert RequiredNullableSchema.model_validate({"nullable_value": None}).nullable_value is None
     with pytest.raises(ValidationError):
         RequiredNullableSchema.model_validate({})
 

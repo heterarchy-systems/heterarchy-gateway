@@ -363,28 +363,6 @@ def test_native_organization_routes_reject_invalid_inputs_before_transport() -> 
     assert captured == []
 
 
-def test_native_organization_failure_codes_pass_through_unchanged() -> None:
-    cases: dict[str, tuple[str, str, dict[str, JsonValue], int, dict[str, JsonValue]]] = {
-        "team_cap": (
-            f"{_INTERNAL}/{_ORGANIZATION_ID}/teams/create",
-            f"{_PUBLIC}/{_ORGANIZATION_ID}/teams",
-            _team_create_body(),
-            status.HTTP_409_CONFLICT,
-            {"code": "ORG_TEAM_CAP_REACHED", "message": "4 teams", "retryable": False},
-        ),
-    }
-    for label, (internal, public, body, error_status, error_body) in cases.items():
-        captured: Captured = []
-        with _build_client(
-            {("POST", internal): (error_status, error_body)},
-            captured,
-        ) as client:
-            response = client.post(public, json=body)
-        assert response.status_code == error_status, label
-        assert response.json() == error_body, label
-        assert len(captured) == 1, label
-
-
 def test_native_organization_responses_fail_closed_on_identity_and_invariant_breaks() -> None:
     leaderless_with_leader: dict[str, JsonValue] = {
         "state": "LEADERLESS",

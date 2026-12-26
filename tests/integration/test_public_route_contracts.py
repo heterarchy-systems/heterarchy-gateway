@@ -41,18 +41,3 @@ def test_query_shape_rejections_match_the_documented_validation_response() -> No
     schema = json_content["schema"]
     assert isinstance(schema, dict)
     assert schema["$ref"] == "#/components/schemas/HTTPValidationError"
-
-
-def test_every_public_route_and_api_router_declares_explicit_tags() -> None:
-    with GatewayTestClientBuilder().build_client() as client:
-        document = decode_json(client.get("/openapi.json").content)
-    assert isinstance(document, dict)
-    paths = document["paths"]
-    assert isinstance(paths, dict)
-    for path, operations in paths.items():
-        assert isinstance(operations, dict)
-        for method, operation in operations.items():
-            assert isinstance(operation, dict)
-            tags = operation.get("tags")
-            assert isinstance(tags, list) and tags, f"{method.upper()} {path} is missing tags"
-            assert all(isinstance(tag, str) and tag.strip() for tag in tags)

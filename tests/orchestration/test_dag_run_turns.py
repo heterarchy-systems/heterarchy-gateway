@@ -409,22 +409,6 @@ def test_turn_routes_preserve_typed_backend_409_rejections() -> None:
         assert response.json() == rejection, case_id
 
 
-def test_dag_run_dispatch_preserves_gateway_timeout_status() -> None:
-    """Retain a source timeout response and its typed backend error body."""
-    request_path, source_path, body, _ = _request_cases()["dispatch"]
-    timeout: dict[str, JsonValue] = {
-        "code": "UPSTREAM_TIMEOUT",
-        "message": "DAG-run dispatch exceeded its bounded deadline.",
-        "retryable": True,
-    }
-    client = _build_client({("POST", source_path): (504, timeout)}, on_match=None)
-    with client:
-        response = client.post(request_path, json=body)
-
-    assert response.status_code == 504
-    assert response.json() == timeout
-
-
 def test_turn_routes_reject_correlated_source_identity_mismatches() -> None:
     """Fail closed when source readbacks escape route or snapshot identity."""
     cases = _request_cases()
@@ -612,33 +596,13 @@ def test_model_switch_rejects_retired_models_and_allows_active_models() -> None:
             },
         }
 
-    for retired_model in (
-        "gpt-5.6-sol",
-        "gpt-6-sol",
-        "gpt-6-sol-high",
-        "gemini-3.8-flash",
-        "gemini-3-8-flash-high",
-        "gemini-4-argon",
-        "agy/gemini-4-argon",
-        "gemini-4-argon-high",
-    ):
-        forwarded: list[httpx.Request] = []
-        client = _build_client({}, on_match=forwarded.append)
-        with client:
-            response = client.post(request_path, json=switch_body(retired_model))
-        assert response.status_code == 422, retired_model
-        assert forwarded == [], retired_model
+    # test_profile_routes.py pins the full retired and active lists of the shared model policy.
+    forwarded: list[httpx.Request] = []
+    with _build_client({}, on_match=forwarded.append) as client:
+        response = client.post(request_path, json=switch_body("gpt-6-sol"))
+    assert response.status_code == 422
+    assert forwarded == []
 
-    for active_model in (
-        "gpt-6.1-sol",
-        "gpt-6.2-sol",
-        "gemini-helium",
-        "claude-opus-5-6",
-        "claude-sonnet-5-6",
-    ):
-        captured: list[httpx.Request] = []
-        client = _build_client({("POST", source_path): (200, receipt)}, on_match=captured.append)
-        with client:
-            response = client.post(request_path, json=switch_body(active_model))
-        assert response.status_code == 200, active_model
-        assert len(captured) == 1, active_model
+    with _build_client({("POST", source_path): (200, receipt)}, on_match=None) as client:
+        response = client.post(request_path, json=switch_body("gpt-6.1-sol"))
+    assert response.status_code == 200, response.text

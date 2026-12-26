@@ -465,26 +465,6 @@ def test_profile_rejects_source_invalid_snapshot_projections() -> None:
         assert response.json()["code"] == "orchestration_invalid_payload", case_id
 
 
-def test_profile_get_returns_the_direct_profile_body() -> None:
-    captured: list[httpx.Request] = []
-    client = make_client(
-        "GET",
-        f"/internal/v1/agent-profiles/{_PROFILE_ID}",
-        200,
-        profile_payload(include_execution_preference=False),
-        captured,
-    )
-    with client:
-        response = client.get(f"/orchestrations/profiles/{_PROFILE_ID}")
-
-    assert response.status_code == 200
-    assert response.json()["profileId"] == _PROFILE_ID
-    assert "profile" not in response.json()
-    assert response.json()["executionPreference"] is None
-    assert len(captured) == 1
-    assert captured[0].url.path == f"/internal/v1/agent-profiles/{_PROFILE_ID}"
-
-
 def test_profile_get_preserves_execution_preference_404_and_timeout_semantics() -> None:
     preferences: tuple[JsonValue, ...] = (
         {

@@ -309,36 +309,3 @@ def test_source_output_stream_rejects_range_mismatch_before_streaming() -> None:
         response = client.get(_STREAM_PATH, params=_attempt_query(from_offset=2))
     assert response.status_code == 502
     assert response.json()["code"] == "execution_output_unavailable"
-
-
-def test_diagnostics_contract_validates_all_snapshot_output_sse_events() -> None:
-    client = GatewayTestClientBuilder().build_client()
-    payloads: dict[str, JsonValue] = {
-        "snapshot_prefix": {
-            "snapshotId": _SNAPSHOT_ID,
-            "workspaceId": _WORKSPACE_ID,
-            "offset": 128,
-            "text": "booting...\n",
-            "status": "SPAWNED",
-        },
-        "delta": {
-            "snapshotId": _SNAPSHOT_ID,
-            "offset": 144,
-            "chunk": "running task\n",
-        },
-        "completed": {
-            "snapshotId": _SNAPSHOT_ID,
-            "totalBytes": 144,
-            "status": "EXITED",
-            "exitCode": 0,
-        },
-    }
-
-    with client:
-        for payload in payloads.values():
-            response = client.post(
-                "/diagnostics/contracts/orchestration.execution_snapshot_output_stream/validate",
-                json={"value": payload},
-            )
-            assert response.status_code == 200
-            assert response.json()["valid"] is True

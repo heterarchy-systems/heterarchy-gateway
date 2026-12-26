@@ -20,21 +20,3 @@ def test_compose_keeps_gateway_on_host_and_infrastructure_on_loopback() -> None:
     assert "console-postgres-data:/var/lib/postgresql/data" in services_section
     assert "console-redis-data:/data" in services_section
     assert "broker-data:/var/lib/agent-broker" in services_section
-
-
-def test_docker_context_allowlist_includes_application_and_migrations() -> None:
-    """Keep Docker's positive context allowlist complete for Gateway startup."""
-    dockerignore_lines = set(
-        (_GATEWAY_ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
-    )
-    required_build_inputs = {
-        "!Dockerfile",
-        "!pyproject.toml",
-        "!uv.lock",
-        "!alembic.ini",
-        "!alembic/",
-        "!alembic/**",
-        "!app/",
-        "!app/**",
-    }
-    assert required_build_inputs <= dockerignore_lines

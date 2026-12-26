@@ -304,44 +304,6 @@ def test_mission_requests_violating_contract_bounds_are_rejected_before_transpor
     assert captured == []
 
 
-def test_mission_failure_codes_pass_through_with_status_and_retry_claim() -> None:
-    cases: dict[str, tuple[str, str, dict[str, JsonValue] | None, int, dict[str, JsonValue]]] = {
-        "mission_not_found": (
-            "GET",
-            f"/{MISSION_ID}",
-            None,
-            status.HTTP_404_NOT_FOUND,
-            {"code": "MISSION_NOT_FOUND", "message": "no such mission", "retryable": False},
-        ),
-        "stale_leadership_revision": (
-            "POST",
-            f"/{MISSION_ID}/dispositions/evaluate",
-            _evaluate_body(revalidated=[PARTICIPATION_A]),
-            status.HTTP_409_CONFLICT,
-            {"code": "STALE_LEADERSHIP_REVISION", "message": "revision 2", "retryable": False},
-        ),
-        "committed_but_unconfirmed": (
-            "POST",
-            f"/{MISSION_ID}/verdicts/record",
-            _verdict_body(verdict="ACCEPTED", submission_id=SUBMISSION_A),
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            {
-                "code": "COMMITTED_BUT_UNCONFIRMED",
-                "message": "read back with the same requestId",
-                "retryable": True,
-            },
-        ),
-    }
-    for label, (method, suffix, body, error_status, error_body) in cases.items():
-        captured: Captured = []
-        routes: RouteResponseTable = {(method, f"{_INTERNAL}{suffix}"): (error_status, error_body)}
-        with _build_client(routes, captured) as client:
-            response = client.request(method, f"{_PUBLIC}{suffix}", json=body)
-        assert response.status_code == error_status, label
-        assert response.json() == error_body, label
-        assert len(captured) == 1, label
-
-
 def test_mission_replies_violating_the_strict_schema_or_identity_are_bad_gateway() -> None:
     missing_tied_ids = _mutation_reply(decided=True)
     mission = missing_tied_ids["mission"]

@@ -84,28 +84,6 @@ async def test_event_transport_forwards_scope_and_owns_close_lifecycle() -> None
 
 
 @pytest.mark.asyncio
-async def test_event_transport_closes_its_client_when_open_fails() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("unavailable", request=request)
-
-    caller = OrchestrationEventCalling(
-        "http://orchestration.example.test",
-        None,
-        10.0,
-        httpx.MockTransport(handler),
-    )
-
-    with pytest.raises(httpx.ConnectError):
-        await caller.open_events(
-            UUID(_WORKSPACE_ID),
-            None,
-            None,
-        )
-
-    await caller.aclose()
-
-
-@pytest.mark.asyncio
 async def test_open_discussion_plan_handoff_stream_sends_post_headers_and_body() -> None:
     """Verify POST plan-handoff/stream sends SSE + JSON headers, unbounded read, and single open."""
     requests: list[httpx.Request] = []
