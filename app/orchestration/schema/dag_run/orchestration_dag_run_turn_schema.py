@@ -29,7 +29,7 @@ from app.orchestration.schema.types.dag_run_types import (
     NonNilDagRunUUID,
     NonZeroDigestHex,
 )
-from app.orchestration.schema.types.orchestration_types import UInt64
+from app.orchestration.schema.types.orchestration_types import UInt32, UInt64
 from app.shared.base_schema import StrictSchemaModel
 from app.shared.types.wire_scalar_types import WireUUID, fill_optional_wire_keys
 from app.shared.utils.model_policy import require_active_model
@@ -374,6 +374,70 @@ class DispatchedTurnSupervisionSchema(StrictSchemaModel):
     ]
 
 
+class ModelAutoFailoverReceiptSchema(StrictSchemaModel):
+    """Automatic model switch applied after a failed turn."""
+
+    workspace_id: Annotated[
+        WireUUID,
+        Field(alias="workspaceId", description="Workspace UUID of the switched member."),
+    ]
+    dag_run_id: Annotated[
+        WireUUID,
+        Field(alias="dagRunId", description="DAG-run UUID of the switched member."),
+    ]
+    member_id: Annotated[
+        WireUUID,
+        Field(alias="memberId", description="Switched member UUID."),
+    ]
+    roster_name: Annotated[
+        str,
+        Field(alias="rosterName", description="Member roster name."),
+    ]
+    from_provider: Annotated[
+        str,
+        Field(alias="fromProvider", description="Provider that failed."),
+    ]
+    from_model_id: Annotated[
+        str,
+        Field(alias="fromModelId", description="Model that failed."),
+    ]
+    to_provider: Annotated[
+        str,
+        Field(alias="toProvider", description="Provider switched to."),
+    ]
+    to_model_id: Annotated[
+        str,
+        Field(alias="toModelId", description="Model switched to."),
+    ]
+    to_effect: Annotated[
+        str,
+        Field(alias="toEffect", description="Reasoning effort switched to."),
+    ]
+    failure_kind: Annotated[
+        str,
+        Field(alias="failureKind", description="Source failure kind that caused the switch."),
+    ]
+    cooldown_until_ms: Annotated[
+        UnixTimestampMs,
+        Field(alias="cooldownUntilMs", description="Failed model cooldown end in milliseconds."),
+    ]
+    switch_ordinal_for_turn: Annotated[
+        UInt32,
+        Field(alias="switchOrdinalForTurn", description="Switch ordinal within the turn."),
+    ]
+    preserved_committed_seen_seq: Annotated[
+        UInt64,
+        Field(
+            alias="preservedCommittedSeenSeq",
+            description="Committed event watermark kept across the switch.",
+        ),
+    ]
+    switched_at_ms: Annotated[
+        UnixTimestampMs,
+        Field(alias="switchedAtMs", description="Switch time in milliseconds."),
+    ]
+
+
 class DispatchedTurnDispositionSchema(StrictSchemaModel):
     """Source member disposition applied after turn supervision."""
 
@@ -386,6 +450,10 @@ class DispatchedTurnDispositionSchema(StrictSchemaModel):
     timed_out: Annotated[
         bool,
         Field(alias="timedOut", description="Whether the turn reached its timeout."),
+    ]
+    auto_failover_receipt: Annotated[
+        ModelAutoFailoverReceiptSchema | None,
+        Field(alias="autoFailoverReceipt", description="Automatic model switch, or null."),
     ]
 
 

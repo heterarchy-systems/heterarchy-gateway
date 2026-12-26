@@ -317,6 +317,43 @@ def test_dispatch_turn_forwards_member_execution_preference() -> None:
     assert body["disposition"]["member"]["executionPreference"] == preference
 
 
+def test_dispatch_turn_forwards_complete_auto_failover_receipt_only() -> None:
+    """Return the source failover receipt unchanged and reject one with a missing field."""
+    receipt: dict[str, JsonValue] = {
+        "workspaceId": _WORKSPACE_ID,
+        "dagRunId": _RUN_ID,
+        "memberId": _MEMBER_ID,
+        "rosterName": "worker-1",
+        "fromProvider": "claude",
+        "fromModelId": "model-from",
+        "toProvider": "codex",
+        "toModelId": "model-to",
+        "toEffect": "high",
+        "failureKind": "QUOTA_EXHAUSTED",
+        "cooldownUntilMs": 9,
+        "switchOrdinalForTurn": 1,
+        "preservedCommittedSeenSeq": 2**64 - 1,
+        "switchedAtMs": 8,
+    }
+    incomplete = {key: value for key, value in receipt.items() if key != "switchedAtMs"}
+    request_path, source_path, request_body, _ = _request_cases()["dispatch"]
+    for source_receipt, expected_status in ((receipt, 200), (incomplete, 502)):
+        payload = _dispatch_payload()
+        disposition = payload["disposition"]
+        assert isinstance(disposition, dict)
+        disposition["kind"] = "AUTO_FAILED_OVER"
+        disposition["autoFailoverReceipt"] = source_receipt
+        client = _build_client({("POST", source_path): (200, payload)}, on_match=None)
+        with client:
+            response = client.post(request_path, json=request_body)
+
+        assert response.status_code == expected_status, response.text
+        if expected_status == 200:
+            assert response.json()["disposition"]["autoFailoverReceipt"] == receipt
+        else:
+            assert response.json()["code"] == "orchestration_invalid_payload"
+
+
 def test_turn_routes_forward_both_optional_values_and_switch_shapes() -> None:
     """Preserve Some/None request controls for dispatch and model switching."""
     cases = _request_cases()

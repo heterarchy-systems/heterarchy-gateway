@@ -25,7 +25,7 @@ from app.orchestration.schema.types.autonomy_types import (
     UnixTimestampMs,
     WorkAttempt,
 )
-from app.orchestration.schema.types.orchestration_types import UInt64
+from app.orchestration.schema.types.orchestration_types import UInt32, UInt64
 
 
 class DispatchDagRunTurnRequestDict(TypedDict, total=True, closed=True):
@@ -106,6 +106,25 @@ class DispatchedTurnSupervisionDict(TypedDict, total=True, closed=True):
     unknownReason: str | None
 
 
+class ModelAutoFailoverReceiptDict(TypedDict, total=True, closed=True):
+    """Closed automatic model-failover receipt."""
+
+    workspaceId: UUID
+    dagRunId: UUID
+    memberId: UUID
+    rosterName: str
+    fromProvider: str
+    fromModelId: str
+    toProvider: str
+    toModelId: str
+    toEffect: str
+    failureKind: str
+    cooldownUntilMs: UnixTimestampMs
+    switchOrdinalForTurn: UInt32
+    preservedCommittedSeenSeq: UInt64
+    switchedAtMs: UnixTimestampMs
+
+
 class DispatchedTurnDispositionDict(TypedDict, total=True, closed=True):
     """Closed source-owned member disposition result."""
 
@@ -113,6 +132,7 @@ class DispatchedTurnDispositionDict(TypedDict, total=True, closed=True):
     member: DagRunMemberDict
     exitCode: SignedInt32 | None
     timedOut: bool
+    autoFailoverReceipt: ModelAutoFailoverReceiptDict | None
 
 
 class DispatchDagRunTurnResponseDict(TypedDict, total=True, closed=True):

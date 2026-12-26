@@ -23,6 +23,7 @@ from app.orchestration.application.inner_dto.dag_run.dag_run_turn_inner_dto impo
     DispatchDagRunTurnInnerDto,
     DispatchedTurnDispositionDto,
     DispatchedTurnSupervisionDto,
+    ModelAutoFailoverReceiptDto,
 )
 from app.orchestration.application.inner_dto.types.dag_run.dag_run_turn_types import (
     DagRunModelSwitchResponseDict,
@@ -41,6 +42,7 @@ from app.shared.utils.wire_type_validation import (
     parse_wire_bool,
     parse_wire_int,
     parse_wire_str,
+    parse_wire_uint32,
     require_wire_object,
     wire_optional,
 )
@@ -249,6 +251,63 @@ def _parse_supervision(value: JsonValue) -> DispatchedTurnSupervisionDto:
     return result
 
 
+def _parse_auto_failover_receipt(value: JsonValue) -> ModelAutoFailoverReceiptDto:
+    """Parse one source automatic model-failover receipt.
+
+    Args:
+        value: Decoded Orchestration JSON value.
+    Return:
+        Immutable automatic model-failover receipt DTO.
+    """
+    payload = require_wire_object(
+        payload=value,
+        required_keys=(
+            "workspaceId",
+            "dagRunId",
+            "memberId",
+            "rosterName",
+            "fromProvider",
+            "fromModelId",
+            "toProvider",
+            "toModelId",
+            "toEffect",
+            "failureKind",
+            "cooldownUntilMs",
+            "switchOrdinalForTurn",
+            "preservedCommittedSeenSeq",
+            "switchedAtMs",
+        ),
+    )
+    result = ModelAutoFailoverReceiptDto(
+        workspace_id=parse_wire_uuid(value=payload["workspaceId"]),
+        dag_run_id=parse_wire_uuid(value=payload["dagRunId"]),
+        member_id=parse_wire_uuid(value=payload["memberId"]),
+        roster_name=parse_wire_str(value=payload["rosterName"], label="rosterName"),
+        from_provider=parse_wire_str(value=payload["fromProvider"], label="fromProvider"),
+        from_model_id=parse_wire_str(value=payload["fromModelId"], label="fromModelId"),
+        to_provider=parse_wire_str(value=payload["toProvider"], label="toProvider"),
+        to_model_id=parse_wire_str(value=payload["toModelId"], label="toModelId"),
+        to_effect=parse_wire_str(value=payload["toEffect"], label="toEffect"),
+        failure_kind=parse_wire_str(value=payload["failureKind"], label="failureKind"),
+        cooldown_until_ms=parse_wire_int(
+            value=payload["cooldownUntilMs"], minimum=0, maximum=INT64_MAX, label="cooldownUntilMs"
+        ),
+        switch_ordinal_for_turn=parse_wire_uint32(
+            value=payload["switchOrdinalForTurn"], label="switchOrdinalForTurn"
+        ),
+        preserved_committed_seen_seq=parse_wire_int(
+            value=payload["preservedCommittedSeenSeq"],
+            minimum=0,
+            maximum=UINT64_MAX,
+            label="preservedCommittedSeenSeq",
+        ),
+        switched_at_ms=parse_wire_int(
+            value=payload["switchedAtMs"], minimum=0, maximum=INT64_MAX, label="switchedAtMs"
+        ),
+    )
+    return result
+
+
 def _parse_disposition(value: JsonValue) -> DispatchedTurnDispositionDto:
     """Parse one source-owned member disposition.
 
@@ -258,7 +317,9 @@ def _parse_disposition(value: JsonValue) -> DispatchedTurnDispositionDto:
         Immutable member disposition DTO.
     """
     payload = require_wire_object(
-        payload=value, required_keys=("kind", "member", "timedOut"), optional_keys=("exitCode",)
+        payload=value,
+        required_keys=("kind", "member", "timedOut"),
+        optional_keys=("exitCode", "autoFailoverReceipt"),
     )
     result = DispatchedTurnDispositionDto(
         kind=parse_wire_str(value=payload["kind"], label="kind"),
@@ -268,6 +329,10 @@ def _parse_disposition(value: JsonValue) -> DispatchedTurnDispositionDto:
             parser=partial(parse_wire_int, minimum=INT32_MIN, maximum=INT32_MAX, label="exitCode"),
         ),
         timed_out=parse_wire_bool(value=payload["timedOut"], label="timedOut"),
+        auto_failover_receipt=wire_optional(
+            value=payload.get("autoFailoverReceipt"),
+            parser=_parse_auto_failover_receipt,
+        ),
     )
     return result
 

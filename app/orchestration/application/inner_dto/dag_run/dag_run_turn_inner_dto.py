@@ -24,6 +24,7 @@ from app.orchestration.application.inner_dto.types.dag_run.dag_run_turn_types im
     DispatchDagRunTurnResponseDict,
     DispatchedTurnDispositionDict,
     DispatchedTurnSupervisionDict,
+    ModelAutoFailoverReceiptDict,
     SwitchDagRunMemberModelRequestDict,
 )
 from app.orchestration.schema.types.autonomy_types import (
@@ -33,7 +34,7 @@ from app.orchestration.schema.types.autonomy_types import (
     UnixTimestampMs,
     WorkAttempt,
 )
-from app.orchestration.schema.types.orchestration_types import UInt64
+from app.orchestration.schema.types.orchestration_types import UInt32, UInt64
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -242,6 +243,52 @@ class DispatchedTurnSupervisionDto:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class ModelAutoFailoverReceiptDto:
+    """Immutable receipt for one automatic model switch after a failed turn."""
+
+    workspace_id: UUID
+    dag_run_id: UUID
+    member_id: UUID
+    roster_name: str
+    from_provider: str
+    from_model_id: str
+    to_provider: str
+    to_model_id: str
+    to_effect: str
+    failure_kind: str
+    cooldown_until_ms: UnixTimestampMs
+    switch_ordinal_for_turn: UInt32
+    preserved_committed_seen_seq: UInt64
+    switched_at_ms: UnixTimestampMs
+
+    def to_dict(self) -> ModelAutoFailoverReceiptDict:
+        """Serialize the failover receipt using source field names.
+
+        Args:
+            None.
+        Return:
+            Closed typed automatic model-failover receipt.
+        """
+        result = ModelAutoFailoverReceiptDict(
+            workspaceId=self.workspace_id,
+            dagRunId=self.dag_run_id,
+            memberId=self.member_id,
+            rosterName=self.roster_name,
+            fromProvider=self.from_provider,
+            fromModelId=self.from_model_id,
+            toProvider=self.to_provider,
+            toModelId=self.to_model_id,
+            toEffect=self.to_effect,
+            failureKind=self.failure_kind,
+            cooldownUntilMs=self.cooldown_until_ms,
+            switchOrdinalForTurn=self.switch_ordinal_for_turn,
+            preservedCommittedSeenSeq=self.preserved_committed_seen_seq,
+            switchedAtMs=self.switched_at_ms,
+        )
+        return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class DispatchedTurnDispositionDto:
     """Immutable source-owned disposition for one completed dispatch."""
 
@@ -249,6 +296,7 @@ class DispatchedTurnDispositionDto:
     member: DagRunMemberDto
     exit_code: SignedInt32 | None
     timed_out: bool
+    auto_failover_receipt: ModelAutoFailoverReceiptDto | None
 
     def to_dict(self) -> DispatchedTurnDispositionDict:
         """Serialize the member disposition using source field names.
@@ -258,11 +306,13 @@ class DispatchedTurnDispositionDto:
         Return:
             Closed typed turn disposition result.
         """
+        receipt = self.auto_failover_receipt
         result = DispatchedTurnDispositionDict(
             kind=self.kind,
             member=self.member.to_dict(),
             exitCode=self.exit_code,
             timedOut=self.timed_out,
+            autoFailoverReceipt=receipt.to_dict() if receipt is not None else None,
         )
         return result
 
