@@ -358,41 +358,37 @@ async def run_mcp_registry_preflight(
         return empty_response
 
     semaphore = asyncio.Semaphore(_PREFLIGHT_CONCURRENCY)
-    slot_results: list[McpServerPreflightItem | None] = [None] * len(targets)
-    next_index = 0
 
-    async def _worker() -> None:
-        """Consume target slots sequentially within one bounded TaskGroup worker."""
-        nonlocal next_index
-        while next_index < len(targets):
-            idx = next_index
-            next_index += 1
-            server_id, server = targets[idx]
-            async with semaphore:
-                if server is None:
-                    slot_results[idx] = McpServerPreflightItem(
-                        serverId=server_id,
-                        status=McpDiagnosticProbeStatusEnum.NOT_SYNCED,
-                        toolsCount=None,
-                        toolNames=[],
-                        detail=_UNREGISTERED_DETAIL,
-                    )
-                else:
-                    slot_results[idx] = await _probe_single_server(
-                        server=server,
-                        workspace_id_str=workspace_id_str,
-                        excluded_build_root=excluded_build_root,
-                        runner_calling=runner_calling,
-                    )
+    async def _probe_target(
+        *, server_id: str, server: ConsoleMcpServerItem | None
+    ) -> McpServerPreflightItem:
+        """Probe one registered target within the shared concurrency bound."""
+        if server is None:
+            unregistered_item = McpServerPreflightItem(
+                serverId=server_id,
+                status=McpDiagnosticProbeStatusEnum.NOT_SYNCED,
+                toolsCount=None,
+                toolNames=[],
+                detail=_UNREGISTERED_DETAIL,
+            )
+            return unregistered_item
+        async with semaphore:
+            item = await _probe_single_server(
+                server=server,
+                workspace_id_str=workspace_id_str,
+                excluded_build_root=excluded_build_root,
+                runner_calling=runner_calling,
+            )
+        return item
 
-    worker_count = min(_PREFLIGHT_CONCURRENCY, len(targets))
     async with asyncio.TaskGroup() as task_group:
-        for _ in range(worker_count):
-            task_group.create_task(_worker())
+        tasks = [
+            task_group.create_task(_probe_target(server_id=server_id, server=server))
+            for server_id, server in targets
+        ]
 
-    completed_items = [item for item in slot_results if item is not None]
     result = McpRegistryPreflightResponse(
         runnerSyncStatus=runner_sync_status,
-        items=completed_items,
+        items=[task.result() for task in tasks],
     )
     return result
