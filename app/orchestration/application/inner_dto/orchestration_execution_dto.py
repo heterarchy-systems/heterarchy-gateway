@@ -1,20 +1,12 @@
 """Immutable DTOs for shared Orchestration execution wire values."""
 
 from dataclasses import dataclass
-from uuid import UUID
 
 from app.orchestration.application.inner_dto.types.orchestration_execution_types import (
     ExecutionPermissionsDict,
     ExecutionPreferenceDict,
     ExecutionPreferenceResultDict,
-    ExecutionTimeoutsDict,
-    McpGrantDict,
-    PrincipalIdentityDict,
     PrincipalIdentityResultDict,
-)
-from app.orchestration.schema.types.orchestration_types import (
-    ExecutionTimeoutMs,
-    Int64,
 )
 from app.shared.ingredient_element.orchestration.principal_enums import PrincipalKindEnum
 from app.shared.ingredient_element.orchestration.profile_enums import CliEngineEnum
@@ -72,17 +64,6 @@ class PrincipalIdentityDto:
     kind: PrincipalKindEnum
     id: str
 
-    def to_dict(self) -> PrincipalIdentityDict:
-        """Serialize the principal identity to Orchestration wire names.
-
-        Args:
-            None.
-        Return:
-            Complete principal identity wire dictionary.
-        """
-        result = PrincipalIdentityDict(kind=self.kind.value, id=self.id)
-        return result
-
     def to_schema_dict(self) -> PrincipalIdentityResultDict:
         """Serialize a validated identity while retaining its principal enum.
 
@@ -115,53 +96,5 @@ class ExecutionPermissionsDto:
             allowWorkspaceWrite=self.allow_workspace_write,
             allowLocalShell=self.allow_local_shell,
             allowNetwork=self.allow_network,
-        )
-        return result
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class ExecutionTimeoutsDto:
-    """Immutable bounded execution timeout values."""
-
-    startup_timeout_ms: ExecutionTimeoutMs
-    execution_timeout_ms: ExecutionTimeoutMs
-    termination_grace_ms: ExecutionTimeoutMs
-
-    def to_dict(self) -> ExecutionTimeoutsDict:
-        """Serialize timeouts to Orchestration wire names.
-
-        Args:
-            None.
-        Return:
-            Complete execution timeouts wire dictionary.
-        """
-        result = ExecutionTimeoutsDict(
-            startupTimeoutMs=self.startup_timeout_ms,
-            executionTimeoutMs=self.execution_timeout_ms,
-            terminationGraceMs=self.termination_grace_ms,
-        )
-        return result
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class McpGrantDto:
-    """Immutable secret-free MCP grant metadata."""
-
-    token_id: UUID
-    issued_at_ms: Int64
-    expires_at_ms: Int64
-
-    def to_dict(self) -> McpGrantDict:
-        """Serialize MCP grant metadata to Orchestration wire names.
-
-        Args:
-            None.
-        Return:
-            Complete MCP grant wire dictionary.
-        """
-        result = McpGrantDict(
-            tokenId=str(self.token_id),
-            issuedAtMs=self.issued_at_ms,
-            expiresAtMs=self.expires_at_ms,
         )
         return result

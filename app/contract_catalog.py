@@ -15,7 +15,6 @@ from app.orchestration.schema.autonomy.orchestration_autonomy_snapshot_output_sc
     ExecutionSnapshotOutputStreamEvent,
 )
 from app.orchestration.schema.autonomy.orchestration_autonomy_snapshot_schema import (
-    ExecutionSnapshotOutcomeResponse,
     ExecutionSnapshotQueryResponse,
 )
 from app.orchestration.schema.dag_run.orchestration_dag_run_driver_control_schema import (
@@ -30,21 +29,12 @@ from app.orchestration.schema.dag_run.orchestration_dag_run_event_schema import 
     PostDagRunEventResponse,
 )
 from app.orchestration.schema.dag_run.orchestration_dag_run_run_schema import (
-    CreateDagRunResponse,
     DagRunInspectionResponse,
     DagRunListResponse,
     DeleteDagRunResponse,
-    KillDagRunMemberResponse,
 )
 from app.orchestration.schema.dag_run.orchestration_dag_run_state_schema import (
-    DagRunMemberSchema,
     DagRunSchema,
-    DagRunVerdictSchema,
-    DagRunVerificationPanelSchema,
-)
-from app.orchestration.schema.dag_run.orchestration_dag_run_turn_schema import (
-    DagRunModelSwitchResponse,
-    DispatchDagRunTurnResponse,
 )
 from app.orchestration.schema.dag_run.orchestration_dag_run_usage_schema import (
     DagRunUsageResponse,
@@ -135,9 +125,7 @@ def create_contract_catalog() -> dict[ContractName, type[BaseModel]]:
         ContractName.ORCHESTRATION_PROFILE_LIST: ProfileListResponse,
         ContractName.ORCHESTRATION_PROFILE_GET: ProfileResponse,
         ContractName.ORCHESTRATION_PROFILE_UPDATE: ProfileMutationResponse,
-        ContractName.ORCHESTRATION_PROFILE_DISABLE: ProfileMutationResponse,
         ContractName.ORCHESTRATION_PROFILE_RETIRE: ProfileMutationResponse,
-        ContractName.ORCHESTRATION_EXECUTION_SNAPSHOT_PREPARE: ExecutionSnapshotOutcomeResponse,
         ContractName.ORCHESTRATION_EXECUTION_SNAPSHOT_GET: ExecutionSnapshotQueryResponse,
         ContractName.ORCHESTRATION_EXECUTION_SNAPSHOT_OUTPUT_STREAM: (
             ExecutionSnapshotOutputStreamEvent
@@ -193,7 +181,6 @@ def create_contract_catalog() -> dict[ContractName, type[BaseModel]]:
         ContractName.ORCHESTRATION_ORGANIZATION_COLLAB_LIST: OrganizationCollabListResponse,
         ContractName.ORCHESTRATION_ORGANIZATION_COLLAB_READ: OrganizationCollabInspectionResponse,
         ContractName.ORCHESTRATION_ORGANIZATION_COLLAB_DELETE: DeleteOrganizationCollabResponse,
-        ContractName.ORCHESTRATION_DAG_RUN_CREATE: CreateDagRunResponse,
         ContractName.ORCHESTRATION_DAG_RUN_LAUNCH: LaunchAutonomousDagRunResponse,
         ContractName.ORCHESTRATION_DAG_RUN_PAUSE: DagRunDriverControlResponse,
         ContractName.ORCHESTRATION_DAG_RUN_RESUME: DagRunDriverControlResponse,
@@ -201,14 +188,8 @@ def create_contract_catalog() -> dict[ContractName, type[BaseModel]]:
         ContractName.ORCHESTRATION_DAG_RUN_GET: DagRunInspectionResponse,
         ContractName.ORCHESTRATION_DAG_RUN_DELETE: DeleteDagRunResponse,
         ContractName.ORCHESTRATION_DAG_RUN_USAGE_READ: DagRunUsageResponse,
-        ContractName.ORCHESTRATION_DAG_RUN_MEMBER_ADD: DagRunMemberSchema,
-        ContractName.ORCHESTRATION_DAG_RUN_MEMBER_KILL: KillDagRunMemberResponse,
-        ContractName.ORCHESTRATION_DAG_RUN_TURN_DISPATCH: DispatchDagRunTurnResponse,
-        ContractName.ORCHESTRATION_DAG_RUN_MEMBER_MODEL_SWITCH: DagRunModelSwitchResponse,
         ContractName.ORCHESTRATION_DAG_RUN_EVENT_POST: PostDagRunEventResponse,
         ContractName.ORCHESTRATION_DAG_RUN_EVENT_LIST: DagRunEventsPageResponse,
-        ContractName.ORCHESTRATION_DAG_RUN_PANEL_CREATE: DagRunVerificationPanelSchema,
-        ContractName.ORCHESTRATION_DAG_RUN_VERDICT_RECORD: DagRunVerdictSchema,
         ContractName.ORCHESTRATION_DAG_RUN_CONVERGE: ConvergeDagRunResponse,
         ContractName.ORCHESTRATION_DAG_RUN_SETTLE: ConvergeDagRunResponse,
         ContractName.ORCHESTRATION_DAG_RUN_ABORT: DagRunSchema,

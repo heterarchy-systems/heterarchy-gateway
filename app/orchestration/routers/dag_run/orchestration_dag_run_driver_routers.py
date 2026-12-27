@@ -8,21 +8,15 @@ from app.orchestration.application.dag_run.dag_run_driver_app import DagRunDrive
 from app.orchestration.exceptions.orchestration_exceptions import (
     ORCHESTRATION_ERROR_RESPONSES,
     OrchestrationBackendErrorResponse,
-    build_idempotent_replay_responses,
 )
 from app.orchestration.schema.dag_run.orchestration_dag_run_driver_control_schema import (
     DagRunDriverControlResponse,
     PauseAutonomousDagRunRequest,
     ResumeAutonomousDagRunRequest,
 )
-from app.orchestration.schema.dag_run.orchestration_dag_run_driver_schema import (
-    LaunchAutonomousDagRunRequest,
-    LaunchAutonomousDagRunResponse,
-)
 from app.orchestration.schema.types.dag_run_types import NonNilCanonicalDagRunUUID
 from app.orchestration.utils.orchestration_route_utils import orchestration_http_response
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
-from app.shared.api_calling_box.runner_calling import RunnerCalling
 from app.shared.types.http_types import (
     ResponseModelDefinition,
     ResponseModels,
@@ -36,24 +30,6 @@ router = APIRouter(
     route_class=DishkaRoute,
 )
 
-_LAUNCH_RUN_RESPONSES: ResponseModels = merge_response_models(
-    build_idempotent_replay_responses(
-        model=LaunchAutonomousDagRunResponse,
-    ),
-    build_response_models(
-        definitions=(
-            ResponseModelDefinition(
-                status_code=status.HTTP_202_ACCEPTED,
-                model=LaunchAutonomousDagRunResponse,
-            ),
-            ResponseModelDefinition(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                model=OrchestrationBackendErrorResponse,
-            ),
-        )
-    ),
-)
-
 _RESUME_RUN_RESPONSES: ResponseModels = merge_response_models(
     ORCHESTRATION_ERROR_RESPONSES,
     build_response_models(
@@ -65,47 +41,6 @@ _RESUME_RUN_RESPONSES: ResponseModels = merge_response_models(
         )
     ),
 )
-
-
-@router.post(
-    "/launch",
-    response_model=LaunchAutonomousDagRunResponse | OrchestrationBackendErrorResponse,
-    responses=_LAUNCH_RUN_RESPONSES,
-    status_code=status.HTTP_201_CREATED,
-)
-async def launch_dag_run_route(
-    workspace_id: NonNilCanonicalDagRunUUID,
-    payload: LaunchAutonomousDagRunRequest,
-    response: Response,
-    calling: FromDishka[OrchestrationCalling],
-    database: FromDishka[ConsoleDatabase],
-    runner_calling: FromDishka[RunnerCalling],
-) -> LaunchAutonomousDagRunResponse | OrchestrationBackendErrorResponse:
-    """Launch or replay an autonomous backend-driven DAG run.
-
-    Args:
-        workspace_id: Workspace selected by the Gateway path.
-        payload: Strict autonomous DAG-run launch command.
-        response: HTTP response carrying the original source status.
-        calling: Request-scoped authenticated Orchestration caller.
-        database: Application-scoped ConsoleDatabase owner for R2 MCP catalog resolution.
-        runner_calling: Pooled heterarchy-runner caller for best-effort MCP sync.
-    Return:
-        Typed launch response or backend rejection.
-    """
-    outcome = await DagRunDriverApplication(calling=calling).launch_dag_run(
-        workspace_id=workspace_id,
-        request=payload,
-        database=database,
-        runner_calling=runner_calling,
-    )
-    result = orchestration_http_response(
-        outcome=outcome,
-        response=response,
-        response_model=LaunchAutonomousDagRunResponse,
-        workspace_id=workspace_id,
-    )
-    return result
 
 
 @router.post(

@@ -2,10 +2,6 @@
 
 from typing_extensions import TypedDict
 
-from app.orchestration.schema.types.orchestration_types import (
-    ExecutionTimeoutMs,
-    Int64,
-)
 from app.shared.ingredient_element.orchestration.principal_enums import PrincipalKindEnum
 from app.shared.ingredient_element.orchestration.profile_enums import CliEngineEnum
 
@@ -30,13 +26,6 @@ class ExecutionPreferenceResultDict(TypedDict, total=True, closed=True):
     rolePromptDigestHex: str | None
 
 
-class PrincipalIdentityDict(TypedDict, total=True, closed=True):
-    """Source wire fields for a principal identity."""
-
-    kind: str
-    id: str
-
-
 class PrincipalIdentityResultDict(TypedDict, total=True, closed=True):
     """Typed result fields retaining the validated principal enum."""
 
@@ -50,19 +39,3 @@ class ExecutionPermissionsDict(TypedDict, total=True, closed=True):
     allowWorkspaceWrite: bool
     allowLocalShell: bool
     allowNetwork: bool
-
-
-class ExecutionTimeoutsDict(TypedDict, total=True, closed=True):
-    """Source wire fields for execution timeouts."""
-
-    startupTimeoutMs: ExecutionTimeoutMs
-    executionTimeoutMs: ExecutionTimeoutMs
-    terminationGraceMs: ExecutionTimeoutMs
-
-
-class McpGrantDict(TypedDict, total=True, closed=True):
-    """Source wire fields for secret-free MCP grant metadata."""
-
-    tokenId: str
-    issuedAtMs: Int64
-    expiresAtMs: Int64

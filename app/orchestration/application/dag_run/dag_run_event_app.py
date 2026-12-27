@@ -15,13 +15,9 @@ from app.orchestration.application.dag_run.dag_run_event_parsers import (
     parse_abort_result,
     parse_convergence_result,
     parse_events_page_result,
-    parse_panel_result,
     parse_post_event_result,
     parse_settlement_result,
-    parse_verdict_result,
-    validate_panel_status,
     validate_post_event_status,
-    validate_verdict_status,
 )
 from app.orchestration.application.inner_dto.orchestration_outcome_dto import (
     OrchestrationOutcomeDto,
@@ -33,8 +29,6 @@ from app.orchestration.application.inner_dto.types.dag_run.dag_run_event_types i
 )
 from app.orchestration.application.inner_dto.types.dag_run.dag_run_state_types import (
     DagRunDict,
-    DagRunVerdictDict,
-    DagRunVerificationPanelDict,
 )
 from app.orchestration.application.orchestration_command_utils import (
     ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
@@ -43,9 +37,7 @@ from app.orchestration.application.orchestration_command_utils import (
 from app.orchestration.schema.dag_run.orchestration_dag_run_event_schema import (
     AbortDagRunRequest,
     ConvergeDagRunRequest,
-    CreateDagRunVerificationPanelRequest,
     PostDagRunEventRequest,
-    RecordDagRunVerdictRequest,
     SettleDagRunRequest,
 )
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
@@ -132,91 +124,6 @@ class DagRunEventApplication:
             exchange_policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
             body=None,
             validate_result_status=None,
-        )
-        return result
-
-
-class DagRunVerificationApplication:
-    """Execute source panel creation and verdict recording operations."""
-
-    def __init__(self, orchestration_calling: OrchestrationCalling) -> None:
-        """Initialize the request-scoped Orchestration caller.
-
-        Args:
-            orchestration_calling: Caller carrying this request's upstream authority.
-        Return:
-            None.
-        """
-        self._orchestration_calling = orchestration_calling
-
-    async def create_panel(
-        self,
-        workspace_id: UUID,
-        dag_run_id: UUID,
-        request: CreateDagRunVerificationPanelRequest,
-    ) -> OrchestrationOutcomeDto[DagRunVerificationPanelDict]:
-        """Create or exactly replay one verification panel.
-
-        Args:
-            workspace_id: Workspace UUID selected by the public route.
-            dag_run_id: DAG-run UUID selected by the public route.
-            request: Strictly validated panel command.
-        Return:
-            Source status and typed verification panel.
-        """
-        command = request.to_inner_dto()
-        result = await execute_orchestration_operation(
-            calling=self._orchestration_calling,
-            method="POST",
-            path=f"/v1/workspaces/{workspace_id}/dag-runs/{dag_run_id}/panels",
-            parse_result=partial(
-                parse_panel_result,
-                expected_workspace_id=workspace_id,
-                expected_dag_run_id=dag_run_id,
-                expected_required_quorum=request.required_quorum,
-            ),
-            body=command.to_dict(),
-            result_statuses=(status.HTTP_200_OK, status.HTTP_201_CREATED),
-            validate_result_status=validate_panel_status,
-            workspace_id=workspace_id,
-            exchange_policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
-            params=None,
-        )
-        return result
-
-    async def record_verdict(
-        self,
-        workspace_id: UUID,
-        dag_run_id: UUID,
-        request: RecordDagRunVerdictRequest,
-    ) -> OrchestrationOutcomeDto[DagRunVerdictDict]:
-        """Record or exactly replay one immutable verifier verdict.
-
-        Args:
-            workspace_id: Workspace UUID selected by the public route.
-            dag_run_id: DAG-run UUID selected by the public route.
-            request: Strictly validated verdict command.
-        Return:
-            Source status and typed verifier verdict.
-        """
-        command = request.to_inner_dto()
-        result = await execute_orchestration_operation(
-            calling=self._orchestration_calling,
-            method="POST",
-            path=f"/v1/workspaces/{workspace_id}/dag-runs/{dag_run_id}/verdicts",
-            parse_result=partial(
-                parse_verdict_result,
-                expected_request_id=request.request_id,
-                expected_dag_run_id=dag_run_id,
-                expected_verifier_member_id=request.verifier_member_id,
-                expected_panel_id=request.panel_id,
-            ),
-            body=command.to_dict(),
-            result_statuses=(status.HTTP_200_OK, status.HTTP_201_CREATED),
-            validate_result_status=validate_verdict_status,
-            workspace_id=workspace_id,
-            exchange_policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
-            params=None,
         )
         return result
 

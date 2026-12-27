@@ -7,11 +7,9 @@ from fastapi import status
 from pydantic import JsonValue
 
 from app.orchestration.application.inner_dto.autonomy.autonomy_snapshot_inner_dto import (
-    ExecutionSnapshotOutcomeDto,
     ExecutionSnapshotQueryDto,
     LaunchLedgerRecordDto,
     LaunchLedgerStateDto,
-    PrepareExecutionSnapshotCommandDto,
     ProcessOwnershipDto,
     PurgeExecutionSnapshotsCommandDto,
     PurgeExecutionSnapshotsResultDto,
@@ -20,7 +18,6 @@ from app.orchestration.application.inner_dto.orchestration_outcome_dto import (
     OrchestrationOutcomeDto,
 )
 from app.orchestration.application.inner_dto.types.autonomy.autonomy_snapshot_types import (
-    ExecutionSnapshotOutcomeResponseDict,
     ExecutionSnapshotQueryResponseDict,
     PurgeExecutionSnapshotsResponseDict,
 )
@@ -28,9 +25,7 @@ from app.orchestration.application.orchestration_command_utils import (
     execute_orchestration_operation,
 )
 from app.orchestration.schema.autonomy.orchestration_autonomy_snapshot_schema import (
-    ExecutionSnapshotOutcomeResponse,
     LaunchLedgerRecordSchema,
-    PrepareExecutionSnapshotRequest,
 )
 from app.orchestration.schema.execution.orchestration_execution_schema import (
     PurgeExecutionSnapshotsByIdsRequest,
@@ -38,7 +33,6 @@ from app.orchestration.schema.execution.orchestration_execution_schema import (
     PurgeExecutionSnapshotsRequest,
     PurgeExecutionSnapshotsResponse,
 )
-from app.orchestration.schema.types.autonomy_types import DagRevision, WorkAttempt
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.filter_module.autonomy_filter import ExecutionSnapshotFilter
 from app.shared.ingredient_element.orchestration.autonomy_enums import (
@@ -90,54 +84,6 @@ def _record_dto_from_schema(schema: LaunchLedgerRecordSchema) -> LaunchLedgerRec
         updated_at_ms=schema.updated_at_ms,
     )
     return result
-
-
-def _parse_snapshot_outcome(
-    payload: JsonValue,
-    expected_workspace_id: UUID,
-    expected_snapshot_id: UUID,
-    goal_id: UUID,
-    dag_revision: DagRevision,
-    node_id: UUID,
-    assignment_id: UUID,
-    attempt: WorkAttempt,
-) -> ExecutionSnapshotOutcomeResponseDict:
-    schema = ExecutionSnapshotOutcomeResponse.model_validate(payload)
-    record_schema = schema.record
-    if record_schema is not None and record_schema.snapshot_id != expected_snapshot_id:
-        raise ValueError("Snapshot outcome record escaped the requested snapshot identity")
-    expected_filter = ExecutionSnapshotFilter(
-        goalId=goal_id,
-        dagRevision=dag_revision,
-        nodeId=node_id,
-        assignmentId=assignment_id,
-        attempt=attempt,
-    )
-    record = _record_dto_for_attempt(
-        record_schema=record_schema, workspace_id=expected_workspace_id, filters=expected_filter
-    )
-    result = ExecutionSnapshotOutcomeDto(
-        committed=schema.committed,
-        rejection_code=schema.rejection_code,
-        detail=schema.detail,
-        record=record,
-    ).to_dict()
-    return result
-
-
-def _validate_snapshot_response_status(
-    status_code: int,
-    response: ExecutionSnapshotOutcomeResponseDict,
-) -> None:
-    record = response["record"]
-    if status_code == status.HTTP_200_OK:
-        if not response["committed"] or response["rejectionCode"] is not None or record is None:
-            raise ValueError("Snapshot HTTP 200 response is not a committed record")
-    elif status_code == status.HTTP_409_CONFLICT:
-        if response["committed"] or not response["rejectionCode"] or record is not None:
-            raise ValueError("Snapshot HTTP 409 response is not a typed rejection")
-    else:
-        raise ValueError("Unexpected execution snapshot result status")
 
 
 def _record_dto_for_attempt(
@@ -218,37 +164,6 @@ def _parse_snapshot_query(
     return result
 
 
-def _source_snapshot_command(
-    request: PrepareExecutionSnapshotRequest,
-) -> PrepareExecutionSnapshotCommandDto:
-    mcp_grant_schema = request.mcp_grant
-    mcp_grant = mcp_grant_schema.to_inner_dto() if mcp_grant_schema is not None else None
-    result = PrepareExecutionSnapshotCommandDto(
-        request_id=request.request_id,
-        snapshot_id=request.snapshot_id,
-        goal_id=request.goal_id,
-        dag_revision=request.dag_revision,
-        node_id=request.node_id,
-        assignment_id=request.assignment_id,
-        attempt=request.attempt,
-        activity_id=request.activity_id,
-        profile_id=request.profile_id,
-        profile_revision=request.profile_revision,
-        resolved_engine=request.resolved_engine,
-        resolved_model=request.resolved_model,
-        resolved_reasoning=request.resolved_reasoning,
-        role_prompt_digest_hex=request.role_prompt_digest_hex,
-        worktree_path=request.worktree_path,
-        lease_id=request.lease_id,
-        lease_revision=request.lease_revision,
-        lease_expires_at_ms=request.lease_expires_at_ms,
-        mcp_grant=mcp_grant,
-        permissions=request.permissions.to_inner_dto(),
-        timeouts=request.timeouts.to_inner_dto(),
-    )
-    return result
-
-
 def _source_purge_command(
     request: PurgeExecutionSnapshotsRequest,
 ) -> PurgeExecutionSnapshotsCommandDto:
@@ -289,7 +204,7 @@ def _parse_purge_result(payload: JsonValue) -> PurgeExecutionSnapshotsResponseDi
 
 
 class AutonomySnapshotApplication:
-    """Execute prepare and exact-key readback for execution snapshots."""
+    """Execute exact-key readback and purge for execution snapshots."""
 
     def __init__(self, orchestration_calling: OrchestrationCalling) -> None:
         """Initialize the request-scoped Orchestration caller.
@@ -300,42 +215,6 @@ class AutonomySnapshotApplication:
             None.
         """
         self._orchestration_calling = orchestration_calling
-
-    async def prepare_execution_snapshot(
-        self,
-        workspace_id: UUID,
-        request: PrepareExecutionSnapshotRequest,
-    ) -> OrchestrationOutcomeDto[ExecutionSnapshotOutcomeResponseDict]:
-        """Validate and commit one execution snapshot.
-
-        Args:
-            workspace_id: Workspace identity selected by the public route.
-            request: Strictly validated execution snapshot command.
-        Return:
-            Source status and typed committed or rejected outcome.
-        """
-        command = _source_snapshot_command(request=request)
-        result = await execute_orchestration_operation(
-            calling=self._orchestration_calling,
-            method="POST",
-            path=f"/internal/v1/workspaces/{workspace_id}/execution-snapshots",
-            parse_result=partial(
-                _parse_snapshot_outcome,
-                expected_workspace_id=workspace_id,
-                expected_snapshot_id=request.snapshot_id,
-                goal_id=request.goal_id,
-                dag_revision=request.dag_revision,
-                node_id=request.node_id,
-                assignment_id=request.assignment_id,
-                attempt=request.attempt,
-            ),
-            body=command.to_dict(),
-            result_statuses=(status.HTTP_200_OK, status.HTTP_409_CONFLICT),
-            validate_result_status=_validate_snapshot_response_status,
-            workspace_id=workspace_id,
-            params=None,
-        )
-        return result
 
     async def fetch_execution_snapshot(
         self,

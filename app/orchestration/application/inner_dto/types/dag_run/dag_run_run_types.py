@@ -1,22 +1,14 @@
 """Closed wire dictionaries owned by the corresponding internal DAG-run DTOs."""
 
-from typing import NotRequired
-
 from typing_extensions import TypedDict
 
-from app.orchestration.application.inner_dto.types.autonomy.autonomy_scope_types import (
-    WorkspaceQueryScopeDict,
-)
 from app.orchestration.application.inner_dto.types.dag_run.dag_run_state_types import (
     DagRunAcceptanceCriterionDict,
     DagRunDict,
     DagRunMemberDict,
-    DagRunMemberIdentityRequestDict,
     DagRunVerdictDict,
     DagRunVerificationPanelDict,
 )
-from app.orchestration.schema.types.dag_run_types import DagRunUInt8
-from app.orchestration.schema.types.orchestration_types import UInt32, UInt64
 from app.shared.ingredient_element.orchestration.dag_run_enums import (
     DagRunDriverStatusEnum,
     DagRunEscalationReasonCodeEnum,
@@ -26,44 +18,6 @@ from app.shared.ingredient_element.orchestration.dag_run_enums import (
     SettlementQualityEnum,
     SettlementQualityReasonEnum,
 )
-
-
-class CreateDagRunRequestDict(TypedDict, total=True, closed=True):
-    """Complete camelCase source command for creating a DAG run."""
-
-    requestId: str
-    title: str
-    maxMembers: UInt32
-    maxSpawnDepth: DagRunUInt8
-    maxTotalTurns: UInt64
-    requiredVerifierQuorum: UInt32
-    baselineCommitOid: str
-    baselineTreeBlake3Hex: str
-    scope: NotRequired[WorkspaceQueryScopeDict]
-    excludedModels: NotRequired[list[str]]
-    staffingPolicy: NotRequired[str]
-
-
-class AddDagRunMemberRequestDict(TypedDict, total=True, closed=True):
-    """Complete camelCase source command for adding a DAG-run member."""
-
-    memberId: str
-    rosterName: str
-    roleKind: str
-    parentMemberId: NotRequired[str]
-    workspaceMode: str
-    worktreePath: NotRequired[str]
-    identity: DagRunMemberIdentityRequestDict
-
-
-class KillDagRunMemberRequestDict(TypedDict, total=True, closed=True):
-    """Required empty JSON request body for a DAG-run member kill."""
-
-
-class CreateDagRunResponseDict(TypedDict, total=True, closed=True):
-    """Typed run creation result."""
-
-    run: DagRunDict
 
 
 class DagRunListResponseDict(TypedDict, total=True, closed=True):
@@ -100,12 +54,6 @@ class DagRunInspectionResponseDict(TypedDict, total=True, closed=True):
     settlementQuality: SettlementQualityEnum | None
     settlementQualityReason: SettlementQualityReasonEnum | None
     activeEscalation: DagRunEscalationDict | None
-
-
-class KillDagRunMemberResponseDict(TypedDict, total=True, closed=True):
-    """Complete typed result listing killed members."""
-
-    killedMembers: list[DagRunMemberDict]
 
 
 class DeleteDagRunResponseDict(TypedDict, total=True, closed=True):

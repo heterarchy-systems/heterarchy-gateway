@@ -27,14 +27,11 @@ from app.shared.types.wire_scalar_types import (
     UInt64 as WireUInt64,
 )
 
-type McpGrant = NonNilWireUUID
 Int64 = WireInt64
 type ProfileRevision = Annotated[Int64, Field(ge=1)]
 UInt32 = WireUInt32
 UInt64 = WireUInt64
 type TimestampMs = Annotated[Int64, Field(ge=0)]
-type ExecutionTimeoutMs = Annotated[int, Field(ge=1, le=86_400_000)]
-
 type ExecutionPreference = Annotated[
     CliEngineEnum,
     BeforeValidator(partial(parse_wire_enum, CliEngineEnum)),

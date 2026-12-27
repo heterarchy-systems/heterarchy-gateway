@@ -2,14 +2,8 @@
 
 from typing_extensions import TypedDict
 
-from app.orchestration.application.inner_dto.types.orchestration_execution_types import (
-    ExecutionPermissionsDict,
-    ExecutionTimeoutsDict,
-    McpGrantDict,
-)
 from app.orchestration.schema.types.autonomy_types import (
     DagRevision,
-    PositiveInt64,
     SignedInt32,
     UnixTimestampMs,
     UnsignedRevision,
@@ -20,7 +14,6 @@ from app.shared.ingredient_element.orchestration.autonomy_enums import (
     LaunchLedgerStatusEnum,
     LaunchUnknownReasonEnum,
 )
-from app.shared.ingredient_element.orchestration.profile_enums import CliEngineEnum
 
 
 class ProcessOwnershipDict(TypedDict, total=True, closed=True):
@@ -55,41 +48,6 @@ class LaunchLedgerRecordDict(TypedDict, total=True, closed=True):
     state: LaunchLedgerStateDict
     revision: UnsignedRevision
     updatedAtMs: UnixTimestampMs
-
-
-class PrepareExecutionSnapshotRequestDict(TypedDict, total=True, closed=True):
-    """Complete secret-free execution snapshot prepare request dictionary."""
-
-    requestId: str
-    snapshotId: str
-    goalId: str
-    dagRevision: DagRevision
-    nodeId: str
-    assignmentId: str
-    attempt: WorkAttempt
-    activityId: str
-    profileId: str
-    profileRevision: PositiveInt64
-    resolvedEngine: CliEngineEnum
-    resolvedModel: str
-    resolvedReasoning: str | None
-    rolePromptDigestHex: str | None
-    worktreePath: str
-    leaseId: str
-    leaseRevision: UInt64
-    leaseExpiresAtMs: UnixTimestampMs
-    mcpGrant: McpGrantDict | None
-    permissions: ExecutionPermissionsDict
-    timeouts: ExecutionTimeoutsDict
-
-
-class ExecutionSnapshotOutcomeResponseDict(TypedDict, total=True, closed=True):
-    """Committed or rejected execution snapshot outcome dictionary."""
-
-    committed: bool
-    rejectionCode: str | None
-    detail: str | None
-    record: LaunchLedgerRecordDict | None
 
 
 class ExecutionSnapshotQueryResponseDict(TypedDict, total=True, closed=True):

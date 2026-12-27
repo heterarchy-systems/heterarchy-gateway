@@ -6,7 +6,6 @@ from typing_extensions import TypedDict
 
 from app.orchestration.application.inner_dto.types.orchestration_execution_types import (
     ExecutionPreferenceResultDict,
-    PrincipalIdentityDict,
     PrincipalIdentityResultDict,
 )
 from app.orchestration.schema.types.dag_run_types import (
@@ -66,14 +65,6 @@ class DagRunMemberIdentityDict(TypedDict, total=True, closed=True):
     profileId: UUID
     participantId: UUID
     principal: PrincipalIdentityResultDict
-
-
-class DagRunMemberIdentityRequestDict(TypedDict, total=True, closed=True):
-    """Primitive request fields for a member identity."""
-
-    profileId: str
-    participantId: str
-    principal: PrincipalIdentityDict
 
 
 class DagRunMemberDict(TypedDict, total=True, closed=True):

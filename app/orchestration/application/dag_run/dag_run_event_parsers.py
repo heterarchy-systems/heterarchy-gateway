@@ -13,8 +13,6 @@ from app.orchestration.application.dag_run.dag_run_state_parsers import (
 )
 from app.orchestration.application.dag_run.dag_run_verification_parsers import (
     parse_dag_run_convergence_gate,
-    parse_dag_run_verdict,
-    parse_dag_run_verification_panel,
 )
 from app.orchestration.application.inner_dto.dag_run.dag_run_event_inner_dto import (
     ConvergeDagRunResponseDto,
@@ -28,16 +26,12 @@ from app.orchestration.application.inner_dto.types.dag_run.dag_run_event_types i
 )
 from app.orchestration.application.inner_dto.types.dag_run.dag_run_state_types import (
     DagRunDict,
-    DagRunVerdictDict,
-    DagRunVerificationPanelDict,
 )
-from app.orchestration.schema.types.orchestration_types import UInt32
 from app.shared.filter_module.orchestration_filter import (
     MAX_DAG_RUN_EVENTS_PAGE_SIZE,
     DagRunEventsFilter,
 )
 from app.shared.ingredient_element.orchestration.dag_run_enums import DagRunEventAuthorKindEnum
-from app.shared.types.threaded_mapping import threaded_map
 from app.shared.types.wire_scalar_types import UINT64_MAX
 from app.shared.utils.wire_type_validation import (
     parse_wire_array,
@@ -81,26 +75,6 @@ def validate_post_event_status(
     Args:
         status_code: Original Orchestration success status.
         response: Typed event post response.
-    """
-    _validate_replay_status(status_code=status_code, replayed=response["replayed"])
-
-
-def validate_panel_status(status_code: int, response: DagRunVerificationPanelDict) -> None:
-    """Validate panel creation status against its replay flag.
-
-    Args:
-        status_code: Original Orchestration success status.
-        response: Typed verification panel response.
-    """
-    _validate_replay_status(status_code=status_code, replayed=response["replayed"])
-
-
-def validate_verdict_status(status_code: int, response: DagRunVerdictDict) -> None:
-    """Validate verdict recording status against its replay flag.
-
-    Args:
-        status_code: Original Orchestration success status.
-        response: Typed verifier verdict response.
     """
     _validate_replay_status(status_code=status_code, replayed=response["replayed"])
 
@@ -179,7 +153,7 @@ def parse_events_page_result(
         optional_keys=_EVENTS_PAGE_OPTIONAL_KEYS,
     )
     event_items = parse_wire_array(value=payload["events"], label="events")
-    events = tuple(threaded_map(function=parse_dag_run_event, values=event_items))
+    events = tuple(parse_dag_run_event(value=item) for item in event_items)
     next_after_seq = wire_optional(
         value=payload.get("nextAfterSeq"),
         parser=partial(parse_wire_int, minimum=0, maximum=UINT64_MAX, label="nextAfterSeq"),
@@ -227,66 +201,6 @@ def _validate_events_page(
     for previous, current in zip(page.events, page.events[1:], strict=False):
         if previous.seq >= current.seq:
             raise ValueError("DAG-run events page sequences are not strictly increasing")
-
-
-def parse_panel_result(
-    value: JsonValue,
-    *,
-    expected_workspace_id: UUID,
-    expected_dag_run_id: UUID,
-    expected_required_quorum: UInt32,
-) -> DagRunVerificationPanelDict:
-    """Parse a verification panel and validate its source correlation.
-
-    Args:
-        value: Decoded Orchestration response JSON.
-        expected_workspace_id: Exact Workspace path UUID.
-        expected_dag_run_id: Exact DAG-run path UUID.
-        expected_required_quorum: Quorum supplied by the request.
-    Return:
-        Complete typed verification panel.
-    """
-    panel = parse_dag_run_verification_panel(value=value)
-    if panel.panel_id.int == 0:
-        raise ValueError("DAG-run panel response has a nil panel ID")
-    if panel.workspace_id != expected_workspace_id or panel.dag_run_id != expected_dag_run_id:
-        raise ValueError("DAG-run panel response path identity mismatch")
-    if panel.required_quorum != expected_required_quorum:
-        raise ValueError("DAG-run panel response quorum mismatch")
-    result = panel.to_dict()
-    return result
-
-
-def parse_verdict_result(
-    value: JsonValue,
-    *,
-    expected_request_id: UUID,
-    expected_dag_run_id: UUID,
-    expected_verifier_member_id: UUID,
-    expected_panel_id: UUID | None,
-) -> DagRunVerdictDict:
-    """Parse verdict response and validate request, verifier, run and panel.
-
-    Args:
-        value: Decoded Orchestration response JSON.
-        expected_request_id: Exact request UUID.
-        expected_dag_run_id: Exact DAG-run path UUID.
-        expected_verifier_member_id: Exact verifier UUID from the request.
-        expected_panel_id: Explicit panel UUID, when supplied.
-    Return:
-        Complete typed verifier verdict.
-    """
-    verdict = parse_dag_run_verdict(value=value)
-    if verdict.verdict_id.int == 0 or verdict.panel_id.int == 0:
-        raise ValueError("DAG-run verdict response contains a nil verdict or panel ID")
-    if verdict.request_id != expected_request_id or verdict.dag_run_id != expected_dag_run_id:
-        raise ValueError("DAG-run verdict response request or run identity mismatch")
-    if verdict.verifier_member_id != expected_verifier_member_id:
-        raise ValueError("DAG-run verdict response verifier identity mismatch")
-    if expected_panel_id is not None and verdict.panel_id != expected_panel_id:
-        raise ValueError("DAG-run verdict response panel identity mismatch")
-    result = verdict.to_dict()
-    return result
 
 
 def parse_convergence_result(

@@ -113,14 +113,20 @@ class _CompressedResponseStream(httpx.AsyncByteStream):
         self._closed.set()
 
 
-def test_dedicated_backend_authorization_is_request_scoped() -> None:
+def test_dedicated_backend_headers_are_request_scoped() -> None:
     from tests.shared.gateway_test_builder import GatewayTestClientBuilder
 
-    observed: list[tuple[str, str | None]] = []
+    observed: list[tuple[str, str | None, str | None]] = []
     request_id = "11111111-1111-1111-1111-111111111111"
 
     def handler(request: httpx.Request) -> httpx.Response:
-        observed.append((request.url.host, request.headers.get("authorization")))
+        observed.append(
+            (
+                request.url.host,
+                request.headers.get("authorization"),
+                request.headers.get("x-orchestration-session-id"),
+            )
+        )
         if request.url.host == "forge.example.test":
             payload: JsonValue = {
                 "forge_api": 1,
@@ -147,7 +153,10 @@ def test_dedicated_backend_authorization_is_request_scoped() -> None:
         )
         first_profile_response = client.get(
             "/orchestrations/profiles",
-            headers={"Authorization": "Bearer profile-dedicated-1"},
+            headers={
+                "Authorization": "Bearer profile-dedicated-1",
+                "x-orchestration-session-id": request_id,
+            },
         )
         second_profile_response = client.get(
             "/orchestrations/profiles",
@@ -159,9 +168,9 @@ def test_dedicated_backend_authorization_is_request_scoped() -> None:
     assert second_profile_response.status_code == 200
     assert Counter(observed) == Counter(
         [
-            ("forge.example.test", "Bearer forge-dedicated"),
-            ("orchestration.example.test", "Bearer profile-dedicated-1"),
-            ("orchestration.example.test", "Bearer profile-dedicated-2"),
+            ("forge.example.test", "Bearer forge-dedicated", None),
+            ("orchestration.example.test", "Bearer profile-dedicated-1", request_id),
+            ("orchestration.example.test", "Bearer profile-dedicated-2", None),
         ]
     )
 

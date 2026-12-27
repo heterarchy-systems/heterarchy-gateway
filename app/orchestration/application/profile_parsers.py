@@ -191,24 +191,20 @@ def parse_profile_update_result(
     return result
 
 
-def parse_profile_lifecycle_result(
+def parse_profile_retire_result(
     value: JsonValue,
     *,
     expected_request_id: UUID,
     expected_profile_id: UUID,
     expected_revision: ProfileRevision,
-    expected_kind: ProfileMutationKindEnum,
-    expected_state: ProfileLifecycleStateEnum,
 ) -> ProfileMutationDict:
-    """Validate a lifecycle receipt with the source's no-op revision rule.
+    """Validate a retire receipt with the source's no-op revision rule.
 
     Args:
         value: Decoded Orchestration JSON body.
         expected_request_id: Exact mutation request UUID.
         expected_profile_id: Profile UUID supplied in the route path.
         expected_revision: Revision supplied in the request body.
-        expected_kind: Disable or retire operation selected by route.
-        expected_state: Target lifecycle state.
     Return:
         Complete typed Profile mutation receipt.
     """
@@ -218,7 +214,7 @@ def parse_profile_lifecycle_result(
         expected_request_id=expected_request_id,
         expected_profile_id=expected_profile_id,
         expected_revision=expected_revision,
-        expected_kind=expected_kind,
+        expected_kind=ProfileMutationKindEnum.RETIRE,
     )
     observed = ProfileLifecycleEcho(
         revision=mutation.profile.revision,
@@ -226,12 +222,12 @@ def parse_profile_lifecycle_result(
     )
     unchanged = ProfileLifecycleEcho(
         revision=expected_revision,
-        lifecycle_state=expected_state,
+        lifecycle_state=ProfileLifecycleStateEnum.RETIRED,
     )
     if observed != unchanged:
         advanced = ProfileLifecycleEcho(
             revision=expected_revision + 1,
-            lifecycle_state=expected_state,
+            lifecycle_state=ProfileLifecycleStateEnum.RETIRED,
         )
         if observed != advanced:
             raise ValueError("Profile lifecycle response does not match the source client contract")

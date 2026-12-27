@@ -30,7 +30,3 @@ type LaunchUnknownReason = Annotated[
     LaunchUnknownReasonEnum,
     BeforeValidator(partial(parse_wire_enum, LaunchUnknownReasonEnum)),
 ]
-type Sha256DigestHex = Annotated[
-    str,
-    Field(min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$"),
-]

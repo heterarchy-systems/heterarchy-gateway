@@ -8,9 +8,7 @@ from pydantic import AfterValidator, Field, JsonValue, model_validator
 from app.orchestration.application.inner_dto.dag_run.dag_run_event_inner_dto import (
     AbortDagRunCommandDto,
     ConvergeDagRunCommandDto,
-    CreateDagRunPanelCommandDto,
     PostDagRunEventCommandDto,
-    RecordDagRunVerdictCommandDto,
     SettleDagRunCommandDto,
 )
 from app.orchestration.schema.dag_run.orchestration_dag_run_state_schema import (
@@ -21,11 +19,10 @@ from app.orchestration.schema.dag_run.orchestration_dag_run_state_schema import 
 from app.orchestration.schema.types.dag_run_types import (
     DagRunCommitOid,
     DagRunConvergenceTargetInput,
-    DagRunVerdictOutcomeInput,
     NonNilDagRunUUID,
     NonZeroDigestHex,
 )
-from app.orchestration.schema.types.orchestration_types import UInt32, UInt64
+from app.orchestration.schema.types.orchestration_types import UInt64
 from app.shared.base_schema import StrictSchemaModel
 from app.shared.ingredient_element.orchestration.dag_run_enums import DagRunConvergenceTargetEnum
 from app.shared.types.wire_scalar_types import (
@@ -87,113 +84,6 @@ class PostDagRunEventRequest(StrictSchemaModel):
             event_id=self.event_id,
             author_member_id=self.author_member_id,
             body=self.body,
-        )
-        return result
-
-
-class CreateDagRunVerificationPanelRequest(StrictSchemaModel):
-    """Create a lineage-separated verification panel."""
-
-    request_id: Annotated[
-        NonNilDagRunUUID,
-        Field(description="Idempotency request UUID.", alias="requestId"),
-    ]
-    author_member_ids: Annotated[
-        list[NonNilDagRunUUID],
-        Field(description="Panel author member UUIDs.", min_length=1, alias="authorMemberIds"),
-    ]
-    verifier_member_ids: Annotated[
-        list[NonNilDagRunUUID],
-        Field(
-            description="Independent verifier member UUIDs.",
-            min_length=1,
-            alias="verifierMemberIds",
-        ),
-    ]
-    required_quorum: Annotated[
-        UInt32,
-        Field(description="Required accepted verifier quorum.", ge=1, alias="requiredQuorum"),
-    ]
-
-    def to_inner_dto(self) -> CreateDagRunPanelCommandDto:
-        """Build the immutable panel creation command.
-
-        Args:
-            None.
-        Return:
-            Typed panel creation command DTO.
-        """
-        result = CreateDagRunPanelCommandDto(
-            request_id=self.request_id,
-            author_member_ids=tuple(self.author_member_ids),
-            verifier_member_ids=tuple(self.verifier_member_ids),
-            required_quorum=self.required_quorum,
-        )
-        return result
-
-
-class RecordDagRunVerdictRequest(StrictSchemaModel):
-    """Record an immutable diff-digest-bound verifier verdict."""
-
-    request_id: Annotated[
-        NonNilDagRunUUID,
-        Field(description="Idempotency request UUID.", alias="requestId"),
-    ]
-    panel_id: Annotated[
-        NonNilDagRunUUID | None,
-        Field(description="Optional verification panel UUID.", alias="panelId"),
-    ]
-    verifier_member_id: Annotated[
-        NonNilDagRunUUID,
-        Field(description="Submitting verifier member UUID.", alias="verifierMemberId"),
-    ]
-    outcome: Annotated[
-        DagRunVerdictOutcomeInput,
-        Field(description="Source-accepted verifier outcome."),
-    ]
-    reviewed_diff_digest_hex: Annotated[
-        NonZeroDigestHex,
-        Field(
-            description="Nonzero lowercase SHA-256 digest reviewed.",
-            alias="reviewedDiffDigestHex",
-        ),
-    ]
-    rationale: Annotated[
-        _NonBlankDagRunText,
-        Field(description="Nonblank verifier rationale."),
-    ]
-
-    @model_validator(mode="before")
-    @classmethod
-    def normalize_optional_fields(cls, value: JsonValue) -> JsonValue:
-        """Supply explicit None when optional panelId is omitted.
-
-        Args:
-            value: Unvalidated verdict JSON payload.
-        Return:
-            Normalized payload ready for strict validation.
-        """
-        result = fill_optional_wire_keys(
-            value=value,
-            defaults=(("panelId", None),),
-        )
-        return result
-
-    def to_inner_dto(self) -> RecordDagRunVerdictCommandDto:
-        """Build the immutable verdict command.
-
-        Args:
-            None.
-        Return:
-            Typed verdict command DTO.
-        """
-        result = RecordDagRunVerdictCommandDto(
-            request_id=self.request_id,
-            panel_id=self.panel_id,
-            verifier_member_id=self.verifier_member_id,
-            outcome=self.outcome,
-            reviewed_diff_digest_hex=self.reviewed_diff_digest_hex,
-            rationale=self.rationale,
         )
         return result
 

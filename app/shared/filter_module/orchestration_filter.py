@@ -79,35 +79,6 @@ class DagRunEventsFilter(BaseFilter):
     ] = None
 
 
-class CreateDagRunOptionalFilter(BaseFilter):
-    """Optional wire fields serialized without absent keys for DAG-run creation."""
-
-    model_config = ConfigDict(strict=False, validate_by_name=True, validate_by_alias=True)
-
-    scope: Annotated[
-        JsonObject | None,
-        Field(description="Workspace scope snapshot; required, null leaves it out of the request."),
-    ]
-    excluded_models: Annotated[
-        list[str] | None,
-        Field(
-            alias="excludedModels",
-            description=(
-                "Excluded model identifiers; required, null leaves it out of the request."
-            ),
-        ),
-    ]
-    staffing_policy: Annotated[
-        StaffingPolicyKindEnum | None,
-        Field(
-            alias="staffingPolicy",
-            description=(
-                "Canonical staffing policy kind; required, null leaves it out of the request."
-            ),
-        ),
-    ]
-
-
 class PostDagRunEventOptionalFilter(BaseFilter):
     """Optional wire fields serialized without absent keys for DAG-run event posts."""
 
@@ -118,43 +89,6 @@ class PostDagRunEventOptionalFilter(BaseFilter):
         Field(
             alias="authorMemberId",
             description="Author member UUID; required, null leaves it out of the request.",
-        ),
-    ]
-
-
-class AddDagRunMemberOptionalFilter(BaseFilter):
-    """Optional wire fields serialized without absent keys for adding a DAG-run member."""
-
-    model_config = ConfigDict(strict=False, validate_by_name=True, validate_by_alias=True)
-
-    parent_member_id: Annotated[
-        WireUUID | None,
-        Field(
-            alias="parentMemberId",
-            description="Parent member UUID; required, null leaves it out of the request.",
-        ),
-    ]
-    worktree_path: Annotated[
-        str | None,
-        Field(
-            alias="worktreePath",
-            description=(
-                "Explicit member worktree path; required, null leaves it out of the request."
-            ),
-        ),
-    ]
-
-
-class RecordDagRunVerdictOptionalFilter(BaseFilter):
-    """Optional wire fields serialized without absent keys for DAG-run verdict recording."""
-
-    model_config = ConfigDict(strict=False, validate_by_name=True, validate_by_alias=True)
-
-    panel_id: Annotated[
-        WireUUID | None,
-        Field(
-            alias="panelId",
-            description="Verification panel UUID; required, null leaves it out of the request.",
         ),
     ]
 

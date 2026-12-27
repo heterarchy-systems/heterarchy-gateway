@@ -16,12 +16,10 @@ from app.orchestration.application.dag_run.dag_run_verification_parsers import (
     parse_dag_run_verification_panel,
 )
 from app.orchestration.application.inner_dto.dag_run.dag_run_run_inner_dto import (
-    CreateDagRunInnerDto,
     DagRunEscalationDto,
     DagRunInspectionInnerDto,
     DagRunListInnerDto,
     DeleteDagRunInnerDto,
-    KillDagRunMemberInnerDto,
 )
 from app.orchestration.application.inner_dto.dag_run.dag_run_state_inner_dto import (
     DagRunDto,
@@ -29,14 +27,9 @@ from app.orchestration.application.inner_dto.dag_run.dag_run_state_inner_dto imp
     DagRunVerificationPanelDto,
 )
 from app.orchestration.application.inner_dto.types.dag_run.dag_run_run_types import (
-    CreateDagRunResponseDict,
     DagRunInspectionResponseDict,
     DagRunListResponseDict,
     DeleteDagRunResponseDict,
-    KillDagRunMemberResponseDict,
-)
-from app.orchestration.application.inner_dto.types.dag_run.dag_run_state_types import (
-    DagRunMemberDict,
 )
 from app.orchestration.schema.autonomy.orchestration_autonomy_scope_schema import (
     WorkspaceQueryScopeSchema,
@@ -55,7 +48,6 @@ from app.shared.ingredient_element.orchestration.dag_run_enums import (
     SettlementQualityEnum,
     SettlementQualityReasonEnum,
 )
-from app.shared.types.threaded_mapping import threaded_map
 from app.shared.types.wire_scalar_types import parse_wire_enum, parse_wire_uuid
 from app.shared.utils.wire_type_validation import (
     parse_wire_array,
@@ -143,41 +135,6 @@ def validate_create_scope(
         )
 
 
-def validate_create_dag_run_status(
-    status_code: int,
-    result: CreateDagRunResponseDict,
-) -> None:
-    """Keep new-run and exact-replay source statuses paired with replay state.
-
-    Args:
-        status_code: Original Orchestration HTTP status.
-        result: Parsed create or replay result.
-    """
-    expected_status = status.HTTP_200_OK if result["run"]["replayed"] else status.HTTP_201_CREATED
-    if status_code != expected_status:
-        raise ValueError("DAG-run replay marker does not match source HTTP status")
-
-
-def parse_create_dag_run(
-    value: JsonValue,
-    *,
-    expected_workspace_id: UUID,
-) -> CreateDagRunResponseDict:
-    """Parse and echo-check a DAG-run create response.
-
-    Args:
-        value: Decoded Orchestration response JSON.
-        expected_workspace_id: Workspace selected by the Gateway path.
-    Return:
-        Typed create result with normalized source-omitted optional values.
-    """
-    payload = require_wire_object(payload=value, required_keys=("run",), optional_keys=())
-    run = parse_dag_run(value=payload["run"])
-    require_run_scope(expected_workspace_id=expected_workspace_id, run=run)
-    result = CreateDagRunInnerDto(run=run).to_dict()
-    return result
-
-
 def parse_dag_run_list(
     value: JsonValue,
     *,
@@ -197,7 +154,7 @@ def parse_dag_run_list(
     raw_runs = parse_wire_array(value=payload["runs"], label="runs")
     if len(raw_runs) > max_result_count:
         raise ValueError("DAG-run list exceeded the requested result limit")
-    runs = tuple(threaded_map(function=parse_dag_run, values=raw_runs))
+    runs = tuple(parse_dag_run(value=item) for item in raw_runs)
     for run in runs:
         require_run_scope(expected_workspace_id=expected_workspace_id, run=run)
     result = DagRunListInnerDto(runs=runs).to_dict()
@@ -244,10 +201,8 @@ def parse_dag_run_inspection(
         value=payload.get("verificationPanel"), parser=parse_dag_run_verification_panel
     )
     verdicts = tuple(
-        threaded_map(
-            function=parse_dag_run_verdict,
-            values=parse_wire_array(value=payload["verdicts"], label="verdicts"),
-        )
+        parse_dag_run_verdict(value=item)
+        for item in parse_wire_array(value=payload["verdicts"], label="verdicts")
     )
     require_run_path_identity(
         expected_workspace_id=expected_workspace_id,
@@ -314,64 +269,6 @@ def parse_dag_run_inspection(
     return result
 
 
-def parse_added_member(
-    value: JsonValue,
-    *,
-    expected_workspace_id: UUID,
-    expected_dag_run_id: UUID,
-    expected_member_id: UUID,
-) -> DagRunMemberDict:
-    """Parse and path-check one added member response.
-
-    Args:
-        value: Decoded Orchestration response JSON.
-        expected_workspace_id: Workspace selected by the Gateway path.
-        expected_dag_run_id: DAG run selected by the Gateway path.
-        expected_member_id: Member identity from the public request.
-    Return:
-        Typed member response.
-    """
-    member = parse_dag_run_member(value=value)
-    require_member_path_identity(
-        expected_workspace_id=expected_workspace_id,
-        expected_dag_run_id=expected_dag_run_id,
-        expected_member_id=expected_member_id,
-        member=member,
-    )
-    result = member.to_dict()
-    return result
-
-
-def parse_killed_members(
-    value: JsonValue,
-    *,
-    expected_workspace_id: UUID,
-    expected_dag_run_id: UUID,
-    expected_member_id: UUID,
-) -> KillDagRunMemberResponseDict:
-    """Parse and scope-check the target and cascade-killed members.
-
-    Args:
-        value: Decoded Orchestration response JSON.
-        expected_workspace_id: Workspace selected by the Gateway path.
-        expected_dag_run_id: DAG run selected by the Gateway path.
-        expected_member_id: Target member selected by the Gateway path.
-    Return:
-        Typed killed-member result.
-    """
-    payload = require_wire_object(payload=value, required_keys=("killedMembers",), optional_keys=())
-    members = parse_run_members(
-        value=payload["killedMembers"],
-        label="killedMembers",
-        expected_workspace_id=expected_workspace_id,
-        expected_dag_run_id=expected_dag_run_id,
-    )
-    if not any(member.member_id == expected_member_id for member in members):
-        raise ValueError("DAG-run kill response omitted the requested member")
-    result = KillDagRunMemberInnerDto(killed_members=members).to_dict()
-    return result
-
-
 def require_run_scope(expected_workspace_id: UUID, run: DagRunDto) -> None:
     """Require a source run to belong to the path Workspace and use a real identity.
 
@@ -417,9 +314,7 @@ def parse_run_members(
         Validated members in source order.
     """
     members = tuple(
-        threaded_map(
-            function=parse_dag_run_member, values=parse_wire_array(value=value, label=label)
-        )
+        parse_dag_run_member(value=item) for item in parse_wire_array(value=value, label=label)
     )
     for member in members:
         require_member_path_identity(

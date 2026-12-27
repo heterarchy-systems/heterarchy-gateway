@@ -153,39 +153,6 @@ async def update_profile_configuration_route(
 
 
 @router.post(
-    "/{profile_id}/disable",
-    response_model=ProfileMutationResponse | OrchestrationBackendErrorResponse,
-    responses=ORCHESTRATION_ERROR_RESPONSES,
-)
-async def disable_profile_route(
-    profile_id: UUID,
-    payload: ProfileLifecycleRequest,
-    response: Response,
-    calling: FromDishka[OrchestrationCalling],
-) -> ProfileMutationResponse | OrchestrationBackendErrorResponse:
-    """Disable an Agent Profile at an expected revision.
-
-    Args:
-        profile_id: Agent Profile UUID selected by the public route.
-        payload: Strictly validated Profile lifecycle command.
-        response: FastAPI response carrying the upstream status code.
-        calling: Request-scoped Orchestration caller.
-    Return:
-        Typed Profile mutation receipt or declared backend error.
-    """
-    outcome = await ProfileApplication(orchestration_calling=calling).disable_profile(
-        profile_id=profile_id, request=payload
-    )
-    result = orchestration_http_response(
-        outcome=outcome,
-        response=response,
-        response_model=ProfileMutationResponse,
-        workspace_id=None,
-    )
-    return result
-
-
-@router.post(
     "/{profile_id}/retire",
     response_model=ProfileMutationResponse | OrchestrationBackendErrorResponse,
     responses=ORCHESTRATION_ERROR_RESPONSES,

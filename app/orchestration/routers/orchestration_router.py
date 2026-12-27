@@ -15,9 +15,6 @@ from app.orchestration.routers.dag_run.orchestration_dag_run_event_routers impor
 from app.orchestration.routers.dag_run.orchestration_dag_run_run_routers import (
     router as dag_run_router,
 )
-from app.orchestration.routers.dag_run.orchestration_dag_run_turn_routers import (
-    router as dag_run_turn_router,
-)
 from app.orchestration.routers.organization.orchestration_native_organization_routers import (
     router as native_organization_router,
 )
@@ -32,9 +29,6 @@ from app.orchestration.routers.organization.orchestration_organization_mission_r
 )
 from app.orchestration.routers.organization.orchestration_organization_orchestrator_governance_routers import (
     router as organization_orchestrator_governance_router,
-)
-from app.orchestration.routers.organization.orchestration_organization_routers import (
-    router as organization_router,
 )
 from app.orchestration.routers.organization.orchestration_owner_decision_inbox_routers import (
     router as owner_decision_inbox_router,
@@ -54,7 +48,6 @@ router = APIRouter(
 )
 router.include_router(profile_router)
 router.include_router(autonomy_router)
-router.include_router(organization_router)
 router.include_router(native_organization_router)
 router.include_router(organization_collab_router)
 router.include_router(project_organization_router)
@@ -64,6 +57,5 @@ router.include_router(organization_orchestrator_governance_router)
 router.include_router(owner_decision_inbox_router)
 router.include_router(dag_run_router)
 router.include_router(dag_run_driver_router)
-router.include_router(dag_run_turn_router)
 router.include_router(dag_run_event_router)
 router.include_router(realtime_router)

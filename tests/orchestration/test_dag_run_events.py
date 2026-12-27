@@ -16,9 +16,7 @@ _AUTHOR_ID = "00000000-0000-0000-0000-000000000107"
 _VERIFIER_ID = "00000000-0000-0000-0000-000000000108"
 _OTHER_VERIFIER_ID = "00000000-0000-0000-0000-000000000109"
 _REQUEST_ID = "00000000-0000-0000-0000-000000000110"
-_OTHER_REQUEST_ID = "00000000-0000-0000-0000-000000000111"
 _PANEL_ID = "00000000-0000-0000-0000-000000000112"
-_OTHER_PANEL_ID = "00000000-0000-0000-0000-000000000113"
 _DIGEST = "1" + "0" * 63
 _ZERO_DIGEST = "0" * 64
 _BASE_PATH = f"/orchestrations/workspaces/{_WORKSPACE_ID}/dag-runs/{_RUN_ID}"
@@ -96,50 +94,19 @@ def _post_event_response(
     return result
 
 
-def _panel_payload(
-    *,
-    panel_id: str = _PANEL_ID,
-    workspace_id: str = _WORKSPACE_ID,
-    dag_run_id: str = _RUN_ID,
-    required_quorum: int = 1,
-    replayed: bool = False,
-) -> JsonObject:
-    """Build one fresh canonical source verification panel."""
-    result: JsonObject = {
-        "panelId": panel_id,
-        "dagRunId": dag_run_id,
-        "workspaceId": workspace_id,
-        "requiredQuorum": required_quorum,
-        "autoCreated": False,
-        "seats": [],
-        "createdAtMs": 20,
-        "replayed": replayed,
-    }
-    return result
-
-
-def _verdict_payload(
-    *,
-    verdict_id: str = "00000000-0000-0000-0000-000000000114",
-    request_id: str = _REQUEST_ID,
-    panel_id: str = _PANEL_ID,
-    dag_run_id: str = _RUN_ID,
-    verifier_member_id: str = _VERIFIER_ID,
-    outcome: str = "ACCEPTED",
-    replayed: bool = False,
-) -> JsonObject:
+def _verdict_payload() -> JsonObject:
     """Build one fresh source canonical verdict record."""
     result: JsonObject = {
-        "verdictId": verdict_id,
-        "requestId": request_id,
-        "panelId": panel_id,
-        "dagRunId": dag_run_id,
-        "verifierMemberId": verifier_member_id,
-        "outcome": outcome,
+        "verdictId": "00000000-0000-0000-0000-000000000114",
+        "requestId": _REQUEST_ID,
+        "panelId": _PANEL_ID,
+        "dagRunId": _RUN_ID,
+        "verifierMemberId": _VERIFIER_ID,
+        "outcome": "ACCEPTED",
         "reviewedDiffDigestHex": _DIGEST,
         "rationale": "Reviewed the candidate.",
         "recordedAtMs": 20,
-        "replayed": replayed,
+        "replayed": False,
     }
     return result
 
@@ -206,34 +173,6 @@ def _post_event_request(*, author_member_id: str | None) -> JsonObject:
         "eventId": _EVENT_ID,
         "authorMemberId": author_member_id,
         "body": "Structured event update",
-    }
-    return result
-
-
-def _panel_request() -> JsonObject:
-    """Build a valid panel creation request."""
-    result: JsonObject = {
-        "requestId": _REQUEST_ID,
-        "authorMemberIds": [_AUTHOR_ID],
-        "verifierMemberIds": [_VERIFIER_ID],
-        "requiredQuorum": 1,
-    }
-    return result
-
-
-def _verdict_request(
-    *,
-    panel_id: str | None,
-    outcome: str,
-) -> JsonObject:
-    """Build a valid verdict request with a required nullable panel ID."""
-    result: JsonObject = {
-        "requestId": _REQUEST_ID,
-        "panelId": panel_id,
-        "verifierMemberId": _VERIFIER_ID,
-        "outcome": outcome,
-        "reviewedDiffDigestHex": _DIGEST,
-        "rationale": "Reviewed the candidate.",
     }
     return result
 
@@ -343,18 +282,9 @@ def test_post_event_rejects_source_correlation_and_replay_mismatches() -> None:
 
 
 def test_read_events_page_forwards_optional_query_and_normalizes_cursor() -> None:
-    large_events: list[JsonValue] = [
-        _event_payload(
-            seq=sequence,
-            event_id=f"00000000-0000-0000-0000-{sequence:012x}",
-        )
-        for sequence in range(1, 10)
-    ]
-    cases: dict[str, tuple[str, int, int, int | None, JsonValue]] = {
+    cases: dict[str, tuple[str, int | None, JsonValue]] = {
         "filtered_page": (
             "?afterSeq=4&limit=2",
-            6,
-            1,
             5,
             _page_payload(
                 [_event_payload(seq=5, author_member_id=_AUTHOR_ID, author_epoch=2)],
@@ -364,20 +294,11 @@ def test_read_events_page_forwards_optional_query_and_normalizes_cursor() -> Non
         ),
         "defaulted_page": (
             "",
-            0,
-            1,
             None,
             _page_payload([_event_payload(seq=1)]),
         ),
-        "large_parallel_page": (
-            "?limit=9",
-            0,
-            9,
-            9,
-            _page_payload(large_events, next_after_seq=9),
-        ),
     }
-    for case_id, (query, cursor, expected_count, next_seq, payload) in cases.items():
+    for case_id, (query, next_seq, payload) in cases.items():
         captured: list[httpx.Request] = []
         client = _client(
             "GET",
@@ -389,16 +310,13 @@ def test_read_events_page_forwards_optional_query_and_normalizes_cursor() -> Non
         with client:
             response = client.get(f"{_BASE_PATH}/events{query}")
         assert response.status_code == 200, (case_id, response.text)
-        assert len(response.json()["events"]) == expected_count, case_id
+        assert len(response.json()["events"]) == 1, case_id
         assert len(captured) == 1, case_id
         if query:
             assert captured[0].url.query.decode() == query[1:], case_id
         else:
             assert captured[0].url.query == b"", case_id
         assert response.json().get("nextAfterSeq") == next_seq, case_id
-        if case_id == "large_parallel_page":
-            sequences = [event["seq"] for event in response.json()["events"]]
-            assert sequences == list(range(1, 10)), (case_id, cursor)
 
 
 def test_read_events_page_rejects_bad_order_scope_and_cursor() -> None:
@@ -466,129 +384,6 @@ def test_read_events_page_rejects_duplicate_and_unknown_query_keys() -> None:
             response = client.get(f"{_BASE_PATH}/events?{query}")
         assert response.status_code == 422, case_id
         assert not captured, case_id
-
-
-def test_panel_create_preserves_replay_status_and_echoes() -> None:
-    cases: dict[str, tuple[int, bool]] = {
-        "created": (201, False),
-        "replayed": (200, True),
-    }
-    for case_id, (expected_status, replayed) in cases.items():
-        captured: list[httpx.Request] = []
-        client = _client(
-            "POST",
-            f"/v1/workspaces/{_WORKSPACE_ID}/dag-runs/{_RUN_ID}/panels",
-            expected_status,
-            _panel_payload(replayed=replayed),
-            captured,
-        )
-        with client:
-            response = client.post(f"{_BASE_PATH}/panels", json=_panel_request())
-        assert response.status_code == expected_status, (case_id, response.text)
-        assert response.json()["replayed"] is replayed, case_id
-        assert len(captured) == 1, case_id
-        assert _expect_source_body(captured[0]) == {
-            "requestId": _REQUEST_ID,
-            "authorMemberIds": [_AUTHOR_ID],
-            "verifierMemberIds": [_VERIFIER_ID],
-            "requiredQuorum": 1,
-        }, case_id
-
-
-def test_panel_create_rejects_id_scope_quorum_and_status_mismatch() -> None:
-    cases: dict[str, tuple[int, JsonValue]] = {
-        "nil_panel_id": (201, _panel_payload(panel_id="00000000-0000-0000-0000-000000000000")),
-        "foreign_workspace": (201, _panel_payload(workspace_id=_OTHER_EVENT_ID)),
-        "foreign_run": (201, _panel_payload(dag_run_id=_OTHER_EVENT_ID)),
-        "wrong_quorum": (201, _panel_payload(required_quorum=2)),
-        "replayed_wrong_status": (201, _panel_payload(replayed=True)),
-    }
-    for case_id, (upstream_status, payload) in cases.items():
-        captured: list[httpx.Request] = []
-        client = _client(
-            "POST",
-            f"/v1/workspaces/{_WORKSPACE_ID}/dag-runs/{_RUN_ID}/panels",
-            upstream_status,
-            payload,
-            captured,
-        )
-        with client:
-            response = client.post(f"{_BASE_PATH}/panels", json=_panel_request())
-        assert response.status_code == 502, (case_id, response.text)
-
-
-def test_verdict_panel_omission_and_source_outcome_aliases() -> None:
-    cases: dict[str, tuple[int, str | None, str, bool]] = {
-        "new_without_panel_lowercase": (201, None, "accepted", False),
-        "replayed_with_panel_camel_case": (200, _PANEL_ID, "needsChanges", True),
-    }
-    for case_id, (expected_status, panel_id, outcome, replayed) in cases.items():
-        expected_panel = _PANEL_ID if panel_id is None else panel_id
-        captured: list[httpx.Request] = []
-        client = _client(
-            "POST",
-            f"/v1/workspaces/{_WORKSPACE_ID}/dag-runs/{_RUN_ID}/verdicts",
-            expected_status,
-            _verdict_payload(
-                panel_id=expected_panel,
-                outcome="NEEDS_CHANGES" if replayed else "ACCEPTED",
-                replayed=replayed,
-            ),
-            captured,
-        )
-        with client:
-            response = client.post(
-                f"{_BASE_PATH}/verdicts",
-                json=_verdict_request(panel_id=panel_id, outcome=outcome),
-            )
-        assert response.status_code == expected_status, (case_id, response.text)
-        assert response.json()["outcome"] == ("NEEDS_CHANGES" if replayed else "ACCEPTED"), case_id
-        expected_body: JsonObject = {
-            "requestId": _REQUEST_ID,
-            "verifierMemberId": _VERIFIER_ID,
-            "outcome": "NEEDS_CHANGES" if replayed else "ACCEPTED",
-            "reviewedDiffDigestHex": _DIGEST,
-            "rationale": "Reviewed the candidate.",
-        }
-        if panel_id is not None:
-            expected_body["panelId"] = panel_id
-        assert _expect_source_body(captured[0]) == expected_body, case_id
-
-
-def test_verdict_rejects_response_echo_and_numeric_boolean_mismatches() -> None:
-    numeric_boolean_verdict = _verdict_payload()
-    numeric_boolean_verdict["recordedAtMs"] = True
-    cases: dict[str, tuple[int, JsonValue]] = {
-        "nil_verdict_id": (
-            201,
-            _verdict_payload(verdict_id="00000000-0000-0000-0000-000000000000"),
-        ),
-        "wrong_request_id": (201, _verdict_payload(request_id=_OTHER_REQUEST_ID)),
-        "wrong_run_id": (201, _verdict_payload(dag_run_id=_OTHER_EVENT_ID)),
-        "wrong_verifier": (201, _verdict_payload(verifier_member_id=_OTHER_VERIFIER_ID)),
-        "nil_panel_id": (
-            201,
-            _verdict_payload(panel_id="00000000-0000-0000-0000-000000000000"),
-        ),
-        "wrong_requested_panel": (201, _verdict_payload(panel_id=_OTHER_PANEL_ID)),
-        "wrong_replay_status": (201, _verdict_payload(replayed=True)),
-        "numeric_boolean_time": (201, numeric_boolean_verdict),
-    }
-    for case_id, (upstream_status, payload) in cases.items():
-        captured: list[httpx.Request] = []
-        client = _client(
-            "POST",
-            f"/v1/workspaces/{_WORKSPACE_ID}/dag-runs/{_RUN_ID}/verdicts",
-            upstream_status,
-            payload,
-            captured,
-        )
-        with client:
-            response = client.post(
-                f"{_BASE_PATH}/verdicts",
-                json=_verdict_request(panel_id=_PANEL_ID, outcome="ACCEPTED"),
-            )
-        assert response.status_code == 502, (case_id, response.text)
 
 
 def test_converge_omits_null_target_and_normalizes_source_alias() -> None:
@@ -824,8 +619,6 @@ def test_event_routes_preserve_typed_domain_errors_and_document_transport_bounds
     operations = {
         ("post", f"{_BASE_TEMPLATE}/events"): {"200", "201"},
         ("get", f"{_BASE_TEMPLATE}/events"): {"200"},
-        ("post", f"{_BASE_TEMPLATE}/panels"): {"200", "201"},
-        ("post", f"{_BASE_TEMPLATE}/verdicts"): {"200", "201"},
         ("post", f"{_BASE_TEMPLATE}/converge"): {"200"},
         ("post", f"{_BASE_TEMPLATE}/settle"): {"200"},
         ("post", f"{_BASE_TEMPLATE}/abort"): {"200"},

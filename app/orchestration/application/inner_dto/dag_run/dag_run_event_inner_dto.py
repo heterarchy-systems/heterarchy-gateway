@@ -16,24 +16,19 @@ from app.orchestration.application.inner_dto.types.dag_run.dag_run_event_types i
     AbortDagRunRequestDict,
     ConvergeDagRunRequestDict,
     ConvergeDagRunResponseDict,
-    CreateDagRunPanelRequestDict,
     DagRunEventsPageResponseDict,
     PostDagRunEventRequestDict,
     PostDagRunEventResponseDict,
-    RecordDagRunVerdictRequestDict,
     SettleDagRunRequestDict,
 )
-from app.orchestration.schema.types.dag_run_types import DagRunVerdictOutcomeInput
-from app.orchestration.schema.types.orchestration_types import UInt32, UInt64
+from app.orchestration.schema.types.orchestration_types import UInt64
 from app.shared.filter_module.orchestration_filter import (
     ConvergeDagRunOptionalFilter,
     PostDagRunEventOptionalFilter,
-    RecordDagRunVerdictOptionalFilter,
 )
 from app.shared.ingredient_element.orchestration.dag_run_enums import DagRunConvergenceTargetEnum
 
 _POST_DAG_RUN_EVENT_REQUEST_ADAPTER = TypeAdapter(PostDagRunEventRequestDict)
-_RECORD_DAG_RUN_VERDICT_REQUEST_ADAPTER = TypeAdapter(RecordDagRunVerdictRequestDict)
 _CONVERGE_DAG_RUN_REQUEST_ADAPTER = TypeAdapter(ConvergeDagRunRequestDict)
 
 
@@ -61,66 +56,6 @@ class PostDagRunEventCommandDto:
             author_member_id=self.author_member_id,
         ).to_body()
         result = _POST_DAG_RUN_EVENT_REQUEST_ADAPTER.validate_python(
-            {**base, **optional_fields},
-            strict=True,
-        )
-        return result
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class CreateDagRunPanelCommandDto:
-    """Immutable command to create a verification panel."""
-
-    request_id: UUID
-    author_member_ids: tuple[UUID, ...]
-    verifier_member_ids: tuple[UUID, ...]
-    required_quorum: UInt32
-
-    def to_dict(self) -> CreateDagRunPanelRequestDict:
-        """Serialize the complete typed panel request.
-
-        Args:
-            None.
-        Return:
-            Source-shaped typed verification panel request.
-        """
-        result = CreateDagRunPanelRequestDict(
-            requestId=str(self.request_id),
-            authorMemberIds=[str(member_id) for member_id in self.author_member_ids],
-            verifierMemberIds=[str(member_id) for member_id in self.verifier_member_ids],
-            requiredQuorum=self.required_quorum,
-        )
-        return result
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class RecordDagRunVerdictCommandDto:
-    """Immutable command to record a DAG-run verifier verdict."""
-
-    request_id: UUID
-    panel_id: UUID | None
-    verifier_member_id: UUID
-    outcome: DagRunVerdictOutcomeInput
-    reviewed_diff_digest_hex: str
-    rationale: str
-
-    def to_dict(self) -> RecordDagRunVerdictRequestDict:
-        """Serialize the verdict request with its optional panel identity.
-
-        Args:
-            None.
-        Return:
-            Source-shaped typed verdict request.
-        """
-        base = RecordDagRunVerdictRequestDict(
-            requestId=str(self.request_id),
-            verifierMemberId=str(self.verifier_member_id),
-            outcome=self.outcome,
-            reviewedDiffDigestHex=self.reviewed_diff_digest_hex,
-            rationale=self.rationale,
-        )
-        optional_fields = RecordDagRunVerdictOptionalFilter(panel_id=self.panel_id).to_body()
-        result = _RECORD_DAG_RUN_VERDICT_REQUEST_ADAPTER.validate_python(
             {**base, **optional_fields},
             strict=True,
         )

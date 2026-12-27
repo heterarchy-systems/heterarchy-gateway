@@ -213,47 +213,12 @@ def _parse_aliased_enum[EnumT: StrEnum](
     return result
 
 
-_ROLE_KIND_ALIASES: dict[str, DagRunRoleKindEnum] = {
-    "coordinator": DagRunRoleKindEnum.COORDINATOR,
-    "COORDINATOR": DagRunRoleKindEnum.COORDINATOR,
-    "researcher": DagRunRoleKindEnum.RESEARCHER,
-    "RESEARCHER": DagRunRoleKindEnum.RESEARCHER,
-    "worker": DagRunRoleKindEnum.WORKER,
-    "WORKER": DagRunRoleKindEnum.WORKER,
-    "helper": DagRunRoleKindEnum.HELPER,
-    "HELPER": DagRunRoleKindEnum.HELPER,
-    "reviewer": DagRunRoleKindEnum.REVIEWER,
-    "REVIEWER": DagRunRoleKindEnum.REVIEWER,
-    "verifier": DagRunRoleKindEnum.VERIFIER,
-    "VERIFIER": DagRunRoleKindEnum.VERIFIER,
-    "synthesizer": DagRunRoleKindEnum.SYNTHESIZER,
-    "SYNTHESIZER": DagRunRoleKindEnum.SYNTHESIZER,
-    "monitor": DagRunRoleKindEnum.MONITOR,
-    "MONITOR": DagRunRoleKindEnum.MONITOR,
-}
-_WORKSPACE_MODE_ALIASES: dict[str, DagRunWorkspaceModeEnum] = {
-    "inherit": DagRunWorkspaceModeEnum.INHERIT,
-    "INHERIT": DagRunWorkspaceModeEnum.INHERIT,
-    "share": DagRunWorkspaceModeEnum.SHARE,
-    "SHARE": DagRunWorkspaceModeEnum.SHARE,
-    "branch": DagRunWorkspaceModeEnum.BRANCH,
-    "BRANCH": DagRunWorkspaceModeEnum.BRANCH,
-}
 _CONVERGENCE_TARGET_ALIASES: dict[str, DagRunConvergenceTargetEnum] = {
     "candidate_ready": DagRunConvergenceTargetEnum.CANDIDATE_READY,
     "candidateReady": DagRunConvergenceTargetEnum.CANDIDATE_READY,
     "CANDIDATE_READY": DagRunConvergenceTargetEnum.CANDIDATE_READY,
     "settled": DagRunConvergenceTargetEnum.SETTLED,
     "SETTLED": DagRunConvergenceTargetEnum.SETTLED,
-}
-_VERDICT_OUTCOME_ALIASES: dict[str, DagRunVerdictOutcomeEnum] = {
-    "accepted": DagRunVerdictOutcomeEnum.ACCEPTED,
-    "ACCEPTED": DagRunVerdictOutcomeEnum.ACCEPTED,
-    "rejected": DagRunVerdictOutcomeEnum.REJECTED,
-    "REJECTED": DagRunVerdictOutcomeEnum.REJECTED,
-    "needs_changes": DagRunVerdictOutcomeEnum.NEEDS_CHANGES,
-    "needsChanges": DagRunVerdictOutcomeEnum.NEEDS_CHANGES,
-    "NEEDS_CHANGES": DagRunVerdictOutcomeEnum.NEEDS_CHANGES,
 }
 _APPROVAL_MODE_ALIASES: dict[str, ConsoleChatApprovalModeEnum] = {
     "read-only": ConsoleChatApprovalModeEnum.READ_ONLY,
@@ -316,22 +281,6 @@ type NonNilDagRunUUID = Annotated[CanonicalDagRunUUID, AfterValidator(require_no
 type NonNilCanonicalDagRunUUID = NonNilDagRunUUID
 type DagRunCommitOid = Annotated[str, BeforeValidator(parse_dag_run_commit_oid_input)]
 
-type DagRunRoleKindInput = Annotated[
-    DagRunRoleKindEnum,
-    BeforeValidator(partial(_parse_aliased_enum, _ROLE_KIND_ALIASES, "DAG-run role kind")),
-]
-type DagRunWorkspaceModeInput = Annotated[
-    DagRunWorkspaceModeEnum,
-    BeforeValidator(
-        partial(_parse_aliased_enum, _WORKSPACE_MODE_ALIASES, "DAG-run workspace mode")
-    ),
-]
-type DagRunVerdictOutcomeInput = Annotated[
-    DagRunVerdictOutcomeEnum,
-    BeforeValidator(
-        partial(_parse_aliased_enum, _VERDICT_OUTCOME_ALIASES, "DAG-run verdict outcome")
-    ),
-]
 type DagRunConvergenceTargetInput = Annotated[
     DagRunConvergenceTargetEnum,
     BeforeValidator(
@@ -353,12 +302,4 @@ type DagRunMcpAccessClass = Annotated[
 type NonBlankDagRunDriverText = Annotated[
     str,
     AfterValidator(partial(require_non_blank_str, label="DAG-run driver field")),
-]
-type NonBlankDagRunTitle = Annotated[
-    str,
-    AfterValidator(partial(require_non_blank_str, label="DAG-run title")),
-]
-type NonBlankDagRunRosterName = Annotated[
-    str,
-    AfterValidator(partial(require_non_blank_str, label="DAG-run member roster name")),
 ]

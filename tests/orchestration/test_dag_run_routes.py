@@ -4,7 +4,6 @@ import httpx
 from fastapi.testclient import TestClient
 from pydantic import JsonValue
 
-from app.shared.types.json_contract import decode_json
 from tests.shared.gateway_test_builder import (
     GatewayTestClientBuilder,
     RouteResponseTable,
@@ -128,48 +127,6 @@ def member_payload(
     return result
 
 
-def create_run_request_payload() -> JsonValue:
-    """Build a complete public run request with explicit nullable source fields.
-
-    Return:
-        Strict Gateway DAG-run request JSON.
-    """
-    result: JsonValue = {
-        "requestId": _REQUEST_ID,
-        "title": "Gateway contract run",
-        "maxMembers": 8,
-        "maxSpawnDepth": 3,
-        "maxTotalTurns": 64,
-        "requiredVerifierQuorum": 1,
-        "baselineCommitOid": "0123456789abcdef0123456789abcdef01234567",
-        "baselineTreeBlake3Hex": "b" * 64,
-        "scope": None,
-    }
-    return result
-
-
-def add_member_request_payload() -> JsonValue:
-    """Build a complete public member request with explicit nullable fields.
-
-    Return:
-        Strict Gateway DAG-run member request JSON.
-    """
-    result: JsonValue = {
-        "memberId": _MEMBER_ID,
-        "rosterName": "worker-1",
-        "roleKind": "worker",
-        "parentMemberId": None,
-        "workspaceMode": "inherit",
-        "worktreePath": None,
-        "identity": {
-            "profileId": _PROFILE_ID,
-            "participantId": _PARTICIPANT_ID,
-            "principal": {"kind": "trusted_stdio", "id": ""},
-        },
-    }
-    return result
-
-
 def request_with_field(payload: JsonValue, key: str, value: JsonValue) -> JsonValue:
     """Return one copied public request with a single field replaced.
 
@@ -185,35 +142,6 @@ def request_with_field(payload: JsonValue, key: str, value: JsonValue) -> JsonVa
     updated_payload = payload.copy()
     updated_payload[key] = value
     result: JsonValue = updated_payload
-    return result
-
-
-def request_without_field(payload: JsonValue, key: str) -> JsonValue:
-    """Return one copied public request with a field omitted.
-
-    Args:
-        payload: Base public request JSON.
-        key: Public field to omit.
-    Return:
-        Updated public request JSON object.
-    """
-    if not isinstance(payload, dict):
-        raise ValueError("Request fixture must be a JSON object")
-    updated_payload = payload.copy()
-    updated_payload.pop(key, None)
-    result: JsonValue = updated_payload
-    return result
-
-
-def add_member_request_with_identity(identity: JsonValue) -> JsonValue:
-    """Return one member request with a supplied identity fixture.
-
-    Args:
-        identity: Exact public execution identity JSON.
-    Return:
-        Updated public member request JSON object.
-    """
-    result = request_with_field(add_member_request_payload(), "identity", identity)
     return result
 
 
@@ -243,162 +171,28 @@ def make_client(
     return client
 
 
-def test_create_run_preserves_create_replay_statuses_and_source_omission() -> None:
-    cases: dict[str, tuple[int, bool]] = {
-        "new_run": (201, False),
-        "exact_replay": (200, True),
-    }
-    for case_id, (source_status, replayed) in cases.items():
-        captured: list[httpx.Request] = []
-        response_payload: JsonValue = {"run": run_payload(replayed=replayed)}
-        client = make_client(
-            "POST", _SOURCE_DAG_RUN_PATH, source_status, response_payload, captured
-        )
-        with client:
-            response = client.post(_GATEWAY_DAG_RUN_PATH, json=create_run_request_payload())
-
-        assert response.status_code == source_status, (case_id, response.text)
-        assert response.json()["run"]["replayed"] is replayed, case_id
-        assert response.json()["run"]["convergedCommitOid"] is None, case_id
-        assert len(captured) == 1, case_id
-        assert captured[0].url.path == _SOURCE_DAG_RUN_PATH, case_id
-        assert decode_json(captured[0].content) == {
-            "requestId": _REQUEST_ID,
-            "title": "Gateway contract run",
-            "maxMembers": 8,
-            "maxSpawnDepth": 3,
-            "maxTotalTurns": 64,
-            "requiredVerifierQuorum": 1,
-            "baselineCommitOid": "0123456789abcdef0123456789abcdef01234567",
-            "baselineTreeBlake3Hex": "b" * 64,
-        }, case_id
-
-
-def test_create_run_forwards_excluded_models_and_accepts_wire_echo() -> None:
-    captured_create: list[httpx.Request] = []
-    run_with_excluded = request_with_field(run_payload(), "excludedModels", ["claude-sonnet-4-6"])
-    create_response_payload: JsonValue = {"run": run_with_excluded}
-    create_client = make_client(
-        "POST", _SOURCE_DAG_RUN_PATH, 201, create_response_payload, captured_create
-    )
-    with create_client:
-        create_response = create_client.post(
-            _GATEWAY_DAG_RUN_PATH,
-            json=request_with_field(
-                request_with_field(create_run_request_payload(), "maxMembers", 12),
-                "excludedModels",
-                ["claude-sonnet-4-6", "claude-sonnet-4-6"],
-            ),
-        )
-    assert create_response.status_code == 201, create_response.text
-    forwarded_create = decode_json(captured_create[0].content)
-    assert isinstance(forwarded_create, dict)
-    assert forwarded_create["maxMembers"] == 12
-    assert forwarded_create["excludedModels"] == ["claude-sonnet-4-6"]
-
-
-def test_create_run_rejects_source_client_invalid_requests_before_transport() -> None:
-    cases: dict[str, JsonValue] = {
-        "noncanonical_request_id": request_with_field(
-            create_run_request_payload(),
-            "requestId",
-            "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA",
-        ),
-        "nil_request_id": request_with_field(
-            create_run_request_payload(),
-            "requestId",
-            "00000000-0000-0000-0000-000000000000",
-        ),
-        "blank_title": request_with_field(create_run_request_payload(), "title", " \t"),
-        "zero_max_members": request_with_field(create_run_request_payload(), "maxMembers", 0),
-        "exceeds_max_members": request_with_field(create_run_request_payload(), "maxMembers", 13),
-        "blank_excluded_model": request_with_field(
-            create_run_request_payload(), "excludedModels", [" "]
-        ),
-        "zero_total_turns": request_with_field(create_run_request_payload(), "maxTotalTurns", 0),
-        "zero_verifier_quorum": request_with_field(
-            create_run_request_payload(), "requiredVerifierQuorum", 0
-        ),
-        "invalid_baseline_oid": request_with_field(
-            create_run_request_payload(), "baselineCommitOid", "not-a-commit-oid"
-        ),
-        "zero_baseline_digest": request_with_field(
-            create_run_request_payload(), "baselineTreeBlake3Hex", "0" * 64
-        ),
-        "invalid_staffing_policy": request_with_field(
-            create_run_request_payload(), "staffingPolicy", "manual"
-        ),
-    }
-    for case_id, payload in cases.items():
-        captured: list[httpx.Request] = []
-        client = make_client("POST", _SOURCE_DAG_RUN_PATH, 201, {"run": run_payload()}, captured)
-        with client:
-            response = client.post(_GATEWAY_DAG_RUN_PATH, json=payload)
-
-        assert response.status_code == 422, (case_id, response.text)
-        assert captured == [], case_id
-
-
-def test_create_run_rejects_scope_path_mismatch_before_transport() -> None:
-    scopes: dict[str, JsonValue] = {
-        "workspace_path_mismatch": {
-            "workspaceId": "00000000-0000-0000-0000-000000000009",
-            "locationId": "00000000-0000-0000-0000-000000000010",
-            "locationRevision": 1,
-            "workspaceRevision": 1,
-            "locator": "v1:location:1:workspace",
-        },
-        "nil_location_id": {
-            "workspaceId": _WORKSPACE_ID,
-            "locationId": "00000000-0000-0000-0000-000000000000",
-            "locationRevision": 1,
-            "workspaceRevision": 1,
-            "locator": "v1:location:1:workspace",
-        },
-    }
-    for case_id, scope in scopes.items():
-        payload = request_with_field(create_run_request_payload(), "scope", scope)
-        captured: list[httpx.Request] = []
-        client = make_client("POST", _SOURCE_DAG_RUN_PATH, 201, {"run": run_payload()}, captured)
-        with client:
-            response = client.post(_GATEWAY_DAG_RUN_PATH, json=payload)
-
-        assert response.status_code == 400, (case_id, response.text)
-        assert captured == [], case_id
-
-
 def test_run_routes_reject_noncanonical_and_nil_path_ids_before_transport() -> None:
     uppercase_uuid = "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"
     nil_uuid = "00000000-0000-0000-0000-000000000000"
-    cases: dict[str, tuple[str, str, str]] = {
+    cases: dict[str, tuple[str, str]] = {
         "uppercase_workspace": (
-            "GET",
             _SOURCE_DAG_RUN_PATH,
             f"/orchestrations/workspaces/{uppercase_uuid}/dag-runs",
         ),
         "nil_workspace": (
-            "GET",
             _SOURCE_DAG_RUN_PATH,
             f"/orchestrations/workspaces/{nil_uuid}/dag-runs",
         ),
         "uppercase_run": (
-            "GET",
             f"{_SOURCE_DAG_RUN_PATH}/{_DAG_RUN_ID}",
             f"{_GATEWAY_DAG_RUN_PATH}/{uppercase_uuid}",
         ),
-        "nil_member": (
-            "POST",
-            f"{_SOURCE_DAG_RUN_PATH}/{_DAG_RUN_ID}/members/{_MEMBER_ID}/kill",
-            f"{_GATEWAY_DAG_RUN_PATH}/{_DAG_RUN_ID}/members/{nil_uuid}/kill",
-        ),
     }
-    for case_id, (method, source_path, gateway_path) in cases.items():
+    for case_id, (source_path, gateway_path) in cases.items():
         captured: list[httpx.Request] = []
-        client = make_client(method, source_path, 200, {}, captured)
+        client = make_client("GET", source_path, 200, {}, captured)
         with client:
-            response = (
-                client.post(gateway_path, json={}) if method == "POST" else client.get(gateway_path)
-            )
+            response = client.get(gateway_path)
 
         assert response.status_code == 422, (case_id, response.text)
         assert captured == [], case_id
@@ -448,11 +242,33 @@ def test_list_runs_checks_requested_count_and_run_readback_contracts() -> None:
 def test_inspection_normalizes_optional_fields_and_checks_path_identity() -> None:
     source_path = f"{_SOURCE_DAG_RUN_PATH}/{_DAG_RUN_ID}"
     gateway_path = f"{_GATEWAY_DAG_RUN_PATH}/{_DAG_RUN_ID}"
-    source_payload: JsonValue = {
+    source_payload: dict[str, JsonValue] = {
         "run": run_payload(),
         "members": [member_payload()],
         "verdicts": [],
         "acceptanceCriteria": [],
+    }
+    verdict: dict[str, JsonValue] = {
+        "verdictId": _REQUEST_ID,
+        "requestId": _REQUEST_ID,
+        "panelId": _PARTICIPANT_ID,
+        "dagRunId": _DAG_RUN_ID,
+        "verifierMemberId": _MEMBER_ID,
+        "outcome": "ACCEPTED",
+        "reviewedDiffDigestHex": "1" * 64,
+        "rationale": "Reviewed the candidate.",
+        "recordedAtMs": 20,
+        "replayed": False,
+    }
+    panel: dict[str, JsonValue] = {
+        "panelId": _PARTICIPANT_ID,
+        "dagRunId": _DAG_RUN_ID,
+        "workspaceId": _WORKSPACE_ID,
+        "requiredQuorum": 1,
+        "autoCreated": False,
+        "seats": [],
+        "createdAtMs": 20,
+        "replayed": False,
     }
     evaluated_criteria: list[JsonValue] = [
         {
@@ -525,6 +341,26 @@ def test_inspection_normalizes_optional_fields_and_checks_path_identity() -> Non
             },
             502,
         ),
+        "empty_roster_name": (
+            {**source_payload, "members": [member_payload(roster_name="")]},
+            502,
+        ),
+        "foreign_verdict": (
+            {**source_payload, "verdicts": [{**verdict, "dagRunId": _PROFILE_ID}]},
+            502,
+        ),
+        "numeric_boolean_verdict_time": (
+            {**source_payload, "verdicts": [{**verdict, "recordedAtMs": True}]},
+            502,
+        ),
+        "valid_panel_and_verdict": (
+            {**source_payload, "verdicts": [verdict], "verificationPanel": panel},
+            200,
+        ),
+        "foreign_panel": (
+            {**source_payload, "verificationPanel": {**panel, "workspaceId": _PROFILE_ID}},
+            502,
+        ),
         "evaluated_acceptance_criteria": (
             {
                 "run": run_payload(state="SETTLED"),
@@ -589,157 +425,11 @@ def test_inspection_normalizes_optional_fields_and_checks_path_identity() -> Non
                 response.json()["terminalSummary"] == "Reassembled coordinator terminal synthesis."
             ), case_id
             assert response.json()["settlementQualityReason"] == "REVIEW_INCOMPLETE", case_id
+        if case_id == "valid_panel_and_verdict":
+            assert response.json()["verdicts"] == [verdict], case_id
+            assert response.json()["verificationPanel"] == panel, case_id
         if case_id == "evaluated_acceptance_criteria":
             assert response.json()["acceptanceCriteria"] == evaluated_criteria, case_id
-
-
-def test_add_member_canonicalizes_inputs_and_preserves_source_conflict() -> None:
-    source_path = f"{_SOURCE_DAG_RUN_PATH}/{_DAG_RUN_ID}/members"
-    gateway_path = f"{_GATEWAY_DAG_RUN_PATH}/{_DAG_RUN_ID}/members"
-    cases: dict[str, tuple[int, JsonValue, int]] = {
-        "created": (201, member_payload(), 201),
-        "empty_roster_name": (201, member_payload(roster_name=""), 502),
-        "whitespace_roster_name": (201, member_payload(roster_name=" "), 201),
-        "source_conflict": (
-            409,
-            {
-                "code": "invalid_worktree_path",
-                "message": "Worktree path is rejected",
-                "retryable": False,
-            },
-            409,
-        ),
-    }
-    for case_id, (source_status, payload, expected_status) in cases.items():
-        captured: list[httpx.Request] = []
-        client = make_client("POST", source_path, source_status, payload, captured)
-        with client:
-            response = client.post(gateway_path, json=add_member_request_payload())
-
-        assert response.status_code == expected_status, (case_id, response.text)
-        assert len(captured) == 1, case_id
-        body = decode_json(captured[0].content)
-        if expected_status == 201:
-            assert isinstance(body, dict), case_id
-            assert response.json()["memberState"] == "WAITING", case_id
-            if case_id == "whitespace_roster_name":
-                assert response.json()["rosterName"] == " ", case_id
-            assert body["roleKind"] == "WORKER", case_id
-            assert body["workspaceMode"] == "INHERIT", case_id
-            assert "parentMemberId" not in body, case_id
-            assert "worktreePath" not in body, case_id
-        elif expected_status == 409:
-            assert response.json()["code"] == "invalid_worktree_path", case_id
-        else:
-            assert response.json()["code"] == "orchestration_invalid_payload", case_id
-
-
-def test_add_member_rejects_invalid_source_client_requests_before_transport() -> None:
-    source_path = f"{_SOURCE_DAG_RUN_PATH}/{_DAG_RUN_ID}/members"
-    direct_token_identity: JsonValue = {
-        "profileId": _PROFILE_ID,
-        "participantId": _PARTICIPANT_ID,
-        "principal": {
-            "kind": "direct_token",
-            "id": "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA",
-        },
-    }
-    nil_direct_token_identity: JsonValue = {
-        "profileId": _PROFILE_ID,
-        "participantId": _PARTICIPANT_ID,
-        "principal": {
-            "kind": "direct_token",
-            "id": "00000000-0000-0000-0000-000000000000",
-        },
-    }
-    trusted_stdio_identity: JsonValue = {
-        "profileId": _PROFILE_ID,
-        "participantId": _PARTICIPANT_ID,
-        "principal": {"kind": "trusted_stdio", "id": "not-empty"},
-    }
-    unsupported_principal_identity: JsonValue = {
-        "profileId": _PROFILE_ID,
-        "participantId": _PARTICIPANT_ID,
-        "principal": {"kind": "unknown", "id": ""},
-    }
-    cases: dict[str, JsonValue] = {
-        "noncanonical_member_id": request_with_field(
-            add_member_request_payload(),
-            "memberId",
-            "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA",
-        ),
-        "nil_member_id": request_with_field(
-            add_member_request_payload(),
-            "memberId",
-            "00000000-0000-0000-0000-000000000000",
-        ),
-        "blank_roster_name": request_with_field(add_member_request_payload(), "rosterName", " \t"),
-        "unsupported_role": request_with_field(add_member_request_payload(), "roleKind", "auditor"),
-        "unsupported_workspace_mode": request_with_field(
-            add_member_request_payload(), "workspaceMode", "sandbox"
-        ),
-        "nil_parent_member_id": request_with_field(
-            add_member_request_payload(),
-            "parentMemberId",
-            "00000000-0000-0000-0000-000000000000",
-        ),
-        "noncanonical_parent_member_id": request_with_field(
-            add_member_request_payload(),
-            "parentMemberId",
-            "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA",
-        ),
-        "nil_profile_id": add_member_request_with_identity(
-            {
-                "profileId": "00000000-0000-0000-0000-000000000000",
-                "participantId": _PARTICIPANT_ID,
-                "principal": {"kind": "trusted_stdio", "id": ""},
-            }
-        ),
-        "noncanonical_participant_id": add_member_request_with_identity(
-            {
-                "profileId": _PROFILE_ID,
-                "participantId": "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA",
-                "principal": {"kind": "trusted_stdio", "id": ""},
-            }
-        ),
-        "noncanonical_direct_token_id": add_member_request_with_identity(direct_token_identity),
-        "nil_direct_token_id": add_member_request_with_identity(nil_direct_token_identity),
-        "trusted_stdio_with_identifier": add_member_request_with_identity(trusted_stdio_identity),
-        "unsupported_principal_kind": add_member_request_with_identity(
-            unsupported_principal_identity
-        ),
-    }
-    for case_id, payload in cases.items():
-        captured: list[httpx.Request] = []
-        client = make_client("POST", source_path, 201, member_payload(), captured)
-        with client:
-            response = client.post(
-                f"{_GATEWAY_DAG_RUN_PATH}/{_DAG_RUN_ID}/members",
-                json=payload,
-            )
-
-        assert response.status_code == 422, (case_id, response.text)
-        assert captured == [], case_id
-
-
-def test_kill_member_requires_empty_body_and_returns_cascade_members() -> None:
-    source_path = f"{_SOURCE_DAG_RUN_PATH}/{_DAG_RUN_ID}/members/{_MEMBER_ID}/kill"
-    gateway_path = f"{_GATEWAY_DAG_RUN_PATH}/{_DAG_RUN_ID}/members/{_MEMBER_ID}/kill"
-    captured: list[httpx.Request] = []
-    client = make_client(
-        "POST",
-        source_path,
-        200,
-        {"killedMembers": [member_payload(member_state="KILLED")]},
-        captured,
-    )
-    with client:
-        response = client.post(gateway_path, json={})
-
-    assert response.status_code == 200, response.text
-    assert [member["memberId"] for member in response.json()["killedMembers"]] == [_MEMBER_ID]
-    assert decode_json(captured[0].content) == {}
-    assert captured[0].headers["authorization"] == "Bearer caller-token"
 
 
 def test_dag_run_member_execution_preference_passthrough_and_fail_closed() -> None:
@@ -752,45 +442,18 @@ def test_dag_run_member_execution_preference_passthrough_and_fail_closed() -> No
     }
     inspect_source = f"{_SOURCE_DAG_RUN_PATH}/{_DAG_RUN_ID}"
     inspect_gateway = f"{_GATEWAY_DAG_RUN_PATH}/{_DAG_RUN_ID}"
-    add_source = f"{_SOURCE_DAG_RUN_PATH}/{_DAG_RUN_ID}/members"
-    add_gateway = f"{_GATEWAY_DAG_RUN_PATH}/{_DAG_RUN_ID}/members"
-    kill_source = f"{_SOURCE_DAG_RUN_PATH}/{_DAG_RUN_ID}/members/{_MEMBER_ID}/kill"
-    kill_gateway = f"{_GATEWAY_DAG_RUN_PATH}/{_DAG_RUN_ID}/members/{_MEMBER_ID}/kill"
 
-    inspect_payload: JsonValue = {
+    inspect_payload: dict[str, JsonValue] = {
         "run": run_payload(),
         "members": [member_payload(execution_preference=preference)],
         "verdicts": [],
         "acceptanceCriteria": [],
     }
     captured: list[httpx.Request] = []
-    routes: RouteResponseTable = {
-        ("GET", inspect_source): (200, inspect_payload),
-        ("POST", add_source): (201, member_payload(execution_preference=preference)),
-        ("POST", kill_source): (
-            200,
-            {
-                "killedMembers": [
-                    member_payload(member_state="KILLED", execution_preference=preference)
-                ]
-            },
-        ),
-    }
-    client = (
-        GatewayTestClientBuilder().with_route_table(routes, on_match=captured.append).build_client()
-    )
-    client.headers["Authorization"] = "Bearer caller-token"
-    with client:
+    with make_client("GET", inspect_source, 200, inspect_payload, captured) as client:
         inspect_response = client.get(inspect_gateway)
-        add_response = client.post(add_gateway, json=add_member_request_payload())
-        kill_response = client.post(kill_gateway, json={})
-
     assert inspect_response.status_code == 200, inspect_response.text
     assert inspect_response.json()["members"][0]["executionPreference"] == preference
-    assert add_response.status_code == 201, add_response.text
-    assert add_response.json()["executionPreference"] == preference
-    assert kill_response.status_code == 200, kill_response.text
-    assert kill_response.json()["killedMembers"][0]["executionPreference"] == preference
 
     invalid_preferences: dict[str, JsonValue] = {
         "unknown_cli_engine": {
@@ -817,16 +480,13 @@ def test_dag_run_member_execution_preference_passthrough_and_fail_closed() -> No
         },
     }
     for case_id, bad_preference in invalid_preferences.items():
+        bad_payload: JsonValue = {
+            **inspect_payload,
+            "members": [member_payload(execution_preference=bad_preference)],
+        }
         bad_captured: list[httpx.Request] = []
-        bad_client = make_client(
-            "POST",
-            add_source,
-            201,
-            member_payload(execution_preference=bad_preference),
-            bad_captured,
-        )
-        with bad_client:
-            bad_response = bad_client.post(add_gateway, json=add_member_request_payload())
+        with make_client("GET", inspect_source, 200, bad_payload, bad_captured) as bad_client:
+            bad_response = bad_client.get(inspect_gateway)
         assert bad_response.status_code == 502, (case_id, bad_response.text)
         assert bad_response.json()["code"] == "orchestration_invalid_payload", case_id
 
@@ -835,8 +495,6 @@ def test_dag_run_member_latest_snapshot_passthrough_and_fail_closed() -> None:
     latest_snapshot_id = "11111111-2222-4333-8444-555555555555"
     inspect_source = f"{_SOURCE_DAG_RUN_PATH}/{_DAG_RUN_ID}"
     inspect_gateway = f"{_GATEWAY_DAG_RUN_PATH}/{_DAG_RUN_ID}"
-    kill_source = f"{_SOURCE_DAG_RUN_PATH}/{_DAG_RUN_ID}/members/{_MEMBER_ID}/kill"
-    kill_gateway = f"{_GATEWAY_DAG_RUN_PATH}/{_DAG_RUN_ID}/members/{_MEMBER_ID}/kill"
 
     killed_member = member_payload(
         member_state="KILLED",
@@ -852,28 +510,14 @@ def test_dag_run_member_latest_snapshot_passthrough_and_fail_closed() -> None:
         "acceptanceCriteria": [],
     }
     captured: list[httpx.Request] = []
-    routes: RouteResponseTable = {
-        ("GET", inspect_source): (200, inspect_payload),
-        ("POST", kill_source): (200, {"killedMembers": [killed_member]}),
-    }
-    client = (
-        GatewayTestClientBuilder().with_route_table(routes, on_match=captured.append).build_client()
-    )
-    client.headers["Authorization"] = "Bearer caller-token"
-    with client:
+    with make_client("GET", inspect_source, 200, inspect_payload, captured) as client:
         inspect_response = client.get(inspect_gateway)
-        kill_response = client.post(kill_gateway, json={})
 
     assert inspect_response.status_code == 200, inspect_response.text
     inspected_member = inspect_response.json()["members"][0]
     assert inspected_member["activeSnapshotId"] is None
     assert inspected_member["latestSnapshotId"] == latest_snapshot_id
     assert inspected_member["latestSnapshotAttempt"] == 1
-    assert kill_response.status_code == 200, kill_response.text
-    killed_result = kill_response.json()["killedMembers"][0]
-    assert killed_result["activeSnapshotId"] is None
-    assert killed_result["latestSnapshotId"] == latest_snapshot_id
-    assert killed_result["latestSnapshotAttempt"] == 1
 
     invalid_cases: dict[str, JsonValue] = {
         "zero_attempt": member_payload(

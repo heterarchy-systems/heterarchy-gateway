@@ -34,9 +34,7 @@ class ContractName(StrEnum):
     ORCHESTRATION_PROFILE_LIST = "orchestration.profile_list"
     ORCHESTRATION_PROFILE_GET = "orchestration.profile_get"
     ORCHESTRATION_PROFILE_UPDATE = "orchestration.profile_update"
-    ORCHESTRATION_PROFILE_DISABLE = "orchestration.profile_disable"
     ORCHESTRATION_PROFILE_RETIRE = "orchestration.profile_retire"
-    ORCHESTRATION_EXECUTION_SNAPSHOT_PREPARE = "orchestration.execution_snapshot_prepare"
     ORCHESTRATION_EXECUTION_SNAPSHOT_GET = "orchestration.execution_snapshot_get"
     ORCHESTRATION_EXECUTION_SNAPSHOT_OUTPUT_STREAM = (
         "orchestration.execution_snapshot_output_stream"
@@ -124,7 +122,6 @@ class ContractName(StrEnum):
     ORCHESTRATION_ORGANIZATION_ORCHESTRATOR_GOVERNANCE_DECISION_RESOLVE = (
         "orchestration.organization_orchestrator_governance_decision_resolve"
     )
-    ORCHESTRATION_DAG_RUN_CREATE = "orchestration.dag_run_create"
     ORCHESTRATION_DAG_RUN_LAUNCH = "orchestration.dag_run_launch"
     ORCHESTRATION_DAG_RUN_PAUSE = "orchestration.dag_run_pause"
     ORCHESTRATION_DAG_RUN_RESUME = "orchestration.dag_run_resume"
@@ -132,14 +129,8 @@ class ContractName(StrEnum):
     ORCHESTRATION_DAG_RUN_GET = "orchestration.dag_run_get"
     ORCHESTRATION_DAG_RUN_DELETE = "orchestration.dag_run_delete"
     ORCHESTRATION_DAG_RUN_USAGE_READ = "orchestration.dag_run_usage_read"
-    ORCHESTRATION_DAG_RUN_MEMBER_ADD = "orchestration.dag_run_member_add"
-    ORCHESTRATION_DAG_RUN_MEMBER_KILL = "orchestration.dag_run_member_kill"
-    ORCHESTRATION_DAG_RUN_TURN_DISPATCH = "orchestration.dag_run_turn_dispatch"
-    ORCHESTRATION_DAG_RUN_MEMBER_MODEL_SWITCH = "orchestration.dag_run_member_model_switch"
     ORCHESTRATION_DAG_RUN_EVENT_POST = "orchestration.dag_run_event_post"
     ORCHESTRATION_DAG_RUN_EVENT_LIST = "orchestration.dag_run_event_list"
-    ORCHESTRATION_DAG_RUN_PANEL_CREATE = "orchestration.dag_run_panel_create"
-    ORCHESTRATION_DAG_RUN_VERDICT_RECORD = "orchestration.dag_run_verdict_record"
     ORCHESTRATION_DAG_RUN_CONVERGE = "orchestration.dag_run_converge"
     ORCHESTRATION_DAG_RUN_SETTLE = "orchestration.dag_run_settle"
     ORCHESTRATION_DAG_RUN_ABORT = "orchestration.dag_run_abort"

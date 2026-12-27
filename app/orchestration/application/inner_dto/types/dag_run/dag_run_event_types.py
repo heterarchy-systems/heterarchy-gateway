@@ -12,7 +12,7 @@ from app.orchestration.application.inner_dto.types.dag_run.dag_run_state_types i
     DagRunDict,
     DagRunEventDict,
 )
-from app.orchestration.schema.types.orchestration_types import UInt32, UInt64
+from app.orchestration.schema.types.orchestration_types import UInt64
 
 
 class PostDagRunEventRequestDict(TypedDict, total=True, closed=True):
@@ -21,26 +21,6 @@ class PostDagRunEventRequestDict(TypedDict, total=True, closed=True):
     eventId: str
     authorMemberId: NotRequired[str]
     body: str
-
-
-class CreateDagRunPanelRequestDict(TypedDict, total=True, closed=True):
-    """Source-shaped verification panel request."""
-
-    requestId: str
-    authorMemberIds: list[str]
-    verifierMemberIds: list[str]
-    requiredQuorum: UInt32
-
-
-class RecordDagRunVerdictRequestDict(TypedDict, total=True, closed=True):
-    """Source-shaped verdict request with an omitted absent panel ID."""
-
-    requestId: str
-    panelId: NotRequired[str]
-    verifierMemberId: str
-    outcome: str
-    reviewedDiffDigestHex: str
-    rationale: str
 
 
 class ConvergeDagRunRequestDict(TypedDict, total=True, closed=True):

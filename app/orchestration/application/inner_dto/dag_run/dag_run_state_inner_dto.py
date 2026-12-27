@@ -14,7 +14,6 @@ from app.orchestration.application.inner_dto.types.dag_run.dag_run_state_types i
     DagRunEventDict,
     DagRunMemberDict,
     DagRunMemberIdentityDict,
-    DagRunMemberIdentityRequestDict,
     DagRunPanelSeatDict,
     DagRunVerdictDict,
     DagRunVerificationPanelDict,
@@ -127,21 +126,6 @@ class DagRunMemberIdentityDto:
             profileId=self.profile_id,
             participantId=self.participant_id,
             principal=self.principal.to_schema_dict(),
-        )
-        return result
-
-    def to_request_dict(self) -> DagRunMemberIdentityRequestDict:
-        """Serialize identity to primitive request JSON values.
-
-        Args:
-            None.
-        Return:
-            Complete request-compatible identity dictionary.
-        """
-        result = DagRunMemberIdentityRequestDict(
-            profileId=str(self.profile_id),
-            participantId=str(self.participant_id),
-            principal=self.principal.to_dict(),
         )
         return result
 

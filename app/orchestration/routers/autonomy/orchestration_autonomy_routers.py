@@ -17,11 +17,6 @@ from app.orchestration.realtime.snapshot_output_sse import (
     SnapshotOutputStreamingResponse,
     open_snapshot_output_stream,
 )
-from app.orchestration.schema.autonomy.orchestration_autonomy_snapshot_schema import (
-    ExecutionSnapshotOutcomeResponse,
-    ExecutionSnapshotQueryResponse,
-    PrepareExecutionSnapshotRequest,
-)
 from app.orchestration.schema.execution.orchestration_execution_schema import (
     PurgeExecutionSnapshotsRequest,
     PurgeExecutionSnapshotsResponse,
@@ -30,13 +25,7 @@ from app.orchestration.schema.types.autonomy_types import SnapshotUUID
 from app.orchestration.utils.orchestration_route_utils import orchestration_http_response
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.filter_module.autonomy_filter import (
-    ExecutionSnapshotFilter,
     ExecutionSnapshotOutputStreamFilter,
-)
-from app.shared.types.http_types import (
-    ResponseModelDefinition,
-    ResponseModels,
-    build_response_models,
 )
 from app.shared.utils.query_validation import checked_query_filter
 
@@ -45,65 +34,6 @@ router = APIRouter(
     tags=["orchestration-autonomy"],
     route_class=DishkaRoute,
 )
-_EXECUTION_SNAPSHOT_RESPONSES: ResponseModels = (
-    ORCHESTRATION_ERROR_RESPONSES
-    | build_response_models(
-        definitions=(
-            ResponseModelDefinition(
-                status_code=status.HTTP_409_CONFLICT,
-                model=ExecutionSnapshotOutcomeResponse | OrchestrationBackendErrorResponse,
-            ),
-        )
-    )
-)
-
-
-@router.post(
-    "/{workspace_id}/execution-snapshots",
-    response_model=ExecutionSnapshotOutcomeResponse | OrchestrationBackendErrorResponse,
-    responses=_EXECUTION_SNAPSHOT_RESPONSES,
-)
-async def prepare_execution_snapshot_route(
-    workspace_id: UUID,
-    payload: PrepareExecutionSnapshotRequest,
-    response: Response,
-    calling: FromDishka[OrchestrationCalling],
-) -> ExecutionSnapshotOutcomeResponse | OrchestrationBackendErrorResponse:
-    outcome = await AutonomySnapshotApplication(
-        orchestration_calling=calling
-    ).prepare_execution_snapshot(workspace_id=workspace_id, request=payload)
-    result = orchestration_http_response(
-        outcome=outcome,
-        response=response,
-        response_model=ExecutionSnapshotOutcomeResponse,
-        workspace_id=workspace_id,
-    )
-    return result
-
-
-@router.get(
-    "/{workspace_id}/execution-snapshots",
-    response_model=ExecutionSnapshotQueryResponse | OrchestrationBackendErrorResponse,
-    responses=ORCHESTRATION_ERROR_RESPONSES,
-)
-async def fetch_execution_snapshot_route(
-    workspace_id: UUID,
-    request: Request,
-    filters: Annotated[ExecutionSnapshotFilter, Query()],
-    response: Response,
-    calling: FromDishka[OrchestrationCalling],
-) -> ExecutionSnapshotQueryResponse | OrchestrationBackendErrorResponse:
-    query = checked_query_filter(request=request, filters=filters)
-    outcome = await AutonomySnapshotApplication(
-        orchestration_calling=calling
-    ).fetch_execution_snapshot(workspace_id=workspace_id, filters=query)
-    result = orchestration_http_response(
-        outcome=outcome,
-        response=response,
-        response_model=ExecutionSnapshotQueryResponse,
-        workspace_id=workspace_id,
-    )
-    return result
 
 
 @router.get(

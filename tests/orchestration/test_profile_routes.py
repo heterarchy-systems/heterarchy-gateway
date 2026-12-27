@@ -527,7 +527,7 @@ def test_profile_get_preserves_execution_preference_404_and_timeout_semantics() 
     assert timeout_response.json()["retryable"] is True
 
 
-def test_profile_update_disable_and_retire_forward_source_contracts() -> None:
+def test_profile_update_and_retire_forward_source_contracts() -> None:
     cases: dict[str, tuple[str, str, str, JsonValue, str, int]] = {
         "update": (
             "PUT",
@@ -545,14 +545,6 @@ def test_profile_update_disable_and_retire_forward_source_contracts() -> None:
             "active",
             2,
         ),
-        "disable": (
-            "POST",
-            f"/internal/v1/agent-profiles/{_PROFILE_ID}/disable",
-            "/disable",
-            {"requestId": _MUTATION_REQUEST_ID, "expectedRevision": 1},
-            "disabled",
-            2,
-        ),
         "retire": (
             "POST",
             f"/internal/v1/agent-profiles/{_PROFILE_ID}/retire",
@@ -561,12 +553,12 @@ def test_profile_update_disable_and_retire_forward_source_contracts() -> None:
             "retired",
             2,
         ),
-        "disable_noop": (
+        "retire_noop": (
             "POST",
-            f"/internal/v1/agent-profiles/{_PROFILE_ID}/disable",
-            "/disable",
+            f"/internal/v1/agent-profiles/{_PROFILE_ID}/retire",
+            "/retire",
             {"requestId": _MUTATION_REQUEST_ID, "expectedRevision": 1},
-            "disabled",
+            "retired",
             1,
         ),
     }
@@ -579,7 +571,7 @@ def test_profile_update_disable_and_retire_forward_source_contracts() -> None:
         profile_revision,
     ) in cases.items():
         captured: list[httpx.Request] = []
-        source_kind = "disable" if kind == "disable_noop" else kind
+        source_kind = "retire" if kind == "retire_noop" else kind
         payload = mutation_payload(
             expected_revision=1,
             kind=source_kind,
@@ -775,8 +767,8 @@ def test_profile_update_rejects_source_response_configuration_mismatches() -> No
 
 def test_profile_lifecycle_rejects_wrong_target_state_and_revision() -> None:
     cases: dict[str, JsonValue] = {
-        "disable_wrong_state": mutation_payload(
-            kind="disable",
+        "retire_wrong_state": mutation_payload(
+            kind="retire",
             profile_revision=1,
             lifecycle_state="active",
         ),
@@ -787,18 +779,17 @@ def test_profile_lifecycle_rejects_wrong_target_state_and_revision() -> None:
         ),
     }
     for case_id, payload in cases.items():
-        kind = "disable" if case_id == "disable_wrong_state" else "retire"
         captured: list[httpx.Request] = []
         client = make_client(
             "POST",
-            f"/internal/v1/agent-profiles/{_PROFILE_ID}/{kind}",
+            f"/internal/v1/agent-profiles/{_PROFILE_ID}/retire",
             200,
             payload,
             captured,
         )
         with client:
             response = client.post(
-                f"/orchestrations/profiles/{_PROFILE_ID}/{kind}",
+                f"/orchestrations/profiles/{_PROFILE_ID}/retire",
                 json={"requestId": _MUTATION_REQUEST_ID, "expectedRevision": 1},
             )
 

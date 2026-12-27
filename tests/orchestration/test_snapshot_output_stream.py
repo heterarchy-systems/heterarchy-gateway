@@ -177,6 +177,48 @@ def test_output_stream_propagates_upstream_errors_and_mismatched_snapshot_404() 
             assert response.json()["code"] == "execution_snapshot_not_found"
 
 
+def test_output_stream_rejects_readbacks_outside_the_requested_attempt() -> None:
+    """Refuse to stream when the readback or its record breaks the attempt key or its types."""
+    source = _snapshot_record()
+    assert isinstance(source, dict)
+    record = source["record"]
+    assert isinstance(record, dict)
+    cases: dict[str, JsonValue] = {}
+    mismatched_fields: dict[str, JsonValue] = {
+        "workspaceId": _OTHER_SNAPSHOT_ID,
+        "goalId": _OTHER_SNAPSHOT_ID,
+        "dagRevision": 3,
+        "nodeId": _OTHER_SNAPSHOT_ID,
+        "assignmentId": _OTHER_SNAPSHOT_ID,
+        "attempt": 1,
+    }
+    for field, value in mismatched_fields.items():
+        cases[f"outer_{field}"] = {**source, field: value}
+        cases[f"record_{field}"] = {**source, "record": {**record, field: value}}
+    invalid_records: dict[str, tuple[str, JsonValue]] = {
+        "nil_snapshot": ("snapshotId", "00000000-0000-0000-0000-000000000000"),
+        "zero_revision": ("revision", 0),
+        "overflow_revision": ("revision", 2**64),
+        "boolean_revision": ("revision", True),
+        "text_revision": ("revision", "2"),
+    }
+    for name, (field, value) in invalid_records.items():
+        cases[name] = {**source, "record": {**record, field: value}}
+    cases["float_dag_revision"] = {**source, "dagRevision": 2.0}
+    cases["boolean_attempt"] = {**source, "attempt": False}
+
+    for name, payload in cases.items():
+        observed: list[httpx.Request] = []
+        with _build_sync_client(
+            routes={("GET", _UPSTREAM_SNAPSHOT_PATH): (200, payload)},
+            on_match=observed.append,
+        ) as client:
+            response = client.get(_STREAM_PATH, params=_attempt_query())
+        assert response.status_code == 502, name
+        assert response.json()["code"] == "orchestration_invalid_payload", name
+        assert [dict(request.url.params) for request in observed] == [_attempt_query()], name
+
+
 def test_legacy_snapshot_output_only_emits_completion_for_terminal_attempts() -> None:
     cases: dict[str, tuple[str, int | None]] = {
         "exited": ("EXITED", 7),

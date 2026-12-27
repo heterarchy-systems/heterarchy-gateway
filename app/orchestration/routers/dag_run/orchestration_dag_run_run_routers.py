@@ -13,20 +13,11 @@ from app.orchestration.application.dag_run.usage.dag_run_usage_app import (
 from app.orchestration.exceptions.orchestration_exceptions import (
     ORCHESTRATION_ERROR_RESPONSES,
     OrchestrationBackendErrorResponse,
-    build_idempotent_replay_responses,
 )
 from app.orchestration.schema.dag_run.orchestration_dag_run_run_schema import (
-    AddDagRunMemberRequest,
-    CreateDagRunRequest,
-    CreateDagRunResponse,
     DagRunInspectionResponse,
     DagRunListResponse,
     DeleteDagRunResponse,
-    KillDagRunMemberRequest,
-    KillDagRunMemberResponse,
-)
-from app.orchestration.schema.dag_run.orchestration_dag_run_state_schema import (
-    DagRunMemberSchema,
 )
 from app.orchestration.schema.dag_run.orchestration_dag_run_usage_schema import (
     DagRunUsageResponse,
@@ -35,7 +26,6 @@ from app.orchestration.schema.types.dag_run_types import NonNilCanonicalDagRunUU
 from app.orchestration.utils.orchestration_route_utils import orchestration_http_response
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.filter_module.orchestration_filter import DagRunListFilter
-from app.shared.types.http_types import ResponseModels
 from app.shared.utils.query_validation import checked_query_filter
 
 router = APIRouter(
@@ -43,45 +33,6 @@ router = APIRouter(
     tags=["orchestration-dag-run"],
     route_class=DishkaRoute,
 )
-
-_CREATE_RUN_RESPONSES: ResponseModels = build_idempotent_replay_responses(
-    model=CreateDagRunResponse,
-)
-
-
-@router.post(
-    "",
-    response_model=CreateDagRunResponse | OrchestrationBackendErrorResponse,
-    responses=_CREATE_RUN_RESPONSES,
-    status_code=status.HTTP_201_CREATED,
-)
-async def create_dag_run_route(
-    workspace_id: NonNilCanonicalDagRunUUID,
-    payload: CreateDagRunRequest,
-    response: Response,
-    calling: FromDishka[OrchestrationCalling],
-) -> CreateDagRunResponse | OrchestrationBackendErrorResponse:
-    """Create or replay one DAG run.
-
-    Args:
-        workspace_id: Workspace selected by the Gateway path.
-        payload: Strict DAG-run command.
-        response: HTTP response carrying the original source status.
-        calling: Request-scoped authenticated Orchestration caller.
-    Return:
-        Typed run result or backend rejection.
-    """
-    outcome = await DagRunApplication(calling=calling).create_dag_run(
-        workspace_id=workspace_id,
-        request=payload,
-    )
-    result = orchestration_http_response(
-        outcome=outcome,
-        response=response,
-        response_model=CreateDagRunResponse,
-        workspace_id=workspace_id,
-    )
-    return result
 
 
 @router.get(
@@ -223,85 +174,6 @@ async def inspect_dag_run_usage_route(
         outcome=outcome,
         response=response,
         response_model=DagRunUsageResponse,
-        workspace_id=workspace_id,
-    )
-    return result
-
-
-@router.post(
-    "/{dag_run_id}/members",
-    response_model=DagRunMemberSchema | OrchestrationBackendErrorResponse,
-    responses=ORCHESTRATION_ERROR_RESPONSES,
-    status_code=status.HTTP_201_CREATED,
-)
-async def add_dag_run_member_route(
-    workspace_id: NonNilCanonicalDagRunUUID,
-    dag_run_id: NonNilCanonicalDagRunUUID,
-    payload: AddDagRunMemberRequest,
-    response: Response,
-    calling: FromDishka[OrchestrationCalling],
-) -> DagRunMemberSchema | OrchestrationBackendErrorResponse:
-    """Add one typed execution identity to a DAG-run roster.
-
-    Args:
-        workspace_id: Workspace selected by the Gateway path.
-        dag_run_id: DAG run selected by the Gateway path.
-        payload: Strict DAG-run member command.
-        response: HTTP response carrying the original source status.
-        calling: Request-scoped authenticated Orchestration caller.
-    Return:
-        Typed member result or backend rejection.
-    """
-    outcome = await DagRunApplication(calling=calling).add_dag_run_member(
-        workspace_id=workspace_id,
-        dag_run_id=dag_run_id,
-        request=payload,
-    )
-    result = orchestration_http_response(
-        outcome=outcome,
-        response=response,
-        response_model=DagRunMemberSchema,
-        workspace_id=workspace_id,
-    )
-    return result
-
-
-@router.post(
-    "/{dag_run_id}/members/{member_id}/kill",
-    response_model=KillDagRunMemberResponse | OrchestrationBackendErrorResponse,
-    responses=ORCHESTRATION_ERROR_RESPONSES,
-    status_code=status.HTTP_200_OK,
-)
-async def kill_dag_run_member_route(
-    workspace_id: NonNilCanonicalDagRunUUID,
-    dag_run_id: NonNilCanonicalDagRunUUID,
-    member_id: NonNilCanonicalDagRunUUID,
-    payload: KillDagRunMemberRequest,
-    response: Response,
-    calling: FromDishka[OrchestrationCalling],
-) -> KillDagRunMemberResponse | OrchestrationBackendErrorResponse:
-    """Kill one member and return all source-reported cascade kills.
-
-    Args:
-        workspace_id: Workspace selected by the Gateway path.
-        dag_run_id: DAG run selected by the Gateway path.
-        member_id: Member selected by the Gateway path.
-        payload: Required empty request body.
-        response: HTTP response carrying the original source status.
-        calling: Request-scoped authenticated Orchestration caller.
-    Return:
-        Typed killed member list or backend rejection.
-    """
-    outcome = await DagRunApplication(calling=calling).kill_dag_run_member(
-        workspace_id=workspace_id,
-        dag_run_id=dag_run_id,
-        member_id=member_id,
-        request=payload,
-    )
-    result = orchestration_http_response(
-        outcome=outcome,
-        response=response,
-        response_model=KillDagRunMemberResponse,
         workspace_id=workspace_id,
     )
     return result

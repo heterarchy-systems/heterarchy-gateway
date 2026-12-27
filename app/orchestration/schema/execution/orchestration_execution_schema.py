@@ -7,22 +7,15 @@ from pydantic import Field
 from app.orchestration.application.inner_dto.orchestration_execution_dto import (
     ExecutionPermissionsDto,
     ExecutionPreferenceDto,
-    ExecutionTimeoutsDto,
-    McpGrantDto,
-    PrincipalIdentityDto,
 )
 from app.orchestration.schema.types.orchestration_types import (
     ExecutionPreference,
-    ExecutionTimeoutMs,
-    Int64,
-    McpGrant,
     PrincipalKind,
     UInt64,
 )
 from app.shared.base_schema import StrictSchemaModel
-from app.shared.ingredient_element.orchestration.principal_enums import PrincipalKindEnum
 from app.shared.ingredient_element.orchestration.profile_enums import CliEngineEnum
-from app.shared.types.wire_scalar_types import NonNilWireUUID, WireUUID
+from app.shared.types.wire_scalar_types import NonNilWireUUID
 
 
 class ExecutionPreferenceSchema(StrictSchemaModel):
@@ -73,17 +66,6 @@ class PrincipalIdentitySchema(StrictSchemaModel):
     kind: Annotated[PrincipalKind, Field(description="Authenticated principal kind.")]
     id: Annotated[str, Field(description="Principal identifier or empty trusted-stdio value.")]
 
-    def to_inner_dto(self) -> PrincipalIdentityDto:
-        """Convert the validated principal identity to its immutable DTO.
-
-        Args:
-            None.
-        Return:
-            Immutable principal identity DTO.
-        """
-        result = PrincipalIdentityDto(kind=PrincipalKindEnum(self.kind), id=self.id)
-        return result
-
 
 class ExecutionPermissionsSchema(StrictSchemaModel):
     """Explicit sandbox permissions frozen for an execution attempt."""
@@ -113,66 +95,6 @@ class ExecutionPermissionsSchema(StrictSchemaModel):
             allow_workspace_write=self.allow_workspace_write,
             allow_local_shell=self.allow_local_shell,
             allow_network=self.allow_network,
-        )
-        return result
-
-
-class ExecutionTimeoutsSchema(StrictSchemaModel):
-    """Bounded startup, execution and termination timeouts in milliseconds."""
-
-    startup_timeout_ms: Annotated[
-        ExecutionTimeoutMs,
-        Field(alias="startupTimeoutMs", description="Startup timeout in milliseconds."),
-    ]
-    execution_timeout_ms: Annotated[
-        ExecutionTimeoutMs,
-        Field(alias="executionTimeoutMs", description="Execution timeout in milliseconds."),
-    ]
-    termination_grace_ms: Annotated[
-        ExecutionTimeoutMs,
-        Field(alias="terminationGraceMs", description="Termination grace in milliseconds."),
-    ]
-
-    def to_inner_dto(self) -> ExecutionTimeoutsDto:
-        """Convert validated timeout values to their immutable DTO.
-
-        Args:
-            None.
-        Return:
-            Immutable execution timeouts DTO.
-        """
-        result = ExecutionTimeoutsDto(
-            startup_timeout_ms=self.startup_timeout_ms,
-            execution_timeout_ms=self.execution_timeout_ms,
-            termination_grace_ms=self.termination_grace_ms,
-        )
-        return result
-
-
-class McpGrantSchema(StrictSchemaModel):
-    """Secret-free MCP token grant metadata frozen in an execution snapshot."""
-
-    token_id: Annotated[McpGrant, Field(alias="tokenId", description="MCP token UUID.")]
-    issued_at_ms: Annotated[
-        Int64, Field(alias="issuedAtMs", description="Issue time in milliseconds.")
-    ]
-    expires_at_ms: Annotated[
-        Int64,
-        Field(alias="expiresAtMs", description="Expiration time in milliseconds."),
-    ]
-
-    def to_inner_dto(self) -> McpGrantDto:
-        """Convert validated grant metadata to its immutable DTO.
-
-        Args:
-            None.
-        Return:
-            Immutable MCP grant DTO.
-        """
-        result = McpGrantDto(
-            token_id=self.token_id,
-            issued_at_ms=self.issued_at_ms,
-            expires_at_ms=self.expires_at_ms,
         )
         return result
 
@@ -228,23 +150,6 @@ type PurgeExecutionSnapshotsRequest = (
     | PurgeExecutionSnapshotsByIdsRequest
     | PurgeExecutionSnapshotsByDagRunRequest
 )
-
-
-class ExecutionAuthorSchema(StrictSchemaModel):
-    """Identify one executor, assigning leader, or submitted reviewer."""
-
-    profile_id: Annotated[
-        WireUUID,
-        Field(description="Agent Profile identity.", alias="profileId"),
-    ]
-    participant_id: Annotated[
-        WireUUID,
-        Field(description="Workspace participant identity.", alias="participantId"),
-    ]
-    principal: Annotated[
-        PrincipalIdentitySchema,
-        Field(description="Authenticated principal identity."),
-    ]
 
 
 class PurgeExecutionSnapshotsResponse(StrictSchemaModel):
