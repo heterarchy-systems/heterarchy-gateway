@@ -66,7 +66,6 @@ class LaunchAutonomousDagRunRequestDict(TypedDict, total=True, closed=True):
     defaultWorktreePath: str
     title: NotRequired[str]
     executionStyle: NotRequired[str]
-    executionPlan: NotRequired[str]
     staffingPolicy: NotRequired[str]
     agentSlots: NotRequired[list[LaunchDagRunAgentSlotRequestDict]]
     excludedModels: NotRequired[list[str]]

@@ -79,7 +79,6 @@ def _dag_run_wire(
         "workspaceId": _WORKSPACE_ID,
         "title": title,
         "state": state,
-        "executionPlan": "GRAPH",
         "staffingPolicy": "MANUAL",
         "maxMembers": 4,
         "maxSpawnDepth": 2,

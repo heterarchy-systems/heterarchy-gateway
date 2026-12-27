@@ -19,9 +19,9 @@ from app.console.application.dag_run.console_dag_run_target_app import (
     clean_optional_string_list,
     deterministic_sub_request_id,
     resolve_console_permissions,
-    resolve_execution_contract,
     resolve_execution_style,
     resolve_roster_plan,
+    resolve_staffing_policy,
     resolve_worktree_path,
     verify_cli_providers_ready,
 )
@@ -240,7 +240,7 @@ def _build_orchestration_launch_request(
     Return:
         Strict LaunchAutonomousDagRunRequest ready for DagRunDriverApplication.
     """
-    _, staffing_policy = resolve_execution_contract(request=request)
+    staffing_policy = resolve_staffing_policy(request=request)
     cleaned_title = (request.title.strip() if request.title is not None else "") or None
     cleaned_prior = (
         request.prior_wave_context.strip() if request.prior_wave_context is not None else ""
@@ -259,7 +259,6 @@ def _build_orchestration_launch_request(
             request=request,
             staffing_policy=staffing_policy,
         ),
-        executionPlan=request.execution_plan,
         staffingPolicy=request.staffing_policy,
         count=roster.effective_count,
         coordinatorProvider=roster.coordinator_provider,

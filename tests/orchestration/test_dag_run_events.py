@@ -61,7 +61,6 @@ def _run_payload(
         "workspaceId": _WORKSPACE_ID,
         "title": "Event Run",
         "state": "ACTIVE",
-        "executionPlan": "GRAPH",
         "staffingPolicy": "AUTO",
         "maxMembers": 4,
         "maxSpawnDepth": 2,

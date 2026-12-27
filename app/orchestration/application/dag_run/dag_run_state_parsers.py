@@ -24,7 +24,6 @@ from app.shared.ingredient_element.orchestration.dag_run_enums import (
     DagRunWorkspaceModeEnum,
 )
 from app.shared.ingredient_element.orchestration.execution_contract_enums import (
-    ExecutionPlanKindEnum,
     StaffingPolicyKindEnum,
 )
 from app.shared.ingredient_element.orchestration.principal_enums import PrincipalKindEnum
@@ -51,7 +50,6 @@ _RUN_REQUIRED_KEYS = (
     "workspaceId",
     "title",
     "state",
-    "executionPlan",
     "staffingPolicy",
     "maxMembers",
     "maxSpawnDepth",
@@ -173,10 +171,6 @@ def parse_dag_run(value: JsonValue) -> DagRunDto:
         workspace_id=parse_wire_uuid(value=payload["workspaceId"]),
         title=parse_wire_str(value=payload["title"], label="title"),
         state=parse_wire_enum(enum_type=DagRunStateEnum, value=payload["state"]),
-        execution_plan=parse_wire_enum(
-            enum_type=ExecutionPlanKindEnum,
-            value=payload["executionPlan"],
-        ),
         staffing_policy=parse_wire_enum(
             enum_type=StaffingPolicyKindEnum,
             value=payload["staffingPolicy"],

@@ -38,7 +38,6 @@ from app.orchestration.schema.types.dag_run_types import (
     DagRunApprovalModeInput,
     DagRunCoordinatorProvider,
     DagRunDriverStatus,
-    DagRunExecutionPlanKind,
     DagRunExecutionStyle,
     DagRunLaunchSlotProvider,
     DagRunLaunchSlotRole,
@@ -63,7 +62,6 @@ from app.shared.ingredient_element.orchestration.dag_run_enums import (
     SeatCriticalityEnum,
 )
 from app.shared.ingredient_element.orchestration.execution_contract_enums import (
-    ExecutionPlanKindEnum,
     StaffingPolicyKindEnum,
 )
 from app.shared.ingredient_element.orchestration.profile_enums import CliEngineEnum
@@ -82,7 +80,6 @@ _SLOT_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
 _LAUNCH_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
     ("title", None),
     ("executionStyle", None),
-    ("executionPlan", None),
     ("staffingPolicy", None),
     ("agentSlots", None),
     ("excludedModels", None),
@@ -374,13 +371,6 @@ class LaunchAutonomousDagRunRequest(StrictSchemaModel):
         DagRunExecutionStyle | None,
         Field(alias="executionStyle", description="Optional autonomous execution style override."),
     ]
-    execution_plan: Annotated[
-        DagRunExecutionPlanKind | None,
-        Field(
-            alias="executionPlan",
-            description="Optional canonical execution plan kind (GRAPH).",
-        ),
-    ]
     staffing_policy: Annotated[
         DagRunStaffingPolicyKind | None,
         Field(
@@ -644,9 +634,6 @@ class LaunchAutonomousDagRunRequest(StrictSchemaModel):
             if self.execution_style is not None
             else None
         )
-        execution_plan = (
-            ExecutionPlanKindEnum(self.execution_plan) if self.execution_plan is not None else None
-        )
         staffing_policy = (
             StaffingPolicyKindEnum(self.staffing_policy)
             if self.staffing_policy is not None
@@ -689,7 +676,6 @@ class LaunchAutonomousDagRunRequest(StrictSchemaModel):
             prompt=self.prompt,
             execution_contract=DagRunExecutionContractDto(
                 execution_style=style,
-                execution_plan=execution_plan,
                 staffing_policy=staffing_policy,
             ),
             count=self.count,

@@ -49,7 +49,6 @@ from app.shared.ingredient_element.orchestration.dag_run_enums import (
     SeatCriticalityEnum,
 )
 from app.shared.ingredient_element.orchestration.execution_contract_enums import (
-    ExecutionPlanKindEnum,
     StaffingPolicyKindEnum,
 )
 from app.shared.ingredient_element.orchestration.profile_enums import CliEngineEnum
@@ -164,10 +163,9 @@ class LaunchDagRunMcpServerDto:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class DagRunExecutionContractDto:
-    """Grouped execution style, plan, and staffing policy for autonomous DAG-run launch."""
+    """Grouped execution style and staffing policy for autonomous DAG-run launch."""
 
     execution_style: DagRunExecutionStyleEnum | None
-    execution_plan: ExecutionPlanKindEnum | None
     staffing_policy: StaffingPolicyKindEnum | None
 
 
@@ -281,7 +279,6 @@ class LaunchAutonomousDagRunCommandDto:
         optional_fields = LaunchDagRunOptionalFilter(
             title=self.title,
             execution_style=self.execution_contract.execution_style,
-            execution_plan=self.execution_contract.execution_plan,
             staffing_policy=self.execution_contract.staffing_policy,
             agent_slots=slot_payloads,
             excluded_models=(

@@ -299,7 +299,6 @@ def test_launch_dag_run_rejects_invalid_inputs_and_foreign_scope_before_transpor
         "exceeds_count": request_with_field(base, "count", 13),
         "auto_coordinator_provider": request_with_field(base, "coordinatorProvider", "auto"),
         "invalid_execution_style": request_with_field(base, "executionStyle", "LEGACY"),
-        "board_execution_plan_deleted": request_with_field(base, "executionPlan", "BOARD"),
         "invalid_staffing_policy": request_with_field(base, "staffingPolicy", "manual"),
         "invalid_slot_role": request_with_field(
             base,
@@ -402,12 +401,6 @@ def test_launch_dag_run_fails_closed_on_foreign_entities_and_bad_driver_status()
         "foreign_member": {
             "run": run_payload(),
             "members": [member_payload(dag_run_id="00000000-0000-0000-0000-000000000099")],
-            "driverStatus": "RUNNING",
-            "replayed": False,
-        },
-        "deleted_board_plan": {
-            "run": run_payload(execution_plan="BOARD"),
-            "members": [],
             "driverStatus": "RUNNING",
             "replayed": False,
         },

@@ -11,7 +11,6 @@ from app.orchestration.schema.execution.orchestration_execution_schema import (
 from app.orchestration.schema.types.dag_run_types import (
     DagRunAcceptanceCriterionStatus,
     DagRunEventAuthorKind,
-    DagRunExecutionPlanKind,
     DagRunMemberState,
     DagRunPanelSeatKind,
     DagRunRevision,
@@ -59,10 +58,6 @@ class DagRunSchema(StrictSchemaModel):
     workspace_id: Annotated[DagRunUUID, Field(alias="workspaceId", description="Workspace UUID.")]
     title: Annotated[str, Field(description="DAG-run title.")]
     state: Annotated[DagRunState, Field(description="Canonical durable run state.")]
-    execution_plan: Annotated[
-        DagRunExecutionPlanKind,
-        Field(alias="executionPlan", description="Persisted execution plan kind (GRAPH)."),
-    ]
     staffing_policy: Annotated[
         DagRunStaffingPolicyKind,
         Field(

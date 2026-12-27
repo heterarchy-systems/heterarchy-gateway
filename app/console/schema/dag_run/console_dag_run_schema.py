@@ -33,7 +33,6 @@ from app.orchestration.schema.types.dag_run_types import (
     DagRunApprovalModeInput,
     DagRunCoordinatorProvider,
     DagRunDriverStatus,
-    DagRunExecutionPlanKind,
     DagRunLaunchSlotProvider,
     DagRunStaffingPolicyKind,
     DagRunTaskLane,
@@ -65,7 +64,6 @@ _CONSOLE_LAUNCH_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
     ("title", None),
     ("stagedDagWaves", False),
     ("autonomousCoordinator", False),
-    ("executionPlan", None),
     ("staffingPolicy", None),
     ("approvalMode", None),
     ("agentSlots", None),
@@ -211,13 +209,6 @@ class ConsoleLaunchDagRunRequest(StrictSchemaModel):
         Field(
             alias="autonomousCoordinator",
             description="Whether the coordinator autonomously delegates and builds the roster.",
-        ),
-    ]
-    execution_plan: Annotated[
-        DagRunExecutionPlanKind | None,
-        Field(
-            alias="executionPlan",
-            description="Optional canonical execution plan kind (GRAPH).",
         ),
     ]
     staffing_policy: Annotated[

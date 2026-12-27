@@ -35,7 +35,6 @@ from app.shared.ingredient_element.orchestration.dag_run_enums import (
     DagRunWorkspaceModeEnum,
 )
 from app.shared.ingredient_element.orchestration.execution_contract_enums import (
-    ExecutionPlanKindEnum,
     StaffingPolicyKindEnum,
 )
 
@@ -48,7 +47,6 @@ class DagRunDto:
     workspace_id: UUID
     title: str
     state: DagRunStateEnum
-    execution_plan: ExecutionPlanKindEnum
     staffing_policy: StaffingPolicyKindEnum
     max_members: UInt32
     max_spawn_depth: DagRunUInt8
@@ -82,7 +80,6 @@ class DagRunDto:
             workspaceId=self.workspace_id,
             title=self.title,
             state=self.state,
-            executionPlan=self.execution_plan,
             staffingPolicy=self.staffing_policy,
             maxMembers=self.max_members,
             maxSpawnDepth=self.max_spawn_depth,

@@ -25,7 +25,6 @@ from app.shared.ingredient_element.orchestration.dag_run_enums import (
     DagRunWorkspaceModeEnum,
 )
 from app.shared.ingredient_element.orchestration.execution_contract_enums import (
-    ExecutionPlanKindEnum,
     StaffingPolicyKindEnum,
 )
 
@@ -37,7 +36,6 @@ class DagRunDict(TypedDict, total=True, closed=True):
     workspaceId: UUID
     title: str
     state: DagRunStateEnum
-    executionPlan: ExecutionPlanKindEnum
     staffingPolicy: StaffingPolicyKindEnum
     maxMembers: UInt32
     maxSpawnDepth: DagRunUInt8

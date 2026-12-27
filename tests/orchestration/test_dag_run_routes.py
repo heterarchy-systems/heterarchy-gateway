@@ -26,7 +26,6 @@ def run_payload(
     replayed: bool = False,
     title: str = "Gateway contract run",
     state: str = "ACTIVE",
-    execution_plan: str = "GRAPH",
     staffing_policy: str = "AUTO",
     created_at_ms: int = 100,
 ) -> JsonValue:
@@ -38,7 +37,6 @@ def run_payload(
         replayed: Whether the source response represents an exact replay.
         title: Source run title.
         state: Source DAG-run state.
-        execution_plan: Source execution plan kind.
         staffing_policy: Source staffing policy kind.
         created_at_ms: Source creation and update time.
     Return:
@@ -49,7 +47,6 @@ def run_payload(
         "workspaceId": workspace_id,
         "title": title,
         "state": state,
-        "executionPlan": execution_plan,
         "staffingPolicy": staffing_policy,
         "maxMembers": 8,
         "maxSpawnDepth": 3,

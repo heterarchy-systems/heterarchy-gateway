@@ -256,7 +256,6 @@ def _build_launch_request(
         title=title.strip() or None,
         prompt=_format_launch_prompt(prompt=effective_prompt, skill_ids=skill_ids),
         executionStyle=_resolve_execution_style(request=request),
-        executionPlan=None,
         staffingPolicy=None,
         count=request.count,
         coordinatorProvider=model_config.coordinator_provider,

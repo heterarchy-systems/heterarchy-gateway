@@ -90,7 +90,6 @@ class _DagRunLaunchMockState:
     fresh_status: int = status.HTTP_201_CREATED
     forge_root_path_base64: str = "L3RtcC9yZXBv"
     run_state: str = "ACTIVE"
-    run_execution_plan: str = "GRAPH"
     run_staffing_policy: str = "AUTO"
     launch_error: tuple[int, JsonObject] | None = None
     launch_bodies: list[JsonObject] = field(default_factory=list)
@@ -209,7 +208,6 @@ def _build_launch_client(*, state: _DagRunLaunchMockState) -> TestClient:
                 dag_run_id=_RUN_ID,
                 replayed=state.replayed,
                 state=state.run_state,
-                execution_plan=state.run_execution_plan,
                 staffing_policy=state.run_staffing_policy,
             )
             return httpx.Response(
@@ -516,14 +514,13 @@ def test_console_dag_run_launch_verified_worktree_resolution_and_graph_roster_si
         assert len(state.launch_bodies) == 1, case_id
         assert state.launch_bodies[0]["defaultWorktreePath"] == verified_root_path, case_id
         run_body = resp.json()["run"]
-        assert run_body["executionPlan"] == "GRAPH", case_id
         assert run_body["staffingPolicy"] == "AUTO", case_id
 
 
 def test_console_dag_run_launch_execution_contract_forwarding_lifecycle_and_upstream_errors() -> (
     None
 ):
-    """Verify (executionPlan, staffingPolicy) forwarding, GRAPH-only enforcement, and run states."""
+    """Verify staffingPolicy forwarding, contract rejection, run states, and upstream errors."""
     manual_slot: JsonObject = {
         "role": "WORKER",
         "rosterName": "worker-a",
@@ -531,41 +528,35 @@ def test_console_dag_run_launch_execution_contract_forwarding_lifecycle_and_upst
         "modelId": "gpt-6-astra",
         "effect": "high",
     }
-    forwarding_cases: dict[str, tuple[JsonObject, str, str | None, str | None]] = {
-        "explicit_graph_auto": (
+    forwarding_cases: dict[str, tuple[JsonObject, str, str | None]] = {
+        "explicit_auto": (
             {
                 **_base_launch_payload(),
-                "executionPlan": "GRAPH",
                 "staffingPolicy": "AUTO",
                 "count": 2,
             },
             "AUTONOMOUS",
-            "GRAPH",
             "AUTO",
         ),
-        "explicit_graph_manual": (
+        "explicit_manual": (
             {
                 **_base_launch_payload(),
-                "executionPlan": "GRAPH",
                 "staffingPolicy": "MANUAL",
                 "agentSlots": [manual_slot],
                 "count": 1,
             },
             "MANUAL_ROSTER",
-            "GRAPH",
             "MANUAL",
         ),
         "explicit_manual_overrides_legacy_auto": (
             {
                 **_base_launch_payload(),
                 "autonomousCoordinator": True,
-                "executionPlan": "GRAPH",
                 "staffingPolicy": "MANUAL",
                 "agentSlots": [manual_slot],
                 "count": 1,
             },
             "MANUAL_ROSTER",
-            "GRAPH",
             "MANUAL",
         ),
         "legacy_staged_dag_omits_explicit_contract_fields": (
@@ -577,17 +568,14 @@ def test_console_dag_run_launch_execution_contract_forwarding_lifecycle_and_upst
             },
             "STAGED_DAG_WAVES",
             None,
-            None,
         ),
     }
     for case_id, (
         req_body,
         expected_style,
-        expected_plan,
         expected_staffing,
     ) in forwarding_cases.items():
         state = _DagRunLaunchMockState(
-            run_execution_plan=expected_plan or "GRAPH",
             run_staffing_policy=expected_staffing or "AUTO",
         )
         with _build_launch_client(state=state) as client:
@@ -596,10 +584,6 @@ def test_console_dag_run_launch_execution_contract_forwarding_lifecycle_and_upst
         assert len(state.launch_bodies) == 1, case_id
         forwarded = state.launch_bodies[0]
         assert forwarded["executionStyle"] == expected_style, (case_id, forwarded)
-        if expected_plan is None:
-            assert "executionPlan" not in forwarded, (case_id, forwarded)
-        else:
-            assert forwarded["executionPlan"] == expected_plan, (case_id, forwarded)
         if expected_staffing is None:
             assert "staffingPolicy" not in forwarded, (case_id, forwarded)
         else:
@@ -623,11 +607,8 @@ def test_console_dag_run_launch_execution_contract_forwarding_lifecycle_and_upst
     assert criteria_state.launch_bodies[0]["acceptanceCriteria"] == criteria
     assert criteria_state.launch_bodies[0]["captureBaseline"] is True
 
-    # BOARD and invalid executionPlan / staffingPolicy spellings fail closed with 422 before transport.
+    # An invalid staffingPolicy spelling or acceptance criterion fails closed with 422 before transport.
     invalid_contract_cases: dict[str, JsonObject] = {
-        "deleted_board_plan": {**_base_launch_payload(), "executionPlan": "BOARD"},
-        "invalid_execution_plan": {**_base_launch_payload(), "executionPlan": "DAG"},
-        "lowercase_execution_plan": {**_base_launch_payload(), "executionPlan": "graph"},
         "invalid_staffing_policy": {**_base_launch_payload(), "staffingPolicy": "HYBRID"},
         **{
             f"acceptance_{case_id}": {**_base_launch_payload(), "acceptanceCriteria": bad_criteria}
@@ -648,7 +629,6 @@ def test_console_dag_run_launch_execution_contract_forwarding_lifecycle_and_upst
     for extended_state in ("REPLAN_REQUESTED", "HUMAN_REVIEW"):
         lifecycle_state = _DagRunLaunchMockState(
             run_state=extended_state,
-            run_execution_plan="GRAPH",
             run_staffing_policy="AUTO",
         )
         with _build_launch_client(state=lifecycle_state) as client:
@@ -656,7 +636,6 @@ def test_console_dag_run_launch_execution_contract_forwarding_lifecycle_and_upst
                 _LAUNCH_ENDPOINT,
                 json={
                     **_base_launch_payload(),
-                    "executionPlan": "GRAPH",
                     "staffingPolicy": "AUTO",
                     "count": 3,
                 },
@@ -692,7 +671,6 @@ def test_console_dag_run_launch_execution_contract_forwarding_lifecycle_and_upst
                 _LAUNCH_ENDPOINT,
                 json={
                     **_base_launch_payload(),
-                    "executionPlan": "GRAPH",
                     "staffingPolicy": "AUTO",
                     "count": 3,
                 },

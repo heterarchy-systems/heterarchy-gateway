@@ -13,7 +13,6 @@ from app.shared.ingredient_element.orchestration.dag_run_enums import (
     SeatCriticalityEnum,
 )
 from app.shared.ingredient_element.orchestration.execution_contract_enums import (
-    ExecutionPlanKindEnum,
     StaffingPolicyKindEnum,
 )
 from app.shared.ingredient_element.orchestration.organization_collab_enums import (
@@ -196,16 +195,6 @@ class LaunchDagRunOptionalFilter(BaseFilter):
             alias="executionStyle",
             description=(
                 "Autonomous execution style; required, null leaves it out of the request."
-            ),
-        ),
-    ]
-    execution_plan: Annotated[
-        ExecutionPlanKindEnum | None,
-        Field(
-            alias="executionPlan",
-            description=(
-                "Canonical execution plan kind (GRAPH); required, null leaves it out of"
-                " the request."
             ),
         ),
     ]

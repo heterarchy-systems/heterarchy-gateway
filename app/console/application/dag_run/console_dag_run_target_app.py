@@ -33,7 +33,6 @@ from app.shared.ingredient_element.orchestration.dag_run_enums import (
     DagRunLaunchSlotRoleEnum,
 )
 from app.shared.ingredient_element.orchestration.execution_contract_enums import (
-    ExecutionPlanKindEnum,
     StaffingPolicyKindEnum,
 )
 from app.shared.ingredient_element.orchestration.profile_enums import CliEngineEnum
@@ -136,23 +135,18 @@ def _map_console_slots(
     return mapped
 
 
-def resolve_execution_contract(
+def resolve_staffing_policy(
     *,
     request: ConsoleLaunchDagRunRequest,
-) -> tuple[ExecutionPlanKindEnum, StaffingPolicyKindEnum]:
-    """Infer canonical (executionPlan, staffingPolicy) from explicit fields or legacy flags.
+) -> StaffingPolicyKindEnum:
+    """Take the explicit staffing policy, or infer it from the legacy flags.
 
     Args:
         request: Validated Console DAG-run launch request.
     Return:
-        Canonical ``(ExecutionPlanKindEnum, StaffingPolicyKindEnum)`` pair.
+        Canonical staffing policy.
     """
-    execution_plan = (
-        ExecutionPlanKindEnum(request.execution_plan)
-        if request.execution_plan is not None
-        else ExecutionPlanKindEnum.GRAPH
-    )
-    staffing_policy = (
+    result = (
         StaffingPolicyKindEnum(request.staffing_policy)
         if request.staffing_policy is not None
         else (
@@ -161,7 +155,7 @@ def resolve_execution_contract(
             else StaffingPolicyKindEnum.MANUAL
         )
     )
-    return (execution_plan, staffing_policy)
+    return result
 
 
 def resolve_execution_style(
@@ -192,7 +186,7 @@ def resolve_roster_plan(*, request: ConsoleLaunchDagRunRequest) -> ResolvedDagRu
     Return:
         Immutable ResolvedDagRunRosterPlan without performing model catalog substitution.
     """
-    _, staffing_policy = resolve_execution_contract(request=request)
+    staffing_policy = resolve_staffing_policy(request=request)
     slots = request.agent_slots
     if not slots:
         return ResolvedDagRunRosterPlan(

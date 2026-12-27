@@ -192,7 +192,6 @@ class _IntegratedMockBackend:
                 dag_run_id=_RUN_ID,
                 replayed=False,
                 state="ACTIVE",
-                execution_plan="GRAPH",
                 staffing_policy="AUTO",
             )
             assert isinstance(raw_run, dict)

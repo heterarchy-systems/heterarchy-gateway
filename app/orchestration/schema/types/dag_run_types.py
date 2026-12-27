@@ -40,7 +40,6 @@ from app.shared.ingredient_element.orchestration.dag_run_enums import (
     SettlementQualityReasonEnum,
 )
 from app.shared.ingredient_element.orchestration.execution_contract_enums import (
-    ExecutionPlanKindEnum,
     StaffingPolicyKindEnum,
 )
 from app.shared.ingredient_element.orchestration.profile_enums import CliEngineEnum
@@ -112,10 +111,6 @@ type DagRunLaunchSlotProvider = Annotated[
 type DagRunCoordinatorProvider = Annotated[
     CliEngineEnum,
     BeforeValidator(partial(parse_wire_enum, CliEngineEnum)),
-]
-type DagRunExecutionPlanKind = Annotated[
-    ExecutionPlanKindEnum,
-    BeforeValidator(partial(parse_wire_enum, ExecutionPlanKindEnum)),
 ]
 type DagRunStaffingPolicyKind = Annotated[
     StaffingPolicyKindEnum,
