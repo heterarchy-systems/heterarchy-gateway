@@ -11,6 +11,9 @@ from app.orchestration.application.inner_dto.dag_run.dag_run_driver_inner_dto im
 from app.orchestration.application.inner_dto.orchestration_execution_dto import (
     ExecutionPermissionsDto,
 )
+from app.orchestration.application.inner_dto.organization.organization_governance_recall_inner_dto import (
+    optional_uuid,
+)
 from app.orchestration.application.inner_dto.types.organization_collab.organization_collab_types import (
     DeleteOrganizationCollabResponseDict,
     OrganizationCollabDelegatedReceiptDict,
@@ -39,18 +42,6 @@ from app.shared.types.base_types import JsonObject
 from app.shared.types.json_contract import validate_json_object
 
 _LAUNCH_COLLAB_REQUEST_ADAPTER = TypeAdapter(OrganizationCollabLaunchRequestDict)
-
-
-def _optional_uuid(value: UUID | None) -> str | None:
-    """Convert an optional UUID to canonical string form or None.
-
-    Args:
-        value: Optional UUID instance.
-    Return:
-        Canonical string representation or None.
-    """
-    result = str(value) if value is not None else None
-    return result
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -152,7 +143,7 @@ class OrganizationCollabSessionDto:
             maxPeerRejectionRounds=self.max_peer_rejection_rounds,
             peerRejectionCount=self.peer_rejection_count,
             humanReviewReason=self.human_review_reason,
-            ownerInboxItemId=_optional_uuid(value=self.owner_inbox_item_id),
+            ownerInboxItemId=optional_uuid(value=self.owner_inbox_item_id),
             createdAtMs=self.created_at_ms,
             updatedAtMs=self.updated_at_ms,
         )
@@ -231,12 +222,12 @@ class OrganizationCollabPacketDto:
             collabSessionId=str(self.collab_session_id),
             seq=self.seq,
             packetKind=self.packet_kind.value,
-            sourceDagRunId=_optional_uuid(value=self.source_dag_run_id),
+            sourceDagRunId=optional_uuid(value=self.source_dag_run_id),
             fromUnitKind=self.from_unit_kind.value,
-            fromTeamId=_optional_uuid(value=self.from_team_id),
+            fromTeamId=optional_uuid(value=self.from_team_id),
             fromDisplayName=self.from_display_name,
             toUnitKind=self.to_unit_kind.value,
-            toTeamId=_optional_uuid(value=self.to_team_id),
+            toTeamId=optional_uuid(value=self.to_team_id),
             toDisplayName=self.to_display_name,
             summary=self.summary,
             bodyMarkdown=self.body_markdown,

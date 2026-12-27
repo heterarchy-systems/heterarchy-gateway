@@ -132,7 +132,7 @@ class RealtimeStreamRelay:
         self._last_source_sequence = 0
         self._last_source_cursor: str | None = None
         self._last_source_event: OrchestrationRealtimeEventDto | None = None
-        # The guardrail reads this literal; a test ties it to RealtimeQueueEventCapacityEnum.
+        # One slow subscriber holds at most 1 MiB (64 frames of 16 KiB); the guardrail needs a literal.
         self._queue: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=64)
         self._pump_task: asyncio.Task[None] | None = None
         self._failure: Exception | None = None

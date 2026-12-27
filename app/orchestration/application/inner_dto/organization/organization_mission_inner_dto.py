@@ -3,9 +3,9 @@
 from dataclasses import dataclass
 from uuid import UUID
 
-from app.orchestration.application.inner_dto.organization.organization_mission_command_inner_dto import (
-    _optional_label,
-    _optional_uuid,
+from app.orchestration.application.inner_dto.organization.organization_governance_recall_inner_dto import (
+    optional_label,
+    optional_uuid,
 )
 from app.orchestration.application.inner_dto.organization.organization_native_inner_dto import (
     OrganizationTeamLeadershipDto,
@@ -72,7 +72,7 @@ class OrganizationMissionSubmissionDto:
         result = OrganizationMissionSubmissionDict(
             submissionId=str(self.submission_id),
             summary=self.summary,
-            dagRunId=_optional_uuid(value=self.dag_run_id),
+            dagRunId=optional_uuid(value=self.dag_run_id),
             submittedAtMs=self.submitted_at_ms,
             late=self.late,
         )
@@ -104,7 +104,7 @@ class OrganizationMissionVerdictDto:
             verdictId=str(self.verdict_id),
             sequence=self.sequence,
             verdict=self.verdict.value,
-            submissionId=_optional_uuid(value=self.submission_id),
+            submissionId=optional_uuid(value=self.submission_id),
             verifierParticipationId=str(self.verifier_participation_id),
             verifierProfileId=str(self.verifier_profile_id),
             rationale=self.rationale,
@@ -174,8 +174,8 @@ class OrganizationMissionCandidateEvidenceDto:
             evidenceId=str(self.evidence_id),
             kind=self.kind.value,
             summary=self.summary,
-            submissionId=_optional_uuid(value=self.submission_id),
-            dagRunId=_optional_uuid(value=self.dag_run_id),
+            submissionId=optional_uuid(value=self.submission_id),
+            dagRunId=optional_uuid(value=self.dag_run_id),
             recordedAtMs=self.recorded_at_ms,
         )
         return result
@@ -204,7 +204,7 @@ class OrganizationMissionCandidateDto:
             participationId=str(self.participation_id),
             profileId=str(self.profile_id),
             joined=self.joined,
-            recordedResponse=_optional_label(value=self.recorded_response),
+            recordedResponse=optional_label(value=self.recorded_response),
             effectiveResponse=self.effective_response.value,
             evidence=[item.to_dict() for item in self.evidence],
         )
@@ -288,9 +288,9 @@ class OrganizationMissionDispositionMemberDto:
         result = OrganizationMissionDispositionMemberDict(
             participationId=str(self.participation_id),
             candidate=self.candidate,
-            effectiveResponse=_optional_label(value=self.effective_response),
-            substantiveWorkEvidenceId=_optional_uuid(value=self.substantive_work_evidence_id),
-            qualificationEvidenceId=_optional_uuid(value=self.qualification_evidence_id),
+            effectiveResponse=optional_label(value=self.effective_response),
+            substantiveWorkEvidenceId=optional_uuid(value=self.substantive_work_evidence_id),
+            qualificationEvidenceId=optional_uuid(value=self.qualification_evidence_id),
             tied=self.tied,
             performance=self.performance.to_dict(),
         )
@@ -333,11 +333,11 @@ class OrganizationMissionDispositionDto:
             factRevision=self.fact_revision,
             leadershipRevisionBefore=self.leadership_revision_before,
             leadershipRevisionAfter=self.leadership_revision_after,
-            meritOutcome=_optional_label(value=self.merit_outcome),
-            selectedParticipationId=_optional_uuid(value=self.selected_participation_id),
-            holdReason=_optional_label(value=self.hold_reason),
-            holdCandidateParticipationId=_optional_uuid(value=self.hold_candidate_participation_id),
-            leaderlessReason=_optional_label(value=self.leaderless_reason),
+            meritOutcome=optional_label(value=self.merit_outcome),
+            selectedParticipationId=optional_uuid(value=self.selected_participation_id),
+            holdReason=optional_label(value=self.hold_reason),
+            holdCandidateParticipationId=optional_uuid(value=self.hold_candidate_participation_id),
+            leaderlessReason=optional_label(value=self.leaderless_reason),
             tiedCandidateParticipationIds=[
                 str(item) for item in self.tied_candidate_participation_ids
             ],
@@ -420,7 +420,7 @@ class OrganizationMissionDto:
             teamId=str(self.team_id),
             purpose=self.purpose,
             state=self.state.value,
-            closeReason=_optional_label(value=self.close_reason),
+            closeReason=optional_label(value=self.close_reason),
             revision=self.revision,
             createdAtMs=self.created_at_ms,
             closedAtMs=self.closed_at_ms,
@@ -455,12 +455,12 @@ class OrganizationMissionSummaryDto:
             missionId=str(self.mission_id),
             purpose=self.purpose,
             state=self.state.value,
-            closeReason=_optional_label(value=self.close_reason),
+            closeReason=optional_label(value=self.close_reason),
             createdAtMs=self.created_at_ms,
             closedAtMs=self.closed_at_ms,
-            planState=_optional_label(value=self.plan_state),
-            latestDispositionKind=_optional_label(value=self.latest_disposition_kind),
-            meritOutcome=_optional_label(value=self.merit_outcome),
+            planState=optional_label(value=self.plan_state),
+            latestDispositionKind=optional_label(value=self.latest_disposition_kind),
+            meritOutcome=optional_label(value=self.merit_outcome),
         )
         return result
 

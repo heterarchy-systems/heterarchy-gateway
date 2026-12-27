@@ -3,6 +3,9 @@
 from dataclasses import dataclass
 from uuid import UUID
 
+from app.orchestration.application.inner_dto.organization.organization_governance_recall_inner_dto import (
+    optional_uuid,
+)
 from app.orchestration.application.inner_dto.organization.organization_team_inner_dto import (
     TeamMemberRecordDto,
     TeamRecordDto,
@@ -41,11 +44,6 @@ from app.shared.ingredient_element.orchestration.organization_enums import (
     OrganizationTeamLeadershipBasisEnum,
     OrganizationTeamLeadershipStateEnum,
 )
-
-
-def _optional_uuid(value: UUID | None) -> str | None:
-    result = str(value) if value is not None else None
-    return result
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -267,7 +265,7 @@ class OrganizationDto:
             orchestrator=self.orchestrator.to_dict(),
             createdAtMs=self.created_at_ms,
             updatedAtMs=self.updated_at_ms,
-            workspaceId=_optional_uuid(value=self.workspace_id),
+            workspaceId=optional_uuid(value=self.workspace_id),
         )
         return result
 
@@ -321,8 +319,8 @@ class OrganizationTeamLeadershipDto:
         """
         result = OrganizationTeamLeadershipDict(
             state=self.state.value,
-            leaderParticipationId=_optional_uuid(value=self.leader_participation_id),
-            leaderProfileId=_optional_uuid(value=self.leader_profile_id),
+            leaderParticipationId=optional_uuid(value=self.leader_participation_id),
+            leaderProfileId=optional_uuid(value=self.leader_profile_id),
             revision=self.revision,
             basis=self.basis.value,
             updatedAtMs=self.updated_at_ms,

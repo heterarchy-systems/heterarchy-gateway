@@ -3,6 +3,9 @@
 from dataclasses import dataclass
 from uuid import UUID
 
+from app.orchestration.application.inner_dto.organization.organization_governance_recall_inner_dto import (
+    optional_uuid,
+)
 from app.orchestration.application.inner_dto.types.organization.organization_team_types import (
     TeamCreatorDict,
     TeamMemberPageResponseDict,
@@ -20,11 +23,6 @@ from app.shared.ingredient_element.orchestration.organization_enums import (
     TeamMembershipStateEnum,
     TeamStateEnum,
 )
-
-
-def _optional_uuid(value: UUID | None) -> str | None:
-    result = str(value) if value is not None else None
-    return result
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -107,7 +105,7 @@ class TeamMemberSummaryDto:
         """
         result = TeamMemberSummaryDict(
             participationId=str(self.participation_id),
-            profileId=_optional_uuid(value=self.profile_id),
+            profileId=optional_uuid(value=self.profile_id),
             role=self.role,
             state=self.state.value,
             revision=self.revision,
@@ -161,10 +159,10 @@ class TeamCreatorDto:
         result = TeamCreatorDict(
             key=self.key,
             displayName=self.display_name,
-            participationId=_optional_uuid(value=self.participation_id),
-            profileId=_optional_uuid(value=self.profile_id),
-            participantId=_optional_uuid(value=self.participant_id),
-            sessionId=_optional_uuid(value=self.session_id),
+            participationId=optional_uuid(value=self.participation_id),
+            profileId=optional_uuid(value=self.profile_id),
+            participantId=optional_uuid(value=self.participant_id),
+            sessionId=optional_uuid(value=self.session_id),
         )
         return result
 
@@ -235,7 +233,7 @@ class TeamMemberRecordDto:
             workspaceId=str(self.workspace_id),
             teamId=str(self.team_id),
             participationId=str(self.participation_id),
-            profileId=_optional_uuid(value=self.profile_id),
+            profileId=optional_uuid(value=self.profile_id),
             displayName=self.display_name,
             role=self.role,
             personaSkillId=self.persona_skill_id,

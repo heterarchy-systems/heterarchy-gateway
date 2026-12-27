@@ -84,12 +84,6 @@ class RealtimeCacheControlEnum(StrEnum):
     NO_CACHE = "no-cache"
 
 
-class RealtimeQueueEventCapacityEnum(IntEnum):
-    """Maximum complete frames retained for one Gateway subscriber."""
-
-    MAX_EVENTS = 64
-
-
 class RealtimeFrameByteLimitEnum(IntEnum):
     """Maximum UTF-8 size of one complete source or Gateway SSE frame."""
 

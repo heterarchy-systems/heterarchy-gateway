@@ -48,26 +48,6 @@ class OrchestrationCalling(BaseCalling):
         )
         self._session_id = session_id
 
-    def with_trace(
-        self,
-        trace: RequestTrace,
-    ) -> OrchestrationCalling:
-        """Create a request-traced Orchestration caller sharing this client and base URL.
-
-        Args:
-            trace: Request-scoped trace recorder.
-        Return:
-            Configured OrchestrationCalling bound to the trace.
-        """
-        caller = OrchestrationCalling(
-            client=self._client,
-            base_url=self._base_url,
-            trace=trace,
-            authorization=self._authorization,
-            session_id=self._session_id,
-        )
-        return caller
-
     async def probe_readiness(
         self,
         *,

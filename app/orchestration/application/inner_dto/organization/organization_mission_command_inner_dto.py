@@ -3,6 +3,9 @@
 from dataclasses import dataclass
 from uuid import UUID
 
+from app.orchestration.application.inner_dto.organization.organization_governance_recall_inner_dto import (
+    optional_uuid,
+)
 from app.orchestration.application.inner_dto.types.organization.organization_native_mission_types import (
     OrganizationMissionCandidateEvidenceRecordRequestDict,
     OrganizationMissionCandidateResponseRecordRequestDict,
@@ -23,37 +26,10 @@ from app.orchestration.schema.types.organization_mission_types import (
     PositiveMissionRevision,
 )
 from app.shared.ingredient_element.orchestration.organization_enums import (
-    OrganizationCandidateEffectiveResponseEnum,
     OrganizationCandidateEvidenceKindEnum,
     OrganizationCandidateResponseEnum,
-    OrganizationDispositionKindEnum,
-    OrganizationMeritHoldReasonEnum,
-    OrganizationMeritLeaderlessReasonEnum,
-    OrganizationMeritOutcomeEnum,
-    OrganizationMissionCloseReasonEnum,
-    OrganizationMissionPlanStateEnum,
     OrganizationVerdictEnum,
 )
-
-
-def _optional_uuid(value: UUID | None) -> str | None:
-    result = str(value) if value is not None else None
-    return result
-
-
-def _optional_label(
-    value: OrganizationMissionCloseReasonEnum
-    | OrganizationMissionPlanStateEnum
-    | OrganizationDispositionKindEnum
-    | OrganizationMeritOutcomeEnum
-    | OrganizationMeritHoldReasonEnum
-    | OrganizationMeritLeaderlessReasonEnum
-    | OrganizationCandidateResponseEnum
-    | OrganizationCandidateEffectiveResponseEnum
-    | None,
-) -> str | None:
-    result = value.value if value is not None else None
-    return result
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -201,7 +177,7 @@ class OrganizationMissionSubmissionRecordCommandDto:
             submissionId=str(self.submission_id),
             obligationId=str(self.obligation_id),
             summary=self.summary,
-            dagRunId=_optional_uuid(value=self.dag_run_id),
+            dagRunId=optional_uuid(value=self.dag_run_id),
         )
         return result
 
@@ -233,7 +209,7 @@ class OrganizationMissionVerdictRecordCommandDto:
             obligationId=str(self.obligation_id),
             expectedVerdictSequence=self.expected_verdict_sequence,
             verdict=self.verdict.value,
-            submissionId=_optional_uuid(value=self.submission_id),
+            submissionId=optional_uuid(value=self.submission_id),
             verifierParticipationId=str(self.verifier_participation_id),
             rationale=self.rationale,
         )
@@ -286,8 +262,8 @@ class OrganizationMissionCandidateEvidenceRecordCommandDto:
             evidenceId=str(self.evidence_id),
             kind=self.kind.value,
             summary=self.summary,
-            submissionId=_optional_uuid(value=self.submission_id),
-            dagRunId=_optional_uuid(value=self.dag_run_id),
+            submissionId=optional_uuid(value=self.submission_id),
+            dagRunId=optional_uuid(value=self.dag_run_id),
         )
         return result
 

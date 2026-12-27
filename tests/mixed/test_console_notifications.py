@@ -47,7 +47,6 @@ from app.shared.redis.resp_wire import (
     WRITER_CLOSE_TIMEOUT_SECONDS,
     RedisRespError,
     close_stream_writer,
-    encode_resp_command,
     open_authenticated_socket,
     parse_redis_endpoint,
     read_resp_frame,
@@ -272,7 +271,6 @@ async def test_redis_notification_lifecycle_ttl_and_live_pubsub() -> None:
     offline_list, _ = await offline_app.list_notifications_with_revision()
     assert offline_list.redis_connected is False
     assert offline_list.items == []
-    _ = encode_resp_command(parts=("PING",))
 
 
 @pytest.mark.asyncio

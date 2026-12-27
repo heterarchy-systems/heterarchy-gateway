@@ -20,9 +20,6 @@ from app.orchestration.realtime.realtime_sse import open_realtime_stream
 from app.shared.api_calling_box.orchestration_event_calling import (
     OrchestrationEventCalling,
 )
-from app.shared.ingredient_element.orchestration.realtime_enums import (
-    RealtimeQueueEventCapacityEnum,
-)
 from app.shared.types.base_types import JsonObject
 from app.shared.types.json_contract import encode_json
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
@@ -262,7 +259,7 @@ def test_realtime_relay_enforces_resume_epoch_scope_order_and_dedupe() -> None:
             (7, 5),
         )
         # One slow subscriber may hold at most 1 MiB: 64 queued frames of 16 KiB.
-        assert relay._queue.maxsize == RealtimeQueueEventCapacityEnum.MAX_EVENTS
+        assert relay._queue.maxsize == 64
         assert relay._accept_source_frame(_parsed_event_frame(2)) is False
         assert relay._accept_source_frame(event_frame) is True
         assert relay._accept_source_frame(event_frame) is False
