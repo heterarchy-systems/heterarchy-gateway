@@ -7,7 +7,6 @@ from fastapi import APIRouter, Depends, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.hub.console_hub_app import ConsoleHubApplication
-from app.console.application.hub.console_mcp_discovery_app import ConsoleMcpDiscoveryApplication
 from app.console.application.hub.console_project_app import (
     ConsoleProjectApplication,
     batch_delete_console_projects_locked,
@@ -23,12 +22,7 @@ from app.console.application.hub.console_schedule_app import (
     ConsoleScheduleApplication,
     upsert_item_metadata_locked,
 )
-from app.console.application.hub.console_schedule_receipt_app import (
-    claim_schedule_occurrence,
-    report_schedule_occurrence,
-)
 from app.console.application.hub.console_schedule_runner import ConsoleScheduleRunner
-from app.console.application.hub.console_scheduled_run_app import load_pending_occurrences
 from app.console.application.hub.schedule.console_schedule_approval_app import (
     decide_schedule_approval_entry,
     resolve_schedule_occurrence_entry,
@@ -41,11 +35,9 @@ from app.console.schema.hub.console_hub_schema import (
     ConsoleItemMetaListResponse,
     ConsoleProjectsResponse,
     EnsureConsoleProjectScopeResponse,
-    McpConnectionsResponse,
     SkillPackagesResponse,
     UpsertConsoleItemMetaRequest,
     UpsertConsoleProjectRequest,
-    UpsertMcpConnectionRequest,
     UpsertSkillPackageRequest,
 )
 from app.console.schema.hub.console_project_scope_intent_schema import (
@@ -53,26 +45,18 @@ from app.console.schema.hub.console_project_scope_intent_schema import (
     ScopeProvisionIntentsResponse,
 )
 from app.console.schema.hub.console_schedule_schema import (
-    ClaimScheduleOccurrenceRequest,
-    ClaimScheduleOccurrenceResponse,
     CreateScheduleRequest,
     DecideScheduleApprovalRequest,
-    PendingScheduleRunsFilter,
-    PendingScheduleRunsResponse,
-    ReportScheduleOccurrenceRequest,
     ResolveScheduleOccurrenceRequest,
     RunScheduleNowRequest,
-    ScheduledOccurrenceItem,
     SchedulesResponse,
     ToggleScheduleRequest,
     UpdateScheduleRequest,
 )
 from app.console.utils.cli_utils import ensure_local_cli_chat_request
-from app.console.utils.time_utils import now_epoch_ms
 from app.shared.api_calling_box.forge_calling import ForgeCalling
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.ingredient_element.gateway.console_hub_enums import ScheduleApprovalDecisionEnum
-from app.shared.redis.redis_store import RedisCacheStore
 from app.shared.settings_modules.gateway_settings import GatewayRuntimeSettings
 from app.shared.utils.query_validation import checked_query_filter
 
@@ -82,37 +66,6 @@ router = APIRouter(
     route_class=DishkaRoute,
     dependencies=[Depends(ensure_local_cli_chat_request)],
 )
-
-
-@router.get(
-    "/mcp-connections",
-    response_model=McpConnectionsResponse,
-    status_code=status.HTTP_200_OK,
-    responses=CONSOLE_ERROR_RESPONSES,
-)
-async def list_mcp_connections_route(
-    cache_store: FromDishka[RedisCacheStore],
-) -> McpConnectionsResponse:
-    """List discovered and configured MCP servers across Codex and Antigravity."""
-    result = await ConsoleMcpDiscoveryApplication(cache_store=cache_store).list_connections()
-    return result
-
-
-@router.post(
-    "/mcp-connections",
-    response_model=McpConnectionsResponse,
-    status_code=status.HTTP_200_OK,
-    responses=CONSOLE_ERROR_RESPONSES,
-)
-async def upsert_mcp_connection_route(
-    payload: UpsertMcpConnectionRequest,
-    cache_store: FromDishka[RedisCacheStore],
-) -> McpConnectionsResponse:
-    """Upsert an MCP connection into Codex, Antigravity, or both."""
-    result = await ConsoleMcpDiscoveryApplication(cache_store=cache_store).upsert_connection(
-        payload=payload
-    )
-    return result
 
 
 @router.get(
@@ -317,74 +270,6 @@ async def delete_schedule_route(
     ensure_local_cli_chat_request(request=request)
     result = await ConsoleScheduleApplication(session=session).delete_schedule(
         schedule_id=schedule_id
-    )
-    return result
-
-
-@router.get(
-    "/schedule-runs/pending",
-    response_model=PendingScheduleRunsResponse,
-    status_code=status.HTTP_200_OK,
-    responses=CONSOLE_ERROR_RESPONSES,
-)
-async def pending_schedule_runs_route(
-    request: Request,
-    filters: Annotated[PendingScheduleRunsFilter, Query()],
-    session: FromDishka[AsyncSession],
-) -> PendingScheduleRunsResponse:
-    """Return a bounded set of immutable local actions waiting for desktop execution."""
-    ensure_local_cli_chat_request(request=request)
-    checked_query_filter(request=request, filters=filters)
-    result = await load_pending_occurrences(
-        session=session, limit=filters.limit, now_ms=now_epoch_ms()
-    )
-    return result
-
-
-@router.post(
-    "/schedule-runs/{occurrence_id}/claim",
-    response_model=ClaimScheduleOccurrenceResponse,
-    status_code=status.HTTP_200_OK,
-    responses=CONSOLE_ERROR_RESPONSES,
-)
-async def claim_schedule_run_route(
-    occurrence_id: str,
-    request: Request,
-    payload: ClaimScheduleOccurrenceRequest,
-    session: FromDishka[AsyncSession],
-) -> ClaimScheduleOccurrenceResponse:
-    """Grant exactly one local executor the right to start a pending occurrence."""
-    ensure_local_cli_chat_request(request=request)
-    result = await claim_schedule_occurrence(
-        session=session,
-        occurrence_id=occurrence_id,
-        payload=payload,
-        now_ms=now_epoch_ms(),
-    )
-    return result
-
-
-@router.post(
-    "/schedule-runs/{occurrence_id}/report",
-    response_model=ScheduledOccurrenceItem,
-    status_code=status.HTTP_200_OK,
-    responses=CONSOLE_ERROR_RESPONSES,
-)
-async def report_schedule_run_route(
-    occurrence_id: str,
-    request: Request,
-    payload: ReportScheduleOccurrenceRequest,
-    session: FromDishka[AsyncSession],
-    orchestration_calling: FromDishka[OrchestrationCalling],
-) -> ScheduledOccurrenceItem:
-    """Record a local executor receipt after checking the source owner when terminal."""
-    ensure_local_cli_chat_request(request=request)
-    result = await report_schedule_occurrence(
-        session=session,
-        occurrence_id=occurrence_id,
-        payload=payload,
-        now_ms=now_epoch_ms(),
-        orchestration_calling=orchestration_calling,
     )
     return result
 

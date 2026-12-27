@@ -82,7 +82,7 @@ class ConsoleDagRunContextPackApplication:
         Args:
             request: Validated G3 assembly parameters including budgets and previouslyDelivered.
         Return:
-            Fail-open TurnContextPackSchema ready for turn dispatch or #seq preview.
+            Fail-open TurnContextPackSchema ready for turn dispatch.
         """
         seed_paths = list(dict.fromkeys([*request.write_files, *request.cited_paths]))
         timeout_seconds = float(request.timeout_ms) / 1000.0
@@ -118,7 +118,7 @@ class ConsoleDagRunContextPackApplication:
         sections = [
             part
             for part in (
-                f"## Turn Context Pack (Round {request.round_ordinal})",
+                "## Turn Context Pack (Round 1)",
                 cg_slice.rendered_markdown,
                 alex_slice.context_brief_markdown,
             )
@@ -130,8 +130,7 @@ class ConsoleDagRunContextPackApplication:
             entries=alex_slice.entries,
             suppressed=alex_slice.suppressed_already_delivered,
         )
-        digest_seed = f"{request.node_id or ''}:{request.round_ordinal}:{rendered_prompt}"
-        pack_digest = hashlib.sha256(digest_seed.encode()).hexdigest()[:24]
+        pack_digest = hashlib.sha256(f":1:{rendered_prompt}".encode()).hexdigest()[:24]
         result = TurnContextPackSchema(
             packId=f"ctxp_{pack_digest}",
             status=pack_status,
@@ -186,8 +185,6 @@ async def assemble_optional_launch_turn_context_pack(
             workspaceId=str(workspace_id),
             project=options.project if options else None,
             workspaceHostPath=verified_root_path or request.workspace_host_path,
-            nodeId=None,
-            roundOrdinal=1,
             previouslyDelivered=options.previously_delivered if options else [],
             codeGraphByteBudget=(
                 options.code_graph_byte_budget

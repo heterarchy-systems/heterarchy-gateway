@@ -30,7 +30,6 @@ from app.console.schema.discussion.console_discussion_request_schema import (
     DiscussionSeatSpecInputSchema,
 )
 from app.console.schema.hub.console_schedule_schema import (
-    ClaimScheduleOccurrenceResponse,
     ScheduledJobItem,
     ScheduledOccurrenceItem,
     SchedulesResponse,
@@ -48,6 +47,7 @@ from app.shared.ingredient_element.gateway.console_chat_enums import (
 from app.shared.settings_modules.database_settings import DatabaseSettings
 from app.shared.types.base_types import JsonObject, JsonValue
 from tests.console.discussion_wire_builder import session_wire
+from tests.console.schedule_receipt_driver import ClaimedOccurrence, no_upstream
 from tests.orchestration.test_dag_run_routes import member_payload, run_payload
 from tests.shared.console_test_helpers import forge_failure_reply
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
@@ -1760,14 +1760,19 @@ def test_concurrent_non_blocking_runner_startup_reattach_and_unknown_resolution(
             doc["createdAtMs"] = now_ms
             doc["updatedAtMs"] = now_ms
             return httpx.Response(status.HTTP_201_CREATED, json=doc)
+        if request.method == "GET" and path == "/v1/discussions/disc-slow/status":
+            slow_polling.set()
+            slow_status = "completed" if allow_slow_finish[0] else "running"
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={"sessionId": "disc-slow", "revision": 1, "status": slow_status},
+            )
         if request.method == "GET" and path in (
             "/v1/discussions/disc-slow",
             "/v1/discussions/disc-fast",
         ):
             is_slow = path.endswith("disc-slow")
             sess_id = "disc-slow" if is_slow else "disc-fast"
-            if is_slow:
-                slow_polling.set()
             doc = session_wire(session_id=sess_id)
             doc["workspaceId"] = None
             doc["workspaceName"] = "Core Workspace"
@@ -1871,6 +1876,12 @@ def test_concurrent_non_blocking_runner_startup_reattach_and_unknown_resolution(
     def reattach_handler(request: httpx.Request) -> httpx.Response:
         now_ms = now_epoch_ms()
         path = request.url.path
+        if request.method == "GET" and path == f"/v1/discussions/{disc_sess_id}/status":
+            polled_status = "completed" if disc_polls[0] >= 1 else "running"
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={"sessionId": disc_sess_id, "revision": 1, "status": polled_status},
+            )
         if request.method == "GET" and path == f"/v1/discussions/{disc_sess_id}":
             disc_polls[0] += 1
             settled = disc_polls[0] >= 2
@@ -2064,13 +2075,9 @@ def test_concurrent_non_blocking_runner_startup_reattach_and_unknown_resolution(
         assert asyncio.run(u_builder.admit(now_ms=first_due)) == 1
         occ_first = _find_schedule(client=client, schedule_id=c_sched.schedule_id).last_occurrence
         assert occ_first is not None
-        claim = ClaimScheduleOccurrenceResponse.model_validate_json(
-            client.post(
-                f"{_RUNS}/{occ_first.occurrence_id}/claim",
-                json={"executor_id": str(uuid4())},
-            ).content
+        claimed = ClaimedOccurrence(
+            builder=u_builder, occurrence_id=occ_first.occurrence_id, handler=no_upstream
         )
-        assert claim.claim_token is not None
         uncertain_turn = asyncio.run(
             u_builder.persist_receipt(
                 thread_id="cron-unk",
@@ -2078,18 +2085,12 @@ def test_concurrent_non_blocking_runner_startup_reattach_and_unknown_resolution(
                 error_code=ConsoleChatErrorCodeEnum.CLI_TIMEOUT,
             )
         )
-        rep = client.post(
-            f"{_RUNS}/{occ_first.occurrence_id}/report",
-            json={
-                "claim_token": claim.claim_token,
-                "status": "dispatch_unknown",
-                "execution_id": uncertain_turn,
-                "result_summary": None,
-                "settlement_quality": None,
-                "error": "Lost runner connection",
-            },
+        reported = claimed.report(
+            report_status="dispatch_unknown",
+            execution_id=uncertain_turn,
+            error="Lost runner connection",
         )
-        assert rep.status_code == status.HTTP_200_OK
+        assert reported is not None
 
         # Manual run-now remains fail-closed (409) while dispatch_unknown is unacknowledged
         assert (

@@ -22,6 +22,7 @@ from app.console.schema.discussion.console_discussion_schema import (
     DiscussionDeleteResponse,
     DiscussionListResponse,
     DiscussionSessionResponse,
+    DiscussionStatusResponse,
 )
 from app.console.utils.discussion_request_validation_utils import (
     active_discussion_model_debater_count,
@@ -238,6 +239,27 @@ class ConsoleDiscussionApplication:
             model=DiscussionSessionResponse,
             expected_statuses=(status.HTTP_200_OK,),
             normalizer=lambda payload: normalize_discussion_session_payload(payload=payload),
+            body=None,
+            params=None,
+        )
+        return result
+
+    async def read_session_status(self, *, session_id: str) -> DiscussionStatusResponse:
+        """Read only the lifecycle status of one Discussion session, without its transcript.
+
+        Args:
+            session_id: Target Discussion session identifier.
+        Return:
+            DiscussionStatusResponse projection.
+        """
+        segment = validate_discussion_session_segment(session_id=session_id)
+        result = await forward_orchestration_json(
+            calling=self._calling,
+            method="GET",
+            path=f"/v1/discussions/{segment}/status",
+            model=DiscussionStatusResponse,
+            expected_statuses=(status.HTTP_200_OK,),
+            normalizer=None,
             body=None,
             params=None,
         )

@@ -256,6 +256,24 @@ def inject_prior_summary_prefix(
     return f"[직전 회차({iso_utc}) 결론 요약]\n{cleaned_summary}\n\n[이번 회차 목표]\n{base_text}"
 
 
+def bound_result_summary(*, text: str) -> str | None:
+    """Keep a result within RESULT_SUMMARY_MAX_CHARS, ending a cut one with a line that says so.
+
+    Args:
+        text: Complete final text of a scheduled run.
+    Return:
+        Trimmed text, marked when it was cut, or None if empty.
+    """
+    cleaned = text.strip()
+    max_chars = int(ScheduleBudgetEnum.RESULT_SUMMARY_MAX_CHARS)
+    total = len(cleaned)
+    if total <= max_chars:
+        return cleaned or None
+    mark = "\n[저장 한도로 잘림: 전체 {total}자 중 앞 {kept}자만 남김]"
+    kept = max_chars - len(mark.format(total=total, kept=total))
+    return cleaned[:kept] + mark.format(total=total, kept=kept)
+
+
 def extract_discussion_result_summary(
     *,
     session_snapshot: DiscussionSessionResponse,
@@ -265,26 +283,25 @@ def extract_discussion_result_summary(
     Args:
         session_snapshot: Completed DiscussionSessionResponse read from Orchestration.
     Return:
-        Trimmed text bounded by RESULT_SUMMARY_MAX_CHARS, or None if empty.
+        Text bounded by ``bound_result_summary``, or None if empty.
     """
-    max_chars = int(ScheduleBudgetEnum.RESULT_SUMMARY_MAX_CHARS)
     completion = session_snapshot.latest_completion
     if completion is not None and completion.conclusion_turn_seq > 0:
         for turn in reversed(session_snapshot.turns):
             if turn.turn_seq == completion.conclusion_turn_seq and turn.text.strip():
-                return turn.text.strip()[:max_chars]
+                return bound_result_summary(text=turn.text)
     for turn in reversed(session_snapshot.turns):
         if (
             not turn.is_steering
             and str(turn.role) == DiscussionTurnRoleEnum.MODERATOR.value
             and turn.text.strip()
         ):
-            return turn.text.strip()[:max_chars]
+            return bound_result_summary(text=turn.text)
     if completion is not None and completion.summary_headline.strip():
-        return completion.summary_headline.strip()[:max_chars]
+        return bound_result_summary(text=completion.summary_headline)
     for turn in reversed(session_snapshot.turns):
         if turn.text.strip():
-            return turn.text.strip()[:max_chars]
+            return bound_result_summary(text=turn.text)
     return None
 
 

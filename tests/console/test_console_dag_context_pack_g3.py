@@ -6,17 +6,60 @@ import asyncio
 import contextlib
 import json
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 
 import httpx
 import pytest
 from fastapi import status
+from pydantic import ValidationError
 
 from app.console.application.dag_run import console_dag_context_codegraph_app
+from app.console.application.dag_run.console_dag_context_pack_app import (
+    ConsoleDagRunContextPackApplication,
+)
+from app.console.schema.dag_run.console_dag_context_pack_schema import (
+    AssembleTurnContextPackRequest,
+    ConsoleLaunchContextPackOptionsSchema,
+    TurnContextPackSchema,
+)
+from app.shared.api_calling_box.alexandria_calling import AlexandriaCalling
 from app.shared.types.base_types import JsonObject, JsonValue
-from tests.shared.gateway_test_builder import GatewayTestClientBuilder
 
-_CONTEXT_PACK_URL = "/diagnostics/console/dag-runs/context-pack"
+
+def _assemble_pack(
+    *,
+    handler: Callable[[httpx.Request], httpx.Response],
+    goal: str,
+    workspace_host_path: str | None,
+    options: JsonObject,
+) -> TurnContextPackSchema:
+    """Assemble one context pack from the options that a DAG launch accepts."""
+    parsed = ConsoleLaunchContextPackOptionsSchema.model_validate(options)
+
+    async def run() -> TurnContextPackSchema:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await ConsoleDagRunContextPackApplication(
+                alexandria_calling=AlexandriaCalling(
+                    client=client, base_url="https://alexandria.test"
+                )
+            ).assemble_context_pack(
+                request=AssembleTurnContextPackRequest(
+                    goal=goal,
+                    writeFiles=parsed.write_files,
+                    citedPaths=parsed.cited_paths,
+                    workspaceId=None,
+                    project=parsed.project,
+                    workspaceHostPath=workspace_host_path,
+                    previouslyDelivered=parsed.previously_delivered,
+                    codeGraphByteBudget=parsed.code_graph_byte_budget,
+                    alexandriaByteBudget=parsed.alexandria_byte_budget,
+                    alexandriaRecordBudget=parsed.alexandria_record_budget,
+                    timeoutMs=parsed.timeout_ms,
+                )
+            )
+
+    return asyncio.run(run())
 
 
 def _make_alexandria_brief_payload(
@@ -134,12 +177,8 @@ def _brief_entry(
 
 def test_g3_context_pack_enforces_byte_caps_and_deterministic_truncation(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Truncate oversized CodeGraph & Alexandria payloads within 12,000 / 16,000 bytes and 8 records."""
-    monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
-    monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
-
     repo_root = tmp_path / "repo"
     # Large real CodeGraph SQLite fixture exceeding a 900-byte slice cap cleanly truncates.
     nodes: list[tuple[str, str, str, str, str, int, str]] = [
@@ -194,57 +233,49 @@ def test_g3_context_pack_enforces_byte_caps_and_deterministic_truncation(
             )
         return httpx.Response(status.HTTP_404_NOT_FOUND)
 
-    with GatewayTestClientBuilder().with_handler(handler).build_client() as client:
-        resp = client.post(
-            _CONTEXT_PACK_URL,
-            json={
-                "goal": "Assemble bounded G3 prompt context",
-                "writeFiles": ["app/console/routers/dag_run/console_dag_run_routers.py"],
-                "project": "heterarchy",
-                "workspaceHostPath": str(repo_root),
-                "codeGraphByteBudget": 900,
-                "alexandriaByteBudget": 1_400,
-                "alexandriaRecordBudget": 8,
-            },
-        )
-        assert resp.status_code == status.HTTP_200_OK, resp.text
-        pack = resp.json()
-        assert pack["status"] == "complete"
-        assert pack["degradedReasons"] == []
-        assert len(captured_bodies) == 1
-        assert captured_bodies[0]["strategy"] == "HYBRID"
-        assert captured_bodies[0]["project"] == "heterarchy"
-        assert captured_bodies[0]["include_scopes"] == ["PROJECT"]
+    pack = _assemble_pack(
+        handler=handler,
+        goal="Assemble bounded G3 prompt context",
+        workspace_host_path=str(repo_root),
+        options={
+            "writeFiles": ["app/console/routers/dag_run/console_dag_run_routers.py"],
+            "project": "heterarchy",
+            "codeGraphByteBudget": 900,
+            "alexandriaByteBudget": 1_400,
+            "alexandriaRecordBudget": 8,
+        },
+    )
+    assert pack.status == "complete"
+    assert pack.degraded_reasons == []
+    assert len(captured_bodies) == 1
+    assert captured_bodies[0]["strategy"] == "HYBRID"
+    assert captured_bodies[0]["project"] == "heterarchy"
+    assert captured_bodies[0]["include_scopes"] == ["PROJECT"]
 
-        cg = pack["codeGraphSlice"]
-        assert cg["byteBudget"] == 900
-        assert cg["totalBytes"] <= 900
-        assert cg["totalBytes"] == len(cg["renderedMarkdown"].encode("utf-8"))
-        assert cg["truncated"] is True
+    cg = pack.code_graph_slice
+    assert cg.byte_budget == 900
+    assert cg.total_bytes <= 900
+    assert cg.total_bytes == len(cg.rendered_markdown.encode("utf-8"))
+    assert cg.truncated is True
 
-        alex = pack["alexandriaBriefSlice"]
-        assert alex["strategy"] == "HYBRID"
-        assert alex["byteBudget"] == 1_400
-        assert alex["totalBytes"] <= 1_400
-        assert alex["totalBytes"] == len(alex["contextBriefMarkdown"].encode("utf-8"))
-        assert len(alex["entries"]) <= 8
-        assert alex["truncated"] is True
-        delivered_ids = [entry["contextId"] for entry in alex["entries"]]
-        assert set(delivered_ids).isdisjoint(set(alex["omittedContextIds"]))
-        # Truncated/unseen entries MUST NOT be recorded in deliveredContextHashes.
-        assert [h["contextId"] for h in pack["deliveredContextHashes"]] == delivered_ids
-        assert "ctx-8" in alex["omittedContextIds"]
-        assert "ctx-9" in alex["omittedContextIds"]
-        assert pack["totalBytes"] == len(pack["renderedPromptSection"].encode("utf-8"))
+    alex = pack.alexandria_brief_slice
+    assert alex.strategy == "HYBRID"
+    assert alex.byte_budget == 1_400
+    assert alex.total_bytes <= 1_400
+    assert alex.total_bytes == len(alex.context_brief_markdown.encode("utf-8"))
+    assert len(alex.entries) <= 8
+    assert alex.truncated is True
+    delivered_ids = [entry.context_id for entry in alex.entries]
+    assert set(delivered_ids).isdisjoint(set(alex.omitted_context_ids))
+    # Truncated/unseen entries MUST NOT be recorded in deliveredContextHashes.
+    assert [h.context_id for h in pack.delivered_context_hashes] == delivered_ids
+    assert "ctx-8" in alex.omitted_context_ids
+    assert "ctx-9" in alex.omitted_context_ids
+    assert pack.total_bytes == len(pack.rendered_prompt_section.encode("utf-8"))
 
 
-def test_g3_round2_dedup_suppresses_unchanged_and_delivers_changed_notes(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_g3_round2_dedup_suppresses_unchanged_and_delivers_changed_notes() -> None:
     """Suppress unchanged Round 2+ notes even if upstream echoes them, and mark modified hashes changed."""
-    monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
-    monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.method == "POST" and request.url.path == "/memory/contexts/retrieval/brief":
@@ -276,47 +307,41 @@ def test_g3_round2_dedup_suppresses_unchanged_and_delivers_changed_notes(
             )
         return httpx.Response(status.HTTP_404_NOT_FOUND)
 
-    with GatewayTestClientBuilder().with_handler(handler).build_client() as client:
-        resp = client.post(
-            _CONTEXT_PACK_URL,
-            json={
-                "goal": "Round 2 convergence verification",
-                "roundOrdinal": 2,
-                "previouslyDelivered": [
-                    {"contextId": "ctx-unchanged", "contentHash": "hash-same-v1"},
-                    {"contextId": "ctx-updated", "contentHash": "hash-old-v1"},
-                    {"contextId": "ctx-round1-prior", "contentHash": "hash-r1-kept"},
-                ],
-            },
-        )
-        assert resp.status_code == status.HTTP_200_OK, resp.text
-        pack = resp.json()
-        alex = pack["alexandriaBriefSlice"]
+    pack = _assemble_pack(
+        handler=handler,
+        goal="Round 2 convergence verification",
+        workspace_host_path=None,
+        options={
+            "previouslyDelivered": [
+                {"contextId": "ctx-unchanged", "contentHash": "hash-same-v1"},
+                {"contextId": "ctx-updated", "contentHash": "hash-old-v1"},
+                {"contextId": "ctx-round1-prior", "contentHash": "hash-r1-kept"},
+            ],
+        },
+    )
+    alex = pack.alexandria_brief_slice
 
-        assert [e["contextId"] for e in alex["entries"]] == ["ctx-updated", "ctx-new"]
-        assert [e["deliveryStatus"] for e in alex["entries"]] == ["changed", "new"]
-        assert alex["suppressedAlreadyDelivered"] == [
-            {"contextId": "ctx-unchanged", "contentHash": "hash-same-v1"}
-        ]
-        assert "SECRET_MARKER_SHOULD_NOT_REPEAT" not in alex["contextBriefMarkdown"]
-        assert "SECRET_MARKER_SHOULD_NOT_REPEAT" not in pack["renderedPromptSection"]
-        assert "ctx-unchanged@hash-sam" in alex["contextBriefMarkdown"]
-        assert {h["contextId"]: h["contentHash"] for h in pack["deliveredContextHashes"]} == {
-            "ctx-unchanged": "hash-same-v1",
-            "ctx-updated": "hash-updated-v2",
-            "ctx-new": "hash-new-v1",
-            "ctx-round1-prior": "hash-r1-kept",
-        }
+    assert [e.context_id for e in alex.entries] == ["ctx-updated", "ctx-new"]
+    assert [e.delivery_status for e in alex.entries] == ["changed", "new"]
+    assert [(h.context_id, h.content_hash) for h in alex.suppressed_already_delivered] == [
+        ("ctx-unchanged", "hash-same-v1")
+    ]
+    assert "SECRET_MARKER_SHOULD_NOT_REPEAT" not in alex.context_brief_markdown
+    assert "SECRET_MARKER_SHOULD_NOT_REPEAT" not in pack.rendered_prompt_section
+    assert "ctx-unchanged@hash-sam" in alex.context_brief_markdown
+    assert {h.context_id: h.content_hash for h in pack.delivered_context_hashes} == {
+        "ctx-unchanged": "hash-same-v1",
+        "ctx-updated": "hash-updated-v2",
+        "ctx-new": "hash-new-v1",
+        "ctx-round1-prior": "hash-r1-kept",
+    }
 
 
 def test_g3_fail_open_on_upstream_timeout_and_rejects_unsafe_inputs(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Return 200 degraded_empty on <=1.5s CodeGraph/Alexandria timeouts/failures and 422 invalid budgets."""
-    monkeypatch.setenv("GATEWAY_RUNTIME_STATE_DIR", str(tmp_path / "state"))
-    monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
-
+    """Return degraded_empty on CodeGraph/Alexandria timeouts and refuse unsafe launch options."""
     repo_root = tmp_path / "repo"
     _seed_test_codegraph_db(
         repo_root=repo_root,
@@ -357,82 +382,71 @@ def test_g3_fail_open_on_upstream_timeout_and_rejects_unsafe_inputs(
             raise httpx.ConnectTimeout("simulated alexandria timeout", request=request)
         return httpx.Response(status.HTTP_503_SERVICE_UNAVAILABLE)
 
-    with GatewayTestClientBuilder().with_handler(failing_handler).build_client() as client:
-        degraded = client.post(
-            _CONTEXT_PACK_URL,
-            json={
-                "goal": "Continue safely while auxiliary stores time out",
-                "writeFiles": ["app/main.py"],
-                "workspaceHostPath": str(repo_root),
-                "timeoutMs": 200,
-            },
-        )
-        assert degraded.status_code == status.HTTP_200_OK, degraded.text
-        body = degraded.json()
-        assert body["status"] == "degraded_empty"
-        assert body["codeGraphSlice"]["totalBytes"] == 0
-        assert body["alexandriaBriefSlice"]["totalBytes"] == 0
-        assert [(r["source"], r["reasonCode"]) for r in body["degradedReasons"]] == [
-            ("codegraph", "UPSTREAM_TIMEOUT"),
-            ("alexandria", "UPSTREAM_TIMEOUT"),
-        ]
+    degraded = _assemble_pack(
+        handler=failing_handler,
+        goal="Continue safely while auxiliary stores time out",
+        workspace_host_path=str(repo_root),
+        options={"writeFiles": ["app/main.py"], "timeoutMs": 200},
+    )
+    assert degraded.status == "degraded_empty"
+    assert degraded.code_graph_slice.total_bytes == 0
+    assert degraded.alexandria_brief_slice.total_bytes == 0
+    assert [(r.source, r.reason_code) for r in degraded.degraded_reasons] == [
+        ("codegraph", "UPSTREAM_TIMEOUT"),
+        ("alexandria", "UPSTREAM_TIMEOUT"),
+    ]
 
-        # Partial CodeGraph survival: real SQLite context succeeds while affected times out -> keeps signatures!
-        async def partial_timeout_codegraph(
-            *,
-            probe_kind: str,
-            db_path: Path,
-            query_tokens: tuple[str, ...],
-            seed_paths: list[str],
-            timeout_seconds: float,
-        ) -> JsonValue | None:
-            if probe_kind == "context":
-                return await asyncio.wait_for(
-                    asyncio.to_thread(
-                        console_dag_context_codegraph_app._query_codegraph_context_sync,
-                        db_path=db_path,
-                        query_tokens=query_tokens,
-                        seed_paths=seed_paths,
-                        timeout_seconds=timeout_seconds,
-                    ),
-                    timeout=timeout_seconds,
-                )
-            raise TimeoutError("affected timed out")
-
-        monkeypatch.setattr(
-            console_dag_context_codegraph_app,
-            "_run_codegraph_sqlite_probe",
-            partial_timeout_codegraph,
-        )
-        partial = client.post(
-            _CONTEXT_PACK_URL,
-            json={
-                "goal": "Partial codegraph survival check",
-                "writeFiles": ["app/main.py"],
-                "workspaceHostPath": str(repo_root),
-                "previouslyDelivered": [{"contextId": "prior-keep", "contentHash": "h1"}],
-                "timeoutMs": 300,
-            },
-        )
-        assert partial.status_code == status.HTTP_200_OK, partial.text
-        partial_body = partial.json()
-        assert partial_body["status"] == "degraded_empty"
-        assert len(partial_body["codeGraphSlice"]["signatures"]) == 1
-        assert partial_body["codeGraphSlice"]["signatures"][0]["symbolName"] == "keep_me"
-        assert partial_body["deliveredContextHashes"] == [
-            {"contextId": "prior-keep", "contentHash": "h1"}
-        ]
-
-        # Path traversal, flag injection, and out-of-budget bounds MUST fail closed with 422.
-        for bad_payload in (
-            {"goal": "x", "writeFiles": ["../etc/passwd"]},
-            {"goal": "x", "citedPaths": ["-rf"]},
-            {"goal": "x", "timeoutMs": 1_501},
-            {"goal": "x", "codeGraphByteBudget": 12_001},
-            {"goal": "x", "alexandriaRecordBudget": 9},
-        ):
-            bad_resp = client.post(_CONTEXT_PACK_URL, json=bad_payload)
-            assert bad_resp.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, (
-                bad_payload,
-                bad_resp.text,
+    # Partial CodeGraph survival: real SQLite context succeeds while affected times out -> keeps signatures!
+    async def partial_timeout_codegraph(
+        *,
+        probe_kind: str,
+        db_path: Path,
+        query_tokens: tuple[str, ...],
+        seed_paths: list[str],
+        timeout_seconds: float,
+    ) -> JsonValue | None:
+        if probe_kind == "context":
+            return await asyncio.wait_for(
+                asyncio.to_thread(
+                    console_dag_context_codegraph_app._query_codegraph_context_sync,
+                    db_path=db_path,
+                    query_tokens=query_tokens,
+                    seed_paths=seed_paths,
+                    timeout_seconds=timeout_seconds,
+                ),
+                timeout=timeout_seconds,
             )
+        raise TimeoutError("affected timed out")
+
+    monkeypatch.setattr(
+        console_dag_context_codegraph_app,
+        "_run_codegraph_sqlite_probe",
+        partial_timeout_codegraph,
+    )
+    partial = _assemble_pack(
+        handler=failing_handler,
+        goal="Partial codegraph survival check",
+        workspace_host_path=str(repo_root),
+        options={
+            "writeFiles": ["app/main.py"],
+            "previouslyDelivered": [{"contextId": "prior-keep", "contentHash": "h1"}],
+            "timeoutMs": 300,
+        },
+    )
+    assert partial.status == "degraded_empty"
+    assert [s.symbol_name for s in partial.code_graph_slice.signatures] == ["keep_me"]
+    assert [(h.context_id, h.content_hash) for h in partial.delivered_context_hashes] == [
+        ("prior-keep", "h1")
+    ]
+
+    # Path traversal, flag injection, and out-of-budget bounds MUST fail closed.
+    bad_options: tuple[JsonObject, ...] = (
+        {"writeFiles": ["../etc/passwd"]},
+        {"citedPaths": ["-rf"]},
+        {"timeoutMs": 1_501},
+        {"codeGraphByteBudget": 12_001},
+        {"alexandriaRecordBudget": 9},
+    )
+    for options in bad_options:
+        with pytest.raises(ValidationError):
+            ConsoleLaunchContextPackOptionsSchema.model_validate(options)

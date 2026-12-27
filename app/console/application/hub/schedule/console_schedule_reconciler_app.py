@@ -191,7 +191,7 @@ async def monitor_discussion_until_terminal(
     timeout_floor_seconds: float,
     max_tick_duration_seconds: int | None,
 ) -> None:
-    """Poll one Discussion until it ends, reporting RUNNING once along the way.
+    """Poll the status of one Discussion until it ends, reporting RUNNING once along the way.
 
     A changed session or workspace identity ends monitoring as DISPATCH_UNKNOWN; a Discussion
     past its runtime cap is stopped and reported as FAILED. A failed stop is repeated every
@@ -210,30 +210,36 @@ async def monitor_discussion_until_terminal(
         await asyncio.sleep(min(0.05, poll_seconds) if first_poll else poll_seconds)
         first_poll = False
         # No deadline here: an overdue Discussion still needs the full backoff to reach the stop.
-        snap = await read_with_poll_backoff(
-            read=lambda: disc_app.read_session(session_id=session_id), deadline=None
+        polled = await read_with_poll_backoff(
+            read=lambda: disc_app.read_session_status(session_id=session_id), deadline=None
         )
-        if snap.session_id != session_id or snap.workspace_id != expected_workspace_id:
-            await report_occurrence_transition(
+        running = str(polled.status) == DiscussionStatusEnum.RUNNING.value
+        if not running:
+            # The status is only a hint: the outcome comes from the whole session.
+            snap = await read_with_poll_backoff(
+                read=lambda: disc_app.read_session(session_id=session_id), deadline=None
+            )
+            if snap.session_id != session_id or snap.workspace_id != expected_workspace_id:
+                await report_occurrence_transition(
+                    database=database,
+                    orchestration_calling=orchestration_calling,
+                    occurrence_id=occurrence_id,
+                    claim_token=claim_token,
+                    report_status=ScheduleReportStatusEnum.DISPATCH_UNKNOWN,
+                    execution_id=session_id,
+                    error="Discussion source identity changed during monitoring",
+                    result_summary=None,
+                    settlement_quality=None,
+                )
+                return
+            if await report_discussion_if_terminal(
                 database=database,
                 orchestration_calling=orchestration_calling,
                 occurrence_id=occurrence_id,
                 claim_token=claim_token,
-                report_status=ScheduleReportStatusEnum.DISPATCH_UNKNOWN,
-                execution_id=session_id,
-                error="Discussion source identity changed during monitoring",
-                result_summary=None,
-                settlement_quality=None,
-            )
-            return
-        if await report_discussion_if_terminal(
-            database=database,
-            orchestration_calling=orchestration_calling,
-            occurrence_id=occurrence_id,
-            claim_token=claim_token,
-            snapshot=snap,
-        ):
-            return
+                snapshot=snap,
+            ):
+                return
         if time.monotonic() >= deadline:
             if await _stop_overdue_discussion(
                 database=database,
@@ -245,7 +251,7 @@ async def monitor_discussion_until_terminal(
             ):
                 return
             deadline = time.monotonic() + _STOP_RETRY_SECONDS
-        if not reported_running and str(snap.status) == DiscussionStatusEnum.RUNNING.value:
+        if not reported_running and running:
             await report_running_once(
                 database=database,
                 orchestration_calling=orchestration_calling,

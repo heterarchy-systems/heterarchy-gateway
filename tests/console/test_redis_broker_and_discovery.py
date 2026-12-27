@@ -11,10 +11,8 @@ import httpx
 import pytest
 
 from app.console.application import console_broker_app
-from app.console.application.hub import console_mcp_discovery_app
 from app.console.application.inner_dto.console_broker_dto import StoredBrokerSettings
 from app.console.schema.broker.console_broker_schema import BrokerSettingsResponse
-from app.console.schema.hub.console_hub_schema import McpConnectionsResponse
 from app.mixed_module.application import mixed_workspace_skills_app
 from app.mixed_module.utils.skill_catalog_scanner import (
     SkillScanOutcomeDto,
@@ -25,7 +23,6 @@ from app.shared.api_calling_box.orchestration_calling import OrchestrationCallin
 from app.shared.ingredient_element.gateway.console_hub_enums import (
     ConsoleBrokerBudgetEnum,
     ConsoleCacheKeyPrefixEnum,
-    ConsoleHubBudgetEnum,
 )
 from app.shared.ingredient_element.gateway.mixed_enums import (
     MixedCacheKeyPrefixEnum,
@@ -258,140 +255,6 @@ async def test_broker_read_cache_coalesces_polls_and_invalidates_on_probe_update
     finally:
         for sock in (sock_broker, sock_ops, sock_broker_2, sock_ops_2):
             sock.close()
-
-
-@pytest.mark.asyncio
-async def test_mcp_discovery_cache_skips_reparse_and_busts_instantly_on_file_edit(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """MCP discovery caches for 45s by stat/mtime digest and busts immediately on config edits."""
-    fake_home = tmp_path / "home"
-    codex_cfg = fake_home / ".codex" / "config.toml"
-    codex_cfg.parent.mkdir(parents=True)
-    codex_cfg.write_text(
-        '[mcp_servers.alpha]\nurl = "https://alpha.example.test/mcp"\ndescription = "Alpha v1"\n',
-        encoding="utf-8",
-    )
-    plugin_dir = fake_home / ".gemini" / "config" / "plugins" / "beta"
-    plugin_dir.mkdir(parents=True)
-    plugin_manifest = plugin_dir / "plugin.json"
-    plugin_manifest.write_text(
-        json.dumps({"name": "beta", "displayName": "Beta v1", "description": "Beta desc v1"}),
-        encoding="utf-8",
-    )
-    (plugin_dir / "mcp_config.json").write_text(
-        json.dumps({"mcpServers": {"beta": {"command": "/usr/local/bin/beta"}}}),
-        encoding="utf-8",
-    )
-    schema_dir = fake_home / ".gemini" / "antigravity" / "mcp" / "gamma_gamma"
-    schema_dir.mkdir(parents=True)
-    schema_file = schema_dir / "query.json"
-    schema_file.write_text(
-        json.dumps({"name": "gamma_query", "description": "Gamma tool v1"}),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("HOME", str(fake_home))
-
-    build_calls = 0
-    original_build = console_mcp_discovery_app.build_mcp_connections_response
-
-    def spied_build() -> McpConnectionsResponse:
-        nonlocal build_calls
-        build_calls += 1
-        return original_build()
-
-    monkeypatch.setattr(console_mcp_discovery_app, "build_mcp_connections_response", spied_build)
-
-    async with _running_redis() as (redis_url, redis_server):
-        app = (
-            GatewayTestClientBuilder()
-            .with_redis_url(redis_url)
-            .with_redis_key_prefix("t_mcp:")
-            .build_app()
-        )
-        async with (
-            app.router.lifespan_context(app),
-            httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=app),
-                base_url="http://testserver",
-            ) as client,
-        ):
-            # 1. Cold read parses disk once and stores EX 45 under mcp:discovery:<sha256>.
-            first = await client.get("/diagnostics/console/mcp-connections")
-            assert first.status_code == 200
-            assert build_calls == 1
-            assert first.json()["codex_servers"][0]["description"] == "Alpha v1"
-            mcp_keys = [
-                k
-                for k in redis_server.kv
-                if k.startswith(f"t_mcp:{ConsoleCacheKeyPrefixEnum.MCP_DISCOVERY}")
-            ]
-            assert len(mcp_keys) == 1
-            assert redis_server.ttls_sec[mcp_keys[0]] == int(
-                ConsoleHubBudgetEnum.MCP_DISCOVERY_CACHE_TTL_SECONDS
-            )
-
-            # 2. Repeated read hits Redis cache without re-parsing disk.
-            second = await client.get("/diagnostics/console/mcp-connections")
-            assert second.status_code == 200
-            assert second.json() == first.json()
-            assert build_calls == 1
-
-            # 3. Editing ~/.codex/config.toml busts cache immediately via mtime/size fingerprint.
-            codex_cfg.write_text(
-                '[mcp_servers.alpha]\nurl = "https://alpha.example.test/mcp"\n'
-                'description = "Alpha v2 updated"\n',
-                encoding="utf-8",
-            )
-            _bump_mtime(codex_cfg)
-            third = await client.get("/diagnostics/console/mcp-connections")
-            assert third.status_code == 200
-            assert build_calls == 2
-            assert third.json()["codex_servers"][0]["description"] == "Alpha v2 updated"
-
-            # 4. Editing plugin.json or schema tool json busts cache immediately too.
-            plugin_manifest.write_text(
-                json.dumps(
-                    {"name": "beta", "displayName": "Beta v2", "description": "Beta desc v2"}
-                ),
-                encoding="utf-8",
-            )
-            _bump_mtime(plugin_manifest)
-            fourth = await client.get("/diagnostics/console/mcp-connections")
-            assert fourth.status_code == 200
-            assert build_calls == 3
-            agy_by_id = {item["id"]: item for item in fourth.json()["antigravity_servers"]}
-            assert agy_by_id["beta"]["description"] == "Beta desc v2"
-
-            schema_file.write_text(
-                json.dumps({"name": "gamma_query", "description": "Gamma tool v2"}),
-                encoding="utf-8",
-            )
-            _bump_mtime(schema_file)
-            fifth = await client.get("/diagnostics/console/mcp-connections")
-            assert fifth.status_code == 200
-            assert build_calls == 4
-            agy_v5 = {item["id"]: item for item in fifth.json()["antigravity_servers"]}
-            assert "Gamma tool v2" in agy_v5["gamma"]["description"]
-
-            # 5. POST /mcp-connections writes config and evicts the previous cache key.
-            prev_keys = set(redis_server.kv)
-            upserted = await client.post(
-                "/diagnostics/console/mcp-connections",
-                json={
-                    "id": "delta",
-                    "name": "Delta",
-                    "description": "Delta MCP",
-                    "transport": "url",
-                    "endpoint": "https://delta.example.test/mcp",
-                    "auth_kind": "None",
-                    "target": "antigravity",
-                },
-            )
-            assert upserted.status_code == 200
-            assert "delta" in {item["id"] for item in upserted.json()["antigravity_servers"]}
-            assert any(k in redis_server.deleted_keys for k in prev_keys)
 
 
 @pytest.mark.asyncio

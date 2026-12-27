@@ -4,17 +4,13 @@ import os
 import sys
 from pathlib import Path
 
-from app.console.schema.hub.console_hub_schema import McpCatalogTemplate, McpConnectionItem
 from app.console.utils.json_field_utils import (
-    as_json_array,
     as_json_object,
     first_non_empty_str,
     optional_non_empty_str,
 )
 from app.shared.ingredient_element.gateway.console_hub_enums import (
     ConsoleHubBudgetEnum,
-    McpAuthKindEnum,
-    McpTransportKindEnum,
 )
 from app.shared.types.base_types import JsonObject, JsonValue
 from app.shared.types.json_contract import decode_json
@@ -136,21 +132,6 @@ def read_plugin_manifest_meta(*, plugin_dir: Path) -> tuple[str | None, str | No
     description = optional_non_empty_str(value=obj.get("description"))
     result = (display_name, description)
     return result
-
-
-def canonical_schema_server_id(*, dir_name: str) -> str:
-    """Collapse duplicated plugin_plugin schema directory names into their canonical server ID.
-
-    Args:
-        dir_name: Directory name under ~/.gemini/antigravity/mcp.
-    Return:
-        Canonical MCP server identifier.
-    """
-    if "_" in dir_name:
-        left, _, right = dir_name.partition("_")
-        if left and left == right:
-            return left
-    return dir_name
 
 
 def find_matching_schema_dir(*, server_id: str) -> Path | None:
@@ -293,88 +274,3 @@ def extract_mcp_description(
         return transport_label
     fallback = f"MCP ({server_id})"
     return fallback
-
-
-def parse_mcp_transport_and_endpoint(
-    *,
-    entry: JsonObject,
-    fallback_endpoint: str,
-    fallback_transport: str = McpTransportKindEnum.STDIO.value,
-) -> tuple[str, str]:
-    """Extract transport and endpoint dynamically from a raw MCP config entry.
-
-    Args:
-        entry: Raw MCP server configuration dictionary.
-        fallback_endpoint: Fallback endpoint when neither url nor command is set.
-        fallback_transport: Fallback transport when neither url nor command is set.
-    Return:
-        Tuple of (transport, endpoint).
-    """
-    url_val = first_non_empty_str(values=(entry.get("url"), entry.get("serverUrl")))
-    if url_val is not None:
-        return (McpTransportKindEnum.HTTP.value, url_val)
-    cmd_val = optional_non_empty_str(value=entry.get("command"))
-    if cmd_val is not None:
-        args_val = as_json_array(value=entry.get("args"))
-        arg_parts: list[str] = []
-        if args_val is not None:
-            for arg_item in args_val:
-                cleaned_arg = optional_non_empty_str(value=arg_item)
-                if cleaned_arg is not None:
-                    arg_parts.append(cleaned_arg)
-        args_str = " ".join(arg_parts)
-        return (McpTransportKindEnum.STDIO.value, f"{cmd_val} {args_str}".strip())
-    return (fallback_transport, fallback_endpoint)
-
-
-def build_mcp_catalog(
-    *,
-    codex_items: list[McpConnectionItem],
-    agy_items: list[McpConnectionItem],
-) -> list[McpCatalogTemplate]:
-    """Build the MCP catalog dynamically from discovered Codex and Antigravity servers.
-
-    Args:
-        codex_items: Discovered Codex MCP servers.
-        agy_items: Discovered Antigravity MCP servers.
-    Return:
-        List of McpCatalogTemplate entries derived from actual configurations.
-    """
-    codex_by_lower = {item.id.lower(): item for item in codex_items}
-    agy_by_lower = {item.id.lower(): item for item in agy_items}
-    ordered_keys: list[str] = []
-    for item in [*codex_items, *agy_items]:
-        lowered = item.id.lower()
-        if lowered not in ordered_keys:
-            ordered_keys.append(lowered)
-
-    result: list[McpCatalogTemplate] = []
-    for key in ordered_keys:
-        codex_item = codex_by_lower.get(key)
-        agy_item = agy_by_lower.get(key)
-        primary = codex_item or agy_item
-        if primary is None:
-            continue
-        description = (
-            primary.description
-            if primary.description
-            else (agy_item.description if agy_item is not None else "")
-        )
-        auth_kind = (
-            McpAuthKindEnum.HTTP.value
-            if primary.transport == McpTransportKindEnum.HTTP.value
-            else McpAuthKindEnum.NONE.value
-        )
-        result.append(
-            McpCatalogTemplate(
-                id=primary.id,
-                name=primary.name,
-                description=description,
-                transport=primary.transport,
-                endpoint=primary.endpoint,
-                auth_kind=auth_kind,
-                connected_codex=(codex_item is not None and codex_item.enabled),
-                connected_antigravity=(agy_item is not None and agy_item.enabled),
-            )
-        )
-    return result

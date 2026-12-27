@@ -16,6 +16,7 @@ from app.console.application.hub.console_schedule_receipt_app import claim_sched
 from app.console.application.hub.console_scheduled_run_app import load_pending_occurrences
 from app.console.application.hub.schedule.console_schedule_continuity_app import (
     ScheduledRunContext,
+    bound_result_summary,
     inject_prior_summary_prefix,
     load_prior_occurrence_context,
     merge_scheduled_skills,
@@ -189,7 +190,6 @@ async def _execute_claimed_chat(
     )
     status_val = str(response.execution_status)
     code_val = str(response.error_code) if response.error_code is not None else None
-    max_chars = int(ScheduleBudgetEnum.RESULT_SUMMARY_MAX_CHARS)
     if (
         status_val == ConsoleChatExecutionStatusEnum.UNAVAILABLE.value
         or code_val in UNCERTAIN_CHAT_ERRORS
@@ -200,7 +200,7 @@ async def _execute_claimed_chat(
     elif status_val == ConsoleChatExecutionStatusEnum.COMPLETED.value and code_val is None:
         chat_status = ScheduleReportStatusEnum.COMPLETED
         chat_error = None
-        chat_summary = response.reply.strip()[:max_chars] or None
+        chat_summary = bound_result_summary(text=response.reply)
     else:
         chat_status = ScheduleReportStatusEnum.FAILED
         chat_error = code_val or f"Chat ended as {status_val}"

@@ -9,10 +9,6 @@ from fastapi import status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.console.application.hub.console_mcp_discovery_app import (
-    compute_mcp_discovery_cache_key,
-    evict_mcp_discovery_cache,
-)
 from app.console.application.mcp_registry.cli_sync.console_mcp_cli_file_writers import (
     apply_cli_sync_mutations_sync,
     matching_mcp_table_keys,
@@ -53,7 +49,6 @@ from app.console.utils.mcp_parser_utils import (
 )
 from app.shared.exception import BaseExcept
 from app.shared.ingredient_element.gateway.console_mcp_registry_enums import McpScopeEnum
-from app.shared.redis.redis_store import RedisCacheStore
 from app.shared.types.base_types import JsonObject
 from app.shared.utils.file_safety import is_non_symlink_directory
 
@@ -337,7 +332,6 @@ async def read_mcp_cli_sync_overview(
 async def sync_mcp_server_to_clis(
     *,
     session: AsyncSession,
-    cache_store: RedisCacheStore,
     server_id: str,
     request: SyncMcpServerCliTargetsRequest,
 ) -> McpCliSyncOverviewResponse:
@@ -345,7 +339,6 @@ async def sync_mcp_server_to_clis(
 
     Args:
         session: Open async console database session.
-        cache_store: Shared RedisCacheStore whose MCP discovery cache is evicted on write.
         server_id: URL path MCP server identifier slug.
         request: Validated CLI targets to connect and/or disconnect plus optional workspaceId.
     Return:
@@ -370,7 +363,6 @@ async def sync_mcp_server_to_clis(
             if binding.canonical_workspace_id in bound_ws_set or binding.project_id in bound_ws_set
         )
     )
-    previous_key = await asyncio.to_thread(compute_mcp_discovery_cache_key)
     await asyncio.to_thread(
         apply_cli_sync_mutations_sync,
         server=server,
@@ -378,6 +370,5 @@ async def sync_mcp_server_to_clis(
         connect_clis=tuple(str(item) for item in request.connect_clis),
         disconnect_clis=tuple(str(item) for item in request.disconnect_clis),
     )
-    await evict_mcp_discovery_cache(cache_store=cache_store, previous_key=previous_key)
     result = await read_mcp_cli_sync_overview(session=session, workspace_id=request.workspace_id)
     return result

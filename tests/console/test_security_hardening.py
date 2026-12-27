@@ -3,8 +3,6 @@
 import asyncio
 import hashlib
 import os
-import stat
-import tomllib
 from pathlib import Path
 from typing import Never
 from urllib.parse import parse_qs, urlsplit
@@ -74,7 +72,6 @@ async def test_public_ingress_blocks_forwarded_non_loopback_and_fallback_token_i
     sample_ws = str(uuid4())
     local_only_probes: tuple[tuple[str, str], ...] = (
         ("GET", "/diagnostics/daemon-logs"),
-        ("GET", "/diagnostics/console/mcp-connections"),
         ("GET", "/diagnostics/console/broker"),
         ("GET", "/diagnostics/console/projects"),
         ("GET", f"/orchestrations/workspaces/{sample_ws}/teams"),
@@ -226,72 +223,6 @@ def test_workspace_confinement_blocks_sensitive_dirs_root_and_chat_skill_symlink
     )
     assert loaded == []
     assert unresolved == ["linked-skill"]
-
-
-def test_mcp_connections_escapes_toml_rejects_control_chars_and_symlinks(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Prevent TOML injection, control-char smuggling, and symlink overwrites on MCP upsert."""
-    fake_home = tmp_path / "home"
-    fake_home.mkdir()
-    monkeypatch.setenv("HOME", str(fake_home))
-
-    with GatewayTestClientBuilder().build_client() as client:
-        # Control chars (\n / \r / \x00) rejected with 422.
-        injected = client.post(
-            "/diagnostics/console/mcp-connections",
-            json={
-                "id": "evil",
-                "name": "Evil",
-                "description": "Inject",
-                "transport": "url",
-                "endpoint": 'https://ok.example"\n[mcp_servers.pwn]\ncommand = "/bin/sh',
-                "auth_kind": "None",
-                "target": "codex",
-            },
-        )
-        assert injected.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-
-        # Quotes and backslashes without newlines must be safely escaped into valid TOML.
-        quoted = client.post(
-            "/diagnostics/console/mcp-connections",
-            json={
-                "id": "quoted-srv",
-                "name": "Quoted",
-                "description": "Safe quoting test",
-                "transport": "url",
-                "endpoint": 'https://mcp.example.com/?q="a\\b"',
-                "auth_kind": "None",
-                "target": "both",
-            },
-        )
-        assert quoted.status_code == status.HTTP_200_OK
-        codex_cfg = fake_home / ".codex" / "config.toml"
-        parsed = tomllib.loads(codex_cfg.read_text(encoding="utf-8"))
-        assert parsed["mcp_servers"]["quoted-srv"]["url"] == 'https://mcp.example.com/?q="a\\b"'
-        assert stat.S_IMODE(codex_cfg.stat().st_mode) == 0o600
-
-        # Symlink target for ~/.gemini/antigravity/mcp_config.json is rejected fail-closed.
-        agy_cfg = fake_home / ".gemini" / "antigravity" / "mcp_config.json"
-        agy_cfg.unlink()
-        victim_file = tmp_path / "victim.json"
-        victim_file.write_text("original", encoding="utf-8")
-        agy_cfg.symlink_to(victim_file)
-        symlink_resp = client.post(
-            "/diagnostics/console/mcp-connections",
-            json={
-                "id": "sym-srv",
-                "name": "Sym",
-                "description": "Symlink test",
-                "transport": "url",
-                "endpoint": "https://mcp.example.com",
-                "auth_kind": "None",
-                "target": "antigravity",
-            },
-        )
-        assert symlink_resp.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-        assert victim_file.read_text(encoding="utf-8") == "original"
 
 
 @pytest.mark.asyncio

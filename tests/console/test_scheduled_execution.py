@@ -13,7 +13,7 @@ import httpx
 import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
-from sqlalchemy import text
+from sqlalchemy import select, text
 
 from app.console.application.dag_run.console_dag_run_context_app import expected_forge_locator
 from app.console.application.hub.schedule import console_schedule_reconciler_app
@@ -22,8 +22,6 @@ from app.console.application.hub.schedule.console_schedule_dag_launch_app import
 )
 from app.console.database.console_hub_orm import ScheduledOccurrenceORM, ScheduleORM
 from app.console.schema.hub.console_schedule_schema import (
-    ClaimScheduleOccurrenceResponse,
-    PendingScheduleRunsResponse,
     ScheduledOccurrenceItem,
     SchedulesResponse,
 )
@@ -36,16 +34,21 @@ from app.shared.ingredient_element.gateway.console_chat_enums import (
 )
 from app.shared.types.base_types import JsonObject
 from tests.console.discussion_wire_builder import session_wire
+from tests.console.schedule_receipt_driver import (
+    ClaimedOccurrence,
+    claim_occurrence,
+    no_upstream,
+    pending_runs,
+)
 from tests.orchestration.test_dag_run_routes import member_payload, run_payload
 from tests.shared.console_test_helpers import forge_failure_reply
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
 from tests.shared.scheduled_test_builder import ScheduledTestBuilder, build_dag_action_json
 
 _SCHEDULES = "/diagnostics/console/schedules"
-_RUNS = "/diagnostics/console/schedule-runs"
 
 
-def test_manual_admission_replay_and_racing_desktops_grant_only_once(tmp_path: Path) -> None:
+def test_manual_admission_replay_and_racing_executors_grant_only_once(tmp_path: Path) -> None:
     builder = ScheduledTestBuilder(root=tmp_path)
     with builder.client() as client:
         response = client.post(_SCHEDULES, json=builder.request(due_ms=now_epoch_ms() + 86_400_000))
@@ -66,29 +69,19 @@ def test_manual_admission_replay_and_racing_desktops_grant_only_once(tmp_path: P
         )
         assert repeated_occurrence is not None
         assert repeated_occurrence.occurrence_id == occurrence.occurrence_id
-        pending = PendingScheduleRunsResponse.model_validate_json(
-            client.get(f"{_RUNS}/pending").content
-        )
-        assert len(pending.runs) == 1
-        assert pending.runs[0].workspace_id is None
+        [pending] = pending_runs(builder=builder)
+        assert pending.workspace_id is None
 
-        claim_path = f"{_RUNS}/{occurrence.occurrence_id}/claim"
+        occurrence_id = occurrence.occurrence_id
         with ThreadPoolExecutor(max_workers=2) as pool:
             futures = [
-                pool.submit(client.post, claim_path, json={"executor_id": str(uuid4())})
+                pool.submit(claim_occurrence, builder=builder, occurrence_id=occurrence_id)
                 for _ in range(2)
             ]
-            claims = []
-            for future in futures:
-                claim_response = future.result()
-                assert claim_response.status_code == status.HTTP_200_OK, claim_response.text
-                claims.append(
-                    ClaimScheduleOccurrenceResponse.model_validate_json(claim_response.content)
-                )
+            claims = [future.result() for future in futures]
         assert sum(claim.claimed for claim in claims) == 1
         assert sum(claim.claim_token is not None for claim in claims) == 1
-        replay = client.post(claim_path, json={"executor_id": str(uuid4())})
-        assert not ClaimScheduleOccurrenceResponse.model_validate_json(replay.content).claimed
+        assert not claim_occurrence(builder=builder, occurrence_id=occurrence_id).claimed
 
 
 def test_completed_requires_exact_source_receipt_and_cannot_be_downgraded(tmp_path: Path) -> None:
@@ -105,39 +98,28 @@ def test_completed_requires_exact_source_receipt_and_cannot_be_downgraded(tmp_pa
             SchedulesResponse.model_validate_json(admitted.content).schedules[0].last_occurrence
         )
         assert occurrence is not None
-        claim_response = client.post(
-            f"{_RUNS}/{occurrence.occurrence_id}/claim", json={"executor_id": str(uuid4())}
+        claimed = ClaimedOccurrence(
+            builder=builder, occurrence_id=occurrence.occurrence_id, handler=no_upstream
         )
-        claim = ClaimScheduleOccurrenceResponse.model_validate_json(claim_response.content)
-        assert claim.claimed and claim.claim_token is not None
-        report_path = f"{_RUNS}/{occurrence.occurrence_id}/report"
-        report = {
-            "claim_token": claim.claim_token,
-            "status": "completed",
-            "execution_id": "invented-turn",
-            "error": None,
-            "result_summary": None,
-            "settlement_quality": None,
-        }
-        assert client.post(report_path, json=report).status_code == status.HTTP_409_CONFLICT
+
+        def completed(execution_id: str) -> ScheduledOccurrenceItem | None:
+            return claimed.report(report_status="completed", execution_id=execution_id, error=None)
+
+        assert completed("invented-turn") is None
         unrelated = asyncio.run(
             builder.persist_receipt(thread_id="another-thread", error_code=None)
         )
-        report["execution_id"] = unrelated
-        assert client.post(report_path, json=report).status_code == status.HTTP_409_CONFLICT
+        assert completed(unrelated) is None
         turn_id = asyncio.run(
             builder.persist_receipt(
                 error_code=None,
             )
         )
-        report["execution_id"] = turn_id
-        completed = client.post(report_path, json=report)
-        assert completed.status_code == status.HTTP_200_OK, completed.text
-        result = ScheduledOccurrenceItem.model_validate_json(completed.content)
+        result = completed(turn_id)
+        assert result is not None
         assert result.status == "completed" and result.execution_id == turn_id
-        assert client.post(report_path, json=report).status_code == status.HTTP_200_OK
-        report["status"] = "running"
-        assert client.post(report_path, json=report).status_code == status.HTTP_409_CONFLICT
+        assert completed(turn_id) == result
+        assert claimed.report(report_status="running", execution_id=turn_id, error=None) is None
 
 
 def test_unknown_outcome_blocks_new_manual_occurrence_across_restart(tmp_path: Path) -> None:
@@ -154,30 +136,21 @@ def test_unknown_outcome_blocks_new_manual_occurrence_across_restart(tmp_path: P
             SchedulesResponse.model_validate_json(admitted.content).schedules[0].last_occurrence
         )
         assert occurrence is not None
-        claim = ClaimScheduleOccurrenceResponse.model_validate_json(
-            client.post(
-                f"{_RUNS}/{occurrence.occurrence_id}/claim", json={"executor_id": str(uuid4())}
-            ).content
+        claimed = ClaimedOccurrence(
+            builder=builder, occurrence_id=occurrence.occurrence_id, handler=no_upstream
         )
-        assert claim.claim_token is not None
         uncertain_turn = asyncio.run(
             builder.persist_receipt(
                 execution_status=ConsoleChatExecutionStatusEnum.FAILED,
                 error_code=ConsoleChatErrorCodeEnum.CLI_TIMEOUT,
             )
         )
-        reported = client.post(
-            f"{_RUNS}/{occurrence.occurrence_id}/report",
-            json={
-                "claim_token": claim.claim_token,
-                "status": "dispatch_unknown",
-                "execution_id": uncertain_turn,
-                "error": "Reply was lost after sending",
-                "result_summary": None,
-                "settlement_quality": None,
-            },
+        reported = claimed.report(
+            report_status="dispatch_unknown",
+            execution_id=uncertain_turn,
+            error="Reply was lost after sending",
         )
-        assert reported.status_code == status.HTTP_200_OK, reported.text
+        assert reported is not None
     with builder.client() as restarted:
         rows = SchedulesResponse.model_validate_json(restarted.get(_SCHEDULES).content).schedules
         assert rows[0].last_occurrence is not None
@@ -188,9 +161,7 @@ def test_unknown_outcome_blocks_new_manual_occurrence_across_restart(tmp_path: P
             ).status_code
             == status.HTTP_409_CONFLICT
         )
-        assert not PendingScheduleRunsResponse.model_validate_json(
-            restarted.get(f"{_RUNS}/pending").content
-        ).runs
+        assert pending_runs(builder=builder) == []
 
 
 def test_once_due_and_pause_do_not_grant_an_early_or_paused_execution(tmp_path: Path) -> None:
@@ -205,18 +176,14 @@ def test_once_due_and_pause_do_not_grant_an_early_or_paused_execution(tmp_path: 
         assert asyncio.run(builder.admit(now_ms=due - 1)) == 0
         assert asyncio.run(builder.admit(now_ms=due)) == 1
         assert asyncio.run(builder.admit(now_ms=due + 60_000)) == 0
-        pending = PendingScheduleRunsResponse.model_validate_json(
-            client.get(f"{_RUNS}/pending").content
-        )
-        assert len(pending.runs) == 1
-        occurrence_id = pending.runs[0].occurrence.occurrence_id
+        [pending] = pending_runs(builder=builder)
         assert (
             client.patch(f"{_SCHEDULES}/{schedule_id}", json={"enabled": False}).status_code
             == status.HTTP_200_OK
         )
-        claim = client.post(f"{_RUNS}/{occurrence_id}/claim", json={"executor_id": str(uuid4())})
-        assert claim.status_code == status.HTTP_200_OK, claim.text
-        assert not ClaimScheduleOccurrenceResponse.model_validate_json(claim.content).claimed
+        assert not claim_occurrence(
+            builder=builder, occurrence_id=pending.occurrence.occurrence_id
+        ).claimed
         assert (
             client.post(
                 f"{_SCHEDULES}/{schedule_id}/run-now", json={"request_id": str(uuid4())}
@@ -255,10 +222,7 @@ def test_two_timer_instances_admit_only_one_due_occurrence(tmp_path: Path) -> No
         created = client.post(_SCHEDULES, json=builder.request(due_ms=due))
         assert created.status_code == status.HTTP_200_OK, created.text
         assert sum(asyncio.run(concurrent_ticks())) == 1
-        pending = PendingScheduleRunsResponse.model_validate_json(
-            client.get(f"{_RUNS}/pending").content
-        )
-        assert len(pending.runs) == 1
+        assert len(pending_runs(builder=builder)) == 1
 
 
 @pytest.mark.parametrize(
@@ -342,36 +306,21 @@ def test_discussion_reports_follow_real_source_lifecycle(
             SchedulesResponse.model_validate_json(admitted.content).schedules[0].last_occurrence
         )
         assert occurrence is not None
-        claim = ClaimScheduleOccurrenceResponse.model_validate_json(
-            client.post(
-                f"{_RUNS}/{occurrence.occurrence_id}/claim", json={"executor_id": str(uuid4())}
-            ).content
+        claimed = ClaimedOccurrence(
+            builder=builder, occurrence_id=occurrence.occurrence_id, handler=handler
         )
-        assert claim.claimed and claim.claim_token is not None
-        report_path = f"{_RUNS}/{occurrence.occurrence_id}/report"
-        report = {
-            "claim_token": claim.claim_token,
-            "status": "run_created",
-            "execution_id": "scheduled-discussion-source",
-            "error": None,
-            "result_summary": None,
-            "settlement_quality": None,
-        }
-        started = client.post(report_path, json=report)
-        assert started.status_code == status.HTTP_200_OK, started.text
-        report["status"] = "completed"
-        assert client.post(report_path, json=report).status_code == status.HTTP_409_CONFLICT
-        report["status"] = "running"
-        running = client.post(report_path, json=report)
-        assert running.status_code == status.HTTP_200_OK, running.text
+
+        def report(report_status: str) -> ScheduledOccurrenceItem | None:
+            return claimed.report(
+                report_status=report_status, execution_id="scheduled-discussion-source", error=None
+            )
+
+        assert report("run_created") is not None
+        assert report("completed") is None
+        assert report("running") is not None
         source["status"] = terminal_source_status
-        report["status"] = terminal_report_status
-        ended = client.post(report_path, json=report)
-        assert ended.status_code == status.HTTP_200_OK, ended.text
-        assert (
-            ScheduledOccurrenceItem.model_validate_json(ended.content).status
-            == terminal_report_status
-        )
+        ended = report(terminal_report_status)
+        assert ended is not None and ended.status == terminal_report_status
 
 
 def test_missed_cron_ticks_coalesce_without_hiding_unresolved_run(
@@ -402,10 +351,7 @@ def test_missed_cron_ticks_coalesce_without_hiding_unresolved_run(
         assert latest.next_run_at_ms is not None and latest.next_run_at_ms > next_delayed_tick
         assert latest.last_occurrence is not None
         assert latest.last_occurrence.occurrence_id == original_occurrence_id
-        pending = PendingScheduleRunsResponse.model_validate_json(
-            client.get(f"{_RUNS}/pending").content
-        )
-        assert len(pending.runs) == 1
+        assert len(pending_runs(builder=builder)) == 1
 
 
 def test_dag_receipts_use_source_snapshot_and_do_not_confuse_active_with_running(
@@ -496,31 +442,19 @@ def test_dag_receipts_use_source_snapshot_and_do_not_confuse_active_with_running
             SchedulesResponse.model_validate_json(admitted.content).schedules[0].last_occurrence
         )
         assert occurrence is not None
-        claim = ClaimScheduleOccurrenceResponse.model_validate_json(
-            client.post(
-                f"{_RUNS}/{occurrence.occurrence_id}/claim", json={"executor_id": str(uuid4())}
-            ).content
+        claimed = ClaimedOccurrence(
+            builder=builder, occurrence_id=occurrence.occurrence_id, handler=handler
         )
-        assert claim.claimed and claim.claim_token is not None
-        report_path = f"{_RUNS}/{occurrence.occurrence_id}/report"
-        report = {
-            "claim_token": claim.claim_token,
-            "status": "run_created",
-            "execution_id": run_id,
-            "error": None,
-            "result_summary": None,
-            "settlement_quality": None,
-        }
-        started = client.post(report_path, json=report)
-        assert started.status_code == status.HTTP_200_OK, started.text
-        report["status"] = "running"
-        assert client.post(report_path, json=report).status_code == status.HTTP_409_CONFLICT
-        report["status"] = "completed"
-        assert client.post(report_path, json=report).status_code == status.HTTP_409_CONFLICT
+
+        def report(report_status: str) -> ScheduledOccurrenceItem | None:
+            return claimed.report(report_status=report_status, execution_id=run_id, error=None)
+
+        assert report("run_created") is not None
+        assert report("running") is None
+        assert report("completed") is None
         source_state[0] = "SETTLED"
-        completed = client.post(report_path, json=report)
-        assert completed.status_code == status.HTTP_200_OK, completed.text
-        assert ScheduledOccurrenceItem.model_validate_json(completed.content).status == "completed"
+        completed = report("completed")
+        assert completed is not None and completed.status == "completed"
 
 
 @pytest.mark.parametrize("case", ["seoul", "spring_gap", "fall_fold"])
@@ -571,9 +505,28 @@ def _wait_for_terminal_occurrence(
     raise AssertionError("Timed out waiting for background schedule daemon to reach terminal state")
 
 
+def _assert_stored_summary_says_it_was_cut(*, builder: ScheduledTestBuilder, full: str) -> None:
+    """Check the stored summary, not the preview in the schedule list."""
+
+    async def read() -> str | None:
+        database = builder.database()
+        try:
+            async with database.create_session() as session:
+                return await session.scalar(select(ScheduledOccurrenceORM.result_summary))
+        finally:
+            await database.dispose()
+
+    stored = asyncio.run(read())
+    assert stored is not None and len(stored) <= 32_768
+    kept, _, mark = stored.rpartition("\n")
+    assert full.startswith(kept)
+    assert mark == f"[저장 한도로 잘림: 전체 {len(full)}자 중 앞 {len(kept)}자만 남김]"
+
+
 def test_daemon_executes_scheduled_chat_without_desktop_client(tmp_path: Path) -> None:
     builder = ScheduledTestBuilder(root=tmp_path)
     runner_calls: list[JsonObject] = []
+    reply = "Executed directly by Gateway daemon " + "가" * 40_000
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.method == "POST" and request.url.path == "/v1/runs":
@@ -584,7 +537,7 @@ def test_daemon_executes_scheduled_chat_without_desktop_client(tmp_path: Path) -
                 json={
                     "run_id": body["run_id"],
                     "execution_status": "completed",
-                    "reply": "Executed directly by Gateway daemon",
+                    "reply": reply,
                     "latency_ms": 9,
                 },
             )
@@ -607,7 +560,8 @@ def test_daemon_executes_scheduled_chat_without_desktop_client(tmp_path: Path) -
         assert len(runner_calls) == 1
         history = client.get("/diagnostics/console/chat/scheduled-thread")
         assert history.status_code == status.HTTP_200_OK
-        assert "Executed directly by Gateway daemon" in history.text
+        assert reply in history.text
+        _assert_stored_summary_says_it_was_cut(builder=builder, full=reply)
 
 
 @pytest.mark.parametrize(
@@ -615,6 +569,7 @@ def test_daemon_executes_scheduled_chat_without_desktop_client(tmp_path: Path) -
     [
         ("ends_in_time", "completed", 0),
         ("one_read_fails", "completed", 0),
+        ("resumed_after_status_said_ended", "completed", 0),
         ("overdue", "failed", 1),
         ("overdue_first_stop_fails", "failed", 2),
         ("completed_as_stop_arrives", "completed", 1),
@@ -636,8 +591,29 @@ def test_daemon_executes_scheduled_discussion_without_desktop_client(
     ended_status = "partial" if expected_status == "failed" else "completed"
     builder = ScheduledTestBuilder(root=tmp_path)
     session_id = "disc-daemon-01"
-    poll_count = [0]
+    status_polls = [0]
+    reads_while_running = [0]
     stops: list[float] = []
+
+    conclusion = "Moderator conclusion " + "나" * 40_000
+    conclusion_turn: JsonObject = {
+        "turnSeq": 1,
+        "role": "moderator",
+        "model": "gpt-6.2-astra",
+        "text": conclusion,
+        "reasoningSummary": None,
+        "jobId": "job-1",
+        "roundIndex": 1,
+        "stepLabel": None,
+        "isSteering": False,
+        "events": [],
+        "latencyMs": 10,
+        "createdAtMs": now_epoch_ms(),
+    }
+
+    def source_status() -> str:
+        ended = len(stops) == expected_stops if overdue else status_polls[0] >= 2
+        return ended_status if ended else "running"
 
     def handler(request: httpx.Request) -> httpx.Response:
         now_ms = now_epoch_ms()
@@ -659,20 +635,26 @@ def test_daemon_executes_scheduled_discussion_without_desktop_client(
             doc["updatedAtMs"] = now_ms
             return httpx.Response(status.HTTP_201_CREATED, json=doc)
         if request.method == "GET" and request.url.path == f"/v1/discussions/{session_id}":
-            poll_count[0] += 1
-            # Reads 1 and 2 confirm the RUN_CREATED and RUNNING reports; read 3 is the monitor's.
-            if scenario == "one_read_fails" and poll_count[0] == 3:
-                return httpx.Response(status.HTTP_503_SERVICE_UNAVAILABLE, json={"code": "DOWN"})
             doc = session_wire(session_id=session_id)
             doc["workspaceId"] = None
             doc["workspaceName"] = "General"
-            if overdue and len(stops) == expected_stops:
-                doc["status"] = ended_status
-            else:
-                doc["status"] = "completed" if poll_count[0] >= 3 and not overdue else "running"
+            doc["status"] = source_status()
+            if scenario == "ends_in_time":
+                doc["turns"] = [conclusion_turn]
+            reads_while_running[0] += doc["status"] == "running"
             doc["createdAtMs"] = now_ms
             doc["updatedAtMs"] = now_ms
             return httpx.Response(status.HTTP_200_OK, json=doc)
+        if request.method == "GET" and request.url.path == f"/v1/discussions/{session_id}/status":
+            status_polls[0] += 1
+            if scenario == "one_read_fails" and status_polls[0] == 1:
+                return httpx.Response(status.HTTP_503_SERVICE_UNAVAILABLE, json={"code": "DOWN"})
+            resumed = scenario == "resumed_after_status_said_ended" and status_polls[0] == 1
+            polled_status = "completed" if resumed else source_status()
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={"sessionId": session_id, "revision": 1, "status": polled_status},
+            )
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
 
     payload = builder.request(due_ms=now_epoch_ms() + 86_400_000)
@@ -731,9 +713,15 @@ def test_daemon_executes_scheduled_discussion_without_desktop_client(
         assert str(final.status) == expected_status, final.error
         assert final.execution_id == session_id
         assert len(stops) == expected_stops
+        # Two reads confirm the RUN_CREATED and RUNNING reports; one more checks a false end.
+        # A report would add a read of its own, so the count also proves that none was made.
+        false_ends = int(scenario == "resumed_after_status_said_ended")
+        assert reads_while_running[0] == 2 + false_ends
         assert all(later - earlier >= stop_retry_seconds for earlier, later in pairwise(stops))
         if expected_status == "failed":
             assert final.error is not None and "max tick duration" in final.error
+        if scenario == "ends_in_time":
+            _assert_stored_summary_says_it_was_cut(builder=builder, full=conclusion)
 
 
 def test_daemon_executes_readonly_and_write_dags_with_scope_checks_only(
@@ -1211,7 +1199,7 @@ def test_thin_scheduled_dag_executor_maps_styles_slots_and_terminal_states(
         assert created.status_code == status.HTTP_200_OK, created.text
         sched_id = SchedulesResponse.model_validate_json(created.content).schedules[0].schedule_id
         client.post(f"{_SCHEDULES}/{sched_id}/run-now", json={"request_id": str(uuid4())})
-        final = _wait_for_terminal_occurrence(client=client)
+        final = _wait_for_terminal_occurrence(client=client, timeout_seconds=10.0)
         assert str(final.status) == expected_occurrence_status, (case_id, final.error)
         assert final.execution_id == run_id
 
@@ -1279,13 +1267,10 @@ def test_invalid_stored_action_is_blocked_without_hiding_other_pending_occurrenc
             )
             assert created.status_code == status.HTTP_200_OK, created.text
         assert asyncio.run(builder.admit(now_ms=due_ms)) == 2
-        path = f"{_RUNS}/pending"
-        runs = PendingScheduleRunsResponse.model_validate_json(client.get(path).content).runs
+        runs = pending_runs(builder=builder)
         assert len(runs) == 2
         asyncio.run(_corrupt(ScheduledOccurrenceORM, runs[0].occurrence.occurrence_id))
-        remaining = client.get(path)
-        assert remaining.status_code == status.HTTP_200_OK, remaining.text
-        assert PendingScheduleRunsResponse.model_validate_json(remaining.content).runs == runs[1:]
+        assert pending_runs(builder=builder) == runs[1:]
         schedules = SchedulesResponse.model_validate_json(client.get(_SCHEDULES).content).schedules
         statuses = {
             row.last_occurrence.occurrence_id: str(row.last_occurrence.status)

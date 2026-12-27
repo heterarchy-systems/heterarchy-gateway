@@ -389,7 +389,7 @@ async def monitor_scheduled_dag_until_terminal(
     settlement_quality: SettlementQualityEnum | None = None
     reported_running = initially_reported_running
     run_app = DagRunApplication(calling=orchestration_calling)
-    poll_interval = max(0.05, int(ScheduleBudgetEnum.DISCUSSION_MONITOR_INTERVAL_MS) / 1000.0)
+    poll_interval = max(0.05, int(ScheduleBudgetEnum.DAG_MONITOR_INTERVAL_MS) / 1000.0)
     deadline = time.monotonic() + scheduled_run_max_runtime_seconds(
         timeout_floor_seconds=timeout_floor_seconds,
         max_tick_duration_seconds=max_tick_duration_seconds,

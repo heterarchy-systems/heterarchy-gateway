@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import stat
 import tomllib
 from collections.abc import Sequence
 from pathlib import Path
@@ -211,6 +212,7 @@ def test_cli_status_and_three_cli_sync_preserve_keys_and_reject_invalid_requests
         },
     )
 
+    quoted_args = ["--mode", 'say "a\\b"']
     ws_id = "33333333-3333-4333-8333-333333333333"
     with GatewayTestClientBuilder().build_client() as client:
         canonical_ws = register_console_project(
@@ -225,7 +227,7 @@ def test_cli_status_and_three_cli_sync_preserve_keys_and_reject_invalid_requests
             payload=_mcp_payload(
                 server_id="ws-tool",
                 command=str(ws_bin),
-                args=["--mode", "fast"],
+                args=quoted_args,
                 env_keys=["WS_API_KEY"],
                 scope="workspace",
                 workspace_ids=[canonical_ws],
@@ -306,9 +308,10 @@ def test_cli_status_and_three_cli_sync_preserve_keys_and_reject_invalid_requests
             json={"connectClis": ["codex", "claude", "gemini"], "workspaceId": canonical_ws},
         )
         assert sync_ws.status_code == status.HTTP_200_OK, sync_ws.text
+        assert stat.S_IMODE(codex_cfg.stat().st_mode) == 0o600
         assert tomllib.loads(codex_cfg.read_text(encoding="utf-8"))["mcp_servers"]["ws-tool"] == {
             "command": str(ws_bin),
-            "args": ["--mode", "fast"],
+            "args": quoted_args,
             "env_vars": ["WS_API_KEY"],
         }
         claude_ws = json.loads(claude_cfg.read_text(encoding="utf-8"))
@@ -318,7 +321,7 @@ def test_cli_status_and_three_cli_sync_preserve_keys_and_reject_invalid_requests
         assert proj_entry["mcpServers"]["ws-tool"] == {
             "type": "stdio",
             "command": str(ws_bin),
-            "args": ["--mode", "fast"],
+            "args": quoted_args,
         }
 
         for sid in ("alpha", "ws-tool"):
@@ -351,6 +354,19 @@ def test_cli_status_and_three_cli_sync_preserve_keys_and_reject_invalid_requests
         )
         assert missing.status_code == status.HTTP_404_NOT_FOUND
         assert missing.json()["code"] == "MCP_SERVER_NOT_FOUND"
+
+        # A linked config file is refused, and the file behind the link stays as it was.
+        for cli, cfg_path in (("codex", codex_cfg), ("claude", claude_cfg), ("gemini", agy_cfg)):
+            victim = tmp_path / f"{cli}-victim"
+            victim.write_bytes(cfg_path.read_bytes())
+            before = victim.read_bytes()
+            cfg_path.unlink()
+            cfg_path.symlink_to(victim)
+            linked = client.post(
+                "/diagnostics/console/mcp-registry/alpha/cli-sync", json={"connectClis": [cli]}
+            )
+            assert linked.status_code == status.HTTP_400_BAD_REQUEST, linked.text
+            assert cfg_path.is_symlink() and victim.read_bytes() == before
 
 
 def test_preflight_auto_syncs_runner_returns_tool_names_and_keeps_probe_locked(

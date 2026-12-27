@@ -761,6 +761,16 @@ class DiscussionSessionSummarySchema(StrictSchemaModel):
     updated_at_ms: Annotated[int, Field(alias="updatedAtMs", description="Updated epoch ms.", ge=0)]
 
 
+class DiscussionStatusResponse(StrictSchemaModel):
+    """Status-only projection returned by Orchestration GET /v1/discussions/{session_id}/status."""
+
+    session_id: Annotated[
+        str, Field(alias="sessionId", description="Unique session identifier.", min_length=1)
+    ]
+    revision: Annotated[int, Field(description="Monotonic session state revision.", ge=1)]
+    status: Annotated[WireDiscussionStatus, Field(description="Durable session lifecycle status.")]
+
+
 class DiscussionListResponse(StrictSchemaModel):
     """Response returned by GET /diagnostics/console/discussions."""
 

@@ -6,9 +6,6 @@ from dishka.integrations.fastapi import DishkaRoute, FromDishka
 from fastapi import APIRouter, Depends, Path, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.console.application.dag_run.console_dag_context_pack_app import (
-    ConsoleDagRunContextPackApplication,
-)
 from app.console.application.dag_run.console_dag_convergence_app import (
     ConsoleDagRunConvergenceApplication,
 )
@@ -16,10 +13,6 @@ from app.console.application.dag_run.console_dag_run_launch_app import (
     ConsoleDagRunLaunchApplication,
 )
 from app.console.exceptions.console_exceptions import CONSOLE_ERROR_RESPONSES
-from app.console.schema.dag_run.console_dag_context_pack_schema import (
-    AssembleTurnContextPackRequest,
-    TurnContextPackSchema,
-)
 from app.console.schema.dag_run.console_dag_convergence_schema import (
     ConsoleDagRunConvergenceResponse,
     EdgeDispatchedPromptReceiptSchema,
@@ -178,29 +171,4 @@ async def read_console_dag_run_edge_prompt_receipt_route(
         dag_run_id=dag_run_id,
         event_seq=event_seq,
     )
-    return result
-
-
-@router.post(
-    "/dag-runs/context-pack",
-    response_model=TurnContextPackSchema,
-    response_model_by_alias=True,
-    status_code=status.HTTP_200_OK,
-    responses=CONSOLE_ERROR_RESPONSES,
-)
-async def assemble_console_dag_run_context_pack_route(
-    payload: AssembleTurnContextPackRequest,
-    alexandria_calling: FromDishka[AlexandriaCalling],
-) -> TurnContextPackSchema:
-    """Assemble or preview a bounded G3 TurnContextPack combining CodeGraph and Alexandria slices.
-
-    Args:
-        payload: Strict G3 seed paths, objective goal, budgets, and previouslyDelivered hashes.
-        alexandria_calling: Pooled Alexandria HTTP caller.
-    Return:
-        Fail-open TurnContextPackSchema bounded within strict CodeGraph/Alexandria byte caps.
-    """
-    result = await ConsoleDagRunContextPackApplication(
-        alexandria_calling=alexandria_calling,
-    ).assemble_context_pack(request=payload)
     return result

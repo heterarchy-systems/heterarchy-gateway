@@ -38,21 +38,6 @@ _CONTEXT_PACK_OPTIONS_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
     ("timeoutMs", _DEFAULT_TIMEOUT_MS),
 )
 
-_ASSEMBLE_PACK_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
-    ("writeFiles", []),
-    ("citedPaths", []),
-    ("workspaceId", None),
-    ("project", None),
-    ("workspaceHostPath", None),
-    ("nodeId", None),
-    ("roundOrdinal", 1),
-    ("previouslyDelivered", []),
-    ("codeGraphByteBudget", _MAX_CG_BYTES),
-    ("alexandriaByteBudget", _MAX_ALEX_BYTES),
-    ("alexandriaRecordBudget", _MAX_ALEX_RECORDS),
-    ("timeoutMs", _DEFAULT_TIMEOUT_MS),
-)
-
 
 def normalize_seed_paths(*, paths: list[str], label: str) -> list[str]:
     """Validate and deduplicate relative seed file paths for CodeGraph queries.
@@ -371,7 +356,7 @@ class ConsoleLaunchContextPackOptionsSchema(StrictSchemaModel):
 
 
 class AssembleTurnContextPackRequest(StrictSchemaModel):
-    """Assemble or preview a bounded G3 TurnContextPack for a node or convergence turn."""
+    """Validated inputs for the bounded G3 TurnContextPack of one DAG launch."""
 
     goal: Annotated[str, Field(min_length=1, max_length=16_000)]
     write_files: Annotated[list[str], Field(alias="writeFiles", max_length=_MAX_PATH_SEEDS)]
@@ -379,8 +364,6 @@ class AssembleTurnContextPackRequest(StrictSchemaModel):
     workspace_id: Annotated[str | None, Field(alias="workspaceId", max_length=128)]
     project: Annotated[str | None, Field(max_length=160)]
     workspace_host_path: Annotated[str | None, Field(alias="workspaceHostPath", max_length=1_024)]
-    node_id: Annotated[str | None, Field(alias="nodeId", max_length=128)]
-    round_ordinal: Annotated[int, Field(alias="roundOrdinal", ge=1, le=32)]
     previously_delivered: Annotated[
         list[DeliveredContextHashSchema],
         Field(alias="previouslyDelivered", max_length=_MAX_PREV_DELIVERED),
@@ -395,19 +378,6 @@ class AssembleTurnContextPackRequest(StrictSchemaModel):
         int, Field(alias="alexandriaRecordBudget", ge=1, le=_MAX_ALEX_RECORDS)
     ]
     timeout_ms: Annotated[int, Field(alias="timeoutMs", ge=100, le=_DEFAULT_TIMEOUT_MS)]
-
-    @model_validator(mode="before")
-    @classmethod
-    def normalize_optional_fields(cls, value: JsonValue) -> JsonValue:
-        """Supply explicit defaults for omitted optional G3 assembly parameters.
-
-        Args:
-            value: Unvalidated turn context pack assembly request JSON object.
-        Return:
-            Normalized payload ready for strict validation.
-        """
-        result = fill_optional_wire_keys(value=value, defaults=_ASSEMBLE_PACK_OPTIONAL_KEYS)
-        return result
 
     @field_validator("goal")
     @classmethod

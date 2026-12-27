@@ -35,7 +35,6 @@ from app.console.schema.mcp_registry.console_mcp_registry_schema import (
 )
 from app.console.utils.cli_utils import ensure_local_cli_chat_request
 from app.shared.api_calling_box.runner_calling import RunnerCalling
-from app.shared.redis.redis_store import RedisCacheStore
 
 router = APIRouter(
     prefix="/diagnostics/console",
@@ -137,7 +136,6 @@ async def sync_mcp_registry_server_clis_route(
     server_id: str,
     payload: SyncMcpServerCliTargetsRequest,
     session: FromDishka[AsyncSession],
-    cache_store: FromDishka[RedisCacheStore],
 ) -> McpCliSyncOverviewResponse:
     """Connect and/or disconnect one registered MCP server across host Codex, Claude, Gemini CLIs.
 
@@ -145,13 +143,11 @@ async def sync_mcp_registry_server_clis_route(
         server_id: Canonical registered MCP server identifier slug.
         payload: CLI targets to connect/disconnect plus optional workspaceId.
         session: Request-scoped Console database session.
-        cache_store: Application-scoped RedisCacheStore for discovery cache eviction.
     Return:
         Updated McpCliSyncOverviewResponse reflecting post-mutation host CLI configs.
     """
     result = await sync_mcp_server_to_clis(
         session=session,
-        cache_store=cache_store,
         server_id=server_id,
         request=payload,
     )

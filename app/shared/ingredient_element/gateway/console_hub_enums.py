@@ -264,6 +264,7 @@ class ScheduleBudgetEnum(IntEnum):
 
     RUNNER_INTERVAL_MS = 2_000
     DISCUSSION_MONITOR_INTERVAL_MS = 1_000
+    DAG_MONITOR_INTERVAL_MS = 5_000
     DISCUSSION_STOP_RETRY_INTERVAL_MS = 30_000
     DAG_RUN_TURN_EXECUTION_TIMEOUT_MS = 86_400_000
     PENDING_RUN_LIMIT = 64
@@ -284,40 +285,6 @@ class ConsoleMcpClientEnum(StrEnum):
     ANTIGRAVITY = "antigravity"
 
 
-class McpTargetClientEnum(StrEnum):
-    """Target client scopes when registering or updating an MCP server connection."""
-
-    BOTH = "both"
-    CODEX = "codex"
-    ANTIGRAVITY = "antigravity"
-
-
-class McpTransportKindEnum(StrEnum):
-    """Supported MCP server transport classifications."""
-
-    HTTP = "http"
-    STDIO = "stdio"
-    PLUGIN = "plugin"
-    URL = "url"
-    TUNNEL = "tunnel"
-
-
-HTTP_MCP_TRANSPORTS: tuple[str, ...] = (
-    McpTransportKindEnum.URL.value,
-    McpTransportKindEnum.TUNNEL.value,
-    McpTransportKindEnum.HTTP.value,
-)
-
-
-class McpAuthKindEnum(StrEnum):
-    """Display authentication modes for cataloged MCP servers."""
-
-    HTTP = "HTTP"
-    NONE = "None"
-    OAUTH = "OAuth"
-    BEARER = "Bearer"
-
-
 class ConsoleHubBudgetEnum(IntEnum):
     """Scanning, formatting, and identifier budgets for Console Hub discovery and storage."""
 
@@ -328,15 +295,12 @@ class ConsoleHubBudgetEnum(IntEnum):
     SCHEMA_PREVIEW_TOOL_COUNT = 4
     SCHEMA_COMPACT_TOOL_THRESHOLD = 3
     SCHEDULE_ID_HEX_LENGTH = 10
-    MCP_DISCOVERY_CACHE_TTL_SECONDS = 45
-    MCP_FINGERPRINT_MAX_ENTRIES = 1_024
 
 
 class ConsoleCacheKeyPrefixEnum(StrEnum):
     """Logical Redis cache key prefixes owned by Console probes and discovery."""
 
     BROKER_READ = "console:broker:read:"
-    MCP_DISCOVERY = "mcp:discovery:"
 
 
 class ConsoleRuntimeMetaKeyEnum(StrEnum):

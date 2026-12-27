@@ -148,7 +148,6 @@ def test_access_logs_keep_failed_health_checks_and_other_requests(
                     ("GET", "/healthz?probe=test", 200),
                     ("GET", "/diagnostics/console/broker", 200),
                     ("GET", "/diagnostics/console/cli/quotas", 200),
-                    ("GET", "/diagnostics/console/schedule-runs/pending?limit=10", 200),
                     ("GET", "/v1/discussion-completions?limit=200", 200),
                     ("GET", "/health/ready", 503),
                     ("GET", "/diagnostics/console/broker", 403),

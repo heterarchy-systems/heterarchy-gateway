@@ -24,7 +24,6 @@ from app.orchestration.schema.types.dag_run_types import (
     SeatCriticality,
 )
 from app.shared.base_schema import StrictSchemaModel
-from app.shared.filter_module.base_filter import BaseFilter
 from app.shared.ingredient_element.gateway.console_hub_enums import (
     ScheduleApprovalStateEnum,
     ScheduleBudgetEnum,
@@ -825,19 +824,6 @@ class PendingScheduleRunsResponse(StrictSchemaModel):
     """Bounded page of unclaimed occurrences waiting for the desktop executor."""
 
     runs: Annotated[list[PendingScheduleRun], Field(description="Pending execution snapshots.")]
-
-
-class PendingScheduleRunsFilter(BaseFilter):
-    """Bounded cursor-free pending schedule page query."""
-
-    limit: Annotated[
-        int,
-        Field(
-            description="Maximum pending occurrences to return.",
-            ge=1,
-            le=int(ScheduleBudgetEnum.PENDING_RUN_LIMIT),
-        ),
-    ] = 32
 
 
 class ReportScheduleOccurrenceRequest(ConsoleInputModel):
