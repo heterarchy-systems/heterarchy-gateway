@@ -237,25 +237,6 @@ def parse_canonical_dag_run_uuid(value: UUID | JsonValue) -> UUID:
     return result
 
 
-def parse_dag_run_commit_oid_input(value: str | JsonValue) -> str:
-    """Validate source Git commit OID spelling without changing request text.
-
-    Args:
-        value: Source commit OID JSON value.
-    Return:
-        Original source string after validating its trimmed lowercase form.
-    """
-    if not isinstance(value, str):
-        raise ValueError("DAG-run commit OID must be a string")
-    normalized = value.strip()
-    if not 40 <= len(normalized) <= 64:
-        raise ValueError("DAG-run commit OID length is outside the source range")
-    if not all(character in "0123456789abcdefABCDEF" for character in normalized):
-        raise ValueError("DAG-run commit OID must use hexadecimal characters")
-    result = value
-    return result
-
-
 type DagRunAcceptanceCriterionId = Annotated[
     str,
     Field(pattern=r"^[a-z0-9][a-z0-9-]{0,31}$"),
@@ -271,7 +252,6 @@ type DagRunAcceptanceCriterionText = Annotated[
 type CanonicalDagRunUUID = Annotated[UUID, BeforeValidator(parse_canonical_dag_run_uuid)]
 type NonNilDagRunUUID = Annotated[CanonicalDagRunUUID, AfterValidator(require_non_nil_uuid)]
 type NonNilCanonicalDagRunUUID = NonNilDagRunUUID
-type DagRunCommitOid = Annotated[str, BeforeValidator(parse_dag_run_commit_oid_input)]
 
 type DagRunApprovalModeInput = Annotated[
     ConsoleChatApprovalModeEnum,

@@ -9,7 +9,6 @@ from app.console.utils.json_field_utils import as_json_object, optional_non_empt
 from app.console.utils.time_utils import now_epoch_ms
 from app.shared.api_calling_box.alexandria_calling import AlexandriaCalling
 from app.shared.exception import BaseExcept
-from app.shared.ingredient_element.gateway.console_memory_enums import ConsoleMemoryBudgetEnum
 from app.shared.types.base_types import JsonValue
 from app.shared.types.upstream_exchange import UpstreamJsonExchange
 
@@ -83,8 +82,8 @@ async def upsert_verified_alexandria_note(
     *,
     alexandria_calling: AlexandriaCalling,
     body: Mapping[str, JsonValue],
-    timeout_seconds: float = float(ConsoleMemoryBudgetEnum.ALEXANDRIA_EXCHANGE_TIMEOUT_SECONDS),
-    max_response_bytes: int = int(ConsoleMemoryBudgetEnum.ALEXANDRIA_MAX_RESPONSE_BYTES),
+    timeout_seconds: float,
+    max_response_bytes: int,
 ) -> DiscussionAdrReceiptSchema:
     """Execute bounded Alexandria note upsert and fail closed unless receipt fields verify.
 

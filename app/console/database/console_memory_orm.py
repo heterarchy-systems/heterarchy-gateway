@@ -1,4 +1,4 @@
-"""SQLAlchemy ORM model for G5 DAG settlement memory admission receipts and Decision Inbox queue."""
+"""SQLAlchemy ORM model of the stored DAG settlement memories, which nothing reads or writes."""
 
 from sqlalchemy import BigInteger, Index, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
@@ -7,7 +7,7 @@ from app.console.database.console_orm_base import ConsoleOrmBase
 
 
 class DagMemoryAdmissionORM(ConsoleOrmBase):
-    """Durable idempotent receipt and Decision Inbox staging row for settled DAG memory candidates."""
+    """Stored rows are kept, and the schema parity check needs the table on the ORM metadata."""
 
     __tablename__ = "dag_memory_admissions"
     __table_args__ = (

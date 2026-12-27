@@ -23,7 +23,6 @@ from app.console.routers.mcp_registry.console_mcp_registry_routers import (
     router as mcp_registry_router,
 )
 from app.console.routers.media.console_media_routers import router as media_router
-from app.console.routers.memory.console_memory_routers import router as memory_router
 from app.console.routers.model_catalog.console_model_catalog_routers import (
     router as model_catalog_router,
 )
@@ -52,6 +51,5 @@ router.include_router(discussion_handoff_router)
 router.include_router(notification_router)
 router.include_router(oauth_mcp_router)
 router.include_router(mcp_registry_router)
-router.include_router(memory_router)
 router.include_router(dag_run_router)
 router.include_router(system_health_router)
