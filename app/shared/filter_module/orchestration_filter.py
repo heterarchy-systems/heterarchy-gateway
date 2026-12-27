@@ -27,7 +27,7 @@ from app.shared.types.wire_scalar_types import (
     WireUUID,
 )
 
-_MAX_PROFILE_LIST_LIMIT = 64
+MAX_PROFILE_LIST_LIMIT = 64
 MAX_DAG_RUN_LIST_SIZE = 128
 MAX_DAG_RUN_EVENTS_PAGE_SIZE = 128
 MAX_ORG_COLLAB_LIST_SIZE = int(OrganizationCollabLimitEnum.MAX_LIST_LIMIT)
@@ -41,8 +41,12 @@ class ProfileListFilter(BaseFilter):
         Field(
             description="Optional result limit from 1 through 64.",
             ge=1,
-            le=_MAX_PROFILE_LIST_LIMIT,
+            le=MAX_PROFILE_LIST_LIMIT,
         ),
+    ] = None
+    after: Annotated[
+        WireUUID | None,
+        Field(description="Optional Profile UUID; return only the rows listed after it."),
     ] = None
 
 

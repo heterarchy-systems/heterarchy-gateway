@@ -35,7 +35,14 @@ from app.orchestration.schema.profile.orchestration_profile_schema import (
     UpdateProfileConfigRequest,
 )
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
-from app.shared.filter_module.orchestration_filter import ProfileListFilter
+from app.shared.exception import OrchestrationExcept
+from app.shared.filter_module.orchestration_filter import (
+    MAX_PROFILE_LIST_LIMIT,
+    ProfileListFilter,
+)
+from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
+
+_MAX_PROFILE_CATALOGUE_PAGES = 256
 
 
 class ProfileApplication:
@@ -86,11 +93,11 @@ class ProfileApplication:
         """Fetch the bounded root-array Profile catalogue.
 
         Args:
-            filters: Optional source limit query.
+            filters: Optional source limit and page cursor query.
         Return:
             Source status with typed Profile result dictionaries.
         """
-        result_limit = filters.limit or 64
+        result_limit = filters.limit or MAX_PROFILE_LIST_LIMIT
         result = await execute_orchestration_operation(
             calling=self._orchestration_calling,
             method="GET",
@@ -102,6 +109,42 @@ class ProfileApplication:
             workspace_id=None,
         )
         return result
+
+    async def fetch_every_profile(self) -> OrchestrationOutcomeDto[list[ProfileDict]]:
+        """Fetch the whole Profile catalogue, newest first, page by page.
+
+        Args:
+            None.
+        Return:
+            Source status with every Profile, or the unchanged rejection of a page.
+        Raises:
+            OrchestrationExcept: The source never answered a last page within the page bound.
+        """
+        profiles: list[ProfileDict] = []
+        after: UUID | None = None
+        for _ in range(_MAX_PROFILE_CATALOGUE_PAGES):
+            outcome = await self.fetch_profiles(
+                filters=ProfileListFilter(limit=MAX_PROFILE_LIST_LIMIT, after=after)
+            )
+            page = outcome.response
+            if not isinstance(page, list):
+                return outcome
+            profiles.extend(page)
+            if len(page) < MAX_PROFILE_LIST_LIMIT:
+                catalogue = OrchestrationOutcomeDto[list[ProfileDict]](
+                    status_code=outcome.status_code,
+                    body_kind=UpstreamReplyKind.RESULT,
+                    response=profiles,
+                )
+                return catalogue
+            after = page[-1]["profileId"]
+        raise OrchestrationExcept(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            code="orchestration_invalid_payload",
+            message="Upstream orchestration Profile list did not end within the page bound",
+            retryable=False,
+            workspace_id=None,
+        )
 
     async def fetch_profile(
         self,

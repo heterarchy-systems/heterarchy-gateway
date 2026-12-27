@@ -55,7 +55,6 @@ from app.orchestration.utils.orchestration_route_utils import (
     raise_on_orchestration_rejection as _raise_on_upstream_rejection,
 )
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
-from app.shared.filter_module.orchestration_filter import ProfileListFilter
 from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
 from app.shared.ingredient_element.orchestration.organization_enums import (
     OrganizationStateEnum,
@@ -348,7 +347,7 @@ async def apply_organization_preset(
 
     profiles: list[ProfileResponse] = []
     if payload.reuse_idle_profiles:
-        profiles_outcome = await profile_app.fetch_profiles(filters=ProfileListFilter(limit=64))
+        profiles_outcome = await profile_app.fetch_every_profile()
         _raise_on_upstream_rejection(outcome=profiles_outcome)
         profiles = list(ProfileListResponse.model_validate(profiles_outcome.response).root)
 

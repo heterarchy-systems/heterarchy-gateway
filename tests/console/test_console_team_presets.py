@@ -68,6 +68,43 @@ def test_team_presets_rest_and_mcp_crud_bounds_and_apply_reuses_only_unoccupied_
 
     created_profiles: list[JsonObject] = []
     created_teams: list[JsonObject] = []
+    newest_page = [
+        _profile_wire(
+            profile_id=f"00000000-0000-7000-8000-0000000005{index:02x}",
+            request_id=f"00000000-0000-7000-8999-0000000005{index:02x}",
+            display_name="거시경제 전략가",
+            cli_engine="codex",
+            model_id="gpt-unrelated",
+            effort="high",
+            persona_skill_id=None,
+        )
+        for index in range(64)
+    ]
+    newest_page_end = str(newest_page[-1]["profileId"])
+    # Both matching profiles are older than a full first page of non-matching ones.
+    profile_pages: dict[str | None, list[JsonObject]] = {
+        None: newest_page,
+        newest_page_end: [
+            _profile_wire(
+                profile_id=_OCCUPIED_PROFILE_ID,
+                request_id="00000000-0000-7000-8999-000000000411",
+                display_name="국제 정세 분석가",
+                cli_engine="claude",
+                model_id="claude-haiku-5-5",
+                effort="low",
+                persona_skill_id="persona-geopolitics-analyst",
+            ),
+            _profile_wire(
+                profile_id=_IDLE_PROFILE_ID,
+                request_id="00000000-0000-7000-8999-000000000412",
+                display_name="거시경제 전략가",
+                cli_engine="agy",
+                model_id="gemini-4-neon",
+                effort="high",
+                persona_skill_id="persona-macro-economist",
+            ),
+        ],
+    }
 
     def handle(request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -150,26 +187,7 @@ def test_team_presets_rest_and_mcp_crud_bounds_and_apply_reuses_only_unoccupied_
         if request.method == "GET" and path == "/internal/v1/agent-profiles":
             return httpx.Response(
                 status.HTTP_200_OK,
-                json=[
-                    _profile_wire(
-                        profile_id=_OCCUPIED_PROFILE_ID,
-                        request_id="00000000-0000-7000-8999-000000000411",
-                        display_name="국제 정세 분석가",
-                        cli_engine="claude",
-                        model_id="claude-haiku-5-5",
-                        effort="low",
-                        persona_skill_id="persona-geopolitics-analyst",
-                    ),
-                    _profile_wire(
-                        profile_id=_IDLE_PROFILE_ID,
-                        request_id="00000000-0000-7000-8999-000000000412",
-                        display_name="거시경제 전략가",
-                        cli_engine="agy",
-                        model_id="gemini-4-neon",
-                        effort="high",
-                        persona_skill_id="persona-macro-economist",
-                    ),
-                ],
+                json=profile_pages[request.url.params.get("after")],
             )
         if request.method == "POST" and path == "/internal/v1/agent-profiles":
             assert isinstance(body, dict)
@@ -346,7 +364,19 @@ def test_team_presets_rest_and_mcp_crud_bounds_and_apply_reuses_only_unoccupied_
             },
         ]
 
-        # 4. Delete preset via MCP tool.
+        # 4. A source that never ends its list fails the apply before anything is created.
+        profile_pages[newest_page_end] = newest_page
+        endless = client.post(
+            "/diagnostics/console/team-presets/geo-macro-core/apply",
+            json={"organization_id": _ORG_ID, "purpose": None, "team_name": None},
+        )
+        assert endless.status_code == status.HTTP_502_BAD_GATEWAY, endless.text
+        assert endless.json()["code"] == "orchestration_invalid_payload"
+        assert "page bound" in endless.json()["message"]
+        assert len(created_profiles) == 1
+        assert len(created_teams) == 1
+
+        # 5. Delete preset via MCP tool.
         del_err, del_text = call_mcp_tool(
             client,
             name="heterarchy_delete_team_preset",
