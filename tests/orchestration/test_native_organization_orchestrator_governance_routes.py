@@ -479,7 +479,9 @@ def _validator_breaks() -> dict[str, tuple[str, str, dict[str, JsonValue]]]:
             ),
         ),
         "void_reason_without_voided": _governance(
-            "motion", (("motion", "voidReason"), "ORGANIZATION_ARCHIVED")
+            "motion",
+            (("motion", "voidReason"), "NOT_RUN"),
+            (("motion", "proceedings", "voidCause"), "NOT_RUN"),
         ),
         "thresholds_without_possible_vote": _governance(
             "motion", (("policy", "votePossible"), False)

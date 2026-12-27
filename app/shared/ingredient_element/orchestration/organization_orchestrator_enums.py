@@ -20,7 +20,6 @@ class OrganizationOrchestratorSignalCloseReasonEnum(StrEnum):
     COVERED_BY_RETENTION = "COVERED_BY_RETENTION"
     COVERED_BY_REPLACEMENT = "COVERED_BY_REPLACEMENT"
     SEAT_CHANGED = "SEAT_CHANGED"
-    ORGANIZATION_ARCHIVED = "ORGANIZATION_ARCHIVED"
 
 
 class OrganizationOrchestratorMistakeFactEnum(StrEnum):
@@ -103,7 +102,6 @@ class OrganizationOrchestratorVoidReasonEnum(StrEnum):
     """Why an Organization vote or selection was voided."""
 
     NOT_RUN = "NOT_RUN"
-    ORGANIZATION_ARCHIVED = "ORGANIZATION_ARCHIVED"
 
 
 class OrganizationOrchestratorNotSelectedReasonEnum(StrEnum):

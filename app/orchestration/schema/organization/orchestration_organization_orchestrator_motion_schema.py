@@ -330,7 +330,7 @@ class OrchestratorMotionSchema(StrictSchemaModel):
     ]
     void_reason: Annotated[
         OrchestratorVoidReason | None,
-        Field(alias="voidReason", description="NOT_RUN or ORGANIZATION_ARCHIVED when VOIDED."),
+        Field(alias="voidReason", description="NOT_RUN when VOIDED."),
     ]
     tally: Annotated[
         OrganizationMotionTallySchema | None,
