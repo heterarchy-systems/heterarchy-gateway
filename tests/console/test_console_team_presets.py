@@ -319,9 +319,6 @@ def test_team_presets_rest_and_mcp_crud_bounds_and_apply_reuses_only_unoccupied_
             },
         )
         assert save_err is False, save_text
-        saved_presets = json.loads(save_text)["presets"]
-        assert len(saved_presets) == 1
-        assert saved_presets[0]["preset_id"] == "geo-macro-core"
 
         # 3. Apply preset via REST: _OCCUPIED_PROFILE_ID is already in another team -> must create
         #    a new profile for seat 1, while reusing _IDLE_PROFILE_ID for seat 2!

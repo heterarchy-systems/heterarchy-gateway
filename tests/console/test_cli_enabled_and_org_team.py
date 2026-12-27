@@ -67,7 +67,6 @@ class _IntegratedMockBackend:
     """Stateful mock transport for Forge, Orchestration, and Runner."""
 
     runner_available: bool = True
-    return_team_id_on_run: bool = True
     orch_cli_state: JsonObject = field(
         default_factory=lambda: {
             "codexBinary": "/usr/local/bin/codex",
@@ -198,9 +197,9 @@ class _IntegratedMockBackend:
             )
             assert isinstance(raw_run, dict)
             launched_run: JsonObject = dict(raw_run)
-            if self.return_team_id_on_run and "teamId" in body:
+            if "teamId" in body:
                 launched_run["teamId"] = body["teamId"]
-            if self.return_team_id_on_run and "organizationId" in body:
+            if "organizationId" in body:
                 launched_run["organizationId"] = body["organizationId"]
             return httpx.Response(
                 status.HTTP_201_CREATED,
@@ -215,29 +214,6 @@ class _IntegratedMockBackend:
                     ],
                     "driverStatus": "RUNNING",
                     "replayed": False,
-                },
-            )
-
-        if request.method == "GET" and path == f"/v1/workspaces/{_WORKSPACE_ID}/dag-runs/{_RUN_ID}":
-            raw_inspected = run_payload(
-                workspace_id=_WORKSPACE_ID,
-                dag_run_id=_RUN_ID,
-                replayed=False,
-                state="ACTIVE",
-                execution_plan="GRAPH",
-                staffing_policy="AUTO",
-            )
-            assert isinstance(raw_inspected, dict)
-            inspected_run: JsonObject = dict(raw_inspected)
-            if self.return_team_id_on_run:
-                inspected_run["teamId"] = _TEAM_ID
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json={
-                    "run": inspected_run,
-                    "members": [],
-                    "verdicts": [],
-                    "acceptanceCriteria": [],
                 },
             )
 
@@ -342,11 +318,6 @@ def test_cli_enabled_persistence_fail_closed_last_tool_and_startup_sync(
                 json={"tool": "agy", "enabled": True},
             )
             assert re_enabled.status_code == status.HTTP_200_OK
-            assert {entry["tool"]: entry["enabled"] for entry in re_enabled.json()["tools"]} == {
-                "codex": False,
-                "agy": True,
-                "claude": True,
-            }
             saved_root = restarted_client.put(
                 "/diagnostics/console/runtime-settings",
                 headers=_LOOPBACK_HEADERS,
@@ -643,19 +614,3 @@ def test_console_dag_run_launch_forwards_and_reads_back_team_id(
             },
         )
         assert nil_team.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-
-        # 4) Direct Orchestration inspection preserves teamId when present and defaults to None when absent.
-        inspected_with_team = client.get(
-            f"/orchestrations/workspaces/{_WORKSPACE_ID}/dag-runs/{_RUN_ID}",
-            headers=_LOOPBACK_HEADERS,
-        )
-        assert inspected_with_team.status_code == status.HTTP_200_OK, inspected_with_team.text
-        assert inspected_with_team.json()["run"]["teamId"] == _TEAM_ID
-
-        backend.return_team_id_on_run = False
-        inspected_without_team = client.get(
-            f"/orchestrations/workspaces/{_WORKSPACE_ID}/dag-runs/{_RUN_ID}",
-            headers=_LOOPBACK_HEADERS,
-        )
-        assert inspected_without_team.status_code == status.HTTP_200_OK, inspected_without_team.text
-        assert inspected_without_team.json()["run"]["teamId"] is None

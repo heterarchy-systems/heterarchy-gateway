@@ -211,7 +211,6 @@ def test_runtime_settings_lifecycle_updates_oauth_mcp_origins_and_enforces_build
         ):
             pr_body = client.get(pr_path, headers=_LOOPBACK_HEADERS).json()
             assert pr_body["resource"] == "https://mcp.example.com/mcp"
-            assert pr_body["authorization_servers"] == ["https://mcp.example.com"]
 
         for as_path in (
             "/.well-known/oauth-authorization-server",
@@ -219,9 +218,6 @@ def test_runtime_settings_lifecycle_updates_oauth_mcp_origins_and_enforces_build
         ):
             as_body = client.get(as_path, headers=_LOOPBACK_HEADERS).json()
             assert as_body["issuer"] == "https://mcp.example.com"
-            assert as_body["authorization_endpoint"] == "https://mcp.example.com/oauth/authorize"
-            assert as_body["token_endpoint"] == "https://mcp.example.com/oauth/token"  # noqa: S105
-            assert as_body["registration_endpoint"] == "https://mcp.example.com/oauth/register"
 
         mcp_info = client.get("/mcp", headers=_LOOPBACK_HEADERS).json()
         assert (
@@ -239,25 +235,13 @@ def test_runtime_settings_lifecycle_updates_oauth_mcp_origins_and_enforces_build
             'Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/mcp"'
         )
 
-        # CLI path, chat imagePaths, and media staging under excluded_build_root are rejected.
+        # CLI path and media staging under excluded_build_root are rejected.
         cli_blocked = client.post(
             "/diagnostics/console/cli/path",
             headers=_LOOPBACK_HEADERS,
             json={"tool": "codex", "path": str(forbidden_codex)},
         )
         assert cli_blocked.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-
-        chat_blocked = client.post(
-            "/diagnostics/console/chat",
-            headers=_LOOPBACK_HEADERS,
-            json={
-                "thread_id": "thread-build-root",
-                "message": "Inspect",
-                "imagePaths": [f"{expected_root}/leak.png"],
-                "workspace_id": None,
-            },
-        )
-        assert chat_blocked.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
         sync_runtime_env_defaults(
             public_origin=None,

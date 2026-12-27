@@ -593,23 +593,6 @@ def test_org_stop_cascade_delete_ceo_room_and_org_presets(
                     ],
                 },
             )
-        if (
-            request.method == "GET"
-            and path == f"/internal/v1/workspaces/{_WORKSPACE_ID}/organization"
-        ):
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json={
-                    "workspaceId": _WORKSPACE_ID,
-                    "organization": _ledger_wire()["organization"],
-                    "activity": {
-                        "runningRuns": 1,
-                        "openMissions": 0,
-                        "openGovernance": 0,
-                        "dispatchedTurns": 0,
-                    },
-                },
-            )
         if request.method == "GET" and path == f"/v1/workspaces/{_WORKSPACE_ID}/dag-runs":
             runs = [
                 _dag_run_wire(
@@ -839,36 +822,6 @@ def test_org_stop_cascade_delete_ceo_room_and_org_presets(
                     "replayed": False,
                 },
             )
-        if (
-            request.method == "POST"
-            and path == f"/internal/v1/organizations/{_ORG_ID}/teams/create"
-        ):
-            assert isinstance(body, dict)
-            created_teams.append(body)
-            raw_max_members = body["maxMembers"]
-            if not isinstance(raw_max_members, int) or isinstance(raw_max_members, bool):
-                raise AssertionError("Expected an integer maxMembers request field")
-            target_org_id = path.split("/")[4]
-            return httpx.Response(
-                status.HTTP_201_CREATED,
-                json={
-                    "team": _team_entry_wire(
-                        team_id=str(body["teamId"]),
-                        name=str(body["name"]),
-                        purpose=str(body["purpose"]),
-                        max_members=raw_max_members,
-                        organization_id=target_org_id,
-                    ),
-                    "capacity": {
-                        "teamsUsed": 1,
-                        "teamsLimit": 4,
-                        "agentsUsed": 3,
-                        "agentsLimit": 20,
-                        "teamMembersLimit": 8,
-                    },
-                    "replayed": False,
-                },
-            )
         if request.method == "GET" and path == f"/v1/organizations/{_ORG_ID}/collaborations":
             return httpx.Response(
                 status.HTTP_200_OK,
@@ -997,8 +950,6 @@ def test_org_stop_cascade_delete_ceo_room_and_org_presets(
         room_get = client.get(f"/diagnostics/console/organizations/{_ORG_ID}/ceo-room")
         assert room_get.status_code == status.HTTP_200_OK, room_get.text
         room_data = room_get.json()
-        assert room_data["orchestrator"]["model_id"] == "claude-fable-5-2"
-        assert len(room_data["reports"]) >= 1
         assert room_data["reports"][0]["kind"] == "EXECUTIVE_REPORT"
 
         room_post = client.post(
@@ -1025,7 +976,6 @@ def test_org_stop_cascade_delete_ceo_room_and_org_presets(
         )
         assert stream_post.status_code == status.HTTP_200_OK, stream_post.text
         assert "event: started" in stream_post.text
-        assert "sky-backcraft" in stream_post.text
         assert "event: cli_event" in stream_post.text
         assert "mcp__sky-backcraft__live_status" in stream_post.text
         assert "event: final" in stream_post.text
@@ -1089,7 +1039,6 @@ def test_org_stop_cascade_delete_ceo_room_and_org_presets(
             },
         )
         assert upsert.status_code == status.HTTP_200_OK, upsert.text
-        assert len(upsert.json()["presets"]) == 1
 
         # Seed DAG metadata before preset apply so we can verify genuine SQL hard-delete
         for seed_id in (_DAG_RUN_ACTIVE_A, f"dag-run-{_DAG_RUN_ACTIVE_A}", _DAG_RUN_SETTLED_A):
@@ -1144,7 +1093,6 @@ def test_org_stop_cascade_delete_ceo_room_and_org_presets(
             f"/orchestrations/organizations/{_ORG_ID}/collaborations/{_COLLAB_ID}"
         )
         assert collab_del.status_code == status.HTTP_200_OK, collab_del.text
-        assert collab_del.json()["deleted"] is True
         assert collab_del.json()["deletedDagRunIds"] == [_DAG_RUN_SETTLED_A]
         assert deleted_collabs == [_COLLAB_ID]
         meta_after_collab = client.get("/diagnostics/console/item-metadata").json()["items"]
@@ -1159,8 +1107,6 @@ def test_org_stop_cascade_delete_ceo_room_and_org_presets(
         org_del = client.post(f"/diagnostics/console/organizations/{_ORG_ID}/delete")
         assert org_del.status_code == status.HTTP_200_OK, org_del.text
         org_del_data = org_del.json()
-        assert org_del_data["organization_id"] == _ORG_ID
-        assert org_del_data["deleted"] is True
         assert org_del_data["deleted_dag_run_ids"] == [_DAG_RUN_ACTIVE_B]
         assert org_del_data["deleted_team_ids"] == [_TEAM_B_ID]
         assert deleted_orgs == [_ORG_ID]

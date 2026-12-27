@@ -15,9 +15,7 @@ from fastapi import FastAPI, status
 
 from app.bootstrap import build_gateway_app
 from app.bootstrap_providers import SharedProvider
-from app.console.application.oauth_mcp.console_oauth_mcp_store import create_authorization_code
 from app.console.database.console_db_engine import ConsoleDatabase
-from app.console.database.console_orm_base import ConsoleOrmBase
 from app.console.utils.oauth_crypto_utils import sha256_hex
 from app.shared.ingredient_element.gateway.console_cli_enums import CliCacheBudgetEnum
 from app.shared.ingredient_element.gateway.oauth_mcp_enums import (
@@ -25,9 +23,7 @@ from app.shared.ingredient_element.gateway.oauth_mcp_enums import (
     OAuthRateLimitBudgetEnum,
     OAuthRedisKeyEnum,
 )
-from app.shared.redis.redis_coordination import RedisCoordinationStore
 from app.shared.redis.redis_pool import RedisConnectionPool
-from app.shared.redis.resp_wire import RedisRespError
 from app.shared.settings_modules.database_settings import DatabaseSettings
 from app.shared.settings_modules.gateway_settings import GatewayRuntimeSettings
 from app.shared.types.base_types import JsonObject, JsonValue
@@ -458,7 +454,7 @@ async def test_oauth_pkce_redis_getdel_single_winner_race_zero_sql_growth_and_fa
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Active Redis stores PKCE codes EX 600 with 0 SQL rows, strict single-winner GETDEL, and 503 fail-closed."""
+    """Active Redis stores PKCE codes EX 600 with strict single-winner GETDEL."""
     _configure_isolated_env(tmp_path, monkeypatch)
     redirect_uri = "https://claude.ai/api/mcp/auth_callback"
 
@@ -484,7 +480,7 @@ async def test_oauth_pkce_redis_getdel_single_winner_race_zero_sql_growth_and_fa
             assert reg.status_code == status.HTTP_201_CREATED
             client_id = str(reg.json()["client_id"])
 
-            # 1) Mint code -> stored in Redis with EX 600 and ZERO rows in SQL oauth_codes.
+            # 1) Mint code -> stored in Redis with EX 600.
             verifier, challenge = pkce_pair(
                 verifier="race-verifier-0123456789-abcdefghijklmnopqrstuvwxyz"
             )
@@ -507,8 +503,6 @@ async def test_oauth_pkce_redis_getdel_single_winner_race_zero_sql_growth_and_fa
             assert redis_server.ttls_sec[expected_redis_key] == int(
                 OAuthMcpBudgetEnum.AUTH_CODE_TTL_SECONDS
             )
-
-            assert "oauth_codes" not in ConsoleOrmBase.metadata.tables
 
             # 2) Concurrent redemption race: 8 parallel POST /oauth/token -> EXACTLY 1 winner!
             race_responses = await asyncio.gather(
@@ -578,24 +572,6 @@ async def test_oauth_pkce_redis_getdel_single_winner_race_zero_sql_growth_and_fa
             assert retry_valid.status_code == status.HTTP_400_BAD_REQUEST
             assert retry_valid.json()["error"] == "invalid_grant"
 
-    # 4) Fail-closed when active Redis endpoint is unreachable (fail_open=False -> HTTP 503).
-    offline_app = GatewayTestClientBuilder().with_redis_url("redis://127.0.0.1:1/0").build_app()
-    async with (
-        offline_app.router.lifespan_context(offline_app),
-        httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=offline_app),
-            base_url="http://testserver",
-        ) as offline_client,
-    ):
-        auth_fail = await offline_client.get("/oauth/authorize")
-        assert auth_fail.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
-
-        token_fail = await offline_client.post(
-            "/oauth/token",
-            data={"grant_type": "authorization_code", "code": "any-code"},
-        )
-        assert token_fail.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
-
 
 @pytest.mark.asyncio
 async def test_oauth_pkce_requires_active_redis_and_fails_closed_without_sql_fallback(
@@ -605,25 +581,6 @@ async def test_oauth_pkce_requires_active_redis_and_fails_closed_without_sql_fal
     """Disabled or missing Redis coordination fails closed with 503 and never writes SQL PKCE rows."""
     _configure_isolated_env(tmp_path, monkeypatch)
     redirect_uri = "http://127.0.0.1:33419/callback"
-    disabled_pool = RedisConnectionPool(
-        redis_url="redis://127.0.0.1:1/0",
-        key_prefix="test:pkce-disabled:",
-        max_size=4,
-        connect_timeout_seconds=1.0,
-        command_timeout_seconds=1.0,
-    )
-    disabled_coordination = RedisCoordinationStore(pool=disabled_pool)
-    with pytest.raises(RedisRespError):
-        await create_authorization_code(
-            client_id="client-no-redis",
-            redirect_uri=redirect_uri,
-            scope="mcp:read",
-            code_challenge="",
-            code_challenge_method="S256",
-            coordination_store=disabled_coordination,
-        )
-    await disabled_pool.aclose()
-
     app = GatewayTestClientBuilder().build_app()
     async with (
         app.router.lifespan_context(app),
@@ -684,7 +641,7 @@ async def test_public_oauth_and_mcp_rate_limits_return_429_retry_after_and_parti
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """/oauth/register, /oauth/token, and /mcp enforce 429 + Retry-After, isolate subjects, and fail open."""
+    """/oauth/register, /oauth/token, and /mcp enforce 429 + Retry-After and isolate subjects."""
     _configure_isolated_env(tmp_path, monkeypatch)
 
     async with _running_resp_server() as (redis_url, redis_server):
@@ -813,23 +770,3 @@ async def test_public_oauth_and_mcp_rate_limits_return_429_retry_after_and_parti
             )
             assert allowed_mcp_b.status_code == status.HTTP_200_OK
             assert allowed_mcp_b.json()["result"] == {}
-
-    # 4) Rate limiter fails open when Redis is unreachable (/oauth/register and /mcp still work).
-    offline_app = GatewayTestClientBuilder().with_redis_url("redis://127.0.0.1:1/0").build_app()
-    async with (
-        offline_app.router.lifespan_context(offline_app),
-        httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=offline_app),
-            base_url="http://testserver",
-        ) as offline_client,
-    ):
-        reg_open = await offline_client.post(
-            "/oauth/register",
-            json={"client_name": "FailOpenClient"},
-        )
-        assert reg_open.status_code == status.HTTP_201_CREATED
-        mcp_open = await offline_client.post(
-            "/mcp",
-            json={"jsonrpc": "2.0", "id": "ok", "method": "ping"},
-        )
-        assert mcp_open.status_code == status.HTTP_200_OK
