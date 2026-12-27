@@ -231,20 +231,22 @@ async def load_prior_occurrence_context(
     )
 
 
-def inject_prior_summary_prefix(
+def add_prior_summary(
     *,
     base_text: str,
     prior_summary: str | None,
     prior_completed_at_ms: int | None,
+    objective_first: bool,
 ) -> str:
-    """Prepend the canonical Korean prior-run summary header before the current objective.
+    """Join the current objective with the prior-run summary under its canonical Korean header.
 
     Args:
         base_text: Original scheduled message, discussion goal, or DAG prompt.
         prior_summary: Latest completed occurrence result_summary, if available.
         prior_completed_at_ms: Completion epoch milliseconds of the prior occurrence.
+        objective_first: True for a discussion goal, whose first line titles the meeting.
     Return:
-        Prompt text prefixed with prior conclusion context when non-empty.
+        Prompt text with the prior conclusion after or before the objective when non-empty.
     """
     if prior_summary is None or prior_completed_at_ms is None:
         return base_text
@@ -254,7 +256,10 @@ def inject_prior_summary_prefix(
     iso_utc = datetime.fromtimestamp(prior_completed_at_ms / 1000, UTC).strftime(
         "%Y-%m-%dT%H:%M:%SZ"
     )
-    return f"[직전 회차({iso_utc}) 결론 요약]\n{cleaned_summary}\n\n[이번 회차 목표]\n{base_text}"
+    summary_block = f"[직전 회차({iso_utc}) 결론 요약]\n{cleaned_summary}"
+    if objective_first:
+        return f"{base_text}\n\n{summary_block}"
+    return f"{summary_block}\n\n[이번 회차 목표]\n{base_text}"
 
 
 def bound_result_summary(*, text: str) -> str | None:

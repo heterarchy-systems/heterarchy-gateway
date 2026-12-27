@@ -16,8 +16,8 @@ from app.console.application.hub.console_schedule_receipt_app import claim_sched
 from app.console.application.hub.console_scheduled_run_app import load_pending_occurrences
 from app.console.application.hub.schedule.console_schedule_continuity_app import (
     ScheduledRunContext,
+    add_prior_summary,
     bound_result_summary,
-    inject_prior_summary_prefix,
     load_prior_occurrence_context,
     merge_scheduled_skills,
     parse_canonical_non_nil_uuid,
@@ -90,12 +90,15 @@ from app.shared.settings_modules.gateway_settings import GatewayRuntimeSettings
 _LOGGER = logging.getLogger(__name__)
 
 
-def _build_tick_prompt(*, base_text: str, run_ctx: ScheduledRunContext) -> str:
-    """Prefix the prior tick summary, then apply safe-mode and full-audit instructions."""
-    prompt = inject_prior_summary_prefix(
+def _build_tick_prompt(
+    *, base_text: str, run_ctx: ScheduledRunContext, objective_first: bool
+) -> str:
+    """Add the prior tick summary, then apply safe-mode and full-audit instructions."""
+    prompt = add_prior_summary(
         base_text=base_text,
         prior_summary=run_ctx.prior_summary,
         prior_completed_at_ms=run_ctx.prior_completed_at_ms,
+        objective_first=objective_first,
     )
     if run_ctx.safe_mode_tick:
         prompt = build_safe_mode_tick_prompt(base_text=prompt)
@@ -140,7 +143,9 @@ async def _execute_claimed_chat(
         team_id=run_ctx.team_id,
         cron_expression=run_ctx.cron_expression,
     )
-    effective_message = _build_tick_prompt(base_text=action.request.message, run_ctx=run_ctx)
+    effective_message = _build_tick_prompt(
+        base_text=action.request.message, run_ctx=run_ctx, objective_first=False
+    )
     merged_skills = merge_scheduled_skills(
         base_skills=action.request.attached_skills,
         extra_skills=pending.skill_ids,
@@ -248,7 +253,9 @@ async def _execute_claimed_discussion(
         schedule_id=pending.occurrence.schedule_id,
         current_occurrence_id=occurrence_id,
     )
-    effective_goal = _build_tick_prompt(base_text=action.request.goal, run_ctx=run_ctx)
+    effective_goal = _build_tick_prompt(
+        base_text=action.request.goal, run_ctx=run_ctx, objective_first=True
+    )
     merged_skills = merge_scheduled_skills(
         base_skills=action.request.attached_skills,
         extra_skills=pending.skill_ids,
@@ -411,7 +418,9 @@ async def _execute_claimed_occurrence(
                 schedule_id=pending.occurrence.schedule_id,
                 current_occurrence_id=occurrence_id,
             )
-            effective_prompt = _build_tick_prompt(base_text=action.request.prompt, run_ctx=run_ctx)
+            effective_prompt = _build_tick_prompt(
+                base_text=action.request.prompt, run_ctx=run_ctx, objective_first=False
+            )
             native_target = parse_native_team_target(
                 organization_id=run_ctx.organization_id, team_id=run_ctx.team_id
             )

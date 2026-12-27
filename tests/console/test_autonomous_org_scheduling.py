@@ -989,9 +989,11 @@ def test_team_roster_resolution_prior_summary_continuity_and_fail_closed_blockin
         )
         assert str(done2.status) == "completed"
         second_goal = str(disc_creates[1]["goal"])
-        assert "[직전 회차(" in second_goal
-        assert "Moderator conclusion #1: ship circuit breaker." in second_goal
-        assert "[이번 회차 목표]\nAssess error budget burn rate" in second_goal
+        # Orchestration titles the meeting after the first line of the goal.
+        first_line, blank_line, header, summary = second_goal.split("\n", 3)
+        assert (first_line, blank_line) == (disc_creates[0]["goal"], "")
+        assert header.startswith("[직전 회차(")
+        assert "Moderator conclusion #1: ship circuit breaker." in summary
 
         refreshed_disc = _find_schedule(client=client, schedule_id=disc_sched_id)
         assert len(refreshed_disc.recent_occurrences) == 2
