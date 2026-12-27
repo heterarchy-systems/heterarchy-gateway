@@ -90,8 +90,6 @@ def test_forge_unknown_outcome_keeps_202_and_only_the_known_readbacks() -> None:
         "location_id": _LOCATION_ID,
         "expected_revision": 1,
         "mode": "list_only",
-        "expected_root_fingerprint": None,
-        "expected_state": None,
     }
     registration: dict[str, JsonValue] = {
         "kind": "workspace_registration",

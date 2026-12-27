@@ -47,8 +47,6 @@ class ForgeLocationRemovalReadback(StrictSchemaModel):
         Literal[ForgeLocationRemovalModeKindEnum.LIST_ONLY],
         Field(description="Removal mode the command named."),
     ]
-    expected_root_fingerprint: Annotated[None, Field(description="Always null in Forge.")]
-    expected_state: Annotated[None, Field(description="Always null in Forge.")]
 
     def to_dict(self) -> ForgeLocationRemovalReadbackDict:
         """Serialize the hint into its closed wire dictionary.
@@ -63,8 +61,6 @@ class ForgeLocationRemovalReadback(StrictSchemaModel):
             location_id=self.location_id,
             expected_revision=self.expected_revision,
             mode=self.mode,
-            expected_root_fingerprint=None,
-            expected_state=None,
         )
         return result
 

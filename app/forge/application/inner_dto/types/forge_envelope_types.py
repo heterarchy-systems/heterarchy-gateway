@@ -24,14 +24,12 @@ class ForgeCommandEnvelopeDict(TypedDict, total=True, closed=True):
 
 
 class ForgeLocationRemovalReadbackDict(TypedDict, total=True, closed=True):
-    """Readback hint of an unconfirmed location.remove; the last two fields are always null."""
+    """Readback hint of an unconfirmed location.remove."""
 
     kind: Literal[ForgeReadbackKindEnum.LOCATION_REMOVAL]
     location_id: UUID
     expected_revision: Int64
     mode: Literal[ForgeLocationRemovalModeKindEnum.LIST_ONLY]
-    expected_root_fingerprint: None
-    expected_state: None
 
 
 class ForgeWorkspaceRegistrationReadbackDict(TypedDict, total=True, closed=True):
