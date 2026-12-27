@@ -10,6 +10,7 @@ from app.forge.application.inner_dto.types.forge_envelope_types import (
     ForgeCommandOutcomeDict,
     ForgeCommandResponseDict,
     ForgeFailureEnvelopeDict,
+    ForgeReadbackDict,
     ForgeSuccessEnvelopeDict,
     ForgeWireErrorDict,
 )
@@ -29,7 +30,7 @@ class ForgeWireErrorDto:
     retryable: bool
     recovery_action: str
     recovery_hint: str
-    readback: None
+    readback: ForgeReadbackDict | None
 
     def to_dict(self) -> ForgeWireErrorDict:
         """Serialize the complete Forge error contract.

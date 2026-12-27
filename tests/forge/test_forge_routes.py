@@ -69,7 +69,7 @@ def test_forge_location_list_preserves_typed_envelope() -> None:
     assert forwarded[0].headers["authorization"] == "Bearer forge-contract-test"
 
 
-def test_forge_unknown_outcome_keeps_202_and_foreign_readback_is_rejected() -> None:
+def test_forge_unknown_outcome_keeps_202_and_only_the_known_readbacks() -> None:
     error: dict[str, JsonValue] = {
         "code": "UNKNOWN_OUTCOME",
         "message": "the command outcome is unknown; the admitted effect may have committed",
@@ -85,18 +85,38 @@ def test_forge_unknown_outcome_keeps_202_and_foreign_readback_is_rejected() -> N
         "ok": False,
         "error": error,
     }
-    preserved, forwarded = _post_location_list(status_code=202, reply=envelope)
-    assert preserved.status_code == 202
-    assert preserved.json() == envelope
-    assert len(forwarded) == 1
-
-    foreign: dict[str, JsonValue] = {
-        **envelope,
-        "error": {**error, "readback": {"kind": "dag_run_settlement"}},
+    removal: dict[str, JsonValue] = {
+        "kind": "location_removal",
+        "location_id": _LOCATION_ID,
+        "expected_revision": 1,
+        "mode": "list_only",
+        "expected_root_fingerprint": None,
+        "expected_state": None,
     }
-    rejected, _ = _post_location_list(status_code=202, reply=foreign)
-    assert rejected.status_code == 502
-    assert rejected.json()["code"] == "forge_invalid_payload"
+    registration: dict[str, JsonValue] = {
+        "kind": "workspace_registration",
+        "locator": f"hf1:{_LOCATION_ID}:1:cmVwbw",
+        "proposed_workspace_id": _WORKSPACE_ID,
+        "expected_root_fingerprint": "b" * 32,
+    }
+    for readback in (None, removal, registration):
+        reply: dict[str, JsonValue] = {**envelope, "error": {**error, "readback": readback}}
+        preserved, forwarded = _post_location_list(status_code=202, reply=reply)
+        assert preserved.status_code == 202, readback
+        assert preserved.json() == reply
+        assert len(forwarded) == 1
+
+    foreign_readbacks: dict[str, JsonValue] = {
+        "unknown_kind": {"kind": "dag_run_settlement"},
+        "extra_field": {**registration, "expected_state": None},
+        "missing_field": {key: value for key, value in removal.items() if key != "mode"},
+    }
+    for name, foreign in foreign_readbacks.items():
+        rejected, _ = _post_location_list(
+            status_code=202, reply={**envelope, "error": {**error, "readback": foreign}}
+        )
+        assert rejected.status_code == 502, name
+        assert rejected.json()["code"] == "forge_invalid_payload", name
 
 
 def test_forge_corrupt_envelopes_and_results_map_to_sanitized_502() -> None:

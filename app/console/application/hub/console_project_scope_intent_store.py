@@ -44,6 +44,7 @@ from app.console.utils.json_field_utils import (
 )
 from app.console.utils.time_utils import now_epoch_ms
 from app.shared.exception import BaseExcept, ForgeExcept
+from app.shared.ingredient_element.forge.forge_enums import ForgeErrorCodeEnum
 from app.shared.ingredient_element.gateway.console_hub_enums import (
     ScopeIntentUncertainReasonEnum,
     ScopeProvisionIntentStatusEnum,
@@ -506,21 +507,23 @@ async def _persist_adopted_workspace_alias(
         await session.close()
 
 
-def _is_timeout_error(*, error: BaseException) -> bool:
-    """Return True when an upstream exception represents an ambiguous timeout."""
+def _unconfirmed_reason(*, error: BaseException) -> ScopeIntentUncertainReasonEnum | None:
+    """Return why an upstream outcome is unknown and must be read back, or None when it is known."""
     if isinstance(error, (TimeoutError, httpx.TimeoutException)):
-        return True
+        return ScopeIntentUncertainReasonEnum.FORGE_TIMEOUT
     if isinstance(error, BaseExcept):
-        return error.status_code == status.HTTP_504_GATEWAY_TIMEOUT or error.code.endswith(
-            "_timeout"
-        )
-    return False
+        if error.code == ForgeErrorCodeEnum.UNKNOWN_OUTCOME.value:
+            return ScopeIntentUncertainReasonEnum.FORGE_UNCONFIRMED
+        if error.status_code == status.HTTP_504_GATEWAY_TIMEOUT or error.code.endswith("_timeout"):
+            return ScopeIntentUncertainReasonEnum.FORGE_TIMEOUT
+    return None
 
 
 def _classify_uncertain_reason(*, error: BaseException) -> ScopeIntentUncertainReasonEnum:
     """Map an operational exception into a sanitized closed uncertain reason enum."""
-    if _is_timeout_error(error=error):
-        return ScopeIntentUncertainReasonEnum.FORGE_TIMEOUT
+    unconfirmed = _unconfirmed_reason(error=error)
+    if unconfirmed is not None:
+        return unconfirmed
     if isinstance(error, ForgeExcept):
         if error.code.endswith("_transport_error"):
             return ScopeIntentUncertainReasonEnum.FORGE_TRANSPORT_ERROR

@@ -131,6 +131,13 @@ def _build_forge_locator(
     return f"hf1:{location_id}:{location_revision}:{encoded_relative}"
 
 
+def _failure_status(*, status_code: int) -> int:
+    """Turn Forge's 202 (unknown outcome) into 504: past the Gateway a 202 reads as success."""
+    if status_code == status.HTTP_202_ACCEPTED:
+        return status.HTTP_504_GATEWAY_TIMEOUT
+    return status_code
+
+
 def _require_forge_outcome_success[ResultDictT](
     *,
     outcome: ForgeCommandOutcomeDto[ResultDictT],
@@ -139,7 +146,7 @@ def _require_forge_outcome_success[ResultDictT](
     response = outcome.response
     if isinstance(response, ForgeCommandFailureEnvelopeDto):
         raise ForgeExcept(
-            status_code=outcome.status_code,
+            status_code=_failure_status(status_code=outcome.status_code),
             code=response.error.code.value,
             message=response.error.message,
             retryable=response.error.retryable,
@@ -167,7 +174,7 @@ def _raise_forge_command_error(
             request_id=request_id,
         ) from error
     return ForgeExcept(
-        status_code=status_code,
+        status_code=_failure_status(status_code=status_code),
         code=failure.error.code,
         message=failure.error.message,
         retryable=failure.error.retryable,

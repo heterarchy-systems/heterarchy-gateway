@@ -337,7 +337,7 @@ async def _remove_orphan_forge_locations(
         ):
             continue
         try:
-            await workspace_app.remove_location(
+            removal = await workspace_app.remove_location(
                 request=ForgeLocationRemoveRequest(
                     forge_api=1,
                     request_id=uuid4(),
@@ -356,6 +356,13 @@ async def _remove_orphan_forge_locations(
                 "Forge location.remove failed for %s: %s",
                 entry["location_id"],
                 type(error).__name__,
+            )
+            continue
+        if not isinstance(removal.response, ForgeCommandSuccessEnvelopeDto):
+            _LOGGER.warning(
+                "Forge location.remove failed for %s: %s",
+                entry["location_id"],
+                removal.response.error.code.value,
             )
 
 

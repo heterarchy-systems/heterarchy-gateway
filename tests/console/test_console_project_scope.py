@@ -1924,6 +1924,124 @@ def test_forge_5_field_mismatch_fails_closed_and_timeout_readback_recovers_uncer
         assert recovered.status_code == status.HTTP_200_OK
 
 
+@pytest.mark.parametrize(
+    ("unconfirmed_op", "effect_committed", "expected_status", "expected_reason"),
+    [
+        ("location.register", True, 200, None),
+        ("workspace.register", True, 200, None),
+        ("location.register", False, 409, "forge_unconfirmed"),
+        ("location.list", True, 504, "forge_unconfirmed"),
+    ],
+)
+def test_forge_unknown_outcome_is_read_back_and_never_leaves_as_202(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    unconfirmed_op: str,
+    effect_committed: bool,
+    expected_status: int,
+    expected_reason: str | None,
+) -> None:
+    """Forge's 202 means "maybe committed": only a readback may turn it into a success."""
+    auth_headers = _setup_operator_auth(tmp_path, monkeypatch)
+    project_dir = tmp_path / "forge-unknown-outcome-repo"
+    project_dir.mkdir()
+    resolved_dir = project_dir.resolve(strict=True)
+    fingerprint = "00001111222233334444555566667777"
+    locations: list[JsonValue] = []
+    workspaces: list[JsonObject] = []
+    forge_up = False
+    registers: list[str] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if not forge_up or not request.url.path.startswith("/api/v1/commands/"):
+            return httpx.Response(status.HTTP_503_SERVICE_UNAVAILABLE, json={})
+        op = request.url.path.removeprefix("/api/v1/commands/")
+        body = json.loads(request.content)
+        payload = body["payload"]
+        readback: JsonValue = None
+        result: JsonObject = {"entries": list(locations)}
+        if op == "location.register":
+            registers.append(op)
+            result = {
+                "location_id": payload["location_id"],
+                "display_name": payload["name"],
+                "revision": 1,
+                "state": "enabled",
+            }
+            if effect_committed:
+                locations.append(result)
+        elif op == "workspace.register":
+            registers.append(op)
+            workspace: JsonObject = {
+                "workspace_id": payload["proposed_workspace_id"],
+                "workspace_revision": 1,
+                "location_id": payload["locator"].split(":")[1],
+                "root_path_base64": _b64_nopad(str(resolved_dir)),
+                "root_fingerprint": fingerprint,
+                "created_at_ms": 1_700_000_000_000,
+                "updated_at_ms": 1_700_000_000_000,
+            }
+            workspaces.append(workspace)
+            result = {"confirmed": True, "workspace": workspace, "locator": payload["locator"]}
+            readback = {
+                "kind": "workspace_registration",
+                "locator": payload["locator"],
+                "proposed_workspace_id": payload["proposed_workspace_id"],
+                "expected_root_fingerprint": payload["expected_root_fingerprint"],
+            }
+        elif op == "workspace.registration_probe":
+            result = {
+                "locator": payload["locator"],
+                "root_fingerprint": fingerprint,
+                "workspace": workspaces[0] if workspaces else None,
+                "observation": "current_state_not_historical_receipt",
+            }
+        envelope: JsonObject = {"forge_api": 1, "request_id": body["request_id"]}
+        if op == unconfirmed_op:
+            error: JsonObject = {
+                "code": "UNKNOWN_OUTCOME",
+                "message": "the command outcome is unknown; the admitted effect may have committed",
+                "category": "unknown_outcome",
+                "retryable": False,
+                "recovery_action": "read_back",
+                "recovery_hint": "",
+                "readback": readback,
+            }
+            return httpx.Response(
+                status.HTTP_202_ACCEPTED, json={**envelope, "ok": False, "error": error}
+            )
+        return httpx.Response(status.HTTP_200_OK, json={**envelope, "ok": True, "result": result})
+
+    with (
+        GatewayTestClientBuilder()
+        .with_local_auth_fallback_dir(path=tmp_path / "gateway-auth")
+        .with_handler(handle)
+        .build_client()
+    ) as client:
+        created = client.post(
+            "/diagnostics/console/projects",
+            json={
+                "project_id": _PROJECT_UUID,
+                "display_name": "Unknown Outcome",
+                "host_path": str(project_dir),
+            },
+        )
+        assert created.status_code == status.HTTP_200_OK
+        forge_up = True
+        ensured = client.post(f"/diagnostics/console/projects/{_PROJECT_UUID}/ensure-scope")
+        assert ensured.status_code == expected_status, ensured.text
+        if expected_reason is None:
+            assert ensured.json()["workspaceId"] == _PROJECT_UUID
+            assert registers == ["location.register", "workspace.register"]
+            return
+        assert "timed out" not in ensured.text
+        diag = client.get(
+            f"/diagnostics/console/projects/scope-intents?project_id={_PROJECT_UUID}",
+            headers=auth_headers,
+        )
+        assert diag.json()["items"][0]["uncertain_reason"] == expected_reason
+
+
 def test_disabled_parent_location_reuses_verified_enabled_location_or_fails_closed(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

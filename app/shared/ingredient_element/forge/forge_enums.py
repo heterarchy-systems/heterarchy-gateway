@@ -43,6 +43,13 @@ class ForgeLocationRemovalModeKindEnum(StrEnum):
     LIST_ONLY = "list_only"
 
 
+class ForgeReadbackKindEnum(StrEnum):
+    """Closed tags of the readback hint that Forge attaches to an unknown outcome."""
+
+    LOCATION_REMOVAL = "location_removal"
+    WORKSPACE_REGISTRATION = "workspace_registration"
+
+
 class ForgeLocationRemovalCleanupEnum(StrEnum):
     """Closed cleanup outcomes reported by Forge location.remove."""
 

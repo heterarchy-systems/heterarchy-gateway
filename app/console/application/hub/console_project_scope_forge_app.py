@@ -17,10 +17,10 @@ from app.console.application.hub.console_project_scope_forge_probe import (
     _validate_forge_workspace_fields,
 )
 from app.console.application.hub.console_project_scope_intent_store import (
-    _is_timeout_error,
     _persist_intent_update,
     _ProvisionUncertainError,
     _ResolvedForgeWorkspace,
+    _unconfirmed_reason,
 )
 from app.console.application.inner_dto.console_project_scope_intent_dto import (
     ScopeProvisionIntentDto,
@@ -148,7 +148,8 @@ async def _ensure_forge_location(
             payload=register_payload,
         )
     except (ForgeExcept, httpx.TimeoutException, TimeoutError) as error:
-        if _is_timeout_error(error=error):
+        unconfirmed = _unconfirmed_reason(error=error)
+        if unconfirmed is not None:
             refreshed = await _list_forge_locations(forge_calling=forge_calling)
             re_matched = _match_location_entry(
                 locations=refreshed,
@@ -157,12 +158,17 @@ async def _ensure_forge_location(
             if re_matched is not None:
                 return (re_matched[0], re_matched[1], None, intent)
             raise _ProvisionUncertainError(
-                reason=ScopeIntentUncertainReasonEnum.FORGE_TIMEOUT,
+                reason=unconfirmed,
                 stage=ScopeProvisionStageEnum.FORGE_LOCATION,
                 public_error=console_conflict_error(
                     message=(
-                        "Forge location.register timed out and readback did not confirm "
-                        "the location"
+                        "Forge location.register "
+                        + (
+                            "timed out"
+                            if unconfirmed is ScopeIntentUncertainReasonEnum.FORGE_TIMEOUT
+                            else "was unconfirmed"
+                        )
+                        + " and readback did not confirm the location"
                     )
                 ),
                 mark_delete_requested=False,
@@ -323,14 +329,15 @@ async def _ensure_forge_workspace(
             },
         )
     except (ForgeExcept, httpx.TimeoutException, TimeoutError) as error:
-        if _is_timeout_error(error=error):
+        unconfirmed = _unconfirmed_reason(error=error)
+        if unconfirmed is not None:
             reconfirmed = await _reconfirm_forge_workspace_via_readback(
                 forge_calling=forge_calling,
                 target_location_id=location_id,
                 relative_name=relative_name,
                 resolved_dir=resolved_dir,
                 expected_root_fingerprint=root_fingerprint,
-                failure_reason=ScopeIntentUncertainReasonEnum.FORGE_TIMEOUT,
+                failure_reason=unconfirmed,
             )
             return (reconfirmed, intent)
         raise

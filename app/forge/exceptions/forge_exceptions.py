@@ -1,6 +1,6 @@
 """Typed Forge command failure envelopes."""
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import status
 from pydantic import Field
@@ -9,22 +9,96 @@ from app.forge.application.inner_dto.forge_envelope_dto import (
     ForgeCommandFailureEnvelopeDto,
     ForgeWireErrorDto,
 )
+from app.forge.application.inner_dto.types.forge_envelope_types import (
+    ForgeLocationRemovalReadbackDict,
+    ForgeWorkspaceRegistrationReadbackDict,
+)
 from app.forge.schema.types.forge_types import (
     ForgeApiVersion,
     ForgeErrorCode,
     ForgeFailureFlag,
     ForgeUUID,
+    Int64,
 )
 from app.shared.base_schema import StrictSchemaModel
 from app.shared.exception.forge_exception import ForgeErrorResponse
 from app.shared.ingredient_element.forge.forge_enums import (
     ForgeErrorCodeEnum,
+    ForgeLocationRemovalModeKindEnum,
+    ForgeReadbackKindEnum,
 )
 from app.shared.types.http_types import (
     ResponseModelDefinition,
     ResponseModels,
     build_response_models,
 )
+
+
+class ForgeLocationRemovalReadback(StrictSchemaModel):
+    """Original identities of a location.remove whose outcome Forge could not confirm."""
+
+    kind: Annotated[
+        Literal[ForgeReadbackKindEnum.LOCATION_REMOVAL],
+        Field(description="Readback hint discriminator."),
+    ]
+    location_id: Annotated[ForgeUUID, Field(description="Location that was to be removed.")]
+    expected_revision: Annotated[Int64, Field(description="Location revision the command named.")]
+    mode: Annotated[
+        Literal[ForgeLocationRemovalModeKindEnum.LIST_ONLY],
+        Field(description="Removal mode the command named."),
+    ]
+    expected_root_fingerprint: Annotated[None, Field(description="Always null in Forge.")]
+    expected_state: Annotated[None, Field(description="Always null in Forge.")]
+
+    def to_dict(self) -> ForgeLocationRemovalReadbackDict:
+        """Serialize the hint into its closed wire dictionary.
+
+        Args:
+            None.
+        Return:
+            Closed location.remove readback dictionary.
+        """
+        result = ForgeLocationRemovalReadbackDict(
+            kind=self.kind,
+            location_id=self.location_id,
+            expected_revision=self.expected_revision,
+            mode=self.mode,
+            expected_root_fingerprint=None,
+            expected_state=None,
+        )
+        return result
+
+
+class ForgeWorkspaceRegistrationReadback(StrictSchemaModel):
+    """Original identities of a workspace.register whose outcome Forge could not confirm."""
+
+    kind: Annotated[
+        Literal[ForgeReadbackKindEnum.WORKSPACE_REGISTRATION],
+        Field(description="Readback hint discriminator."),
+    ]
+    locator: Annotated[str, Field(description="Workspace locator the command named.")]
+    proposed_workspace_id: Annotated[
+        ForgeUUID, Field(description="Workspace identity the command proposed.")
+    ]
+    expected_root_fingerprint: Annotated[
+        str, Field(description="Root fingerprint the command expected.")
+    ]
+
+    def to_dict(self) -> ForgeWorkspaceRegistrationReadbackDict:
+        """Serialize the hint into its closed wire dictionary.
+
+        Args:
+            None.
+        Return:
+            Closed workspace.register readback dictionary.
+        """
+        result = ForgeWorkspaceRegistrationReadbackDict(
+            kind=self.kind,
+            locator=self.locator,
+            proposed_workspace_id=self.proposed_workspace_id,
+            expected_root_fingerprint=self.expected_root_fingerprint,
+        )
+        return result
 
 
 class ForgeWireError(StrictSchemaModel):
@@ -37,12 +111,15 @@ class ForgeWireError(StrictSchemaModel):
     recovery_action: Annotated[str, Field(description="Source recovery action.")]
     recovery_hint: Annotated[str, Field(description="Source recovery guidance, possibly empty.")]
     readback: Annotated[
-        None,
+        Annotated[
+            ForgeLocationRemovalReadback | ForgeWorkspaceRegistrationReadback,
+            Field(discriminator="kind"),
+        ]
+        | None,
         Field(
             description=(
-                "Source readback key; only null is accepted. Forge attaches one on UNKNOWN_OUTCOME "
-                "(202) for workspace.register (kind workspace_registration) and location.remove "
-                "(kind location_removal), which the Gateway answers with 502 forge_invalid_payload."
+                "Identities to read back on UNKNOWN_OUTCOME (202): sent for workspace.register "
+                "and location.remove, null for every other command."
             )
         ),
     ]
@@ -62,7 +139,7 @@ class ForgeWireError(StrictSchemaModel):
             retryable=self.retryable,
             recovery_action=self.recovery_action,
             recovery_hint=self.recovery_hint,
-            readback=self.readback,
+            readback=self.readback.to_dict() if self.readback is not None else None,
         )
         return result
 
