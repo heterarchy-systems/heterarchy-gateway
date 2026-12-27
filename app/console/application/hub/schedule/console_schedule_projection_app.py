@@ -5,7 +5,8 @@ from __future__ import annotations
 import logging
 
 from pydantic import TypeAdapter
-from sqlalchemy import case, func, select
+from sqlalchemy import select, true, union
+from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
@@ -34,6 +35,8 @@ from app.shared.ingredient_element.gateway.console_hub_enums import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+# The newest occurrence in one of these states is shown before any newer finished one.
+_ATTENTION_STATUSES = (*_UNRESOLVED_STATUSES, ScheduleOccurrenceStatusEnum.PARKED.value)
 # The columns `_occurrence_item` reads; the stored action, prompt and skills stay in the database.
 _PROJECTED_OCCURRENCE_COLUMNS = (
     ScheduledOccurrenceORM.schedule_id,
@@ -141,73 +144,55 @@ async def load_schedules(*, session: AsyncSession) -> list[ScheduledJobItem]:
         )
     )
     recent_limit = int(ScheduleBudgetEnum.RECENT_OCCURRENCES_LIMIT)
-    ranked_occurrences = select(
-        ScheduledOccurrenceORM.occurrence_id.label("occurrence_id"),
-        func.row_number()
-        .over(
-            partition_by=ScheduledOccurrenceORM.schedule_id,
-            order_by=(
-                case(
-                    (
-                        ScheduledOccurrenceORM.status.in_(
-                            (*_UNRESOLVED_STATUSES, ScheduleOccurrenceStatusEnum.PARKED.value)
-                        ),
-                        0,
-                    ),
-                    else_=1,
-                ).asc(),
-                ScheduledOccurrenceORM.created_at_ms.desc(),
-                ScheduledOccurrenceORM.occurrence_id.asc(),
-            ),
+    newest_first = (
+        ScheduledOccurrenceORM.created_at_ms.desc(),
+        ScheduledOccurrenceORM.occurrence_id.asc(),
+    )
+    recent_ids = (
+        select(ScheduledOccurrenceORM.occurrence_id)
+        .where(ScheduledOccurrenceORM.schedule_id == ScheduleORM.schedule_id)
+        .order_by(*newest_first)
+        .limit(recent_limit)
+        .lateral()
+    )
+    # Few rows wait for attention, so they are found by status, not by walking each history.
+    attention_ids = (
+        select(ScheduledOccurrenceORM.occurrence_id)
+        .where(ScheduledOccurrenceORM.status.in_(_ATTENTION_STATUSES))
+        .ext(distinct_on(ScheduledOccurrenceORM.schedule_id))
+        .order_by(ScheduledOccurrenceORM.schedule_id.asc(), *newest_first)
+        .subquery()
+    )
+    occurrence_rows = await session.scalars(
+        select(ScheduledOccurrenceORM)
+        .where(
+            ScheduledOccurrenceORM.occurrence_id.in_(
+                union(
+                    select(recent_ids.c.occurrence_id)
+                    .select_from(ScheduleORM)
+                    .join(recent_ids, true()),
+                    select(attention_ids.c.occurrence_id),
+                )
+            )
         )
-        .label("priority_rank"),
-        func.row_number()
-        .over(
-            partition_by=ScheduledOccurrenceORM.schedule_id,
-            order_by=(
-                ScheduledOccurrenceORM.created_at_ms.desc(),
-                ScheduledOccurrenceORM.occurrence_id.asc(),
-            ),
-        )
-        .label("recency_rank"),
-    ).subquery()
-    occurrence_rows = (
-        await session.execute(
-            select(
-                ScheduledOccurrenceORM,
-                ranked_occurrences.c.priority_rank,
-                ranked_occurrences.c.recency_rank,
-            )
-            .join(
-                ranked_occurrences,
-                ScheduledOccurrenceORM.occurrence_id == ranked_occurrences.c.occurrence_id,
-            )
-            .where(
-                (ranked_occurrences.c.priority_rank == 1)
-                | (ranked_occurrences.c.recency_rank <= recent_limit)
-            )
-            .options(load_only(*_PROJECTED_OCCURRENCE_COLUMNS, raiseload=True))
-            .order_by(
-                ScheduledOccurrenceORM.schedule_id.asc(),
-                ranked_occurrences.c.recency_rank.asc(),
-            )
-            .execution_options(populate_existing=True)
-        )
-    ).all()
-    latest_by_schedule: dict[str, ScheduledOccurrenceORM] = {}
-    recent_by_schedule: dict[str, list[ScheduledOccurrenceORM]] = {}
-    for occurrence, priority_rank, recency_rank in occurrence_rows:
-        if int(priority_rank) == 1:
-            latest_by_schedule.setdefault(occurrence.schedule_id, occurrence)
-        if int(recency_rank) <= recent_limit:
-            recent_by_schedule.setdefault(occurrence.schedule_id, []).append(occurrence)
+        .options(load_only(*_PROJECTED_OCCURRENCE_COLUMNS, raiseload=True))
+        .order_by(ScheduledOccurrenceORM.schedule_id.asc(), *newest_first)
+        .execution_options(populate_existing=True)
+    )
+    occurrences_by_schedule: dict[str, list[ScheduledOccurrenceORM]] = {}
+    for occurrence in occurrence_rows:
+        occurrences_by_schedule.setdefault(occurrence.schedule_id, []).append(occurrence)
     result: list[ScheduledJobItem] = []
     for schedule in schedules:
+        occurrences = occurrences_by_schedule.get(schedule.schedule_id, [])
+        latest = next((row for row in occurrences if row.status in _ATTENTION_STATUSES), None)
+        if latest is None and occurrences:
+            latest = occurrences[0]
         try:
             item = _schedule_item(
                 schedule=schedule,
-                latest=latest_by_schedule.get(schedule.schedule_id),
-                recent=recent_by_schedule.get(schedule.schedule_id, []),
+                latest=latest,
+                recent=occurrences[:recent_limit],
             )
         except ValueError as error:
             _LOGGER.warning(
