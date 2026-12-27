@@ -43,8 +43,7 @@ LIST_AGENT_PROFILES_DESCRIPTION = (
     "List one page of global Agent Profiles (up to limit 1..=64, default 64) including profileId, "
     "displayName, stableName, preferredModel, preferredReasoning, personaSkillId, "
     "baseCapabilities, lifecycleState, revision, and executionPreference. When nextAfter is not "
-    "null, pass it as after to read the next page. An empty page after a cursor can mean the "
-    "cursor profile was deleted, so start the listing again. Read-only."
+    "null, pass it as after to read the next page. Read-only."
 )
 CREATE_AGENT_PROFILE_DESCRIPTION = (
     "Create (or idempotently replay by request_id) a global Agent Profile with optional "
