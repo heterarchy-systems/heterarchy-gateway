@@ -316,7 +316,7 @@ class AutopilotCoverageStatusEnum(StrEnum):
 
 
 class DiscussionBudgetEnum(IntEnum):
-    """Bounded byte, token, and timeout limits for Discussion BFF upstream pass-through."""
+    """Bounded byte, count, and timeout limits for Discussion BFF upstream pass-through."""
 
     MAX_EXCHANGE_RESPONSE_BYTES = 8_388_608
     MAX_EXCHANGE_REQUEST_BYTES = 4_194_304
@@ -331,11 +331,6 @@ class DiscussionBudgetEnum(IntEnum):
     MAX_SNIPPET_WINDOW_LINES = 120
     SNIPPET_CONTEXT_LINES = 8
     MAX_ATTACHED_SKILLS = 32
-    MAX_SKILL_INSTRUCTION_TOKENS = 16_000
-    STANDARD_SEAT_SKILL_TOKENS = 24_000
-    DEEP_SEAT_SKILL_TOKENS = 48_000
-    STANDARD_TOTAL_UNIQUE_SKILL_TOKENS = 96_000
-    DEEP_TOTAL_UNIQUE_SKILL_TOKENS = 160_000
     MAX_SKILL_ID_CHARS = 200
     MAX_SKILL_SCAN_DEPTH = 3
     MAX_SKILL_FILE_READ_BYTES = 262_144

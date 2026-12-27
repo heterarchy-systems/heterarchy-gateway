@@ -1345,6 +1345,16 @@ def test_native_organization_team_schedules_resolve_from_ledger_without_fallback
         "status": "ok",
         "create": "ok",
     }
+    refusals: dict[str, tuple[int, str]] = {
+        "SEAT_PERSONA_UNAVAILABLE": (
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "seat a: persona skill persona-from-ledger is unavailable",
+        ),
+        "INVALID_INPUT": (
+            status.HTTP_400_BAD_REQUEST,
+            "Skill instruction exceeds the 16000-token per-skill limit.",
+        ),
+    }
     seen_paths: list[str] = []
     disc_creates: list[JsonObject] = []
     dag_launches: list[JsonObject] = []
@@ -1401,14 +1411,11 @@ def test_native_organization_team_schedules_resolve_from_ledger_without_fallback
                 ),
             )
         if path == "/v1/discussions" or path.startswith("/v1/discussions/disc-native-"):
-            if request.method == "POST" and ledger_state["create"] == "refused":
+            if request.method == "POST" and ledger_state["create"] in refusals:
+                refused_status, message = refusals[ledger_state["create"]]
                 return httpx.Response(
-                    status.HTTP_422_UNPROCESSABLE_CONTENT,
-                    json={
-                        "code": "SEAT_PERSONA_UNAVAILABLE",
-                        "message": "seat a: persona skill persona-from-ledger is unavailable",
-                        "retryable": False,
-                    },
+                    refused_status,
+                    json={"code": ledger_state["create"], "message": message, "retryable": False},
                 )
             if request.method == "POST":
                 disc_creates.append(json.loads(request.content.decode("utf-8")))
@@ -1578,12 +1585,10 @@ def test_native_organization_team_schedules_resolve_from_ledger_without_fallback
             "gemini-3.1-pro",
         ]
 
-        ledger_state["create"] = "refused"
-        refused_create = run_and_wait(client=client, schedule_id=disc_sched.schedule_id)
-        assert (str(refused_create.status), refused_create.error) == (
-            "blocked",
-            "seat a: persona skill persona-from-ledger is unavailable",
-        )
+        for code, (_, message) in refusals.items():
+            ledger_state["create"] = code
+            refused_create = run_and_wait(client=client, schedule_id=disc_sched.schedule_id)
+            assert (str(refused_create.status), refused_create.error) == ("blocked", message)
 
         ledger_state["team"] = "retired"
         retired = run_and_wait(client=client, schedule_id=disc_sched.schedule_id)

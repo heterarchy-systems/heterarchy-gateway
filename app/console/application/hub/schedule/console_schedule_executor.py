@@ -305,7 +305,7 @@ async def _execute_claimed_discussion(
                 session=lookup_session,
             )
         except OrchestrationExcept as error:
-            if error.code != "SEAT_PERSONA_UNAVAILABLE":
+            if error.code not in ("SEAT_PERSONA_UNAVAILABLE", "INVALID_INPUT"):
                 raise
             # Orchestration refused before storing a room, so a retry on the next tick is safe.
             raise ScheduleBlockedPreflightError(error.message) from error

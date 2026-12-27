@@ -8,7 +8,6 @@ from app.console.schema.discussion.console_discussion_request_schema import (
     DiscussionModelsInputSchema,
     DiscussionSeatSpecInputSchema,
 )
-from app.console.utils.discussion_skill_budget_utils import resolve_context_preset
 from app.console.utils.discussion_skill_scanner_utils import (
     CreateDiscussionSkillsOutcomeDto,
     _clean_requested_skill_id,
@@ -235,13 +234,11 @@ def resolve_create_discussion_skills_sync(
             scope_requests=scope_requests,
         )
 
-    effective_preset = resolve_context_preset(context_preset=request.context_preset)
     instructions = _resolve_scope_requests_sync(
         scope_requests=scope_requests,
         global_skill_roots=global_skill_roots,
         plugin_skill_roots=plugin_skill_roots,
         console_project_paths=console_project_paths,
-        context_preset=effective_preset,
         inherited_skill_count=0,
     )
     room_json: list[JsonValue] = list(cleaned_room_skills)

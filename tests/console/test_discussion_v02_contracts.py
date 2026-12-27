@@ -8,9 +8,6 @@ import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
 
-from app.shared.ingredient_element.gateway.console_discussion_enums import (
-    DiscussionContextPresetEnum,
-)
 from app.shared.types.base_types import JsonObject, JsonValue
 from tests.console.discussion_wire_builder import session_wire
 from tests.shared.discussion_test_builder import write_skill_md as _write_skill_md
@@ -247,66 +244,36 @@ def test_ac20_per_seat_workspace_catalog_parity_and_ambiguous_alias_rejection(
         assert len(mutation_bodies) == 1
 
 
-def test_skill_limits_reject_without_silent_truncation(
+def test_skill_text_is_forwarded_whole_and_a_backend_refusal_reaches_the_caller(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Skill text is counted once per seat and per session, and refused whole above the preset cap."""
+    """Orchestration owns the skill token budgets; the Gateway only checks how many are attached."""
     ws = tmp_path / "ws_limits"
-    # Exceeds 16,000-token (48,000 UTF-8 byte) per-skill cap.
     _write_skill_md(
         skill_dir=ws / ".agents" / "skills" / "oversized-single",
         name="Oversized Single",
         description="Too long",
         body="X" * 48_100,
     )
-    # ~14,000 tokens each (~42,000 UTF-8 bytes) — valid individually (<= 16k).
-    _write_skill_md(
-        skill_dir=ws / ".agents" / "skills" / "dev-skill-guide-pack",
-        name="Dev Skill Guide Pack",
-        description="Large shared pack",
-        body="D" * 41_900,
-    )
-    _write_skill_md(
-        skill_dir=ws / ".agents" / "skills" / "seat-extra-pack",
-        name="Seat Extra Pack",
-        description="Second large pack pushing combined seat total to ~28k tok",
-        body="E" * 41_900,
-    )
-    # Two ~11,500-token packs (~34,500 B each => 23k tok/seat <= 24k standard; 32 bindings > 1 MiB wire).
-    _write_skill_md(
-        skill_dir=ws / ".agents" / "skills" / "shared-wire-a",
-        name="Shared Wire A",
-        description="Shared wire pack A",
-        body="W" * 34_400,
-    )
-    _write_skill_md(
-        skill_dir=ws / ".agents" / "skills" / "shared-wire-b",
-        name="Shared Wire B",
-        description="Shared wire pack B",
-        body="Z" * 34_400,
-    )
-    # 8 distinct ~13,000-token skills (~39,000 bytes each => ~104,000 unique tok > 96k standard).
-    for idx in range(8):
+    for pack, letter in (("shared-wire-a", "W"), ("shared-wire-b", "Z")):
         _write_skill_md(
-            skill_dir=ws / ".agents" / "skills" / f"unique-pack-{idx}",
-            name=f"Unique Pack {idx}",
-            description="Distinct per-scope pack",
-            body=chr(ord("A") + idx) * 38_900,
+            skill_dir=ws / ".agents" / "skills" / pack,
+            name=pack,
+            description="Shared wire pack",
+            body=letter * 34_400,
         )
 
-    sent_bodies: list[JsonObject] = []
-    sent_wire_lengths: list[int] = []
+    refusal = "Skill instruction exceeds the 16000-token per-skill limit."
+    sent_requests: list[str] = []
 
     def orchestration_handler(request: httpx.Request) -> httpx.Response:
-        sent_wire_lengths.append(len(request.content))
-        raw_obj: JsonValue = json.loads(request.content.decode("utf-8"))
-        if isinstance(raw_obj, dict):
-            sent_bodies.append(raw_obj)
-            response_payload = session_wire(session_id="disc-v02-1")
-            if isinstance(raw_obj.get("contextPreset"), str):
-                response_payload["contextPreset"] = raw_obj["contextPreset"]
-            return httpx.Response(status_code=status.HTTP_201_CREATED, json=response_payload)
+        sent_requests.append(request.content.decode("utf-8"))
+        if "X" * 48_100 in sent_requests[-1]:
+            return httpx.Response(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                json={"code": "INVALID_INPUT", "message": refusal, "retryable": False},
+            )
         return httpx.Response(
             status_code=status.HTTP_201_CREATED, json=session_wire(session_id="disc-v02-1")
         )
@@ -317,288 +284,33 @@ def test_skill_limits_reject_without_silent_truncation(
         handler=httpx.MockTransport(orchestration_handler),
     )
     with client:
-        # 1. Single skill > 16,000 tokens fails closed with 0 upstream mutations.
-        single_resp = client.post(
-            "/diagnostics/console/discussions",
-            json={
-                "goal": "Single limit",
-                "participants": _sample_three_debater_participants(),
-                "workspacePath": str(ws),
-                "attachedSkills": ["oversized-single"],
-                "maxRounds": None,
-                "models": None,
-                "presetId": None,
-                "requestId": None,
-                "workspaceId": None,
-                "workspaceName": None,
-            },
-        )
-        assert single_resp.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-        assert "SkillLimitExceeded" in single_resp.text
-        assert "16000-token per-skill limit" in single_resp.text
-
-        # 2. > 32 attached skill entries fails closed.
-        count_resp = client.post(
-            "/diagnostics/console/discussions",
-            json={
-                "goal": "Count limit",
-                "participants": _sample_three_debater_participants(),
-                "workspacePath": str(ws),
-                "attachedSkills": [f"skill-{i}" for i in range(33)],
-                "maxRounds": None,
-                "models": None,
-                "presetId": None,
-                "requestId": None,
-                "workspaceId": None,
-                "workspaceName": None,
-            },
-        )
-        assert count_resp.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-        assert sent_bodies == []
-
-        # 3. Same ~14k-tok skill pack attached to Room + Moderator + Seat A + Seat B + Assistants
-        #    SUCCEEDS under default standard preset (deduplicated per-seat & session-wide).
-        shared_models: JsonObject = {
-            "a": {
-                "id": "gpt-6.2-sol",
-                "label": "A",
-                "provider": "codex",
-                "modelId": "gpt-6.2-sol",
-                "effect": "high",
-                "attachedSkills": ["dev-skill-guide-pack"],
-                "assistantCount": 2,
-                "assistant": {
-                    "id": "gpt-6-luna",
-                    "label": "Luna",
-                    "provider": "codex",
-                    "modelId": "gpt-6-luna",
-                    "effect": "medium",
-                    "attachedSkills": ["dev-skill-guide-pack"],
-                },
-            },
-            "moderator": {
-                "id": "gpt-6.2-astra",
-                "label": "Mod",
-                "provider": "codex",
-                "modelId": "gpt-6.2-astra",
-                "effect": "high",
-                "attachedSkills": ["dev-skill-guide-pack"],
-                "assistant": None,
-            },
-            "b": {
-                "id": "gemini-4-hydrogen",
-                "label": "B",
-                "provider": "agy",
-                "modelId": "gemini-4-hydrogen",
-                "effect": "high",
-                "attachedSkills": ["dev-skill-guide-pack"],
-                "assistantCount": 1,
-                "assistant": {
-                    "id": "gemini-4-neon",
-                    "label": "Neon",
-                    "provider": "agy",
-                    "modelId": "gemini-4-neon",
-                    "effect": "high",
-                    "attachedSkills": ["dev-skill-guide-pack"],
-                },
-            },
+        base_request: JsonObject = {
+            "goal": "Skill limits",
+            "participants": _sample_three_debater_participants(),
+            "workspacePath": str(ws),
+            "maxRounds": None,
+            "models": None,
+            "presetId": None,
+            "requestId": None,
+            "workspaceId": None,
+            "workspaceName": None,
         }
-        dedup_resp = client.post(
+        refused = client.post(
             "/diagnostics/console/discussions",
-            json={
-                "goal": "Deduplicated shared pack across room, seats, and assistants",
-                "models": shared_models,
-                "workspacePath": str(ws),
-                "attachedSkills": ["dev-skill-guide-pack"],
-                "requestId": None,
-                "presetId": None,
-                "maxRounds": None,
-                "workspaceId": None,
-                "workspaceName": None,
-            },
+            json={**base_request, "attachedSkills": ["oversized-single"]},
         )
-        assert dedup_resp.status_code == status.HTTP_201_CREATED, dedup_resp.text
-        assert dedup_resp.json()["contextPreset"] == DiscussionContextPresetEnum.STANDARD.value
-        assert len(sent_bodies) == 1
+        assert refused.status_code == status.HTTP_400_BAD_REQUEST
+        assert refusal in refused.text
+        assert len(sent_requests) == 1
 
-        # 4. Per-seat union exceeding 24,000 tok fails in standard, succeeds in deep (48,000 tok).
-        seat_overflow_roster = _sample_three_debater_participants()
-        seat_1 = seat_overflow_roster[0]
-        assert isinstance(seat_1, dict)
-        seat_1["attachedSkills"] = ["seat-extra-pack"]
-        seat_std_resp = client.post(
+        too_many = client.post(
             "/diagnostics/console/discussions",
-            json={
-                "goal": "Seat exceeds standard 24k cap",
-                "participants": seat_overflow_roster,
-                "workspacePath": str(ws),
-                "attachedSkills": ["dev-skill-guide-pack"],
-                "maxRounds": None,
-                "models": None,
-                "presetId": None,
-                "requestId": None,
-                "workspaceId": None,
-                "workspaceName": None,
-            },
+            json={**base_request, "attachedSkills": [f"skill-{i}" for i in range(33)]},
         )
-        assert seat_std_resp.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-        assert "SkillLimitExceeded" in seat_std_resp.text
-        assert "seat 'seat-1'" in seat_std_resp.text
-        assert "24000" in seat_std_resp.text
-        assert len(sent_bodies) == 1
+        assert too_many.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+        assert len(sent_requests) == 1
 
-        seat_deep_resp = client.post(
-            "/diagnostics/console/discussions",
-            json={
-                "goal": "Seat succeeds under deep 48k cap",
-                "contextPreset": "deep",
-                "participants": seat_overflow_roster,
-                "workspacePath": str(ws),
-                "attachedSkills": ["dev-skill-guide-pack"],
-                "maxRounds": None,
-                "models": None,
-                "presetId": None,
-                "requestId": None,
-                "workspaceId": None,
-                "workspaceName": None,
-            },
-        )
-        assert seat_deep_resp.status_code == status.HTTP_201_CREATED, seat_deep_resp.text
-        assert seat_deep_resp.json()["contextPreset"] == DiscussionContextPresetEnum.DEEP.value
-        assert sent_bodies[-1].get("contextPreset") == "deep"
-
-        # 5. Assistant scope union exceeding 24,000 tok fails naming 'seat-1:assistant', succeeds in deep.
-        asst_roster = _sample_three_debater_participants()
-        asst_seat_1 = asst_roster[0]
-        assert isinstance(asst_seat_1, dict)
-        asst_seat_1["assistantCount"] = 1
-        asst_seat_1["assistant"] = {
-            "id": "gpt-6-luna",
-            "label": "Luna",
-            "provider": "codex",
-            "modelId": "gpt-6-luna",
-            "effect": "medium",
-            "attachedSkills": ["seat-extra-pack"],
-        }
-        asst_std_resp = client.post(
-            "/diagnostics/console/discussions",
-            json={
-                "goal": "Assistant exceeds standard 24k cap",
-                "participants": asst_roster,
-                "workspacePath": str(ws),
-                "attachedSkills": ["dev-skill-guide-pack"],
-                "maxRounds": None,
-                "models": None,
-                "presetId": None,
-                "requestId": None,
-                "workspaceId": None,
-                "workspaceName": None,
-            },
-        )
-        assert asst_std_resp.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-        assert "SkillLimitExceeded" in asst_std_resp.text
-        assert "'seat-1:assistant'" in asst_std_resp.text
-
-        asst_deep_resp = client.post(
-            "/diagnostics/console/discussions",
-            json={
-                "goal": "Assistant succeeds in deep",
-                "contextPreset": "deep",
-                "participants": asst_roster,
-                "workspacePath": str(ws),
-                "attachedSkills": ["dev-skill-guide-pack"],
-                "maxRounds": None,
-                "models": None,
-                "presetId": None,
-                "requestId": None,
-                "workspaceId": None,
-                "workspaceName": None,
-            },
-        )
-        assert asst_deep_resp.status_code == status.HTTP_201_CREATED, asst_deep_resp.text
-
-        # 6. Session-wide unique skill cap (>96k tok in standard, <=160k tok in deep).
-        unique_roster: list[JsonValue] = [
-            {
-                "participantId": f"seat-{idx + 1}",
-                "displayName": f"Debater {idx + 1}",
-                "role": "debater",
-                "provider": "codex",
-                "modelId": "gpt-6.1-terra",
-                "effect": "medium",
-                "attachedSkills": [f"unique-pack-{idx}"],
-                "assistantCount": 1 if idx < 3 else 0,
-                "assistant": (
-                    {
-                        "id": "gpt-6-luna",
-                        "label": "Luna",
-                        "provider": "codex",
-                        "modelId": "gpt-6-luna",
-                        "effect": "medium",
-                        "attachedSkills": [f"unique-pack-{idx + 5}"],
-                    }
-                    if idx < 3
-                    else None
-                ),
-                "personaId": None,
-                "moderatorSystemPromptId": None,
-                "referenceScope": None,
-            }
-            for idx in range(5)
-        ]
-        unique_roster.append(
-            {
-                "participantId": "moderator",
-                "displayName": "Chair",
-                "role": "moderator",
-                "provider": "agy",
-                "modelId": "gemini-4-neon",
-                "effect": "high",
-                "personaId": None,
-                "moderatorSystemPromptId": None,
-                "attachedSkills": [],
-                "referenceScope": None,
-                "assistant": None,
-            }
-        )
-        before_session_cap = len(sent_bodies)
-        unique_std_resp = client.post(
-            "/diagnostics/console/discussions",
-            json={
-                "goal": "Session unique exceeds 96k standard cap",
-                "participants": unique_roster,
-                "workspacePath": str(ws),
-                "maxRounds": None,
-                "models": None,
-                "presetId": None,
-                "requestId": None,
-                "workspaceId": None,
-                "workspaceName": None,
-            },
-        )
-        assert unique_std_resp.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-        assert "SkillLimitExceeded" in unique_std_resp.text
-        assert "96000-token session limit" in unique_std_resp.text
-        assert len(sent_bodies) == before_session_cap
-
-        unique_deep_resp = client.post(
-            "/diagnostics/console/discussions",
-            json={
-                "goal": "Session unique succeeds under 160k deep cap",
-                "contextPreset": "deep",
-                "participants": unique_roster,
-                "workspacePath": str(ws),
-                "maxRounds": None,
-                "models": None,
-                "presetId": None,
-                "requestId": None,
-                "workspaceId": None,
-                "workspaceName": None,
-            },
-        )
-        assert unique_deep_resp.status_code == status.HTTP_201_CREATED, unique_deep_resp.text
-
-        # 7. Valid 32-binding multi-party dedup payload exceeding old 1 MiB limit succeeds under 4 MiB cap.
+        # 32 bindings above 1 MiB of request text are still sent.
         large_wire_roster: list[JsonValue] = [
             {
                 "participantId": f"seat-{idx + 1}",
@@ -640,41 +352,17 @@ def test_skill_limits_reject_without_silent_truncation(
         )
         large_wire_resp = client.post(
             "/diagnostics/console/discussions",
-            json={
-                "goal": "32 deduplicated bindings exceeding 1 MiB wire bytes succeed under 4 MiB cap",
-                "participants": large_wire_roster,
-                "workspacePath": str(ws),
-                "maxRounds": None,
-                "models": None,
-                "presetId": None,
-                "requestId": None,
-                "workspaceId": None,
-                "workspaceName": None,
-            },
+            json={**base_request, "participants": large_wire_roster},
         )
         assert large_wire_resp.status_code == status.HTTP_201_CREATED, large_wire_resp.text
-        assert sent_wire_lengths[-1] > 1_048_576
+        assert len(sent_requests[-1]) > 1_048_576
 
 
-def test_context_preset_fails_closed_and_governs_the_fork_budget(
+def test_unknown_context_preset_fails_closed_and_a_fork_forwards_its_own(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An unknown contextPreset is refused from both sides; a fork inherits the preset of its parent."""
-    ws_fork = tmp_path / "ws_preset_fork"
-    _write_skill_md(
-        skill_dir=ws_fork / ".agents" / "skills" / "fork-pack-a",
-        name="Fork Pack A",
-        description="First 14k pack",
-        body="A" * 41_900,
-    )
-    _write_skill_md(
-        skill_dir=ws_fork / ".agents" / "skills" / "fork-pack-b",
-        name="Fork Pack B",
-        description="Second 14k pack",
-        body="B" * 41_900,
-    )
-
+    """An unknown contextPreset is refused from both sides; a fork forwards the one it was given."""
     fork_bodies: list[JsonObject] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -712,11 +400,11 @@ def test_context_preset_fails_closed_and_governs_the_fork_budget(
         monkeypatch=monkeypatch,
         handler=httpx.MockTransport(handler),
     ) as client:
-        # 3. Invalid upstream contextPreset fails closed with 502 (never silently coerced).
+        # Invalid upstream contextPreset fails closed with 502 (never silently coerced).
         bad_upstream = client.get("/diagnostics/console/discussions/disc-bad-preset")
         assert bad_upstream.status_code == status.HTTP_502_BAD_GATEWAY
 
-        # 4. Invalid client contextPreset fails with 422.
+        # Invalid client contextPreset fails with 422.
         bad_client = client.post(
             "/diagnostics/console/discussions",
             json={
@@ -734,30 +422,12 @@ def test_context_preset_fails_closed_and_governs_the_fork_budget(
         )
         assert bad_client.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
-        # 5. Fork with ~28k combined room skills fails under inherited standard, succeeds with deep.
-        fork_std_fail = client.post(
-            "/diagnostics/console/discussions/disc-parent-std/fork",
-            json={
-                "upToTurnSeq": 1,
-                "branchLabel": "std-overflow",
-                "workspacePath": str(ws_fork),
-                "attachedSkills": ["fork-pack-a", "fork-pack-b"],
-                "models": None,
-                "steeringPrompt": None,
-            },
-        )
-        assert fork_std_fail.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-        assert "SkillLimitExceeded" in fork_std_fail.text
-        assert fork_bodies == []
-
         fork_deep_ok = client.post(
             "/diagnostics/console/discussions/disc-parent-std/fork",
             json={
                 "upToTurnSeq": 1,
                 "branchLabel": "deep-branch",
                 "contextPreset": "deep",
-                "workspacePath": str(ws_fork),
-                "attachedSkills": ["fork-pack-a", "fork-pack-b"],
                 "models": None,
                 "steeringPrompt": None,
             },

@@ -13,17 +13,9 @@ from app.console.schema.discussion.console_discussion_multiparty_spec_schema imp
     DiscussionReferenceScopeInputSchema,
     DiscussionReferenceScopeSchema,
 )
-from app.console.utils.discussion_skill_budget_utils import (
-    ResolvedSkillBudgetEntryDto,
-    build_resolved_skill_budget_entry,
-    enforce_discussion_skill_token_budgets,
-)
 from app.console.utils.json_field_utils import optional_non_empty_str
 from app.console.utils.runtime_settings_utils import is_forbidden_workspace_directory
-from app.shared.ingredient_element.gateway.console_discussion_enums import (
-    DiscussionBudgetEnum,
-    DiscussionContextPresetEnum,
-)
+from app.shared.ingredient_element.gateway.console_discussion_enums import DiscussionBudgetEnum
 from app.shared.types.base_types import JsonObject, JsonValue
 from app.shared.utils.file_safety import (
     expand_configured_skill_roots,
@@ -422,7 +414,6 @@ def _resolve_scope_requests_sync(
     global_skill_roots: tuple[str, ...],
     plugin_skill_roots: tuple[str, ...],
     console_project_paths: Mapping[str, Path],
-    context_preset: DiscussionContextPresetEnum,
     inherited_skill_count: int,
 ) -> list[JsonValue]:
     """Resolve per-scope (participantId, skillId) instructions off the event loop."""
@@ -431,7 +422,6 @@ def _resolve_scope_requests_sync(
     catalog_cache: dict[Path | None, tuple[_DiscoveredDiscussionSkillDto, ...]] = {}
     seen_keys: set[tuple[str | None, str]] = set()
     resolved_items: list[JsonValue] = []
-    budget_entries: list[ResolvedSkillBudgetEntryDto] = []
 
     for scope_req in scope_requests:
         if not scope_req.requested_skills and not scope_req.explicit_workspace:
@@ -472,12 +462,6 @@ def _resolve_scope_requests_sync(
                 preserved_id=preserved_id,
                 candidate=selected,
             )
-            budget_entry = build_resolved_skill_budget_entry(
-                participant_id=scope_req.participant_id,
-                skill_id=preserved_id,
-                content=content,
-            )
-            budget_entries.append(budget_entry)
             entry: JsonObject = {
                 "participantId": scope_req.participant_id,
                 "id": preserved_id,
@@ -485,10 +469,6 @@ def _resolve_scope_requests_sync(
                 "content": content,
             }
             resolved_items.append(entry)
-    enforce_discussion_skill_token_budgets(
-        entries=budget_entries,
-        context_preset=context_preset,
-    )
     return resolved_items
 
 

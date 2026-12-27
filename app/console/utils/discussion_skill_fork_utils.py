@@ -17,7 +17,6 @@ from app.console.schema.discussion.console_discussion_request_schema import (
     DiscussionModelsInputSchema,
 )
 from app.console.schema.discussion.console_discussion_schema import DiscussionSessionResponse
-from app.console.utils.discussion_skill_budget_utils import resolve_context_preset
 from app.console.utils.discussion_skill_create_utils import (
     _iter_active_model_seats,
     _models_have_any_skills,
@@ -431,19 +430,11 @@ def resolve_fork_discussion_skills_sync(
             message=f"SkillLimitExceeded: Discussion cannot attach more than {max_skills} skill entries"
         )
 
-    effective_preset = resolve_context_preset(
-        context_preset=(
-            request.context_preset
-            if request.context_preset is not None
-            else (parent.context_preset if parent is not None else None)
-        )
-    )
     resolved_instructions = _resolve_scope_requests_sync(
         scope_requests=scope_requests,
         global_skill_roots=global_skill_roots,
         plugin_skill_roots=plugin_skill_roots,
         console_project_paths=console_project_paths,
-        context_preset=effective_preset,
         inherited_skill_count=inherited_count,
     )
 
