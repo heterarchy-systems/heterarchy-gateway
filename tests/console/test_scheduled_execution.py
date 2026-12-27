@@ -520,7 +520,7 @@ def _assert_stored_summary_says_it_was_cut(*, builder: ScheduledTestBuilder, ful
     assert stored is not None and len(stored) <= 32_768
     kept, _, mark = stored.rpartition("\n")
     assert full.startswith(kept)
-    assert mark == f"[저장 한도로 잘림: 전체 {len(full)}자 중 앞 {len(kept)}자만 남김]"
+    assert mark == f"[길이 한도로 잘림: 전체 {len(full)}자 중 앞 {len(kept)}자만 남김]"
 
 
 def test_daemon_executes_scheduled_chat_without_desktop_client(tmp_path: Path) -> None:

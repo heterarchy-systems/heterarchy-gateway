@@ -304,7 +304,8 @@ class ScheduledOccurrenceItem(StrictSchemaModel):
         str | None,
         Field(
             description=(
-                "Preview: the first characters of the final text captured upon completion."
+                "Preview: the first characters of the final text captured upon completion;"
+                " a cut one ends with a line that names the full length."
                 " The whole text is in the source run."
             )
         ),

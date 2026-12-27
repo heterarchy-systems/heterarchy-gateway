@@ -616,7 +616,7 @@ def test_adopted_project_merges_b7_and_all_schedule_states_in_canonical_order(
                         created_at_ms=1_700_000_080_000,
                         updated_at_ms=1_700_000_110_000,
                         execution_id="exec-done-7",
-                        result_summary="All green",
+                        result_summary="가" * 3_000,
                     ),
                 ],
             )
@@ -654,6 +654,10 @@ def test_adopted_project_merges_b7_and_all_schedule_states_in_canonical_order(
     assert "schedule:sched-disabled-idle" not in items_by_id
     assert "schedule:sched-other-project" not in items_by_id
     assert "schedule:sched-null-workspace" not in items_by_id
+
+    summary = items_by_id["schedule:sched-completed"]["statusDetail"]
+    assert len(summary) <= 2_500
+    assert summary.endswith(f"전체 3000자 중 앞 {summary.count('가')}자만 남김]")
 
     pending_item = items_by_id["schedule:sched-pending"]
     assert pending_item["waitReason"] == "OWNER_DECISION"

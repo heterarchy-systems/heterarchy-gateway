@@ -25,6 +25,7 @@ from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.database.console_hub_orm import ScheduledOccurrenceORM, ScheduleORM
 from app.console.schema.discussion.console_discussion_schema import DiscussionSessionResponse
 from app.console.schema.hub.console_schedule_schema import ReportScheduleOccurrenceRequest
+from app.console.utils.result_summary_utils import cut_with_mark
 from app.console.utils.time_utils import now_epoch_ms
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.base_schema import StrictSchemaModel
@@ -247,7 +248,7 @@ def inject_prior_summary_prefix(
     """
     if prior_summary is None or prior_completed_at_ms is None:
         return base_text
-    cleaned_summary = prior_summary.strip()[: int(ScheduleBudgetEnum.RESULT_SUMMARY_MAX_CHARS)]
+    cleaned_summary = prior_summary.strip()
     if not cleaned_summary:
         return base_text
     iso_utc = datetime.fromtimestamp(prior_completed_at_ms / 1000, UTC).strftime(
@@ -265,13 +266,12 @@ def bound_result_summary(*, text: str) -> str | None:
         Trimmed text, marked when it was cut, or None if empty.
     """
     cleaned = text.strip()
-    max_chars = int(ScheduleBudgetEnum.RESULT_SUMMARY_MAX_CHARS)
-    total = len(cleaned)
-    if total <= max_chars:
-        return cleaned or None
-    mark = "\n[저장 한도로 잘림: 전체 {total}자 중 앞 {kept}자만 남김]"
-    kept = max_chars - len(mark.format(total=total, kept=total))
-    return cleaned[:kept] + mark.format(total=total, kept=kept)
+    bounded = cut_with_mark(
+        text=cleaned,
+        total_chars=len(cleaned),
+        max_chars=int(ScheduleBudgetEnum.RESULT_SUMMARY_MAX_CHARS),
+    )
+    return bounded or None
 
 
 def extract_discussion_result_summary(
@@ -354,7 +354,7 @@ async def report_occurrence_transition(
         expected_execution_id = execution_id.strip() if execution_id is not None else None
         expected_error = error.strip()[:1_000] if error is not None else None
         expected_summary = (
-            result_summary.strip()[: int(ScheduleBudgetEnum.RESULT_SUMMARY_MAX_CHARS)]
+            result_summary.strip()
             if result_summary is not None and result_summary.strip()
             else None
         )

@@ -1090,7 +1090,11 @@ def test_team_roster_resolution_prior_summary_continuity_and_fail_closed_blockin
         )
         assert str(chat_done1.status) == "completed"
         first_reply = f"Leader chat summary #1{chat_reply_tail}"
-        assert chat_done1.result_summary == first_reply[:2_500]
+        preview = chat_done1.result_summary
+        assert preview is not None and len(preview) <= 2_500
+        kept, _, mark = preview.rpartition("\n")
+        assert first_reply.startswith(kept)
+        assert mark == f"[길이 한도로 잘림: 전체 {len(first_reply)}자 중 앞 {len(kept)}자만 남김]"
         assert chat_runs[0]["model_id"] == "gpt-6.2-astra"
         assert chat_runs[0]["provider"] == "codex"
 

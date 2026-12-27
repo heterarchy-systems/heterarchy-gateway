@@ -16,6 +16,7 @@ from app.console.database.console_hub_orm import (
     ScheduledOccurrenceORM,
     ScheduleORM,
 )
+from app.console.utils.result_summary_utils import cut_with_mark
 from app.orchestration.application.inner_dto.organization.organization_situation_board_inner_dto import (
     GatewaySituationBoardItemDto,
     GatewaySituationBoardUpcomingItemDto,
@@ -175,6 +176,7 @@ async def _load_occurrences_by_schedule(
         .where(ScheduleORM.schedule_id.in_(schedule_ids))
         .subquery()
     )
+    preview_max_chars = int(ScheduleBudgetEnum.RESULT_SUMMARY_PREVIEW_MAX_CHARS)
     # The stored summary holds up to 32 KiB of a run's final text; the board shows a preview.
     occurrence_rows = await session.execute(
         select(
@@ -187,8 +189,9 @@ async def _load_occurrences_by_schedule(
             ScheduledOccurrenceORM.error,
             func.left(
                 ScheduledOccurrenceORM.result_summary,
-                int(ScheduleBudgetEnum.RESULT_SUMMARY_PREVIEW_MAX_CHARS),
+                preview_max_chars,
             ),
+            func.length(ScheduledOccurrenceORM.result_summary),
         )
         .join(
             latest_occurrence_ids,
@@ -213,7 +216,8 @@ async def _load_occurrences_by_schedule(
         updated_at_ms,
         execution_id,
         error,
-        summary_preview,
+        summary_start,
+        summary_chars,
     ) in occurrence_rows:
         occurrences_by_schedule.setdefault(schedule_id, []).append(
             _OccurrenceSnapshot(
@@ -223,7 +227,15 @@ async def _load_occurrences_by_schedule(
                 updated_at_ms=updated_at_ms,
                 execution_id=execution_id,
                 error=error,
-                result_summary=summary_preview,
+                result_summary=(
+                    cut_with_mark(
+                        text=summary_start,
+                        total_chars=summary_chars,
+                        max_chars=preview_max_chars,
+                    )
+                    if summary_start is not None
+                    else None
+                ),
             )
         )
     return occurrences_by_schedule

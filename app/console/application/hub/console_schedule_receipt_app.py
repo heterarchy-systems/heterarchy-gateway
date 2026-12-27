@@ -48,7 +48,6 @@ from app.console.schema.hub.console_schedule_schema import (
 from app.shared.api_calling_box.orchestration_calling import OrchestrationCalling
 from app.shared.ingredient_element.gateway.console_hub_enums import (
     ScheduleApprovalStateEnum,
-    ScheduleBudgetEnum,
     ScheduleOccurrenceStatusEnum,
     ScheduleReportStatusEnum,
 )
@@ -361,9 +360,7 @@ async def report_schedule_occurrence(
         )
     raw_summary = payload.result_summary
     cleaned_summary = (
-        raw_summary.strip()[: int(ScheduleBudgetEnum.RESULT_SUMMARY_MAX_CHARS)]
-        if raw_summary is not None and raw_summary.strip()
-        else None
+        raw_summary.strip() if raw_summary is not None and raw_summary.strip() else None
     )
     persisted_summary = (
         cleaned_summary
