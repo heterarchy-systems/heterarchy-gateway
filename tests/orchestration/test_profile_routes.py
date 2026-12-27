@@ -317,7 +317,7 @@ def test_profile_create_preserves_new_and_exact_replay_statuses() -> None:
         }, case_id
 
 
-def test_profile_list_returns_a_root_array_and_forwards_limit() -> None:
+def test_profile_list_returns_a_root_array_and_forwards_the_page_query() -> None:
     captured: list[httpx.Request] = []
     profiles: JsonValue = [
         profile_payload(include_execution_preference=False),
@@ -337,7 +337,7 @@ def test_profile_list_returns_a_root_array_and_forwards_limit() -> None:
         captured,
     )
     with client:
-        response = client.get("/orchestrations/profiles?limit=8")
+        response = client.get(f"/orchestrations/profiles?limit=8&after={_PROFILE_ID}")
         default_response = client.get("/orchestrations/profiles")
 
     assert response.status_code == 200
@@ -348,7 +348,7 @@ def test_profile_list_returns_a_root_array_and_forwards_limit() -> None:
     assert response.json()[0]["executionPreference"] is None
     assert len(captured) == 2
     assert captured[0].url.path == "/internal/v1/agent-profiles"
-    assert captured[0].url.query == b"limit=8"
+    assert captured[0].url.query == f"limit=8&after={_PROFILE_ID}".encode()
     assert captured[1].url.path == "/internal/v1/agent-profiles"
     assert captured[1].url.query == b""
 

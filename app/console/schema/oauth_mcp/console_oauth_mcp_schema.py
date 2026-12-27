@@ -1,10 +1,12 @@
 """Typed contracts for OAuth 2.0 discovery/registration/token flows and Streamable HTTP MCP."""
 
 from typing import Annotated
+from uuid import UUID
 
 from pydantic import Field
 
 from app.console.schema.common.console_input_schema import ConsoleInputModel
+from app.orchestration.schema.profile.orchestration_profile_schema import ProfileResponse
 from app.shared.base_schema import StrictSchemaModel
 from app.shared.ingredient_element.gateway.oauth_mcp_enums import (
     MCP_SCOPES,
@@ -184,6 +186,21 @@ class McpInstalledSkillsResult(StrictSchemaModel):
     persona_count: Annotated[
         int,
         Field(description="Number of returned skills whose ID starts with 'persona-'.", ge=0),
+    ]
+
+
+class McpAgentProfilesPage(StrictSchemaModel):
+    """One page of Agent Profiles returned by heterarchy_list_agent_profiles."""
+
+    profiles: Annotated[
+        list[ProfileResponse], Field(description="Agent Profiles of this page, newest first.")
+    ]
+    next_after: Annotated[
+        UUID | None,
+        Field(
+            alias="nextAfter",
+            description="Cursor to pass as after for the next page; null when this page is not full.",
+        ),
     ]
 
 

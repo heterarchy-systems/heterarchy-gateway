@@ -9,6 +9,7 @@ from app.console.application.oauth_mcp.console_mcp_organization_tools_app import
 from app.console.application.oauth_mcp.tools.console_mcp_tool_arg_helpers import (
     build_optional_execution_preference,
     optional_bounded_int_argument,
+    optional_canonical_uuid_argument,
     optional_str_argument,
     optional_str_list_argument,
     optional_trimmed_str_argument,
@@ -18,6 +19,7 @@ from app.console.application.oauth_mcp.tools.console_mcp_tool_arg_helpers import
     slugify_profile_stable_name,
 )
 from app.console.schema.oauth_mcp.console_oauth_mcp_schema import (
+    McpAgentProfilesPage,
     McpToolArrayPropertySchema,
     McpToolInputSchema,
     McpToolPropertySchema,
@@ -38,9 +40,10 @@ from app.shared.filter_module.orchestration_filter import ProfileListFilter
 from app.shared.types.base_types import JsonObject, JsonValue
 
 LIST_AGENT_PROFILES_DESCRIPTION = (
-    "List global Agent Profiles (up to limit 1..=64, default 64) including profileId, "
+    "List one page of global Agent Profiles (up to limit 1..=64, default 64) including profileId, "
     "displayName, stableName, preferredModel, preferredReasoning, personaSkillId, "
-    "baseCapabilities, lifecycleState, revision, and executionPreference. Read-only."
+    "baseCapabilities, lifecycleState, revision, and executionPreference. When nextAfter is not "
+    "null, pass it as after to read the next page. Read-only."
 )
 CREATE_AGENT_PROFILE_DESCRIPTION = (
     "Create (or idempotently replay by request_id) a global Agent Profile with optional "
@@ -90,7 +93,7 @@ def list_agent_profiles_input_schema() -> McpToolInputSchema:
     """Build input schema for heterarchy_list_agent_profiles.
 
     Return:
-        McpToolInputSchema accepting an optional limit integer (1..=64).
+        McpToolInputSchema accepting an optional limit integer (1..=64) and an after cursor.
     """
     result = McpToolInputSchema(
         type="object",
@@ -98,7 +101,11 @@ def list_agent_profiles_input_schema() -> McpToolInputSchema:
             "limit": McpToolPropertySchema(
                 type="integer",
                 description="Maximum number of Agent Profiles to return (1..=64, default 64).",
-            )
+            ),
+            "after": McpToolPropertySchema(
+                type="string",
+                description="Optional nextAfter UUID of the previous page (canonical lowercase).",
+            ),
         },
         required=[],
         additional_properties=False,
@@ -175,14 +182,14 @@ async def list_agent_profiles_mcp_tool(
     _session: AsyncSession,
     orchestration_calling: OrchestrationCalling,
 ) -> str:
-    """List global Agent Profiles from Orchestration.
+    """List one page of global Agent Profiles from Orchestration.
 
     Args:
-        arguments: Tool arguments optionally carrying limit (1..=64).
+        arguments: Tool arguments optionally carrying limit (1..=64) and after.
         _session: Unused console database session.
         orchestration_calling: Request-scoped Orchestration caller.
     Return:
-        JSON text containing the root array of ProfileResponse objects.
+        JSON text of the page and, when the page is full, the cursor of the next one.
     """
     limit = optional_bounded_int_argument(
         arguments=arguments,
@@ -192,10 +199,19 @@ async def list_agent_profiles_mcp_tool(
         default=64,
     )
     outcome = await ProfileApplication(orchestration_calling=orchestration_calling).fetch_profiles(
-        filters=ProfileListFilter(limit=limit)
+        filters=ProfileListFilter(
+            limit=limit,
+            after=optional_canonical_uuid_argument(arguments=arguments, name="after"),
+        )
     )
     raise_on_orchestration_rejection(outcome=outcome)
-    result = render_mcp_json(model=ProfileListResponse.model_validate(outcome.response))
+    profiles = ProfileListResponse.model_validate(outcome.response).root
+    result = render_mcp_json(
+        model=McpAgentProfilesPage(
+            profiles=profiles,
+            nextAfter=profiles[-1].profile_id if len(profiles) == limit else None,
+        )
+    )
     return result
 
 

@@ -260,6 +260,16 @@ def test_mcp_agent_profile_tools_list_create_update_and_reject_invalid(
             name="heterarchy_list_agent_profiles",
             arguments={"limit": 10},
         )
+        full_err, full_text = _call_mcp_tool(
+            client,
+            name="heterarchy_list_agent_profiles",
+            arguments={"limit": 1, "after": _PROFILE_B_ID},
+        )
+        bad_after_err, _ = _call_mcp_tool(
+            client,
+            name="heterarchy_list_agent_profiles",
+            arguments={"after": "not-a-uuid"},
+        )
         update_err, update_text = _call_mcp_tool(
             client,
             name="heterarchy_update_agent_profile",
@@ -297,8 +307,12 @@ def test_mcp_agent_profile_tools_list_create_update_and_reject_invalid(
     }
     assert list_err is False, list_text
     listed = json.loads(list_text)
-    assert len(listed) == 1
-    assert listed[0]["personaSkillId"] == "persona-quant-ceo"
+    assert [item["personaSkillId"] for item in listed["profiles"]] == ["persona-quant-ceo"]
+    assert listed["nextAfter"] is None
+    # A full page names the cursor of the next one.
+    assert full_err is False, full_text
+    assert json.loads(full_text)["nextAfter"] == _PROFILE_ID
+    assert bad_after_err is True
     assert update_err is False, update_text
     updated = json.loads(update_text)
     assert updated["profile"]["personaSkillId"] == "persona-loss-controller"
@@ -307,6 +321,7 @@ def test_mcp_agent_profile_tools_list_create_update_and_reject_invalid(
     assert [(m, p, q) for m, p, q, _ in captured] == [
         ("POST", "/internal/v1/agent-profiles", ""),
         ("GET", "/internal/v1/agent-profiles", "limit=10"),
+        ("GET", "/internal/v1/agent-profiles", f"limit=1&after={_PROFILE_B_ID}"),
         ("PUT", f"/internal/v1/agent-profiles/{_PROFILE_ID}/configuration", ""),
     ]
     create_body = captured[0][3]

@@ -447,6 +447,18 @@ def test_org_stop_cascade_delete_ceo_room_and_org_presets(
     deleted_teams: list[str] = []
     updated_profiles: list[str] = []
     created_teams: list[JsonObject] = []
+    newest_page = [
+        _profile_wire(
+            profile_id=f"00000000-0000-7000-8000-0000000008{index:02x}",
+            request_id=f"00000000-0000-7000-8999-0000000008{index:02x}",
+            display_name="무관한 프로필",
+            cli_engine="codex",
+            model_id="gpt-unrelated",
+            effort="high",
+            persona_skill_id=None,
+        )
+        for index in range(64)
+    ]
     runner_requests: list[JsonObject] = []
 
     def handle(request: httpx.Request) -> httpx.Response:
@@ -774,6 +786,9 @@ def test_org_stop_cascade_delete_ceo_room_and_org_presets(
                 },
             )
         if request.method == "GET" and path == "/internal/v1/agent-profiles":
+            # The members are older than a full first page of profiles that match no seat.
+            if request.url.params.get("after") != newest_page[-1]["profileId"]:
+                return httpx.Response(status.HTTP_200_OK, json=newest_page)
             return httpx.Response(
                 status.HTTP_200_OK,
                 json=[
@@ -1065,6 +1080,12 @@ def test_org_stop_cascade_delete_ceo_room_and_org_presets(
         assert _DAG_RUN_ACTIVE_A in deleted_dag_runs
         assert len(apply_data["created_team_ids"]) == 1
         assert len(created_teams) == 1
+        seated = created_teams[0]["members"]
+        assert isinstance(seated, list)
+        assert [seat["profileId"] for seat in seated if isinstance(seat, dict)] == [
+            _MEMBER_1_ID,
+            _MEMBER_2_ID,
+        ]
 
         # Verify cascade-deleted DAG runs were genuinely hard-deleted from console_item_metadata
         meta_resp = client.get("/diagnostics/console/item-metadata")
