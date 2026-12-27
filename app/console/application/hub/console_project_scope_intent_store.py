@@ -516,6 +516,9 @@ def _unconfirmed_reason(*, error: BaseException) -> ScopeIntentUncertainReasonEn
             return ScopeIntentUncertainReasonEnum.FORGE_UNCONFIRMED
         if error.status_code == status.HTTP_504_GATEWAY_TIMEOUT or error.code.endswith("_timeout"):
             return ScopeIntentUncertainReasonEnum.FORGE_TIMEOUT
+        # A connection lost after the command was sent says nothing about the commit.
+        if error.code.endswith("_transport_error"):
+            return ScopeIntentUncertainReasonEnum.FORGE_TRANSPORT_ERROR
     return None
 
 
@@ -525,8 +528,6 @@ def _classify_uncertain_reason(*, error: BaseException) -> ScopeIntentUncertainR
     if unconfirmed is not None:
         return unconfirmed
     if isinstance(error, ForgeExcept):
-        if error.code.endswith("_transport_error"):
-            return ScopeIntentUncertainReasonEnum.FORGE_TRANSPORT_ERROR
         return ScopeIntentUncertainReasonEnum.FORGE_UPSTREAM_ERROR
     if isinstance(error, httpx.HTTPError):
         return ScopeIntentUncertainReasonEnum.FORGE_TRANSPORT_ERROR

@@ -1925,18 +1925,25 @@ def test_forge_5_field_mismatch_fails_closed_and_timeout_readback_recovers_uncer
 
 
 @pytest.mark.parametrize(
-    ("unconfirmed_op", "effect_committed", "expected_status", "expected_reason"),
+    ("failed_op", "failure", "effect_committed", "expected_status", "expected_reason"),
     [
-        ("location.register", True, 200, None),
-        ("workspace.register", True, 200, None),
-        ("location.register", False, 409, "forge_unconfirmed"),
-        ("location.list", True, 504, "forge_unconfirmed"),
+        ("location.register", "unknown_outcome", True, 200, None),
+        ("workspace.register", "unknown_outcome", True, 200, None),
+        ("location.register", "unknown_outcome", False, 409, "forge_unconfirmed"),
+        ("location.list", "unknown_outcome", True, 504, "forge_unconfirmed"),
+        # The readback fails as well: the outcome stays unknown, it is not a Forge failure.
+        ("location.register", "readback_fails", True, 409, "forge_unconfirmed"),
+        # The connection drops after the command was sent.
+        ("workspace.register", "dropped", True, 200, None),
+        # Another project under the same parent registered the location first.
+        ("location.register", "root_conflict", True, 200, None),
     ],
 )
 def test_forge_unknown_outcome_is_read_back_and_never_leaves_as_202(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    unconfirmed_op: str,
+    failed_op: str,
+    failure: str,
     effect_committed: bool,
     expected_status: int,
     expected_reason: str | None,
@@ -1956,6 +1963,8 @@ def test_forge_unknown_outcome_is_read_back_and_never_leaves_as_202(
         if not forge_up or not request.url.path.startswith("/api/v1/commands/"):
             return httpx.Response(status.HTTP_503_SERVICE_UNAVAILABLE, json={})
         op = request.url.path.removeprefix("/api/v1/commands/")
+        if failure == "readback_fails" and registers and op == "location.list":
+            return httpx.Response(status.HTTP_503_SERVICE_UNAVAILABLE, json={})
         body = json.loads(request.content)
         payload = body["payload"]
         readback: JsonValue = None
@@ -1997,18 +2006,22 @@ def test_forge_unknown_outcome_is_read_back_and_never_leaves_as_202(
                 "observation": "current_state_not_historical_receipt",
             }
         envelope: JsonObject = {"forge_api": 1, "request_id": body["request_id"]}
-        if op == unconfirmed_op:
+        if op == failed_op and failure == "dropped":
+            raise httpx.ReadError("connection lost", request=request)
+        if op == failed_op:
+            conflict = failure == "root_conflict"
             error: JsonObject = {
-                "code": "UNKNOWN_OUTCOME",
+                "code": "WORKSPACE_ROOT_CONFLICT" if conflict else "UNKNOWN_OUTCOME",
                 "message": "the command outcome is unknown; the admitted effect may have committed",
-                "category": "unknown_outcome",
+                "category": "workspace_state" if conflict else "unknown_outcome",
                 "retryable": False,
-                "recovery_action": "read_back",
+                "recovery_action": "inspect_workspace" if conflict else "read_back",
                 "recovery_hint": "",
                 "readback": readback,
             }
             return httpx.Response(
-                status.HTTP_202_ACCEPTED, json={**envelope, "ok": False, "error": error}
+                status.HTTP_409_CONFLICT if conflict else status.HTTP_202_ACCEPTED,
+                json={**envelope, "ok": False, "error": error},
             )
         return httpx.Response(status.HTTP_200_OK, json={**envelope, "ok": True, "result": result})
 

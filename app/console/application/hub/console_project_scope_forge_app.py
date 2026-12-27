@@ -1,5 +1,6 @@
 """Forge Location and Workspace registration state machine for Console project scoping."""
 
+from collections.abc import Awaitable
 from pathlib import Path
 from uuid import UUID
 
@@ -49,6 +50,26 @@ from app.shared.ingredient_element.gateway.console_hub_enums import (
 )
 from app.shared.types.base_types import JsonObject
 from app.shared.types.wire_scalar_types import parse_wire_uuid, require_non_nil_uuid
+
+
+async def _read_back[T](
+    readback: Awaitable[T],
+    *,
+    reason: ScopeIntentUncertainReasonEnum,
+    stage: ScopeProvisionStageEnum,
+) -> T:
+    """Await a readback; when it fails as well, the registration outcome stays unknown."""
+    try:
+        return await readback
+    except (ForgeExcept, httpx.TimeoutException, TimeoutError) as error:
+        raise _ProvisionUncertainError(
+            reason=reason,
+            stage=stage,
+            public_error=console_conflict_error(
+                message="Forge registration was unconfirmed and the readback failed"
+            ),
+            mark_delete_requested=False,
+        ) from error
 
 
 def _extract_location_identity(
@@ -150,7 +171,11 @@ async def _ensure_forge_location(
     except (ForgeExcept, httpx.TimeoutException, TimeoutError) as error:
         unconfirmed = _unconfirmed_reason(error=error)
         if unconfirmed is not None:
-            refreshed = await _list_forge_locations(forge_calling=forge_calling)
+            refreshed = await _read_back(
+                _list_forge_locations(forge_calling=forge_calling),
+                reason=unconfirmed,
+                stage=ScopeProvisionStageEnum.FORGE_LOCATION,
+            )
             re_matched = _match_location_entry(
                 locations=refreshed,
                 target_location_id=target_location_id,
@@ -173,34 +198,33 @@ async def _ensure_forge_location(
                 ),
                 mark_delete_requested=False,
             ) from error
-        if (
-            isinstance(error, ForgeExcept)
-            and error.code == ForgeErrorCodeEnum.WORKSPACE_IDENTITY_CONFLICT.value
+        root_conflict = ForgeErrorCodeEnum.WORKSPACE_ROOT_CONFLICT.value
+        if isinstance(error, ForgeExcept) and error.code in (
+            ForgeErrorCodeEnum.WORKSPACE_IDENTITY_CONFLICT.value,
+            root_conflict,
         ):
             refreshed = await _list_forge_locations(forge_calling=forge_calling)
+            # Forge reports a taken root before a taken id, so a parallel ensure of another
+            # project under this parent shows up here as a root conflict too.
             re_matched = _match_location_entry(
                 locations=refreshed,
                 target_location_id=target_location_id,
             )
             if re_matched is not None:
                 return (re_matched[0], re_matched[1], None, intent)
-        if (
-            isinstance(error, ForgeExcept)
-            and error.code == ForgeErrorCodeEnum.WORKSPACE_ROOT_CONFLICT.value
-        ):
-            refreshed = await _list_forge_locations(forge_calling=forge_calling)
-            existing_ws = await _find_registered_workspace_by_root(
-                forge_calling=forge_calling,
-                locations=refreshed,
-                resolved_dir=resolved_dir,
-            )
-            if existing_ws is not None:
-                return (
-                    existing_ws.location_id,
-                    existing_ws.location_revision,
-                    existing_ws,
-                    intent,
+            if error.code == root_conflict:
+                existing_ws = await _find_registered_workspace_by_root(
+                    forge_calling=forge_calling,
+                    locations=refreshed,
+                    resolved_dir=resolved_dir,
                 )
+                if existing_ws is not None:
+                    return (
+                        existing_ws.location_id,
+                        existing_ws.location_revision,
+                        existing_ws,
+                        intent,
+                    )
         raise
     loc_id, loc_rev = _extract_location_identity(
         result_obj=reg_result,
@@ -219,7 +243,11 @@ async def _reconfirm_forge_workspace_via_readback(
     failure_reason: ScopeIntentUncertainReasonEnum,
 ) -> _ResolvedForgeWorkspace:
     """Re-read Forge via location.list + workspace.registration_probe after unconfirmed/timeout."""
-    refreshed_locations = await _list_forge_locations(forge_calling=forge_calling)
+    refreshed_locations = await _read_back(
+        _list_forge_locations(forge_calling=forge_calling),
+        reason=failure_reason,
+        stage=ScopeProvisionStageEnum.FORGE_WORKSPACE,
+    )
     matched_location = _match_location_entry(
         locations=refreshed_locations,
         target_location_id=target_location_id,
@@ -241,13 +269,17 @@ async def _reconfirm_forge_workspace_via_readback(
         location_revision=readback_loc_rev,
         relative_name=relative_name,
     )
-    probed, _fp = await _probe_and_verify_forge_workspace(
-        forge_calling=forge_calling,
-        location_id=readback_loc_id,
-        location_revision=readback_loc_rev,
-        locator=readback_locator,
-        resolved_dir=resolved_dir,
-        expected_root_fingerprint=expected_root_fingerprint,
+    probed, _fp = await _read_back(
+        _probe_and_verify_forge_workspace(
+            forge_calling=forge_calling,
+            location_id=readback_loc_id,
+            location_revision=readback_loc_rev,
+            locator=readback_locator,
+            resolved_dir=resolved_dir,
+            expected_root_fingerprint=expected_root_fingerprint,
+        ),
+        reason=failure_reason,
+        stage=ScopeProvisionStageEnum.FORGE_WORKSPACE,
     )
     if probed is None:
         raise _ProvisionUncertainError(
