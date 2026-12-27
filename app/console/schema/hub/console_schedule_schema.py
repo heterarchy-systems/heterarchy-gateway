@@ -305,7 +305,7 @@ class ScheduledOccurrenceItem(StrictSchemaModel):
         Field(
             description=(
                 "Preview: the first characters of the final text captured upon completion;"
-                " a cut one ends with a line that names the full length."
+                " a cut one ends with a line that names the stored length."
                 " The whole text is in the source run."
             )
         ),
@@ -414,7 +414,10 @@ class ScheduledJobItem(StrictSchemaModel):
     inject_prior_summary: Annotated[
         bool,
         Field(
-            description="Whether to prepend the latest completed result summary on next execution."
+            description=(
+                "Whether the next runs carry the latest completed result summary:"
+                " after a meeting's goal, before a chat message or DAG prompt."
+            )
         ),
     ]
     trigger: Annotated[ScheduleTrigger | None, Field(description="Exact trigger configuration.")]
@@ -588,7 +591,12 @@ class CreateScheduleRequest(ConsoleInputModel):
     ]
     inject_prior_summary: Annotated[
         bool,
-        Field(description="Whether to prepend the latest completed result summary into next runs."),
+        Field(
+            description=(
+                "Whether the next runs carry the latest completed result summary:"
+                " after a meeting's goal, before a chat message or DAG prompt."
+            )
+        ),
     ] = True
     requires_ceo_approval: Annotated[
         bool,
@@ -715,7 +723,12 @@ class UpdateScheduleRequest(ConsoleInputModel):
     ]
     inject_prior_summary: Annotated[
         bool,
-        Field(description="Whether to prepend the latest completed result summary into next runs."),
+        Field(
+            description=(
+                "Whether the next runs carry the latest completed result summary:"
+                " after a meeting's goal, before a chat message or DAG prompt."
+            )
+        ),
     ] = True
     enabled: Annotated[bool, Field(description="Whether future occurrences may be admitted.")] = (
         True

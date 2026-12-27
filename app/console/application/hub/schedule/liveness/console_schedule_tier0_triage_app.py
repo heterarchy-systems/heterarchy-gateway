@@ -139,7 +139,7 @@ def build_forced_full_audit_prompt(*, base_text: str) -> str:
     """Idempotently prefix a prompt with the forced full-audit marker.
 
     Args:
-        base_text: Original or continuity-prefixed execution prompt text.
+        base_text: Execution prompt text, with any prior summary already added.
     Return:
         Prompt text tagged with TIER0_FORCED_FULL_AUDIT_TAG.
     """

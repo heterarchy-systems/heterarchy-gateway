@@ -111,7 +111,7 @@ def build_safe_mode_tick_prompt(*, base_text: str) -> str:
     """Wrap an execution prompt with the idempotent SAFE_MODE_TICK defensive guard.
 
     Args:
-        base_text: Original or continuity-prefixed prompt/goal/message text.
+        base_text: Prompt, goal, or message text, with any prior summary already added.
     Return:
         Prompt text prefixed with SAFE_MODE_TICK defensive bounds.
     """

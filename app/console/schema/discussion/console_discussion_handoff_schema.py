@@ -313,7 +313,10 @@ class DiscussionScheduleHandoffResponse(StrictSchemaModel):
         bool,
         Field(
             alias="injectPriorSummary",
-            description="Whether to prepend prior occurrence result summary into next runs.",
+            description=(
+                "Whether the next runs carry the latest completed result summary:"
+                " after a meeting's goal, before a chat message or DAG prompt."
+            ),
         ),
     ]
     requires_ceo_approval: Annotated[

@@ -141,7 +141,10 @@ def _shared_schedule_mutation_properties(*, is_update: bool) -> dict[str, McpToo
         ),
         "inject_prior_summary": McpToolPropertySchema(
             type="boolean",
-            description="Prepend latest completed occurrence result_summary on next run (default true).",
+            description=(
+                "Carry the latest completed result_summary into the next run (default true): "
+                "after a meeting's goal, before a chat message or DAG prompt."
+            ),
         ),
         "requires_ceo_approval": McpToolPropertySchema(
             type="boolean",
