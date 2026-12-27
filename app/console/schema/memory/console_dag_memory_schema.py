@@ -1,4 +1,4 @@
-"""Strict schemas for G5 DAG settlement memory admissions and Decision Inbox promotion."""
+"""Strict schemas for stored DAG settlement memories and their Decision Inbox review."""
 
 from typing import Annotated, Self
 
@@ -6,7 +6,6 @@ from pydantic import Field, JsonValue, model_validator
 
 from app.console.schema.discussion.console_discussion_schema import DiscussionAdrReceiptSchema
 from app.console.schema.types.console_memory_types import (
-    WireAlexandriaNoteType,
     WireMemoryAdmissionDisposition,
     WireMemoryDeferredDecisionAction,
     WireMemoryDeferredResolutionStatus,
@@ -76,19 +75,6 @@ def _validate_optional_vault_path(*, target_path: str | None) -> None:
     if target_path is None:
         return
     _validate_vault_relative_path(raw_path=target_path, label="decision.targetPath")
-
-
-def _validate_unique_candidate_slugs(*, candidates: list[DagMemoryCandidateInputSchema]) -> None:
-    """Reject duplicate candidateSlug entries inside one settlement admission batch.
-
-    Args:
-        candidates: Candidate list supplied for a single DAG run settlement.
-    """
-    seen: set[str] = set()
-    for item in candidates:
-        if item.candidate_slug in seen:
-            raise ValueError(f"Duplicate candidateSlug '{item.candidate_slug}' in batch")
-        seen.add(item.candidate_slug)
 
 
 class MemoryProvenanceSchema(StrictSchemaModel):
@@ -231,48 +217,6 @@ class StoredDagMemoryCandidateSchema(StrictSchemaModel):
         return result
 
 
-class DagMemoryCandidateInputSchema(StoredDagMemoryCandidateSchema):
-    """One settlement memory extraction candidate tagged with three-tier admission disposition."""
-
-    alexandria_type: Annotated[
-        WireAlexandriaNoteType,
-        Field(
-            alias="alexandriaType",
-            description="Alexandria note type for auto-admitted or promoted notes.",
-        ),
-    ]
-
-
-class AdmitDagSettlementMemoryRequest(StrictSchemaModel):
-    """Batch request admitting, staging, or auditing Synthesizer memory candidates."""
-
-    provenance: Annotated[
-        MemoryProvenanceSchema,
-        Field(description="Settled DAG run, commit OID, #seq window, and verification proof."),
-    ]
-    candidates: Annotated[
-        list[DagMemoryCandidateInputSchema],
-        Field(
-            min_length=1,
-            max_length=int(ConsoleMemoryBudgetEnum.MAX_CANDIDATES_PER_SETTLEMENT),
-            description="Ordered memory admission candidates emitted at DAG settlement.",
-        ),
-    ]
-
-    @model_validator(mode="after")
-    def validate_unique_slugs(self) -> Self:
-        """Reject duplicate candidateSlug items inside a single settlement request.
-
-        Args:
-            None.
-        Return:
-            Validated AdmitDagSettlementMemoryRequest instance.
-        """
-        _validate_unique_candidate_slugs(candidates=self.candidates)
-        result = self
-        return result
-
-
 class DagMemoryAdmissionReceiptSchema(StrictSchemaModel):
     """Auditable admission, inbox staging, or ephemeral rejection receipt."""
 
@@ -338,17 +282,6 @@ class DagMemoryAdmissionReceiptSchema(StrictSchemaModel):
         """
         result = fill_optional_wire_keys(value=value, defaults=_RECEIPT_OPTIONAL_KEYS)
         return result
-
-
-class AdmitDagSettlementMemoryResponse(StrictSchemaModel):
-    """Structured admission receipt list returned after DAG settlement memory processing."""
-
-    dag_run_id: Annotated[NonNilCanonicalDagRunUUID, Field(alias="dagRunId")]
-    workspace_id: Annotated[NonNilCanonicalDagRunUUID, Field(alias="workspaceId")]
-    receipts: Annotated[
-        list[DagMemoryAdmissionReceiptSchema],
-        Field(description="Per-candidate audit and Alexandria upsert receipts."),
-    ]
 
 
 class DeferredMemoryDecisionItem(StrictSchemaModel):

@@ -13,7 +13,6 @@ from app.console.application.hub.schedule.console_schedule_approval_app import (
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.orchestration.application.dag_run.dag_run_event_parsers import (
     parse_abort_result,
-    parse_convergence_result,
     parse_events_page_result,
     parse_post_event_result,
     parse_settlement_result,
@@ -36,7 +35,6 @@ from app.orchestration.application.orchestration_command_utils import (
 )
 from app.orchestration.schema.dag_run.orchestration_dag_run_event_schema import (
     AbortDagRunRequest,
-    ConvergeDagRunRequest,
     PostDagRunEventRequest,
     SettleDagRunRequest,
 )
@@ -129,7 +127,7 @@ class DagRunEventApplication:
 
 
 class DagRunConvergenceApplication:
-    """Execute convergence, settlement and abort operations."""
+    """Execute settlement and abort operations."""
 
     def __init__(self, orchestration_calling: OrchestrationCalling) -> None:
         """Initialize the request-scoped Orchestration caller.
@@ -140,48 +138,6 @@ class DagRunConvergenceApplication:
             None.
         """
         self._orchestration_calling = orchestration_calling
-
-    async def converge(
-        self,
-        workspace_id: UUID,
-        dag_run_id: UUID,
-        request: ConvergeDagRunRequest,
-        *,
-        database: ConsoleDatabase,
-    ) -> OrchestrationOutcomeDto[ConvergeDagRunResponseDict]:
-        """Record candidate digests and validate the source run echo.
-
-        Args:
-            workspace_id: Workspace UUID selected by the public route.
-            dag_run_id: DAG-run UUID selected by the public route.
-            request: Strictly validated convergence command.
-            database: ConsoleDatabase for clearing linked parked schedule occurrences.
-        Return:
-            Source status and typed convergence response.
-        """
-        command = request.to_inner_dto()
-        result = await execute_orchestration_operation(
-            calling=self._orchestration_calling,
-            method="POST",
-            path=f"/v1/workspaces/{workspace_id}/dag-runs/{dag_run_id}/converge",
-            parse_result=partial(
-                parse_convergence_result,
-                expected_workspace_id=workspace_id,
-                expected_dag_run_id=dag_run_id,
-            ),
-            body=command.to_dict(),
-            workspace_id=workspace_id,
-            exchange_policy=ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY,
-            params=None,
-            validate_result_status=None,
-        )
-        if result.body_kind is UpstreamReplyKind.RESULT:
-            await clear_parked_schedule_occurrences_for_dag_run(
-                database=database,
-                dag_run_id=dag_run_id,
-                aborted=False,
-            )
-        return result
 
     async def settle(
         self,

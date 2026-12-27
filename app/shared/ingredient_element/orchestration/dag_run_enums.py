@@ -70,13 +70,6 @@ class DagRunVerdictOutcomeEnum(StrEnum):
     NEEDS_CHANGES = "NEEDS_CHANGES"
 
 
-class DagRunConvergenceTargetEnum(StrEnum):
-    """Explicit targets for DAG-run convergence requests."""
-
-    CANDIDATE_READY = "CANDIDATE_READY"
-    SETTLED = "SETTLED"
-
-
 class DagRunExecutionStyleEnum(StrEnum):
     """Execution strategies supported by the native autonomous DAG-run driver."""
 

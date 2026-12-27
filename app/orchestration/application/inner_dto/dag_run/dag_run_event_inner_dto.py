@@ -14,7 +14,6 @@ from app.orchestration.application.inner_dto.dag_run.dag_run_state_inner_dto imp
 )
 from app.orchestration.application.inner_dto.types.dag_run.dag_run_event_types import (
     AbortDagRunRequestDict,
-    ConvergeDagRunRequestDict,
     ConvergeDagRunResponseDict,
     DagRunEventsPageResponseDict,
     PostDagRunEventRequestDict,
@@ -22,14 +21,9 @@ from app.orchestration.application.inner_dto.types.dag_run.dag_run_event_types i
     SettleDagRunRequestDict,
 )
 from app.orchestration.schema.types.orchestration_types import UInt64
-from app.shared.filter_module.orchestration_filter import (
-    ConvergeDagRunOptionalFilter,
-    PostDagRunEventOptionalFilter,
-)
-from app.shared.ingredient_element.orchestration.dag_run_enums import DagRunConvergenceTargetEnum
+from app.shared.filter_module.orchestration_filter import PostDagRunEventOptionalFilter
 
 _POST_DAG_RUN_EVENT_REQUEST_ADAPTER = TypeAdapter(PostDagRunEventRequestDict)
-_CONVERGE_DAG_RUN_REQUEST_ADAPTER = TypeAdapter(ConvergeDagRunRequestDict)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -56,40 +50,6 @@ class PostDagRunEventCommandDto:
             author_member_id=self.author_member_id,
         ).to_body()
         result = _POST_DAG_RUN_EVENT_REQUEST_ADAPTER.validate_python(
-            {**base, **optional_fields},
-            strict=True,
-        )
-        return result
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class ConvergeDagRunCommandDto:
-    """Immutable command to converge a DAG run."""
-
-    request_id: UUID
-    converged_commit_oid: str
-    converged_tree_blake3_hex: str
-    converged_diff_digest_hex: str
-    target_state: DagRunConvergenceTargetEnum | None
-    stage_candidate_only: bool
-
-    def to_dict(self) -> ConvergeDagRunRequestDict:
-        """Serialize convergence request and omit absent target state.
-
-        Args:
-            None.
-        Return:
-            Source-shaped typed convergence request.
-        """
-        base = ConvergeDagRunRequestDict(
-            requestId=str(self.request_id),
-            convergedCommitOid=self.converged_commit_oid,
-            convergedTreeBlake3Hex=self.converged_tree_blake3_hex,
-            convergedDiffDigestHex=self.converged_diff_digest_hex,
-            stageCandidateOnly=self.stage_candidate_only,
-        )
-        optional_fields = ConvergeDagRunOptionalFilter(target_state=self.target_state).to_body()
-        result = _CONVERGE_DAG_RUN_REQUEST_ADAPTER.validate_python(
             {**base, **optional_fields},
             strict=True,
         )

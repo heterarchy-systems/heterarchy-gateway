@@ -23,17 +23,6 @@ class PostDagRunEventRequestDict(TypedDict, total=True, closed=True):
     body: str
 
 
-class ConvergeDagRunRequestDict(TypedDict, total=True, closed=True):
-    """Source-shaped convergence request."""
-
-    requestId: str
-    convergedCommitOid: str
-    convergedTreeBlake3Hex: str
-    convergedDiffDigestHex: str
-    targetState: NotRequired[str]
-    stageCandidateOnly: bool
-
-
 class SettleDagRunRequestDict(TypedDict, total=True, closed=True):
     """Source-shaped settlement request."""
 

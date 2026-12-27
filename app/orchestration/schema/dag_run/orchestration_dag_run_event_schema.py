@@ -1,13 +1,12 @@
-"""Strict schemas for Orchestration DAG-run structured event and convergence contracts."""
+"""Strict schemas for Orchestration DAG-run structured event and settlement contracts."""
 
 from functools import partial
-from typing import Annotated, Self
+from typing import Annotated
 
 from pydantic import AfterValidator, Field, JsonValue, model_validator
 
 from app.orchestration.application.inner_dto.dag_run.dag_run_event_inner_dto import (
     AbortDagRunCommandDto,
-    ConvergeDagRunCommandDto,
     PostDagRunEventCommandDto,
     SettleDagRunCommandDto,
 )
@@ -17,14 +16,10 @@ from app.orchestration.schema.dag_run.orchestration_dag_run_state_schema import 
     DagRunSchema,
 )
 from app.orchestration.schema.types.dag_run_types import (
-    DagRunCommitOid,
-    DagRunConvergenceTargetInput,
     NonNilDagRunUUID,
-    NonZeroDigestHex,
 )
 from app.orchestration.schema.types.orchestration_types import UInt64
 from app.shared.base_schema import StrictSchemaModel
-from app.shared.ingredient_element.orchestration.dag_run_enums import DagRunConvergenceTargetEnum
 from app.shared.types.wire_scalar_types import (
     WireUUID,
     fill_optional_wire_keys,
@@ -84,94 +79,6 @@ class PostDagRunEventRequest(StrictSchemaModel):
             event_id=self.event_id,
             author_member_id=self.author_member_id,
             body=self.body,
-        )
-        return result
-
-
-class ConvergeDagRunRequest(StrictSchemaModel):
-    """Stage a DAG-run candidate and optionally attempt quorum settlement."""
-
-    request_id: Annotated[
-        NonNilDagRunUUID,
-        Field(description="Idempotency request UUID.", alias="requestId"),
-    ]
-    converged_commit_oid: Annotated[
-        DagRunCommitOid,
-        Field(
-            description="Git commit OID with 40 to 64 ASCII hex characters.",
-            alias="convergedCommitOid",
-        ),
-    ]
-    converged_tree_blake3_hex: Annotated[
-        NonZeroDigestHex,
-        Field(description="Nonzero lowercase tree SHA-256 digest.", alias="convergedTreeBlake3Hex"),
-    ]
-    converged_diff_digest_hex: Annotated[
-        NonZeroDigestHex,
-        Field(description="Nonzero lowercase diff SHA-256 digest.", alias="convergedDiffDigestHex"),
-    ]
-    target_state: Annotated[
-        DagRunConvergenceTargetInput | None,
-        Field(description="Optional source-supported target state.", alias="targetState"),
-    ]
-    stage_candidate_only: Annotated[
-        bool,
-        Field(
-            description="Stage the candidate without attempting settlement.",
-            alias="stageCandidateOnly",
-        ),
-    ]
-
-    @model_validator(mode="before")
-    @classmethod
-    def normalize_optional_fields(cls, value: JsonValue) -> JsonValue:
-        """Supply explicit defaults when optional targetState or stageCandidateOnly is omitted.
-
-        Args:
-            value: Unvalidated convergence JSON payload.
-        Return:
-            Normalized payload ready for strict validation.
-        """
-        result = fill_optional_wire_keys(
-            value=value,
-            defaults=(("targetState", None),),
-        )
-        return result
-
-    @model_validator(mode="after")
-    def validate_candidate_target(self) -> Self:
-        """Reject the source-invalid candidate-only settled target combination.
-
-        Args:
-            None.
-        Return:
-            Validated convergence request.
-        """
-        if self.stage_candidate_only and self.target_state == DagRunConvergenceTargetEnum.SETTLED:
-            raise ValueError("Candidate-only convergence cannot target SETTLED")
-        result = self
-        return result
-
-    def to_inner_dto(self) -> ConvergeDagRunCommandDto:
-        """Build the immutable convergence command.
-
-        Args:
-            None.
-        Return:
-            Typed convergence command DTO.
-        """
-        target_state = (
-            DagRunConvergenceTargetEnum(self.target_state)
-            if self.target_state is not None
-            else None
-        )
-        result = ConvergeDagRunCommandDto(
-            request_id=self.request_id,
-            converged_commit_oid=self.converged_commit_oid,
-            converged_tree_blake3_hex=self.converged_tree_blake3_hex,
-            converged_diff_digest_hex=self.converged_diff_digest_hex,
-            target_state=target_state,
-            stage_candidate_only=self.stage_candidate_only,
         )
         return result
 

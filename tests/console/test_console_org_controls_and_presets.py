@@ -1104,7 +1104,7 @@ def test_org_stop_cascade_delete_ceo_room_and_org_presets(
             json={"item_kind": "organization", "item_id": _ORG_ID, "custom_title": "Org Title"},
         )
         assert org_meta_seed.status_code == status.HTTP_200_OK
-        org_del = client.post(f"/diagnostics/console/organizations/{_ORG_ID}/delete")
+        org_del = client.delete(f"/diagnostics/console/organizations/{_ORG_ID}")
         assert org_del.status_code == status.HTTP_200_OK, org_del.text
         org_del_data = org_del.json()
         assert org_del_data["deleted_dag_run_ids"] == [_DAG_RUN_ACTIVE_B]

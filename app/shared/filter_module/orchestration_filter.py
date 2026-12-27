@@ -7,7 +7,6 @@ from pydantic import ConfigDict, Field
 from app.shared.filter_module.base_filter import BaseFilter
 from app.shared.ingredient_element.gateway.console_chat_enums import ConsoleChatApprovalModeEnum
 from app.shared.ingredient_element.orchestration.dag_run_enums import (
-    DagRunConvergenceTargetEnum,
     DagRunExecutionStyleEnum,
     DagRunTaskLaneEnum,
     DagSettlementModeEnum,
@@ -93,22 +92,6 @@ class PostDagRunEventOptionalFilter(BaseFilter):
         Field(
             alias="authorMemberId",
             description="Author member UUID; required, null leaves it out of the request.",
-        ),
-    ]
-
-
-class ConvergeDagRunOptionalFilter(BaseFilter):
-    """Optional wire fields serialized without absent keys for DAG-run convergence."""
-
-    model_config = ConfigDict(strict=False, validate_by_name=True, validate_by_alias=True)
-
-    target_state: Annotated[
-        DagRunConvergenceTargetEnum | None,
-        Field(
-            alias="targetState",
-            description=(
-                "Explicit convergence target state; required, null leaves it out of the request."
-            ),
         ),
     ]
 

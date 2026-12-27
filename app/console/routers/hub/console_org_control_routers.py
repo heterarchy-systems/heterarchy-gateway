@@ -92,26 +92,6 @@ async def stop_organization_route(
     )
 
 
-@router.post(
-    "/{organization_id}/delete",
-    response_model=DeleteOrganizationResponse,
-    status_code=status.HTTP_200_OK,
-    responses=CONSOLE_ERROR_RESPONSES,
-)
-async def delete_organization_post_route(
-    organization_id: NonNilCanonicalOrganizationUUID,
-    session: FromDishka[AsyncSession],
-    orchestration_calling: FromDishka[OrchestrationCalling],
-) -> DeleteOrganizationResponse:
-    """Hard-delete one Organization across Orchestration and Console (preserving profiles)."""
-    result = await hard_delete_organization(
-        session=session,
-        orchestration_calling=orchestration_calling,
-        organization_id=organization_id,
-    )
-    return result
-
-
 @router.delete(
     "/{organization_id}",
     response_model=DeleteOrganizationResponse,

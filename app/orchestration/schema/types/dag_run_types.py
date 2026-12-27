@@ -17,7 +17,6 @@ from app.shared.ingredient_element.orchestration.dag_run_enums import (
     MAX_DAG_RUN_ACCEPTANCE_CRITERION_TEXT_CHARS,
     DagRunAcceptanceCriterionStatusEnum,
     DagRunCircuitTrippedKindEnum,
-    DagRunConvergenceTargetEnum,
     DagRunDriverStatusEnum,
     DagRunEscalationReasonCodeEnum,
     DagRunEventAuthorKindEnum,
@@ -213,13 +212,6 @@ def _parse_aliased_enum[EnumT: StrEnum](
     return result
 
 
-_CONVERGENCE_TARGET_ALIASES: dict[str, DagRunConvergenceTargetEnum] = {
-    "candidate_ready": DagRunConvergenceTargetEnum.CANDIDATE_READY,
-    "candidateReady": DagRunConvergenceTargetEnum.CANDIDATE_READY,
-    "CANDIDATE_READY": DagRunConvergenceTargetEnum.CANDIDATE_READY,
-    "settled": DagRunConvergenceTargetEnum.SETTLED,
-    "SETTLED": DagRunConvergenceTargetEnum.SETTLED,
-}
 _APPROVAL_MODE_ALIASES: dict[str, ConsoleChatApprovalModeEnum] = {
     "read-only": ConsoleChatApprovalModeEnum.READ_ONLY,
     "ask_for_approval": ConsoleChatApprovalModeEnum.READ_ONLY,
@@ -281,12 +273,6 @@ type NonNilDagRunUUID = Annotated[CanonicalDagRunUUID, AfterValidator(require_no
 type NonNilCanonicalDagRunUUID = NonNilDagRunUUID
 type DagRunCommitOid = Annotated[str, BeforeValidator(parse_dag_run_commit_oid_input)]
 
-type DagRunConvergenceTargetInput = Annotated[
-    DagRunConvergenceTargetEnum,
-    BeforeValidator(
-        partial(_parse_aliased_enum, _CONVERGENCE_TARGET_ALIASES, "DAG-run convergence target")
-    ),
-]
 type DagRunApprovalModeInput = Annotated[
     ConsoleChatApprovalModeEnum,
     BeforeValidator(partial(_parse_aliased_enum, _APPROVAL_MODE_ALIASES, "DAG-run approval mode")),

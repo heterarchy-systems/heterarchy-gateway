@@ -190,7 +190,6 @@ def create_contract_catalog() -> dict[ContractName, type[BaseModel]]:
         ContractName.ORCHESTRATION_DAG_RUN_USAGE_READ: DagRunUsageResponse,
         ContractName.ORCHESTRATION_DAG_RUN_EVENT_POST: PostDagRunEventResponse,
         ContractName.ORCHESTRATION_DAG_RUN_EVENT_LIST: DagRunEventsPageResponse,
-        ContractName.ORCHESTRATION_DAG_RUN_CONVERGE: ConvergeDagRunResponse,
         ContractName.ORCHESTRATION_DAG_RUN_SETTLE: ConvergeDagRunResponse,
         ContractName.ORCHESTRATION_DAG_RUN_ABORT: DagRunSchema,
         ContractName.MIXED_WORKSPACE_SKILLS: MixedWorkspaceSkillsResponse,

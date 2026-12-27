@@ -1,4 +1,4 @@
-"""Typed HTTP routes for Orchestration DAG-run structured event and convergence operations."""
+"""Typed HTTP routes for Orchestration DAG-run structured event, settle and abort operations."""
 
 from typing import Annotated
 
@@ -17,7 +17,6 @@ from app.orchestration.exceptions.orchestration_exceptions import (
 )
 from app.orchestration.schema.dag_run.orchestration_dag_run_event_schema import (
     AbortDagRunRequest,
-    ConvergeDagRunRequest,
     ConvergeDagRunResponse,
     DagRunEventsPageResponse,
     PostDagRunEventRequest,
@@ -118,48 +117,6 @@ async def read_dag_run_events_route(
         outcome=outcome,
         response=response,
         response_model=DagRunEventsPageResponse,
-        workspace_id=workspace_id,
-    )
-    return result
-
-
-@router.post(
-    "/{workspace_id}/dag-runs/{dag_run_id}/converge",
-    response_model=(
-        ConvergeDagRunResponse | OrchestrationBackendErrorResponse | OrchestrationErrorResponse
-    ),
-    responses=ORCHESTRATION_ERROR_RESPONSES,
-)
-async def converge_dag_run_route(
-    workspace_id: NonNilDagRunUUID,
-    dag_run_id: NonNilDagRunUUID,
-    payload: ConvergeDagRunRequest,
-    response: Response,
-    calling: FromDishka[OrchestrationCalling],
-    database: FromDishka[ConsoleDatabase],
-) -> ConvergeDagRunResponse | OrchestrationBackendErrorResponse | OrchestrationErrorResponse:
-    """Record a converged candidate and validate its run response.
-
-    Args:
-        workspace_id: Workspace UUID selected by the public route.
-        dag_run_id: DAG-run UUID selected by the public route.
-        payload: Strictly validated convergence command.
-        response: FastAPI response carrying source status.
-        calling: Request-scoped Orchestration caller.
-        database: Application-scoped ConsoleDatabase owner for clearing parked occurrences.
-    Return:
-        Typed convergence response or declared Orchestration error.
-    """
-    outcome = await DagRunConvergenceApplication(orchestration_calling=calling).converge(
-        workspace_id=workspace_id,
-        dag_run_id=dag_run_id,
-        request=payload,
-        database=database,
-    )
-    result = orchestration_http_response(
-        outcome=outcome,
-        response=response,
-        response_model=ConvergeDagRunResponse,
         workspace_id=workspace_id,
     )
     return result

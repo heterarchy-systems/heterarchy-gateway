@@ -131,7 +131,6 @@ class ContractName(StrEnum):
     ORCHESTRATION_DAG_RUN_USAGE_READ = "orchestration.dag_run_usage_read"
     ORCHESTRATION_DAG_RUN_EVENT_POST = "orchestration.dag_run_event_post"
     ORCHESTRATION_DAG_RUN_EVENT_LIST = "orchestration.dag_run_event_list"
-    ORCHESTRATION_DAG_RUN_CONVERGE = "orchestration.dag_run_converge"
     ORCHESTRATION_DAG_RUN_SETTLE = "orchestration.dag_run_settle"
     ORCHESTRATION_DAG_RUN_ABORT = "orchestration.dag_run_abort"
 

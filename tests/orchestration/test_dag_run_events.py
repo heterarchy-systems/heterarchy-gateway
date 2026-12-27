@@ -18,7 +18,6 @@ _OTHER_VERIFIER_ID = "00000000-0000-0000-0000-000000000109"
 _REQUEST_ID = "00000000-0000-0000-0000-000000000110"
 _PANEL_ID = "00000000-0000-0000-0000-000000000112"
 _DIGEST = "1" + "0" * 63
-_ZERO_DIGEST = "0" * 64
 _BASE_PATH = f"/orchestrations/workspaces/{_WORKSPACE_ID}/dag-runs/{_RUN_ID}"
 _BASE_TEMPLATE = "/orchestrations/workspaces/{workspace_id}/dag-runs/{dag_run_id}"
 
@@ -173,23 +172,6 @@ def _post_event_request(*, author_member_id: str | None) -> JsonObject:
         "eventId": _EVENT_ID,
         "authorMemberId": author_member_id,
         "body": "Structured event update",
-    }
-    return result
-
-
-def _converge_request(
-    *,
-    target_state: str | None,
-    stage_candidate_only: bool = False,
-) -> JsonObject:
-    """Build a convergence request with required nullable target state."""
-    result: JsonObject = {
-        "requestId": _REQUEST_ID,
-        "convergedCommitOid": "a" * 40,
-        "convergedTreeBlake3Hex": _DIGEST,
-        "convergedDiffDigestHex": _DIGEST,
-        "targetState": target_state,
-        "stageCandidateOnly": stage_candidate_only,
     }
     return result
 
@@ -386,99 +368,6 @@ def test_read_events_page_rejects_duplicate_and_unknown_query_keys() -> None:
         assert not captured, case_id
 
 
-def test_converge_omits_null_target_and_normalizes_source_alias() -> None:
-    cases: dict[str, tuple[str | None, str]] = {
-        "no_target": (None, "a" * 40),
-        "source_camel_target": ("candidateReady", "a" * 40),
-        "preserved_trimmed_uppercase_oid": (None, f" {'A' * 40} "),
-    }
-    for case_id, (target_state, commit_oid) in cases.items():
-        captured: list[httpx.Request] = []
-        client = _client(
-            "POST",
-            f"/v1/workspaces/{_WORKSPACE_ID}/dag-runs/{_RUN_ID}/converge",
-            200,
-            _convergence_payload(run=_run_payload()),
-            captured,
-        )
-        request_body = _converge_request(target_state=target_state)
-        request_body["convergedCommitOid"] = commit_oid
-        with client:
-            response = client.post(
-                f"{_BASE_PATH}/converge",
-                json=request_body,
-            )
-        assert response.status_code == 200, (case_id, response.text)
-        assert response.json()["settled"] is False, case_id
-        expected_body: JsonObject = {
-            "requestId": _REQUEST_ID,
-            "convergedCommitOid": commit_oid,
-            "convergedTreeBlake3Hex": _DIGEST,
-            "convergedDiffDigestHex": _DIGEST,
-            "stageCandidateOnly": False,
-        }
-        if target_state is not None:
-            expected_body["targetState"] = "CANDIDATE_READY"
-        assert _expect_source_body(captured[0]) == expected_body, case_id
-
-
-def test_converge_rejects_foreign_or_invalid_source_run() -> None:
-    numeric_boolean_run = _convergence_payload(run=_run_payload())
-    numeric_run = numeric_boolean_run["run"]
-    assert isinstance(numeric_run, dict)
-    numeric_run["replayed"] = 1
-    cases: dict[str, tuple[JsonValue, JsonObject]] = {
-        "foreign_run": (
-            _convergence_payload(run=_run_payload(dag_run_id=_OTHER_EVENT_ID)),
-            _converge_request(target_state=None),
-        ),
-        "invalid_run_update_time": (
-            _convergence_payload(run=_run_payload(created_at_ms=20, updated_at_ms=19)),
-            _converge_request(target_state=None),
-        ),
-        "numeric_boolean_run_flag": (
-            numeric_boolean_run,
-            _converge_request(target_state=None),
-        ),
-    }
-    for case_id, (payload, request_body) in cases.items():
-        captured: list[httpx.Request] = []
-        client = _client(
-            "POST",
-            f"/v1/workspaces/{_WORKSPACE_ID}/dag-runs/{_RUN_ID}/converge",
-            200,
-            payload,
-            captured,
-        )
-        with client:
-            response = client.post(f"{_BASE_PATH}/converge", json=request_body)
-        assert response.status_code == 502, (case_id, response.text)
-
-
-def test_converge_rejects_source_invalid_stage_settled_combination() -> None:
-    captured: list[httpx.Request] = []
-    client = GatewayTestClientBuilder().build_client()
-    with client:
-        response = client.post(
-            f"{_BASE_PATH}/converge",
-            json=_converge_request(target_state="settled", stage_candidate_only=True),
-        )
-    assert response.status_code == 422
-    assert not captured
-
-    invalid_requests: dict[str, JsonObject] = {
-        "zero_digest": _converge_request(target_state=None),
-        "invalid_commit_oid": _converge_request(target_state=None),
-    }
-    invalid_requests["zero_digest"]["convergedDiffDigestHex"] = _ZERO_DIGEST
-    invalid_requests["invalid_commit_oid"]["convergedCommitOid"] = "not-an-oid"
-    for case_id, request_body in invalid_requests.items():
-        client = GatewayTestClientBuilder().build_client()
-        with client:
-            invalid_response = client.post(f"{_BASE_PATH}/converge", json=request_body)
-        assert invalid_response.status_code == 422, case_id
-
-
 def test_settle_requires_settled_run_and_abort_sends_empty_json_body() -> None:
     cases: dict[str, tuple[str, int, JsonValue, JsonObject]] = {
         "settle": (
@@ -512,17 +401,29 @@ def test_settle_requires_settled_run_and_abort_sends_empty_json_body() -> None:
         if case_id == "settle":
             assert response.json()["settled"] is True
 
-    captured = []
-    client = _client(
-        "POST",
-        f"/v1/workspaces/{_WORKSPACE_ID}/dag-runs/{_RUN_ID}/settle",
-        200,
-        _convergence_payload(run=_run_payload()),
-        captured,
-    )
-    with client:
-        response = client.post(f"{_BASE_PATH}/settle", json={"requestId": _REQUEST_ID})
-    assert response.status_code == 502
+    numeric_boolean_run = _run_payload()
+    numeric_boolean_run["replayed"] = 1
+    invalid_payloads: dict[str, JsonObject] = {
+        "not_settled": _convergence_payload(run=_run_payload()),
+        "foreign_run": _convergence_payload(
+            run=_run_payload(dag_run_id=_OTHER_EVENT_ID), settled=True
+        ),
+        "invalid_run_update_time": _convergence_payload(
+            run=_run_payload(created_at_ms=20, updated_at_ms=19), settled=True
+        ),
+        "numeric_boolean_run_flag": _convergence_payload(run=numeric_boolean_run, settled=True),
+    }
+    for case_id, payload in invalid_payloads.items():
+        client = _client(
+            "POST",
+            f"/v1/workspaces/{_WORKSPACE_ID}/dag-runs/{_RUN_ID}/settle",
+            200,
+            payload,
+            [],
+        )
+        with client:
+            response = client.post(f"{_BASE_PATH}/settle", json={"requestId": _REQUEST_ID})
+        assert response.status_code == 502, (case_id, response.text)
 
 
 def test_abort_propagates_backend_errors_timeouts_and_foreign_run_rejection() -> None:
@@ -577,16 +478,13 @@ def test_event_routes_preserve_typed_domain_errors_and_document_transport_bounds
     captured: list[httpx.Request] = []
     client = _client(
         "POST",
-        f"/v1/workspaces/{_WORKSPACE_ID}/dag-runs/{_RUN_ID}/converge",
+        f"/v1/workspaces/{_WORKSPACE_ID}/dag-runs/{_RUN_ID}/settle",
         409,
         {"code": "DAG_RUN_CONFLICT", "message": "conflict", "retryable": False},
         captured,
     )
     with client:
-        response = client.post(
-            f"{_BASE_PATH}/converge",
-            json=_converge_request(target_state=None),
-        )
+        response = client.post(f"{_BASE_PATH}/settle", json={"requestId": _REQUEST_ID})
     assert response.status_code == 409
     assert response.json() == {
         "code": "DAG_RUN_CONFLICT",
@@ -619,7 +517,6 @@ def test_event_routes_preserve_typed_domain_errors_and_document_transport_bounds
     operations = {
         ("post", f"{_BASE_TEMPLATE}/events"): {"200", "201"},
         ("get", f"{_BASE_TEMPLATE}/events"): {"200"},
-        ("post", f"{_BASE_TEMPLATE}/converge"): {"200"},
         ("post", f"{_BASE_TEMPLATE}/settle"): {"200"},
         ("post", f"{_BASE_TEMPLATE}/abort"): {"200"},
     }

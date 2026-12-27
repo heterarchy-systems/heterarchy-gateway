@@ -1,7 +1,5 @@
-"""Application service for G5 DAG settlement memory admissions and Decision Inbox promotion."""
+"""Application service for the Decision Inbox review of deferred DAG settlement memories."""
 
-import hashlib
-import json
 from uuid import UUID, uuid5
 
 from fastapi import status
@@ -15,10 +13,7 @@ from app.console.database.console_memory_orm import DagMemoryAdmissionORM
 from app.console.exceptions.console_exceptions import console_bad_request_error
 from app.console.schema.discussion.console_discussion_schema import DiscussionAdrReceiptSchema
 from app.console.schema.memory.console_dag_memory_schema import (
-    AdmitDagSettlementMemoryRequest,
-    AdmitDagSettlementMemoryResponse,
     DagMemoryAdmissionReceiptSchema,
-    DagMemoryCandidateInputSchema,
     DecideDeferredMemoryRequest,
     DeferredMemoryDecisionItem,
     MemoryProvenanceSchema,
@@ -38,19 +33,6 @@ from app.shared.ingredient_element.gateway.console_memory_enums import (
 from app.shared.types.base_types import JsonValue
 
 _MEMORY_DECISION_NAMESPACE = UUID("6e2b4b54-8a9a-4f35-a3f8-c74a66a9c101")
-
-
-def _build_idempotency_key(*, dag_run_id: UUID, candidate_slug: str) -> str:
-    """Build deterministic G5 Alexandria upsert key ``dag-memory:<dag_run_id>:<slug>``.
-
-    Args:
-        dag_run_id: Canonical settled DAG-run UUID.
-        candidate_slug: Unique memory candidate slug.
-    Return:
-        Deterministic idempotency key string.
-    """
-    result = f"dag-memory:{dag_run_id}:{candidate_slug}"
-    return result
 
 
 def _build_decision_id(*, dag_run_id: UUID, candidate_slug: str) -> str:
@@ -76,37 +58,6 @@ def _event_seq_range(*, provenance: MemoryProvenanceSchema) -> str:
     """
     result = f"{provenance.event_seq_start}..{provenance.event_seq_end}"
     return result
-
-
-def _candidate_fingerprint(
-    *,
-    provenance: MemoryProvenanceSchema,
-    candidate: DagMemoryCandidateInputSchema,
-) -> str:
-    """Compute canonical SHA-256 fingerprint detecting conflicting settlement replays.
-
-    Args:
-        provenance: Run, commit, #seq range, and verification proof.
-        candidate: Memory candidate payload being admitted.
-    Return:
-        Lowercase SHA-256 hex digest of normalized candidate + provenance fields.
-    """
-    canonical_payload = {
-        "provenance": provenance.model_dump(mode="json", by_alias=True),
-        "candidate": {
-            "candidateSlug": candidate.candidate_slug,
-            "title": candidate.title.strip(),
-            "targetPath": normalize_adr_vault_path(raw_path=candidate.target_path),
-            "project": candidate.project.strip() if candidate.project else None,
-            "tags": [t.strip() for t in candidate.tags if t.strip()],
-            "markdownBody": candidate.markdown_body.strip(),
-            "disposition": candidate.disposition,
-            "rationale": candidate.rationale.strip(),
-            "alexandriaType": candidate.alexandria_type,
-        },
-    }
-    encoded = json.dumps(canonical_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
 
 
 def _compose_provenance_markdown(
@@ -259,101 +210,6 @@ def _row_to_deferred_item(*, row: DagMemoryAdmissionORM) -> DeferredMemoryDecisi
     return result
 
 
-async def _admit_single_candidate(
-    *,
-    session: AsyncSession,
-    alexandria_calling: AlexandriaCalling,
-    dag_run_id: UUID,
-    workspace_id: UUID,
-    provenance: MemoryProvenanceSchema,
-    candidate: DagMemoryCandidateInputSchema,
-) -> DagMemoryAdmissionReceiptSchema:
-    """Idempotently process one settlement memory candidate and return its receipt.
-
-    Args:
-        session: Active async database session.
-        alexandria_calling: Pooled Alexandria HTTP caller.
-        dag_run_id: Target DAG-run UUID.
-        workspace_id: Target Workspace UUID.
-        provenance: Verified run/commit/#seq provenance.
-        candidate: Single candidate entry to admit, defer, or audit-reject.
-    Return:
-        DagMemoryAdmissionReceiptSchema reflecting persistence and replay state.
-    """
-    fingerprint = _candidate_fingerprint(provenance=provenance, candidate=candidate)
-    existing = await session.get(
-        DagMemoryAdmissionORM,
-        (str(dag_run_id), candidate.candidate_slug),
-    )
-    if existing is not None:
-        if existing.content_fingerprint_sha256 != fingerprint:
-            raise BaseExcept(
-                status_code=status.HTTP_409_CONFLICT,
-                code="MEMORY_ADMISSION_CONFLICT",
-                message=(
-                    f"Settlement memory candidate '{candidate.candidate_slug}' conflicts with "
-                    f"earlier admission on run '{dag_run_id}'"
-                ),
-                retryable=False,
-            )
-        return _row_to_receipt(row=existing, replayed=True)
-
-    idempotency_key = _build_idempotency_key(
-        dag_run_id=dag_run_id,
-        candidate_slug=candidate.candidate_slug,
-    )
-    disposition = MemoryAdmissionDispositionEnum(candidate.disposition)
-    alexandria_receipt: DiscussionAdrReceiptSchema | None = None
-    deferred_decision_id: str | None = None
-    deferred_status: str | None = None
-
-    if disposition == MemoryAdmissionDispositionEnum.ADMITTED_AUTO:
-        note_body = _build_alexandria_body(
-            title=candidate.title,
-            target_path=candidate.target_path,
-            project=candidate.project,
-            tags=candidate.tags,
-            markdown_body=candidate.markdown_body,
-            alexandria_type=candidate.alexandria_type,
-            provenance=provenance,
-        )
-        alexandria_receipt = await upsert_verified_alexandria_note(
-            alexandria_calling=alexandria_calling,
-            body=note_body,
-        )
-    elif disposition == MemoryAdmissionDispositionEnum.DEFERRED_TO_DECISION_INBOX:
-        deferred_decision_id = _build_decision_id(
-            dag_run_id=dag_run_id,
-            candidate_slug=candidate.candidate_slug,
-        )
-        deferred_status = MemoryDeferredResolutionStatusEnum.PENDING.value
-
-    now_ms = now_epoch_ms()
-    row = DagMemoryAdmissionORM(
-        dag_run_id=str(dag_run_id),
-        candidate_slug=candidate.candidate_slug,
-        workspace_id=str(workspace_id),
-        disposition=disposition.value,
-        idempotency_key=idempotency_key,
-        content_fingerprint_sha256=fingerprint,
-        deferred_decision_id=deferred_decision_id,
-        deferred_status=deferred_status,
-        rationale=candidate.rationale.strip(),
-        provenance_json=provenance.model_dump_json(by_alias=True),
-        candidate_json=candidate.model_dump_json(by_alias=True),
-        alexandria_receipt_json=(
-            alexandria_receipt.model_dump_json(by_alias=True)
-            if alexandria_receipt is not None
-            else None
-        ),
-        created_at_ms=now_ms,
-        updated_at_ms=now_ms,
-    )
-    session.add(row)
-    await session.flush()
-    return _row_to_receipt(row=row, replayed=False)
-
-
 async def _apply_deferred_decision(
     *,
     session: AsyncSession,
@@ -425,7 +281,7 @@ async def _apply_deferred_decision(
 
 
 class ConsoleDagMemoryAdmissionApplication:
-    """Orchestrate G5 three-tier DAG settlement memory admissions and Decision Inbox promotions."""
+    """List deferred DAG settlement memories and apply the operator decision on one."""
 
     def __init__(
         self,
@@ -443,48 +299,6 @@ class ConsoleDagMemoryAdmissionApplication:
         """
         self._session = session
         self._alexandria_calling = alexandria_calling
-
-    async def admit_settlement_memories(
-        self,
-        *,
-        workspace_id: UUID,
-        dag_run_id: UUID,
-        request: AdmitDagSettlementMemoryRequest,
-    ) -> AdmitDagSettlementMemoryResponse:
-        """Process settlement memory candidates idempotently and return structured receipts.
-
-        Args:
-            workspace_id: Workspace UUID from the public route path.
-            dag_run_id: Settled DAG-run UUID from the public route path.
-            request: Validated batch admission request with provenance and candidates.
-        Return:
-            AdmitDagSettlementMemoryResponse containing per-candidate receipts.
-        """
-        if (
-            request.provenance.workspace_id != workspace_id
-            or request.provenance.dag_run_id != dag_run_id
-        ):
-            raise console_bad_request_error(
-                "Memory admission provenance workspaceId/dagRunId must match URL path"
-            )
-        receipts: list[DagMemoryAdmissionReceiptSchema] = []
-        for candidate in request.candidates:
-            receipt = await _admit_single_candidate(
-                session=self._session,
-                alexandria_calling=self._alexandria_calling,
-                dag_run_id=dag_run_id,
-                workspace_id=workspace_id,
-                provenance=request.provenance,
-                candidate=candidate,
-            )
-            receipts.append(receipt)
-        await self._session.commit()
-        result = AdmitDagSettlementMemoryResponse(
-            dagRunId=dag_run_id,
-            workspaceId=workspace_id,
-            receipts=receipts,
-        )
-        return result
 
     async def list_pending_decisions(self) -> PendingMemoryAdmissionsResponse:
         """Return staged ADR-grade settlement memory items awaiting Decision Inbox review.
