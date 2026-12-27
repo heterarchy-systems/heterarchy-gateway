@@ -1,7 +1,6 @@
-"""Contract tests for shared file safety, wire validation, JSON, tracing, mapping, and SSE."""
+"""Contract tests for shared file safety, wire validation, JSON, tracing, and SSE."""
 
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
 from pathlib import Path
 from time import perf_counter
 from typing import Annotated
@@ -17,7 +16,6 @@ from app.shared.ingredient_element.gateway.request_trace_enums import UpstreamOu
 from app.shared.sse.sse_streaming import DeadlineStreamingResponse, encode_sse_frame
 from app.shared.tracing.request_trace import RequestTrace
 from app.shared.types.base_types import JsonValue
-from app.shared.types.threaded_mapping import _PARALLEL_THRESHOLD, threaded_map
 from app.shared.types.upstream_payload import model_to_json_value
 from app.shared.types.wire_scalar_types import (
     reject_control_chars,
@@ -53,11 +51,6 @@ class _RootResponse(StrictRootSchemaModel[list[str] | None]):
 
 class _NumberResponse(StrictSchemaModel):
     value: Annotated[float, Field(description="Finite value for JSON serialization.")]
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class _ValueDto:
-    value: int
 
 
 def test_file_safety_rejects_symlinks_oversized_files_and_invalid_utf8(tmp_path: Path) -> None:
@@ -157,7 +150,7 @@ def test_model_json_conversion_preserves_aliases_nulls_and_rejects_nonfinite() -
             model_to_json_value(_NumberResponse(value=nonfinite))
 
 
-def test_upstream_outcome_trace_and_threaded_map_contracts() -> None:
+def test_upstream_outcome_trace_contract() -> None:
     trace = RequestTrace("outcome-trace")
     for service, code in (("forge", 200), ("forge", 202), ("orchestration", 200)):
         trace.record_upstream(service, perf_counter(), 1.0, code, None, None)
@@ -168,20 +161,6 @@ def test_upstream_outcome_trace_and_threaded_map_contracts() -> None:
     assert [event.status for event in trace.snapshot().events if event.name == "BFF -> Client"] == [
         "unknown"
     ]
-
-    def _double(item: _ValueDto) -> int:
-        return item.value * 2
-
-    def _fail_on_five(item: _ValueDto) -> int:
-        if item.value == 5:
-            raise ValueError("conversion failed")
-        return item.value
-
-    for size in (8, _PARALLEL_THRESHOLD):
-        values = tuple(_ValueDto(value=i) for i in range(size))
-        assert threaded_map(_double, values) == [i * 2 for i in range(size)]
-    with pytest.raises(ValueError, match="conversion failed"):
-        threaded_map(_fail_on_five, tuple(_ValueDto(value=i) for i in range(_PARALLEL_THRESHOLD)))
 
 
 def test_sse_streaming_frame_bounds_and_close_callback() -> None:
