@@ -117,7 +117,6 @@ class RunnerCalling(BaseCalling):
                 max_response_bytes=_RUN_RESPONSE_MAX_BYTES,
                 max_request_bytes=None,
                 timeout_seconds=timeout_seconds,
-                unbounded_read_timeout=False,
             ),
             params=None,
         )
@@ -144,7 +143,6 @@ class RunnerCalling(BaseCalling):
                 max_response_bytes=_CONTROL_RESPONSE_MAX_BYTES,
                 max_request_bytes=None,
                 timeout_seconds=timeout_seconds,
-                unbounded_read_timeout=False,
             ),
             params=None,
             body=None,
@@ -171,7 +169,6 @@ class RunnerCalling(BaseCalling):
                 max_response_bytes=_SETTINGS_RESPONSE_MAX_BYTES,
                 max_request_bytes=None,
                 timeout_seconds=10.0,
-                unbounded_read_timeout=False,
             ),
             body=None,
         )
@@ -197,7 +194,6 @@ class RunnerCalling(BaseCalling):
                 max_response_bytes=_CONTROL_RESPONSE_MAX_BYTES,
                 max_request_bytes=None,
                 timeout_seconds=10.0,
-                unbounded_read_timeout=False,
             ),
             params=None,
         )
@@ -223,7 +219,6 @@ class RunnerCalling(BaseCalling):
                 max_response_bytes=_SETTINGS_RESPONSE_MAX_BYTES,
                 max_request_bytes=None,
                 timeout_seconds=15.0,
-                unbounded_read_timeout=False,
             ),
             body=None,
         )
@@ -255,7 +250,6 @@ class RunnerCalling(BaseCalling):
                 max_response_bytes=_CONTROL_RESPONSE_MAX_BYTES,
                 max_request_bytes=_CONTROL_RESPONSE_MAX_BYTES,
                 timeout_seconds=100.0,
-                unbounded_read_timeout=False,
             ),
         )
         return result

@@ -17,7 +17,6 @@ _CONVERGENCE_EXCHANGE_POLICY = UpstreamExchangePolicy(
     max_response_bytes=2 * 1024 * 1024,
     max_request_bytes=128 * 1024,
     timeout_seconds=10.0,
-    unbounded_read_timeout=False,
 )
 
 

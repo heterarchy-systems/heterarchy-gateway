@@ -161,7 +161,6 @@ async def _probe_bridged_runner_server(
                 max_response_bytes=_PREFLIGHT_PROBE_MAX_BYTES,
                 max_request_bytes=None,
                 timeout_seconds=_PREFLIGHT_PROBE_TIMEOUT_SECONDS,
-                unbounded_read_timeout=False,
             ),
             params=None,
             body=None,

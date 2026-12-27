@@ -281,7 +281,6 @@ def _reconcile_policy() -> UpstreamExchangePolicy:
         max_response_bytes=int(DiscussionBudgetEnum.MAX_EXCHANGE_RESPONSE_BYTES),
         max_request_bytes=None,
         timeout_seconds=float(ConsoleNotificationBudgetEnum.RECONCILE_TIMEOUT_SECONDS),
-        unbounded_read_timeout=False,
     )
     return policy
 

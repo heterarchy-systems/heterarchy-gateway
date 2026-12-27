@@ -74,7 +74,7 @@ async def test_public_ingress_blocks_forwarded_non_loopback_and_fallback_token_i
         ("GET", "/diagnostics/daemon-logs"),
         ("GET", "/diagnostics/console/broker"),
         ("GET", "/diagnostics/console/projects"),
-        ("GET", f"/orchestrations/workspaces/{sample_ws}/teams"),
+        ("GET", f"/orchestrations/workspaces/{sample_ws}/dag-runs"),
         ("GET", "/diagnostics/console/notifications"),
         ("GET", "/diagnostics/console/oauth-mcp-status"),
         ("GET", "/diagnostics/console/model-catalog"),

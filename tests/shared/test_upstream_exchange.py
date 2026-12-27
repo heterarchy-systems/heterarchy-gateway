@@ -497,7 +497,6 @@ def test_explicit_timeout_override_does_not_mutate_client_default() -> None:
         max_response_bytes=DEFAULT_UPSTREAM_EXCHANGE_POLICY.max_response_bytes,
         max_request_bytes=None,
         timeout_seconds=9.0,
-        unbounded_read_timeout=False,
     )
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -558,7 +557,6 @@ def test_total_exchange_deadline_closes_stream_and_marks_mutation_unknown() -> N
             max_response_bytes=DEFAULT_UPSTREAM_EXCHANGE_POLICY.max_response_bytes,
             max_request_bytes=None,
             timeout_seconds=0.01,
-            unbounded_read_timeout=False,
         )
 
         def handler(request: httpx.Request) -> httpx.Response:

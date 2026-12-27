@@ -415,7 +415,6 @@ async def probe_aux_runner(*, runner_calling: RunnerCalling) -> SubsystemHealthE
                 max_response_bytes=int(SystemHealthBudgetEnum.PROBE_MAX_RESPONSE_BYTES),
                 max_request_bytes=None,
                 timeout_seconds=probe_timeout_seconds(),
-                unbounded_read_timeout=False,
             ),
             params=None,
             body=None,

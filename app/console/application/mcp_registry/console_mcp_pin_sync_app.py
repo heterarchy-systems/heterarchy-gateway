@@ -298,7 +298,6 @@ async def auto_probe_and_persist_mcp_pins(
             max_response_bytes=_PROBE_RESPONSE_MAX_BYTES,
             max_request_bytes=None,
             timeout_seconds=_PROBE_TIMEOUT_SECONDS,
-            unbounded_read_timeout=False,
         ),
         params=None,
         body=None,

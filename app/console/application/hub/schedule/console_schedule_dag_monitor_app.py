@@ -12,6 +12,7 @@ import httpx
 from fastapi import HTTPException, status
 
 from app.console.application.hub.schedule.console_schedule_continuity_app import (
+    bound_result_summary,
     report_occurrence_transition,
 )
 from app.console.database.console_db_engine import ConsoleDatabase
@@ -79,14 +80,14 @@ def build_dag_result_summary(
         terminal_disposition: Optional autonomous driver terminal disposition.
         terminal_summary: Optional coordinator terminal synthesis summary from Orchestration.
     Return:
-        Concise summary string bounded to RESULT_SUMMARY_MAX_CHARS.
+        Concise summary string bounded to RESULT_SUMMARY_MAX_CHARS; a cut one says so.
     """
-    max_chars = int(ScheduleBudgetEnum.RESULT_SUMMARY_MAX_CHARS)
-    if terminal_summary is not None and terminal_summary.strip():
-        return terminal_summary.strip()[:max_chars]
+    summary = bound_result_summary(text=terminal_summary or "")
+    if summary is not None:
+        return summary
     disposition = terminal_disposition or "settled"
     return f"DAG run {dag_run_id} completed (state={run_state}, disposition={disposition})"[
-        :max_chars
+        : int(ScheduleBudgetEnum.RESULT_SUMMARY_MAX_CHARS)
     ]
 
 

@@ -64,7 +64,6 @@ ORCHESTRATION_CLI_CONFIG_EXCHANGE_POLICY = UpstreamExchangePolicy(
     max_response_bytes=DEFAULT_UPSTREAM_EXCHANGE_POLICY.max_response_bytes,
     max_request_bytes=DEFAULT_UPSTREAM_EXCHANGE_POLICY.max_request_bytes,
     timeout_seconds=ConsoleCliBudgetEnum.SYNC_TIMEOUT_MS / 1000.0,
-    unbounded_read_timeout=False,
 )
 
 

@@ -28,7 +28,6 @@ ORCHESTRATION_DAG_RUN_EXCHANGE_POLICY = UpstreamExchangePolicy(
     max_response_bytes=2_097_152,
     max_request_bytes=131_072,
     timeout_seconds=30.0,
-    unbounded_read_timeout=False,
 )
 
 

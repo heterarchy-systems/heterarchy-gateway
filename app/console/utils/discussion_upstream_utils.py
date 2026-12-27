@@ -19,14 +19,12 @@ DISCUSSION_DEFAULT_EXCHANGE_POLICY = UpstreamExchangePolicy(
     max_response_bytes=int(DiscussionBudgetEnum.MAX_EXCHANGE_RESPONSE_BYTES),
     max_request_bytes=int(DiscussionBudgetEnum.MAX_EXCHANGE_REQUEST_BYTES),
     timeout_seconds=float(DiscussionBudgetEnum.EXCHANGE_TIMEOUT_SECONDS),
-    unbounded_read_timeout=False,
 )
 
 DISCUSSION_SYNTHESIS_EXCHANGE_POLICY = UpstreamExchangePolicy(
     max_response_bytes=int(DiscussionBudgetEnum.MAX_EXCHANGE_RESPONSE_BYTES),
     max_request_bytes=int(DiscussionBudgetEnum.MAX_EXCHANGE_REQUEST_BYTES),
     timeout_seconds=float(DiscussionBudgetEnum.PLAN_OR_ADR_EXCHANGE_TIMEOUT_SECONDS),
-    unbounded_read_timeout=False,
 )
 
 

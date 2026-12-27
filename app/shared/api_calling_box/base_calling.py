@@ -474,7 +474,7 @@ class BaseCalling:
 
     @staticmethod
     def _resolve_request_timeout(policy: UpstreamExchangePolicy) -> httpx.Timeout | None:
-        """Resolve per-request httpx timeout override when bounded or explicitly unbounded.
+        """Resolve the per-request httpx timeout override of a bounded exchange.
 
         Args:
             policy: Request-local byte bounds and deadline policy.
@@ -482,9 +482,7 @@ class BaseCalling:
             Request-level httpx.Timeout or None to inherit client defaults.
         """
         result: httpx.Timeout | None = None
-        if policy.unbounded_read_timeout:
-            result = httpx.Timeout(connect=30.0, read=None, write=None, pool=30.0)
-        elif policy.timeout_seconds is not None:
+        if policy.timeout_seconds is not None:
             result = httpx.Timeout(policy.timeout_seconds)
         return result
 

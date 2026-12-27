@@ -304,6 +304,18 @@ def test_r2_mcp_registry_validation_secret_redaction_and_role_scope_isolation(
             },
             status.HTTP_422_UNPROCESSABLE_CONTENT,
         ),
+        "control_char_in_arg": (
+            "control-arg",
+            {
+                "serverId": "control-arg",
+                "transport": "stdio",
+                "command": "uvx",
+                "args": ["a\nb"],
+                "accessClass": "read_only",
+                "enabled": True,
+            },
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+        ),
         **{
             f"rejected_url_{idx}": (
                 "bad-url",

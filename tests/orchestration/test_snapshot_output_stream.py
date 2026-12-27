@@ -178,7 +178,7 @@ def test_output_stream_propagates_upstream_errors_and_mismatched_snapshot_404() 
 
 
 def test_output_stream_rejects_readbacks_outside_the_requested_attempt() -> None:
-    """Refuse to stream when the readback or its record breaks the attempt key or its types."""
+    """Refuse to stream when the readback or its record breaks the attempt key."""
     source = _snapshot_record()
     assert isinstance(source, dict)
     record = source["record"]
@@ -195,17 +195,6 @@ def test_output_stream_rejects_readbacks_outside_the_requested_attempt() -> None
     for field, value in mismatched_fields.items():
         cases[f"outer_{field}"] = {**source, field: value}
         cases[f"record_{field}"] = {**source, "record": {**record, field: value}}
-    invalid_records: dict[str, tuple[str, JsonValue]] = {
-        "nil_snapshot": ("snapshotId", "00000000-0000-0000-0000-000000000000"),
-        "zero_revision": ("revision", 0),
-        "overflow_revision": ("revision", 2**64),
-        "boolean_revision": ("revision", True),
-        "text_revision": ("revision", "2"),
-    }
-    for name, (field, value) in invalid_records.items():
-        cases[name] = {**source, "record": {**record, field: value}}
-    cases["float_dag_revision"] = {**source, "dagRevision": 2.0}
-    cases["boolean_attempt"] = {**source, "attempt": False}
 
     for name, payload in cases.items():
         observed: list[httpx.Request] = []

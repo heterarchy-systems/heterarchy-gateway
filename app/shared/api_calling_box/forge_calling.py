@@ -112,7 +112,6 @@ class ForgeCalling(BaseCalling):
                 max_response_bytes=max_response_bytes,
                 max_request_bytes=None,
                 timeout_seconds=timeout_seconds,
-                unbounded_read_timeout=False,
             ),
             params=None,
             body=None,
