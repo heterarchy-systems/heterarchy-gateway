@@ -21,13 +21,13 @@ from app.orchestration.application.inner_dto.types.organization.organization_nat
     OrganizationListResponseDict,
     OrganizationOrchestratorDict,
     OrganizationTeamCreateRequestDict,
+    OrganizationTeamDeleteRequestDict,
     OrganizationTeamDict,
     OrganizationTeamLeadershipDict,
     OrganizationTeamMemberAddRequestDict,
     OrganizationTeamMemberInputDict,
     OrganizationTeamMemberRemoveRequestDict,
     OrganizationTeamMutationResponseDict,
-    OrganizationTeamRetireRequestDict,
     WorkspaceOrganizationEntryDict,
     WorkspaceOrganizationResponseDict,
     WorkspaceOrganizationsResponseDict,
@@ -183,21 +183,21 @@ class OrganizationTeamMemberRemoveCommandDto:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class OrganizationTeamRetireCommandDto:
-    """Immutable native Organization Team retire command."""
+class OrganizationTeamDeleteCommandDto:
+    """Immutable native Organization Team delete command."""
 
     request_id: UUID
     expected_team_revision: PositiveTeamRevision
 
-    def to_dict(self) -> OrganizationTeamRetireRequestDict:
-        """Serialize the Team retire command using source camelCase keys.
+    def to_dict(self) -> OrganizationTeamDeleteRequestDict:
+        """Serialize the Team delete command using source camelCase keys.
 
         Args:
             None.
         Return:
-            Complete camelCase Team retire request dictionary.
+            Complete camelCase Team delete request dictionary.
         """
-        result = OrganizationTeamRetireRequestDict(
+        result = OrganizationTeamDeleteRequestDict(
             requestId=str(self.request_id),
             expectedTeamRevision=self.expected_team_revision,
         )

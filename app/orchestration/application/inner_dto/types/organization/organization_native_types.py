@@ -69,8 +69,8 @@ class OrganizationTeamMemberRemoveRequestDict(TypedDict, total=True, closed=True
     participationId: str
 
 
-class OrganizationTeamRetireRequestDict(TypedDict, total=True, closed=True):
-    """Complete camelCase native Organization Team retire command."""
+class OrganizationTeamDeleteRequestDict(TypedDict, total=True, closed=True):
+    """Complete camelCase native Organization Team delete command."""
 
     requestId: str
     expectedTeamRevision: PositiveTeamRevision

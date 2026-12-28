@@ -51,7 +51,6 @@ from app.orchestration.schema.organization.orchestration_native_organization_req
     OrganizationTeamDeleteRequest,
     OrganizationTeamMemberAddRequest,
     OrganizationTeamMemberRemoveRequest,
-    OrganizationTeamRetireRequest,
 )
 from app.orchestration.schema.organization.orchestration_native_organization_schema import (
     OrganizationActivitySchema,
@@ -672,30 +671,6 @@ class OrganizationNativeApplication:
             organization_id=organization_id,
             team_id=team_id,
             suffix=f"{team_id}/members/remove",
-            body=request.to_inner_dto().to_dict(),
-        )
-        return result
-
-    async def retire_team(
-        self,
-        *,
-        organization_id: UUID,
-        team_id: UUID,
-        request: OrganizationTeamRetireRequest,
-    ) -> OrchestrationOutcomeDto[OrganizationTeamMutationResponseDict]:
-        """Retire (or replay) one exact native Organization Team revision.
-
-        Args:
-            organization_id: Canonical Organization UUID from the public route.
-            team_id: Canonical Team UUID from the public route.
-            request: Strictly validated Team retire command.
-        Return:
-            Original source HTTP status and typed Team mutation result or backend error.
-        """
-        result = await self._team_command(
-            organization_id=organization_id,
-            team_id=team_id,
-            suffix=f"{team_id}/retire",
             body=request.to_inner_dto().to_dict(),
         )
         return result

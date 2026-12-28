@@ -115,7 +115,6 @@ def _organization_team(
     *,
     team_id: str = _TEAM_ID,
     organization_id: str = _ORGANIZATION_ID,
-    team_state: str = "active",
     members: Sequence[JsonValue] = _ROSTER,
     leadership: JsonValue = _LEADERLESS,
 ) -> dict[str, JsonValue]:
@@ -125,7 +124,7 @@ def _organization_team(
             "workspaceId": organization_id,
             "name": "Alpha",
             "purpose": "Research lane",
-            "state": team_state,
+            "state": "active",
             "revision": 1,
             "createdBy": {
                 "key": "operator",
@@ -150,12 +149,9 @@ def _team_mutation(
     *,
     team_id: str = _TEAM_ID,
     organization_id: str = _ORGANIZATION_ID,
-    team_state: str = "active",
 ) -> dict[str, JsonValue]:
     result: dict[str, JsonValue] = {
-        "team": _organization_team(
-            team_id=team_id, organization_id=organization_id, team_state=team_state
-        ),
+        "team": _organization_team(team_id=team_id, organization_id=organization_id),
         "capacity": _capacity(),
         "replayed": False,
     }
@@ -206,15 +202,12 @@ def test_native_organization_routes_forward_exact_requests_and_preserve_response
         "expectedTeamRevision": 2,
         "participationId": _PARTICIPATION_B,
     }
-    retire_body: dict[str, JsonValue] = {"requestId": _REQUEST_ID, "expectedTeamRevision": 3}
     mutation_reply = _team_mutation()
-    retired_reply = _team_mutation(team_state="retired")
     routes: RouteResponseTable = {
         ("GET", f"{_INTERNAL}/{_ORGANIZATION_ID}/ledger"): (200, ledger_reply),
         ("POST", f"{_INTERNAL}/{_ORGANIZATION_ID}/teams/create"): (200, mutation_reply),
         ("POST", f"{_TEAM_INTERNAL}/members/add"): (200, mutation_reply),
         ("POST", f"{_TEAM_INTERNAL}/members/remove"): (200, mutation_reply),
-        ("POST", f"{_TEAM_INTERNAL}/retire"): (200, retired_reply),
     }
     calls: dict[str, tuple[str, str, dict[str, JsonValue] | None, int, JsonValue]] = {
         "ledger": ("GET", f"{_PUBLIC}/{_ORGANIZATION_ID}/ledger", None, 200, ledger_reply),
@@ -233,7 +226,6 @@ def test_native_organization_routes_forward_exact_requests_and_preserve_response
             200,
             mutation_reply,
         ),
-        "retire": ("POST", f"{_TEAM_PUBLIC}/retire", retire_body, 200, retired_reply),
     }
     captured: Captured = []
 
@@ -265,7 +257,6 @@ def test_native_organization_routes_forward_exact_requests_and_preserve_response
             "Bearer operator-token",
         ),
         ("POST", f"{_TEAM_INTERNAL}/members/remove", remove_body, "Bearer operator-token"),
-        ("POST", f"{_TEAM_INTERNAL}/retire", retire_body, "Bearer operator-token"),
     ]
 
 
@@ -342,8 +333,8 @@ def test_native_organization_routes_reject_invalid_inputs_before_transport() -> 
                 "participationId": "00000000-0000-0000-0000-000000000000",
             },
         ),
-        "retire_unknown_field": (
-            f"{_TEAM_PUBLIC}/retire",
+        "delete_unknown_field": (
+            f"{_TEAM_PUBLIC}/delete",
             {"requestId": _REQUEST_ID, "expectedTeamRevision": 1, "teamId": _TEAM_ID},
         ),
         "nil_organization_path": (
@@ -385,28 +376,28 @@ def test_native_organization_responses_fail_closed_on_identity_and_invariant_bre
                 "teams": [],
             },
         ),
-        "retire_other_team": (
+        "remove_other_team": (
             "POST",
-            f"{_TEAM_INTERNAL}/retire",
+            f"{_TEAM_INTERNAL}/members/remove",
             _team_mutation(team_id=_OTHER_TEAM_ID),
         ),
-        "retire_team_escaped_organization": (
+        "remove_team_escaped_organization": (
             "POST",
-            f"{_TEAM_INTERNAL}/retire",
+            f"{_TEAM_INTERNAL}/members/remove",
             _team_mutation(organization_id=_OTHER_ORGANIZATION_ID),
         ),
-        "retire_left_member_listed": (
+        "remove_left_member_listed": (
             "POST",
-            f"{_TEAM_INTERNAL}/retire",
+            f"{_TEAM_INTERNAL}/members/remove",
             {
                 "team": _organization_team(members=[left_member]),
                 "capacity": _capacity(),
                 "replayed": False,
             },
         ),
-        "retire_leaderless_with_leader": (
+        "remove_leaderless_with_leader": (
             "POST",
-            f"{_TEAM_INTERNAL}/retire",
+            f"{_TEAM_INTERNAL}/members/remove",
             {
                 "team": _organization_team(leadership=leaderless_with_leader),
                 "capacity": _capacity(),
@@ -416,12 +407,18 @@ def test_native_organization_responses_fail_closed_on_identity_and_invariant_bre
     }
     public_paths = {
         f"{_INTERNAL}/{_ORGANIZATION_ID}/ledger": f"{_PUBLIC}/{_ORGANIZATION_ID}/ledger",
-        f"{_TEAM_INTERNAL}/retire": f"{_TEAM_PUBLIC}/retire",
+        f"{_TEAM_INTERNAL}/members/remove": f"{_TEAM_PUBLIC}/members/remove",
     }
     for label, (method, internal, reply) in broken_replies.items():
         captured: Captured = []
         body: dict[str, JsonValue] | None = (
-            {"requestId": _REQUEST_ID, "expectedTeamRevision": 1} if method == "POST" else None
+            {
+                "requestId": _REQUEST_ID,
+                "expectedTeamRevision": 1,
+                "participationId": _PARTICIPATION_B,
+            }
+            if method == "POST"
+            else None
         )
         with _build_client({(method, internal): (200, reply)}, captured) as client:
             response = client.request(method, public_paths[internal], json=body)

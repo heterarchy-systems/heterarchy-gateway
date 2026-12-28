@@ -19,7 +19,6 @@ from app.orchestration.schema.organization.orchestration_native_organization_req
     OrganizationTeamDeleteRequest,
     OrganizationTeamMemberAddRequest,
     OrganizationTeamMemberRemoveRequest,
-    OrganizationTeamRetireRequest,
 )
 from app.orchestration.schema.organization.orchestration_native_organization_schema import (
     OrganizationLedgerResponse,
@@ -129,34 +128,6 @@ async def remove_organization_team_member_route(
 ) -> OrganizationTeamMutationResponse | OrchestrationBackendErrorResponse:
     """Remove or replay one joined Team member against an exact Team revision."""
     outcome = await OrganizationNativeApplication(calling=calling).remove_team_member(
-        organization_id=organization_id,
-        team_id=team_id,
-        request=payload,
-    )
-    result = orchestration_http_response(
-        outcome=outcome,
-        response=response,
-        response_model=OrganizationTeamMutationResponse,
-        workspace_id=None,
-    )
-    return result
-
-
-@router.post(
-    "/{organization_id}/teams/{team_id}/retire",
-    response_model=OrganizationTeamMutationResponse | OrchestrationBackendErrorResponse,
-    responses=ORCHESTRATION_ERROR_RESPONSES,
-    status_code=status.HTTP_200_OK,
-)
-async def retire_organization_team_route(
-    organization_id: NonNilCanonicalOrganizationUUID,
-    team_id: NonNilCanonicalOrganizationUUID,
-    payload: OrganizationTeamRetireRequest,
-    response: Response,
-    calling: FromDishka[OrchestrationCalling],
-) -> OrganizationTeamMutationResponse | OrchestrationBackendErrorResponse:
-    """Retire or replay one exact native Organization Team revision."""
-    outcome = await OrganizationNativeApplication(calling=calling).retire_team(
         organization_id=organization_id,
         team_id=team_id,
         request=payload,

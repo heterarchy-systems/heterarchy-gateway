@@ -147,7 +147,6 @@ def create_contract_catalog() -> dict[ContractName, type[BaseModel]]:
         ContractName.ORCHESTRATION_ORGANIZATION_TEAM_MEMBER_REMOVE: (
             OrganizationTeamMutationResponse
         ),
-        ContractName.ORCHESTRATION_ORGANIZATION_TEAM_RETIRE: OrganizationTeamMutationResponse,
         ContractName.ORCHESTRATION_ORGANIZATION_TEAM_DELETE: OrganizationTeamMutationResponse,
         ContractName.ORCHESTRATION_ORGANIZATION_MISSION_LIST: OrganizationMissionListResponse,
         ContractName.ORCHESTRATION_ORGANIZATION_MISSION_READ: OrganizationMissionReadResponse,

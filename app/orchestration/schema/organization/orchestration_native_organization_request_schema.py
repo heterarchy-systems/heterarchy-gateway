@@ -8,10 +8,10 @@ from pydantic import Field, JsonValue, model_validator
 from app.orchestration.application.inner_dto.organization.organization_native_inner_dto import (
     OrganizationCreateCommandDto,
     OrganizationTeamCreateCommandDto,
+    OrganizationTeamDeleteCommandDto,
     OrganizationTeamMemberAddCommandDto,
     OrganizationTeamMemberInputDto,
     OrganizationTeamMemberRemoveCommandDto,
-    OrganizationTeamRetireCommandDto,
 )
 from app.orchestration.schema.types.organization_types import (
     NonNilCanonicalOrganizationUUID,
@@ -254,33 +254,6 @@ class OrganizationTeamMemberRemoveRequest(StrictSchemaModel):
         return result
 
 
-class OrganizationTeamRetireRequest(StrictSchemaModel):
-    """Retire one exact native Organization Team revision."""
-
-    request_id: Annotated[
-        NonNilCanonicalOrganizationUUID,
-        Field(alias="requestId", description="Stable idempotency request UUID."),
-    ]
-    expected_team_revision: Annotated[
-        PositiveTeamRevision,
-        Field(alias="expectedTeamRevision", description="Expected current Team revision."),
-    ]
-
-    def to_inner_dto(self) -> OrganizationTeamRetireCommandDto:
-        """Convert the validated request into an immutable command DTO.
-
-        Args:
-            None.
-        Return:
-            Immutable Team retire command.
-        """
-        result = OrganizationTeamRetireCommandDto(
-            request_id=self.request_id,
-            expected_team_revision=self.expected_team_revision,
-        )
-        return result
-
-
 class OrganizationTeamDeleteRequest(StrictSchemaModel):
     """Permanently delete one native Organization Team and release its capacity slot."""
 
@@ -293,7 +266,7 @@ class OrganizationTeamDeleteRequest(StrictSchemaModel):
         Field(alias="expectedTeamRevision", description="Expected current Team revision."),
     ]
 
-    def to_inner_dto(self) -> OrganizationTeamRetireCommandDto:
+    def to_inner_dto(self) -> OrganizationTeamDeleteCommandDto:
         """Convert the validated delete request into an immutable revision-checked command DTO.
 
         Args:
@@ -301,7 +274,7 @@ class OrganizationTeamDeleteRequest(StrictSchemaModel):
         Return:
             Immutable Team delete command payload.
         """
-        result = OrganizationTeamRetireCommandDto(
+        result = OrganizationTeamDeleteCommandDto(
             request_id=self.request_id,
             expected_team_revision=self.expected_team_revision,
         )

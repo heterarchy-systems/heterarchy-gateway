@@ -54,7 +54,6 @@ class ContractName(StrEnum):
     ORCHESTRATION_ORGANIZATION_TEAM_CREATE = "orchestration.organization_team_create"
     ORCHESTRATION_ORGANIZATION_TEAM_MEMBER_ADD = "orchestration.organization_team_member_add"
     ORCHESTRATION_ORGANIZATION_TEAM_MEMBER_REMOVE = "orchestration.organization_team_member_remove"
-    ORCHESTRATION_ORGANIZATION_TEAM_RETIRE = "orchestration.organization_team_retire"
     ORCHESTRATION_ORGANIZATION_TEAM_DELETE = "orchestration.organization_team_delete"
     ORCHESTRATION_ORGANIZATION_MISSION_LIST = "orchestration.organization_mission_list"
     ORCHESTRATION_ORGANIZATION_MISSION_READ = "orchestration.organization_mission_read"
