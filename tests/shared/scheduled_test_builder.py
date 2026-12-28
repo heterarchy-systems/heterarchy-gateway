@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 
+import httpx
 from fastapi import status
 from fastapi.testclient import TestClient
 
@@ -28,6 +29,16 @@ from tests.shared.postgres_test_schema import (
     ensure_test_schema,
 )
 
+CALL_BUDGET_PATH = "/internal/v1/schedule-call-budget"
+
+
+def call_budget_reply(*, used: int, limit: int) -> httpx.Response:
+    """Build Orchestration's answer to a schedule call-budget question."""
+    return httpx.Response(
+        status.HTTP_200_OK,
+        json={"callsUsed": used, "callLimit": limit, "allowed": used < limit},
+    )
+
 
 class ScheduledTestBuilder:
     """Build isolated HTTP and database fixtures without real providers or live state."""
@@ -45,6 +56,24 @@ class ScheduledTestBuilder:
         handler: RequestHandler,
         runner_config_handler: RequestHandler | None,
     ) -> TestClient:
+        """Build a daemon client whose Orchestration always leaves call budget."""
+
+        def with_call_budget(request: httpx.Request) -> httpx.Response:
+            if request.url.path == CALL_BUDGET_PATH:
+                return call_budget_reply(used=0, limit=1)
+            return handler(request)
+
+        return self.daemon_client_without_call_budget(
+            handler=with_call_budget, runner_config_handler=runner_config_handler
+        )
+
+    def daemon_client_without_call_budget(
+        self,
+        *,
+        handler: RequestHandler,
+        runner_config_handler: RequestHandler | None,
+    ) -> TestClient:
+        """Build a daemon client whose handler answers the call-budget route itself."""
         auth_dir = self._root / "gateway-auth"
         auth_dir.mkdir(parents=True, exist_ok=True)
         (auth_dir / "operator.token").write_text("test-operator-token\n", encoding="utf-8")

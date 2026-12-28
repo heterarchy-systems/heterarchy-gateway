@@ -43,7 +43,12 @@ from tests.console.schedule_receipt_driver import (
 from tests.orchestration.test_dag_run_routes import member_payload, run_payload
 from tests.shared.console_test_helpers import forge_failure_reply
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
-from tests.shared.scheduled_test_builder import ScheduledTestBuilder, build_dag_action_json
+from tests.shared.scheduled_test_builder import (
+    CALL_BUDGET_PATH,
+    ScheduledTestBuilder,
+    build_dag_action_json,
+    call_budget_reply,
+)
 
 _SCHEDULES = "/diagnostics/console/schedules"
 
@@ -505,6 +510,47 @@ def _wait_for_terminal_occurrence(
     raise AssertionError("Timed out waiting for background schedule daemon to reach terminal state")
 
 
+def _discussion_action() -> JsonObject:
+    return {
+        "kind": "discussion",
+        "request": {
+            "goal": "Audit scheduled subsystem reliability",
+            "workspaceId": None,
+            "workspaceName": "General",
+            "requestId": str(uuid4()),
+            "models": {
+                "a": {
+                    "id": "gpt-6.2-sol",
+                    "provider": "codex",
+                    "modelId": "gpt-6.2-sol",
+                    "effect": "high",
+                    "label": None,
+                    "assistant": None,
+                },
+                "moderator": {
+                    "id": "gpt-6.2-astra",
+                    "provider": "codex",
+                    "modelId": "gpt-6.2-astra",
+                    "effect": "high",
+                    "label": None,
+                    "assistant": None,
+                },
+                "b": {
+                    "id": "gpt-6.1-terra",
+                    "provider": "codex",
+                    "modelId": "gpt-6.1-terra",
+                    "effect": "high",
+                    "label": None,
+                    "assistant": None,
+                },
+            },
+            "presetId": None,
+            "maxRounds": None,
+            "workspacePath": None,
+        },
+    }
+
+
 def _assert_stored_summary_says_it_was_cut(*, builder: ScheduledTestBuilder, full: str) -> None:
     """Check the stored summary, not the preview in the schedule list."""
 
@@ -658,44 +704,7 @@ def test_daemon_executes_scheduled_discussion_without_desktop_client(
         return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "not found"})
 
     payload = builder.request(due_ms=now_epoch_ms() + 86_400_000)
-    payload["action"] = {
-        "kind": "discussion",
-        "request": {
-            "goal": "Audit scheduled subsystem reliability",
-            "workspaceId": None,
-            "workspaceName": "General",
-            "requestId": str(uuid4()),
-            "models": {
-                "a": {
-                    "id": "gpt-6.2-sol",
-                    "provider": "codex",
-                    "modelId": "gpt-6.2-sol",
-                    "effect": "high",
-                    "label": None,
-                    "assistant": None,
-                },
-                "moderator": {
-                    "id": "gpt-6.2-astra",
-                    "provider": "codex",
-                    "modelId": "gpt-6.2-astra",
-                    "effect": "high",
-                    "label": None,
-                    "assistant": None,
-                },
-                "b": {
-                    "id": "gpt-6.1-terra",
-                    "provider": "codex",
-                    "modelId": "gpt-6.1-terra",
-                    "effect": "high",
-                    "label": None,
-                    "assistant": None,
-                },
-            },
-            "presetId": None,
-            "maxRounds": None,
-            "workspacePath": None,
-        },
-    }
+    payload["action"] = _discussion_action()
     if overdue:
         payload["max_tick_duration_seconds"] = 1
     with builder.daemon_client(handler=handler, runner_config_handler=None) as client:
@@ -1426,6 +1435,151 @@ def test_forge_refusal_before_dag_launch_blocks_without_skipping_the_next_tick(
         assert after.last_occurrence.occurrence_id != first.occurrence_id
         assert str(after.last_occurrence.status) != "skipped"
     assert launches == []
+
+
+@pytest.mark.parametrize(
+    ("kind", "is_reachable", "expected_error"),
+    [
+        ("chat", True, "blocked_call_budget: 9/9 AI calls in the last 24 hours"),
+        ("discussion", True, "blocked_call_budget: 9/9 AI calls in the last 24 hours"),
+        ("dag", True, "blocked_call_budget: 9/9 AI calls in the last 24 hours"),
+        ("chat", False, "AI call budget could not be checked: Orchestration is starting"),
+    ],
+)
+def test_no_tick_starts_without_call_budget(
+    tmp_path: Path, kind: str, is_reachable: bool, expected_error: str
+) -> None:
+    """A spent or unreadable budget blocks each kind before any effect, not as a failure."""
+    other_calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path != CALL_BUDGET_PATH:
+            other_calls.append(f"{request.method} {request.url.path}")
+            return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "unhandled"})
+        if is_reachable:
+            return call_budget_reply(used=9, limit=9)
+        return httpx.Response(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            json={"code": "STARTING", "message": "Orchestration is starting"},
+        )
+
+    builder = ScheduledTestBuilder(root=tmp_path)
+    payload = builder.request(due_ms=now_epoch_ms() + 86_400_000)
+    if kind == "discussion":
+        payload["action"] = _discussion_action()
+    if kind == "dag":
+        workspace_id = str(uuid4())
+        payload["workspace_id"] = workspace_id
+        payload["action"] = json.loads(
+            build_dag_action_json(workspace_id=workspace_id, workspace_host_path=str(tmp_path))
+        )
+    with builder.daemon_client_without_call_budget(
+        handler=handler, runner_config_handler=None
+    ) as client:
+        created = client.post(_SCHEDULES, json=payload)
+        assert created.status_code == status.HTTP_200_OK, created.text
+        schedule = SchedulesResponse.model_validate_json(created.content).schedules[0]
+        other_calls.clear()
+        client.post(
+            f"{_SCHEDULES}/{schedule.schedule_id}/run-now", json={"request_id": str(uuid4())}
+        )
+        final = _wait_for_terminal_occurrence(client=client)
+        assert (str(final.status), final.error) == ("blocked", expected_error)
+        assert final.execution_id is None
+        after = SchedulesResponse.model_validate_json(client.get(_SCHEDULES).content).schedules[0]
+        assert after.liveness.consecutive_failures == 0
+        assert after.liveness.circuit_open_at_ms is None
+    assert other_calls == []
+
+
+def test_call_budget_question_names_earlier_work_and_leaves_out_what_never_ran(
+    tmp_path: Path,
+) -> None:
+    """A blocked chat must not count, or the schedule could never leave its limit."""
+    builder = ScheduledTestBuilder(root=tmp_path)
+    questions: list[JsonObject] = []
+    runs: list[str] = []
+    discussion_id, dag_run_id, chat_started_ms = "disc-earlier", str(uuid4()), now_epoch_ms() - 1
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == CALL_BUDGET_PATH:
+            questions.append(json.loads(request.content))
+            return call_budget_reply(used=2 if len(questions) == 1 else 1, limit=2)
+        if request.url.path == "/v1/runs":
+            run_id = json.loads(request.content)["run_id"]
+            runs.append(run_id)
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={
+                    "run_id": run_id,
+                    "execution_status": "completed",
+                    "reply": "done",
+                    "latency_ms": 1,
+                },
+            )
+        return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "unhandled"})
+
+    async def seed(schedule_id: str) -> None:
+        database = builder.database()
+        try:
+            async with database.create_session() as session:
+                for owner, kind, execution_id, started_at_ms in (
+                    (schedule_id, "discussion", discussion_id, 1),
+                    (schedule_id, "discussion", None, 1),
+                    (schedule_id, "dag", dag_run_id, 1),
+                    (schedule_id, "chat", "turn-earlier", chat_started_ms),
+                    (schedule_id, "chat", None, None),
+                    ("another-schedule", "chat", "turn-other", 1),
+                ):
+                    session.add(
+                        ScheduledOccurrenceORM(
+                            occurrence_id=str(uuid4()),
+                            schedule_id=owner,
+                            trigger_key=str(uuid4()),
+                            action_json="{}",
+                            workspace_id=None,
+                            workspace_name="General",
+                            prompt_text="earlier",
+                            skill_ids_json=[],
+                            execution_kind=kind,
+                            status="completed",
+                            due_at_ms=1,
+                            created_at_ms=1,
+                            updated_at_ms=1,
+                            revision=1,
+                            executor_id=None,
+                            claim_token=None,
+                            dispatch_started_at_ms=started_at_ms,
+                            execution_id=execution_id,
+                            error=None,
+                            result_summary=None,
+                            safe_mode_tick=False,
+                        )
+                    )
+                await session.commit()
+        finally:
+            await database.dispose()
+
+    with builder.daemon_client_without_call_budget(
+        handler=handler, runner_config_handler=None
+    ) as client:
+        created = client.post(_SCHEDULES, json=builder.request(due_ms=now_epoch_ms() + 86_400_000))
+        schedule = SchedulesResponse.model_validate_json(created.content).schedules[0]
+        asyncio.run(seed(schedule.schedule_id))
+        outcomes: list[str] = []
+        for _ in range(2):
+            client.post(
+                f"{_SCHEDULES}/{schedule.schedule_id}/run-now", json={"request_id": str(uuid4())}
+            )
+            outcomes.append(str(_wait_for_terminal_occurrence(client=client).status))
+    assert outcomes == ["blocked", "completed"]
+    assert len(runs) == 1
+    expected: JsonObject = {
+        "discussionSessionIds": [discussion_id],
+        "dagRunIds": [dag_run_id],
+        "chatStartedAtMs": [chat_started_ms],
+    }
+    assert questions == [expected, expected]
 
 
 def test_delete_schedule_prunes_dependent_occurrences_without_touching_others(

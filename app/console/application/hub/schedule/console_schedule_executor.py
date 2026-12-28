@@ -14,6 +14,9 @@ from app.console.application.console_discussion_app import ConsoleDiscussionAppl
 from app.console.application.hub.console_project_lock_registry import KeyedProjectLockRegistry
 from app.console.application.hub.console_schedule_receipt_app import claim_schedule_occurrence
 from app.console.application.hub.console_scheduled_run_app import load_pending_occurrences
+from app.console.application.hub.schedule.console_schedule_call_budget_app import (
+    require_schedule_call_budget,
+)
 from app.console.application.hub.schedule.console_schedule_continuity_app import (
     ScheduledRunContext,
     add_prior_summary,
@@ -393,6 +396,12 @@ async def _execute_claimed_occurrence(
     occurrence_id = pending.occurrence.occurrence_id
     calling = orchestration_caller_factory()
     try:
+        await require_schedule_call_budget(
+            database=database,
+            orchestration_calling=calling,
+            schedule_id=pending.occurrence.schedule_id,
+            current_occurrence_id=occurrence_id,
+        )
         if isinstance(action, ScheduledChatAction):
             await _execute_claimed_chat(
                 database=database,
