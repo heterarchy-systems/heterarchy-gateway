@@ -364,7 +364,38 @@ def _seated_rank_two_selection() -> dict[str, JsonValue]:
     return result
 
 
+def _after_team_deletes(record: dict[str, JsonValue], *, remaining: str) -> dict[str, JsonValue]:
+    """Keep the rows of one leader only, as the delete of every other Team does."""
+    leader_keys = {
+        "electorate": "elector",
+        "members": "leader",
+        "opinions": "author",
+        "ballotActs": "voter",
+        "statements": "candidate",
+        "turns": "actor",
+    }
+    result = dict(record)
+    for rows_key, leader_key in leader_keys.items():
+        rows = record.get(rows_key)
+        if isinstance(rows, list):
+            result[rows_key] = [row for row in rows if _names(row, leader_key, remaining)]
+    return result
+
+
+def _names(row: JsonValue, leader_key: str, participation_id: str) -> bool:
+    assert isinstance(row, dict)
+    leader = row[leader_key]
+    assert isinstance(leader, dict)
+    result = leader["participationId"] == participation_id
+    return result
+
+
 def test_legitimate_amended_states_decode_and_round_trip() -> None:
+    # Gone: a COUNTED voter and the excluded elector of the vote, the round's verifier and winner.
+    motion_after_deletes = _after_team_deletes(motion_wire(closed=True), remaining=LEADER_B)
+    seated_round = _seated_rank_two_selection()["selection"]
+    assert isinstance(seated_round, dict)
+    selection_after_deletes = _after_team_deletes(seated_round, remaining=LEADER_A)
     superseded: Edits = (
         (("state",), "SUPERSEDED"),
         (("closedAtMs",), 1_700_203_000_000),
@@ -432,6 +463,14 @@ def test_legitimate_amended_states_decode_and_round_trip() -> None:
             200,
             _seated_rank_two_selection(),
         ),
+        "motion_after_team_deletes": ("GET", _MOTION, None, 200, {"motion": motion_after_deletes}),
+        "selection_after_team_deletes": (
+            "GET",
+            _SELECTION,
+            None,
+            200,
+            {"selection": selection_after_deletes},
+        ),
     }
     for label, call in accepted.items():
         captured = _round_trip({label: call})
@@ -470,7 +509,21 @@ def _validator_breaks() -> dict[str, tuple[str, str, dict[str, JsonValue]]]:
             "motion", (("motion", "ballotActs", 1, "voter"), _C)
         ),
         "exclusions_not_the_unresponsive": _governance("motion", (("motion", "exclusions"), [])),
-        "electorate_count_not_counted": _governance("motion", (("motion", "electorateCount"), 3)),
+        "exclusion_of_a_counted_elector": _governance(
+            "motion",
+            (
+                ("motion", "exclusions"),
+                [
+                    {"member": _C, "reason": "UNRESPONSIVE"},
+                    {"member": _A, "reason": "UNRESPONSIVE"},
+                ],
+            ),
+        ),
+        "electorate_count_below_the_counted": _governance(
+            "motion",
+            (("motion", "electorate", 2, "standing"), "COUNTED"),
+            (("motion", "exclusions"), []),
+        ),
         "tally_while_open": _governance(
             "motion",
             (

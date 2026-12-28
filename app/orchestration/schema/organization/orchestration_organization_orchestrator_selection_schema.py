@@ -1,7 +1,6 @@
 """Strict response contracts for selecting the next Orchestrator and the owner's decisions."""
 
 from typing import Annotated, Self
-from uuid import UUID
 
 from pydantic import Field, model_validator
 
@@ -145,9 +144,7 @@ def _may_state(member: OrchestratorSelectionMemberSchema) -> bool:
     return result
 
 
-def _may_verify(member: OrchestratorSelectionMemberSchema | None) -> bool:
-    if member is None:
-        return False
+def _may_verify(member: OrchestratorSelectionMemberSchema) -> bool:
     result = (
         member.candidacy != OrganizationOrchestratorCandidacyEnum.STOOD
         and member.verifier_pool is not None
@@ -238,7 +235,7 @@ class OrchestratorSelectionSchema(StrictSchemaModel):
     ]
     members: Annotated[
         list[OrchestratorSelectionMemberSchema],
-        Field(description="Leader snapshot frozen at open."),
+        Field(description="Leader snapshot frozen at open, without leaders of deleted Teams."),
     ]
     statements: Annotated[
         list[OrganizationSuccessorStatementSchema],
@@ -249,16 +246,20 @@ class OrchestratorSelectionSchema(StrictSchemaModel):
         Field(description="Statement and verdict turns of the round."),
     ]
 
-    def _member(self, *, participation_id: UUID) -> OrchestratorSelectionMemberSchema | None:
-        """Find the member row of one leader.
+    def _member(
+        self, *, leader: OrganizationGovernanceNamedActorSchema | None
+    ) -> OrchestratorSelectionMemberSchema | None:
+        """Find the member row of one named leader.
 
         Args:
-            participation_id: Leader participation UUID.
+            leader: Verifier or selected leader, if any.
         Return:
-            The member row, or None when the leader is not a member.
+            The member row, or None when nobody is named or the leader's Team was deleted.
         """
         matches = [
-            item for item in self.members if item.leader.participation_id == participation_id
+            item
+            for item in self.members
+            if leader is not None and item.leader.participation_id == leader.participation_id
         ]
         result = matches[0] if matches else None
         return result
@@ -291,38 +292,32 @@ class OrchestratorSelectionSchema(StrictSchemaModel):
     def validate_verifier_and_selected(self) -> Self:
         """Keep the verifier off the STOOD members and select the best-ranked ACCEPTED member.
 
+        A Team delete removes its leader's member row but not the leader's name here.
+
         Args:
             None.
         Return:
             Validated Orchestrator selection.
         """
-        verifier = self.verifier
-        selected = self.selected
-        if verifier is not None and not _may_verify(
-            member=self._member(participation_id=verifier.participation_id)
-        ):
+        verifier = self._member(leader=self.verifier)
+        selected = self._member(leader=self.selected)
+        if verifier is not None and not _may_verify(member=verifier):
             raise ValueError("the verifier is a non-STOOD member in the verifier pool")
-        if selected is not None and not self._is_best_accepted(
-            participation_id=selected.participation_id
-        ):
+        if selected is not None and not self._is_best_accepted(member=selected):
             raise ValueError("the selected member is ACCEPTED and no ACCEPTED member ranks above")
         result = self
         return result
 
-    def _is_best_accepted(self, *, participation_id: UUID) -> bool:
+    def _is_best_accepted(self, *, member: OrchestratorSelectionMemberSchema) -> bool:
         """Tell whether one member is ACCEPTED with no ACCEPTED member ranked above it.
 
         Args:
-            participation_id: Selected leader participation UUID.
+            member: Member row of the selected leader.
         Return:
             Whether the member may be the selected one.
         """
-        member = self._member(participation_id=participation_id)
-        accepted = (
-            member is not None
-            and member.result == OrganizationOrchestratorMemberResultEnum.ACCEPTED
-        )
-        rank = member.rank if member is not None else None
+        accepted = member.result == OrganizationOrchestratorMemberResultEnum.ACCEPTED
+        rank = member.rank
         ranks = [_accepted_rank(member=item) for item in self.members]
         result = accepted and (rank is None or all(item is None or item >= rank for item in ranks))
         return result

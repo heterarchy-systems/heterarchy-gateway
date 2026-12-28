@@ -314,7 +314,7 @@ class OrchestratorMotionSchema(StrictSchemaModel):
     ]
     electorate_count: Annotated[
         MotionElectorateCount,
-        Field(alias="electorateCount", description="Number of COUNTED electors (E)."),
+        Field(alias="electorateCount", description="Number of COUNTED electors at open (E)."),
     ]
     required_quorum: Annotated[
         MotionRequiredQuorum,
@@ -342,7 +342,12 @@ class OrchestratorMotionSchema(StrictSchemaModel):
     ]
     electorate: Annotated[
         list[OrchestratorElectorSchema],
-        Field(description="Electors frozen at open, the Orchestrator never among them."),
+        Field(
+            description=(
+                "Electors frozen at open, without leaders of deleted Teams; the Orchestrator is "
+                "never among them."
+            ),
+        ),
     ]
     proceedings: Annotated[
         OrchestratorProceedingsSchema,
@@ -382,7 +387,7 @@ class OrchestratorMotionSchema(StrictSchemaModel):
 
     @model_validator(mode="after")
     def validate_participants(self) -> Self:
-        """Keep the subject off the electorate and every author, voter and exclusion on it.
+        """Keep the subject off the electorate and every author and voter on it.
 
         Args:
             None.
@@ -390,15 +395,14 @@ class OrchestratorMotionSchema(StrictSchemaModel):
             Validated Orchestrator vote.
         """
         electorate = {item.elector.participation_id for item in self.electorate}
-        named = (
-            {item.author.participation_id for item in self.opinions}
-            | {item.voter.participation_id for item in self.ballot_acts}
-            | {item.member.participation_id for item in self.exclusions}
-        )
-        if self.subject.participation_id in electorate:
+        excluded = {item.member.participation_id for item in self.exclusions}
+        named = {item.author.participation_id for item in self.opinions} | {
+            item.voter.participation_id for item in self.ballot_acts
+        }
+        if self.subject.participation_id in electorate | excluded:
             raise ValueError("the Orchestrator under vote is never an elector")
         if not named <= electorate:
-            raise ValueError("authors, voters and excluded members must all be electors")
+            raise ValueError("authors and voters must all be electors")
         result = self
         return result
 
@@ -422,7 +426,9 @@ class OrchestratorMotionSchema(StrictSchemaModel):
 
     @model_validator(mode="after")
     def validate_counted_electors(self) -> Self:
-        """Take ballot acts only from COUNTED electors and exclude exactly the UNRESPONSIVE ones.
+        """Take ballot acts only from COUNTED electors and exclude every UNRESPONSIVE one once.
+
+        A Team delete removes its leader's elector row but not the exclusion.
 
         Args:
             None.
@@ -436,14 +442,17 @@ class OrchestratorMotionSchema(StrictSchemaModel):
         excluded = [item.member.participation_id for item in self.exclusions]
         if not {item.voter.participation_id for item in self.ballot_acts} <= counted:
             raise ValueError("ballot acts come only from COUNTED electors")
-        if sorted(excluded) != sorted(unresponsive):
-            raise ValueError("exclusions are exactly the UNRESPONSIVE electors")
+        absent = set(excluded) - counted - unresponsive
+        if sorted(excluded) != sorted(unresponsive | absent):
+            raise ValueError("exclusions name every UNRESPONSIVE elector once and no COUNTED one")
         result = self
         return result
 
     @model_validator(mode="after")
     def validate_counts_and_close(self) -> Self:
-        """Count E from COUNTED electors and set outcome and close time exactly when CLOSED.
+        """Keep E at or above the COUNTED electors and set outcome and close time when CLOSED.
+
+        E stays as counted at open when a Team delete removes an elector row.
 
         Args:
             None.
@@ -452,8 +461,8 @@ class OrchestratorMotionSchema(StrictSchemaModel):
         """
         counted = self._participations(standing=OrganizationOrchestratorLeaderStandingEnum.COUNTED)
         closed = self.state == OrganizationMotionStateEnum.CLOSED
-        if self.electorate_count != len(counted):
-            raise ValueError("electorateCount is the number of COUNTED electors")
+        if self.electorate_count < len(counted):
+            raise ValueError("electorateCount is at least the number of COUNTED electors")
         if {self.outcome is not None, self.closed_at_ms is not None} != {closed}:
             raise ValueError("outcome and closedAtMs are set if and only if CLOSED")
         result = self
