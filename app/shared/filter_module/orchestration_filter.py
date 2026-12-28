@@ -397,15 +397,6 @@ class ResumeDagRunOptionalFilter(BaseFilter):
             )
         ),
     ]
-    excluded_models: Annotated[
-        list[str] | None,
-        Field(
-            alias="excludedModels",
-            description=(
-                "Excluded model identifiers; required, null leaves it out of the request."
-            ),
-        ),
-    ]
 
 
 class OrganizationCollabListFilter(BaseFilter):

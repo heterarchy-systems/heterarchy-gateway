@@ -343,7 +343,6 @@ class ResumeAutonomousDagRunCommandDto:
     default_worktree_path: str
     approval_mode: ConsoleChatApprovalModeEnum | None
     permissions: ExecutionPermissionsDto | None
-    excluded_models: tuple[str, ...] | None
 
     def to_dict(self) -> ResumeAutonomousDagRunRequestDict:
         """Serialize the resume command while omitting unset optional keys.
@@ -365,9 +364,6 @@ class ResumeAutonomousDagRunCommandDto:
         optional_fields = ResumeDagRunOptionalFilter(
             approval_mode=self.approval_mode,
             permissions=permissions_payload,
-            excluded_models=(
-                list(self.excluded_models) if self.excluded_models is not None else None
-            ),
         ).to_body()
         result = _RESUME_DAG_RUN_REQUEST_ADAPTER.validate_python(
             {**base, **optional_fields},

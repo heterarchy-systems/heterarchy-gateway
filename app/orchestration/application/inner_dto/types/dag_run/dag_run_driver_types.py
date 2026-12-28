@@ -100,7 +100,6 @@ class ResumeAutonomousDagRunRequestDict(TypedDict, total=True, closed=True):
     defaultWorktreePath: str
     approvalMode: NotRequired[str]
     permissions: NotRequired[ExecutionPermissionsDict]
-    excludedModels: NotRequired[list[str]]
 
 
 class LaunchAutonomousDagRunResponseDict(TypedDict, total=True, closed=True):

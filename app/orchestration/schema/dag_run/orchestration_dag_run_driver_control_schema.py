@@ -2,14 +2,11 @@
 
 from typing import Annotated
 
-from pydantic import Field, JsonValue, field_validator, model_validator
+from pydantic import Field, JsonValue, model_validator
 
 from app.orchestration.application.inner_dto.dag_run.dag_run_driver_inner_dto import (
     PauseAutonomousDagRunCommandDto,
     ResumeAutonomousDagRunCommandDto,
-)
-from app.orchestration.schema.dag_run.orchestration_dag_run_driver_schema import (
-    deduplicate_optional_models,
 )
 from app.orchestration.schema.dag_run.orchestration_dag_run_state_schema import (
     DagRunMemberSchema,
@@ -36,7 +33,6 @@ _PAUSE_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (("requestId", None),)
 _RESUME_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
     ("approvalMode", None),
     ("permissions", None),
-    ("excludedModels", None),
 )
 _CONTROL_RESPONSE_OPTIONAL_KEYS: tuple[tuple[str, JsonValue], ...] = (
     ("terminalDisposition", None),
@@ -100,13 +96,6 @@ class ResumeAutonomousDagRunRequest(StrictSchemaModel):
         ExecutionPermissionsSchema | None,
         Field(description="Optional explicit execution permission flags."),
     ]
-    excluded_models: Annotated[
-        list[str] | None,
-        Field(
-            alias="excludedModels",
-            description="Optional excluded model or family identifiers.",
-        ),
-    ]
 
     @model_validator(mode="before")
     @classmethod
@@ -119,20 +108,6 @@ class ResumeAutonomousDagRunRequest(StrictSchemaModel):
             Normalized payload ready for strict validation.
         """
         result = fill_optional_wire_keys(value=value, defaults=_RESUME_OPTIONAL_KEYS)
-        return result
-
-    @field_validator("excluded_models")
-    @classmethod
-    def validate_excluded_models(cls, value: list[str] | None) -> list[str] | None:
-        """Reject blank entries in excludedModels.
-
-        Args:
-            value: Optional list of excluded model identifiers.
-        Return:
-            Validated list or None.
-        """
-        _ = deduplicate_optional_models(values=value)
-        result = value
         return result
 
     def to_inner_dto(self) -> ResumeAutonomousDagRunCommandDto:
@@ -154,7 +129,6 @@ class ResumeAutonomousDagRunRequest(StrictSchemaModel):
             default_worktree_path=self.default_worktree_path,
             approval_mode=approval,
             permissions=permissions_dto,
-            excluded_models=deduplicate_optional_models(values=self.excluded_models),
         )
         return result
 

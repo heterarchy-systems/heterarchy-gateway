@@ -444,7 +444,6 @@ def test_pause_and_resume_dag_run_forward_strict_contracts_and_reject_mismatches
         "requestId": _REQUEST_ID,
         "defaultWorktreePath": _WORKTREE_PATH,
         "approvalMode": "full-access",
-        "excludedModels": ["retired-b"],
     }
     for resume_status in (200, 202):
         captured_resume: list[httpx.Request] = []
@@ -471,8 +470,20 @@ def test_pause_and_resume_dag_run_forward_strict_contracts_and_reject_mismatches
             "requestId": _REQUEST_ID,
             "defaultWorktreePath": _WORKTREE_PATH,
             "approvalMode": "full-access",
-            "excludedModels": ["retired-b"],
         }
+
+    captured_exclusion: list[httpx.Request] = []
+    with make_client("POST", _SOURCE_RESUME_PATH, 200, {}, captured_exclusion) as client:
+        refused = client.post(
+            _GATEWAY_RESUME_PATH,
+            json={
+                "requestId": _REQUEST_ID,
+                "defaultWorktreePath": _WORKTREE_PATH,
+                "excludedModels": [],
+            },
+        )
+    assert refused.status_code == 422
+    assert captured_exclusion == []
 
     captured_conflict: list[httpx.Request] = []
     conflict_body: JsonValue = {
