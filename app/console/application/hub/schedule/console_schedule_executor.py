@@ -399,8 +399,7 @@ async def _execute_claimed_occurrence(
         await require_schedule_call_budget(
             database=database,
             orchestration_calling=calling,
-            schedule_id=pending.occurrence.schedule_id,
-            current_occurrence_id=occurrence_id,
+            occurrence=pending.occurrence,
         )
         if isinstance(action, ScheduledChatAction):
             await _execute_claimed_chat(

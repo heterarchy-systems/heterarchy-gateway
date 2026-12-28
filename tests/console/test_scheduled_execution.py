@@ -1582,6 +1582,73 @@ def test_call_budget_question_names_earlier_work_and_leaves_out_what_never_ran(
     assert questions == [expected, expected]
 
 
+def test_once_schedule_runs_again_after_a_call_budget_block(tmp_path: Path) -> None:
+    """Admission uses up the only run, so each budget block gives it back; run-now does not."""
+    builder = ScheduledTestBuilder(root=tmp_path)
+    answers = ["unreadable", "spent", "allowed", "spent"]
+    asked: list[str] = []
+    runs: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == CALL_BUDGET_PATH:
+            answer = answers[len(asked)]
+            asked.append(answer)
+            if answer == "unreadable":
+                return httpx.Response(status.HTTP_503_SERVICE_UNAVAILABLE, json={"code": "DOWN"})
+            return call_budget_reply(used=2 if answer == "spent" else 1, limit=2)
+        if request.url.path == "/v1/runs":
+            runs.append(json.loads(request.content)["run_id"])
+            return httpx.Response(
+                status.HTTP_200_OK,
+                json={
+                    "run_id": runs[-1],
+                    "execution_status": "completed",
+                    "reply": "done",
+                    "latency_ms": 1,
+                },
+            )
+        return httpx.Response(status.HTTP_404_NOT_FOUND, json={"detail": "unhandled"})
+
+    async def make_due(schedule_id: str) -> None:
+        database = builder.database()
+        try:
+            async with database.create_session() as session:
+                row = await session.get(ScheduleORM, schedule_id)
+                assert row is not None
+                row.next_run_at_ms = now_epoch_ms()
+                await session.commit()
+        finally:
+            await database.dispose()
+
+    with builder.daemon_client_without_call_budget(
+        handler=handler, runner_config_handler=None
+    ) as client:
+        created = client.post(_SCHEDULES, json=builder.request(due_ms=now_epoch_ms() + 86_400_000))
+        schedule_id = (
+            SchedulesResponse.model_validate_json(created.content).schedules[0].schedule_id
+        )
+
+        def outcome(*, question: int) -> tuple[str, int | None]:
+            deadline = time.monotonic() + 10.0
+            while len(asked) < question and time.monotonic() < deadline:
+                time.sleep(0.03)
+            assert len(asked) == question
+            occurrence = _wait_for_terminal_occurrence(client=client)
+            listed = SchedulesResponse.model_validate_json(client.get(_SCHEDULES).content)
+            return str(occurrence.status), listed.schedules[0].next_run_at_ms
+
+        for question in (1, 2):
+            asyncio.run(make_due(schedule_id))
+            state, next_run_at_ms = outcome(question=question)
+            assert state == "blocked"
+            assert next_run_at_ms is not None and next_run_at_ms > now_epoch_ms() + 60_000
+        asyncio.run(make_due(schedule_id))
+        assert outcome(question=3) == ("completed", None)
+        client.post(f"{_SCHEDULES}/{schedule_id}/run-now", json={"request_id": str(uuid4())})
+        assert outcome(question=4) == ("blocked", None)
+    assert len(runs) == 1
+
+
 def test_delete_schedule_prunes_dependent_occurrences_without_touching_others(
     tmp_path: Path,
 ) -> None:
