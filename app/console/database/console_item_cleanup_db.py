@@ -1,9 +1,10 @@
 """Authoritative SQL hard-delete helpers for Console item metadata and schedule references."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from uuid import UUID
 
-from sqlalchemy import delete, tuple_, update
+from sqlalchemy import String, and_, any_, cast, delete, or_, update
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.database.console_hub_orm import (
@@ -16,22 +17,25 @@ from app.shared.ingredient_element.gateway.console_hub_enums import ConsoleItemK
 async def hard_delete_console_items(
     *,
     session: AsyncSession,
-    items: Sequence[tuple[str, str]],
+    items: Mapping[ConsoleItemKindEnum, list[str]],
 ) -> None:
     """Hard-delete matching rows from console_item_metadata (caller commits).
 
     Args:
         session: Open async console database session.
-        items: Sequence of ``(item_kind, item_id)`` primary-key pairs to delete.
+        items: Exact item IDs grouped by their metadata kind.
     """
-    unique_pairs = list(dict.fromkeys(items))
-    if not unique_pairs:
+    if not items:
         return
-    await session.execute(
-        delete(ConsoleItemMetaORM).where(
-            tuple_(ConsoleItemMetaORM.item_kind, ConsoleItemMetaORM.item_id).in_(unique_pairs)
+    # PostgreSQL expands long lists of composite keys into a deeply nested OR expression.
+    matches = [
+        and_(
+            ConsoleItemMetaORM.item_kind == kind.value,
+            ConsoleItemMetaORM.item_id == any_(cast(ids, ARRAY(String))),
         )
-    )
+        for kind, ids in items.items()
+    ]
+    await session.execute(delete(ConsoleItemMetaORM).where(or_(*matches)))
 
 
 async def hard_delete_console_dag_run_rows(
@@ -53,15 +57,16 @@ async def hard_delete_console_dag_run_rows(
     )
     if not run_id_strs:
         return
-    meta_pairs: list[tuple[str, str]] = []
-    for run_id in run_id_strs:
-        meta_pairs.append((ConsoleItemKindEnum.DAG.value, run_id))
-        meta_pairs.append((ConsoleItemKindEnum.DAG.value, f"dag-run-{run_id}"))
-        meta_pairs.append((ConsoleItemKindEnum.THREAD.value, f"exec-{run_id}"))
-    await hard_delete_console_items(session=session, items=meta_pairs)
+    await hard_delete_console_items(
+        session=session,
+        items={
+            ConsoleItemKindEnum.DAG: run_id_strs + [f"dag-run-{key}" for key in run_id_strs],
+            ConsoleItemKindEnum.THREAD: [f"exec-{key}" for key in run_id_strs],
+        },
+    )
     await session.execute(
         update(ScheduledOccurrenceORM)
-        .where(ScheduledOccurrenceORM.execution_id.in_(run_id_strs))
+        .where(ScheduledOccurrenceORM.execution_id == any_(cast(run_id_strs, ARRAY(String))))
         .values(execution_id=None)
         .execution_options(synchronize_session=False)
     )
@@ -83,11 +88,11 @@ async def hard_delete_console_discussion_rows(
         return
     await hard_delete_console_items(
         session=session,
-        items=[(ConsoleItemKindEnum.DISCUSSION.value, item) for item in cleaned],
+        items={ConsoleItemKindEnum.DISCUSSION: cleaned},
     )
     await session.execute(
         update(ScheduledOccurrenceORM)
-        .where(ScheduledOccurrenceORM.execution_id.in_(cleaned))
+        .where(ScheduledOccurrenceORM.execution_id == any_(cast(cleaned, ARRAY(String))))
         .values(execution_id=None)
         .execution_options(synchronize_session=False)
     )

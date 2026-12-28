@@ -83,7 +83,7 @@ async def hard_delete_organization(
 
     await hard_delete_console_items(
         session=session,
-        items=[(ConsoleItemKindEnum.ORGANIZATION.value, org_id_str)],
+        items={ConsoleItemKindEnum.ORGANIZATION: [org_id_str]},
     )
     if deleted_dag_run_ids:
         await hard_delete_console_dag_run_rows(

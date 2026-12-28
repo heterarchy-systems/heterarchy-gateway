@@ -66,7 +66,7 @@ from app.shared.ingredient_element.orchestration.situation_board_enums import (
     SituationBoardBucketEnum,
 )
 
-# Each DAG expands to six bound metadata values. asyncpg accepts at most 32,767 per query.
+# Bound intermediate metadata and keep expanded schedule IDs below asyncpg's bind limit.
 _DELETE_BATCH_SIZE = 4_096
 _OPEN_DAG_STATES: tuple[str, ...] = (
     DagRunStateEnum.ACTIVE.value,

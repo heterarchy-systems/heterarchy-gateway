@@ -26,6 +26,7 @@ from app.console.database.console_hub_orm import (
     ScheduleORM,
     SkillPackageORM,
 )
+from app.console.database.console_item_cleanup_db import hard_delete_console_dag_run_rows
 from app.console.database.console_mcp_registry_orm import ConsoleMcpServerORM
 from app.console.database.console_memory_orm import DagMemoryAdmissionORM
 from app.console.database.console_oauth_mcp_orm import OAuthClientORM
@@ -507,6 +508,22 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
             )
             assert mem_row is not None
             assert mem_row.disposition == "ADMITTED_AUTO"
+
+        # A long Team history used to exhaust PostgreSQL's stack on composite IN predicates.
+        async with session_factory() as cleanup:
+            runs = [str(uuid4()) for _ in range(6_000)]
+            run = runs[-1]
+            for kind, key in (("dag", run), ("thread", run), ("thread", f"exec-{run}")):
+                cleanup.add(
+                    ConsoleItemMetaORM(
+                        item_kind=kind, item_id=key, is_favorite=False, updated_at_ms=1
+                    )
+                )
+            await cleanup.flush()
+            await hard_delete_console_dag_run_rows(session=cleanup, dag_run_ids=runs)
+            assert await cleanup.get(ConsoleItemMetaORM, ("dag", run)) is None
+            assert await cleanup.get(ConsoleItemMetaORM, ("thread", f"exec-{run}")) is None
+            assert await cleanup.get(ConsoleItemMetaORM, ("thread", run)) is not None
 
         # Verify clean downgrade to base drops every ORM table, then re-upgrade to head succeeds.
         async with isolated_engine.begin() as conn:
