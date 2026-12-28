@@ -616,7 +616,7 @@ def test_differential_autonomy_gate_approval_toggle_and_update_lifecycle(tmp_pat
 def test_team_roster_resolution_prior_summary_continuity_and_fail_closed_blocking(
     tmp_path: Path,
 ) -> None:
-    """Verify dynamic Team staffing, Moderator/Chat/DAG result_summary continuity, and retired blocking."""
+    """Verify dynamic Team staffing, Moderator/Chat/DAG result_summary continuity, and blocking."""
     builder = ScheduledTestBuilder(root=tmp_path)
     ws_id, loc_id, team_id = str(uuid4()), str(uuid4()), str(uuid4())
     leader_prof_id = str(uuid4())
@@ -637,7 +637,6 @@ def test_team_roster_resolution_prior_summary_continuity_and_fail_closed_blockin
     }
     locator = expected_forge_locator(scope=ForgeWorkspaceScope.model_validate(scope_dict))
 
-    team_state = ["active"]
     member_state = ["joined"]
     truncated = [False]
     listed_team_id = [team_id]
@@ -672,7 +671,7 @@ def test_team_roster_resolution_prior_summary_continuity_and_fail_closed_blockin
                             "workspaceId": ws_id,
                             "name": "Platform Reliability Team",
                             "purpose": "Weekly reliability & incident review",
-                            "state": team_state[0],
+                            "state": "active",
                             "revision": 1,
                             "createdAtMs": now_ms - 50_000,
                             "updatedAtMs": now_ms,
@@ -998,20 +997,6 @@ def test_team_roster_resolution_prior_summary_continuity_and_fail_closed_blockin
         refreshed_disc = _find_schedule(client=client, schedule_id=disc_sched_id)
         assert len(refreshed_disc.recent_occurrences) == 2
 
-        team_state[0] = "retired"
-        client.post(f"{_SCHEDULES}/{disc_sched_id}/run-now", json={"request_id": str(uuid4())})
-        occ3_item = _find_schedule(client=client, schedule_id=disc_sched_id).last_occurrence
-        assert occ3_item is not None
-        blocked_retired = _wait_for_schedule_occurrence(
-            client=client,
-            schedule_id=disc_sched_id,
-            expected_occurrence_id=occ3_item.occurrence_id,
-        )
-        assert str(blocked_retired.status) == "blocked"
-        assert blocked_retired.error is not None and "blocked_team_retired" in blocked_retired.error
-        assert len(disc_creates) == 2
-
-        team_state[0] = "active"
         member_state[0] = "left"
         client.post(f"{_SCHEDULES}/{disc_sched_id}/run-now", json={"request_id": str(uuid4())})
         occ4_item = _find_schedule(client=client, schedule_id=disc_sched_id).last_occurrence
@@ -1238,7 +1223,6 @@ def _native_ledger_payload(
     workspace_id: str,
     orchestrator_profile_id: str,
     team_id: str,
-    team_state: str,
     leadership_state: str,
     leader: tuple[str, str],
     members: list[tuple[str, str, str | None]],
@@ -1276,7 +1260,7 @@ def _native_ledger_payload(
                     "workspaceId": organization_id,
                     "name": "Research Team",
                     "purpose": "Research lane",
-                    "state": team_state,
+                    "state": "active",
                     "revision": 2,
                     "createdBy": {
                         "key": "operator",
@@ -1342,7 +1326,7 @@ def test_native_organization_team_schedules_resolve_from_ledger_without_fallback
         member_b_prof: ("Systems Builder", "agy", "gemini-3.1-pro"),
     }
     ledger_state: dict[str, str] = {
-        "team": "active",
+        "team": team_id,
         "leadership": "ACTIVE",
         "status": "ok",
         "create": "ok",
@@ -1386,8 +1370,7 @@ def test_native_organization_team_schedules_resolve_from_ledger_without_fallback
                     organization_id=org_id,
                     workspace_id=ws_id,
                     orchestrator_profile_id=orchestrator_prof,
-                    team_id=team_id,
-                    team_state=ledger_state["team"],
+                    team_id=ledger_state["team"],
                     leadership_state=ledger_state["leadership"],
                     leader=(leader_part, leader_prof),
                     members=[
@@ -1592,12 +1575,12 @@ def test_native_organization_team_schedules_resolve_from_ledger_without_fallback
             refused_create = run_and_wait(client=client, schedule_id=disc_sched.schedule_id)
             assert (str(refused_create.status), refused_create.error) == ("blocked", message)
 
-        ledger_state["team"] = "retired"
-        retired = run_and_wait(client=client, schedule_id=disc_sched.schedule_id)
-        assert str(retired.status) == "blocked"
-        assert retired.error is not None and "blocked_team_retired" in retired.error
+        ledger_state["team"] = str(uuid4())
+        missing = run_and_wait(client=client, schedule_id=disc_sched.schedule_id)
+        assert str(missing.status) == "blocked"
+        assert missing.error is not None and "blocked_team_missing" in missing.error
 
-        ledger_state["team"], ledger_state["status"] = "active", "missing"
+        ledger_state["team"], ledger_state["status"] = team_id, "missing"
         unreadable = run_and_wait(client=client, schedule_id=disc_sched.schedule_id)
         assert str(unreadable.status) == "blocked"
         assert unreadable.error is not None and "blocked_org_ledger" in unreadable.error
@@ -2253,7 +2236,6 @@ def test_discussion_schedule_handoff_route_and_mcp_schedule_tools(tmp_path: Path
                     workspace_id=ws_id,
                     orchestrator_profile_id=ceo_profile_id,
                     team_id=native_team_id,
-                    team_state="active",
                     leadership_state="LEADERLESS",
                     leader=None,
                     members=[(str(uuid4()), member_profile_id, "Alpha Strategy")],

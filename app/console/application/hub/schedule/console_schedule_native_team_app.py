@@ -45,7 +45,6 @@ from app.shared.ingredient_element.gateway.console_discussion_enums import (
 from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
 from app.shared.ingredient_element.orchestration.organization_enums import (
     OrganizationTeamLeadershipStateEnum,
-    TeamStateEnum,
 )
 from app.shared.ingredient_element.orchestration.profile_enums import CliEngineEnum
 from app.shared.utils.model_policy import is_retired_model
@@ -137,7 +136,7 @@ def _bound_organizer_seat(
     members: tuple[NativeTeamSeat, ...],
     organizer_profile_id: str,
 ) -> NativeTeamSeat:
-    """Find the bound organizer as the CEO, a member of this team, or of another active team."""
+    """Find the bound organizer as the CEO, a member of this team, or of another team."""
     organizer_id = parse_canonical_non_nil_uuid(raw_value=organizer_profile_id)
     if organizer_id is None:
         raise ScheduleBlockedPreflightError(
@@ -148,8 +147,6 @@ def _bound_organizer_seat(
         if seat.profile_id == organizer_id:
             return seat
     for team in ledger["teams"]:
-        if team["team"]["state"] != TeamStateEnum.ACTIVE.value:
-            continue
         for member in team["members"]:
             if member["profileId"] == str(organizer_id):
                 return NativeTeamSeat(
@@ -189,7 +186,7 @@ async def resolve_native_team_roster(
     target: NativeTeamTarget,
     organizer_profile_id: str | None,
 ) -> NativeTeamRoster:
-    """Read the Organization ledger and resolve one active native Team's roster and organizer.
+    """Read the Organization ledger and resolve one native Team's roster and organizer.
 
     The ledger is the only authority: no workspace-scoped lookups and no fallback seats.
 
@@ -223,10 +220,6 @@ async def resolve_native_team_roster(
             f"blocked_team_missing: native team '{target.team_id}' was not found in Organization ledger"
         )
     team_name = team["team"]["name"]
-    if team["team"]["state"] != TeamStateEnum.ACTIVE.value:
-        raise ScheduleBlockedPreflightError(
-            f"blocked_team_retired: native team '{team_name}' is {team['team']['state']}"
-        )
     members = tuple(
         NativeTeamSeat(
             profile_id=_parse_profile_id(raw_value=member["profileId"], team_name=team_name),

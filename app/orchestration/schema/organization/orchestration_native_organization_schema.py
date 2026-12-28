@@ -118,7 +118,7 @@ class OrganizationCapacitySchema(StrictSchemaModel):
 
     teams_used: Annotated[
         NonNegativeOrganizationCount,
-        Field(alias="teamsUsed", description="Teams counted against the cap, retired included."),
+        Field(alias="teamsUsed", description="Teams counted against the cap."),
     ]
     teams_limit: Annotated[
         NonNegativeOrganizationCount,
@@ -224,7 +224,7 @@ class OrganizationLedgerResponse(StrictSchemaModel):
     capacity: Annotated[OrganizationCapacitySchema, Field(description="Hard-cap usage.")]
     teams: Annotated[
         list[OrganizationTeamSchema],
-        Field(description="Organization Teams, retired included."),
+        Field(description="Organization Teams."),
     ]
 
 
@@ -384,7 +384,7 @@ class WorkspaceOrganizationEntrySchema(StrictSchemaModel):
     ]
     active_team_count: Annotated[
         NonNegativeOrganizationCount,
-        Field(alias="activeTeamCount", description="Count of active non-retired teams."),
+        Field(alias="activeTeamCount", description="Count of teams."),
     ]
     total_member_count: Annotated[
         NonNegativeOrganizationCount,

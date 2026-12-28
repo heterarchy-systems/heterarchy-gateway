@@ -71,7 +71,6 @@ class OrganizationMissionCloseReasonEnum(StrEnum):
     """Reason a native Organization Team Mission was closed."""
 
     ABANDONED_BEFORE_START = "ABANDONED_BEFORE_START"
-    TEAM_RETIRED = "TEAM_RETIRED"
     PLAN_DECIDED = "PLAN_DECIDED"
     PLAN_REPLANNED = "PLAN_REPLANNED"
 
@@ -216,7 +215,6 @@ class OrganizationMotionVoidReasonEnum(StrEnum):
 
     LEADERSHIP_CHANGED = "LEADERSHIP_CHANGED"
     NOMINEE_LEFT = "NOMINEE_LEFT"
-    TEAM_RETIRED = "TEAM_RETIRED"
     NOT_RUN = "NOT_RUN"
 
 
@@ -313,7 +311,6 @@ class OrganizationSuccessorSelectionVoidReasonEnum(StrEnum):
     """Reason a successor selection became moot and was voided."""
 
     LEADERSHIP_CHANGED = "LEADERSHIP_CHANGED"
-    TEAM_RETIRED = "TEAM_RETIRED"
     TEAM_TOO_SMALL = "TEAM_TOO_SMALL"
 
 
@@ -495,7 +492,6 @@ class OrganizationRecallSignalCloseReasonEnum(StrEnum):
     COVERED_BY_OPEN_RECALL = "COVERED_BY_OPEN_RECALL"
     COVERED_BY_RETENTION = "COVERED_BY_RETENTION"
     LEADERSHIP_CHANGED = "LEADERSHIP_CHANGED"
-    TEAM_RETIRED = "TEAM_RETIRED"
 
 
 class OrganizationRecallReviewCauseEnum(StrEnum):

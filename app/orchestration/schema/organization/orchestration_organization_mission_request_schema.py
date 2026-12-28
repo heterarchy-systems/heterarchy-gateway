@@ -73,7 +73,7 @@ class OrganizationMissionCreateRequest(StrictSchemaModel):
 
 
 class OrganizationMissionCloseRequest(StrictSchemaModel):
-    """Close one Mission whose plan is absent or DRAFT, or whose Team is retired."""
+    """Close one Mission whose plan is absent or DRAFT."""
 
     request_id: Annotated[
         NonNilCanonicalOrganizationUUID,

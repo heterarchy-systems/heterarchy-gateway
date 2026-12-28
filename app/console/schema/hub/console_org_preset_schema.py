@@ -215,7 +215,7 @@ class ApplyOrganizationPresetRequest(ConsoleInputModel):
     ] = None
     replace_existing_teams: Annotated[
         bool,
-        Field(description="When True, delete existing active teams before creating preset teams."),
+        Field(description="When True, delete existing teams before creating preset teams."),
     ] = True
     reuse_idle_profiles: Annotated[
         bool,

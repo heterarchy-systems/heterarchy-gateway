@@ -297,7 +297,7 @@ def _vocabulary_confusions() -> dict[str, tuple[str, str, dict[str, JsonValue]]]
             "motion", (("leaders", 0, "disqualifiedReason"), "EXCLUDED_INCUMBENT")
         ),
         "void_reason_of_team_vocabulary": _governance(
-            "none", ((*history, "motions", 0, "voidReason"), "TEAM_RETIRED")
+            "none", ((*history, "motions", 0, "voidReason"), "LEADERSHIP_CHANGED")
         ),
         "decision_kind_of_team_vocabulary": _governance(
             "none", ((*history, "decisions", 0, "kind"), "RECALL_REVIEW")

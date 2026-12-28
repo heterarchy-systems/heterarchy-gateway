@@ -57,7 +57,6 @@ from app.shared.ingredient_element.gateway.console_discussion_enums import (
 from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
 from app.shared.ingredient_element.orchestration.organization_enums import (
     OrganizationTeamLeadershipStateEnum,
-    TeamStateEnum,
 )
 from app.shared.ingredient_element.orchestration.profile_enums import ProfileLifecycleStateEnum
 from app.shared.utils.model_policy import is_retired_model, is_valid_effect_key
@@ -167,7 +166,7 @@ def _find_ledger_organizer_seat(
 
     Args:
         ledger: Loaded NativeOrganizationLedgerWire from Orchestration.
-        target_team: Validated active target NativeTeamViewWire for the schedule.
+        target_team: Target NativeTeamViewWire for the schedule.
         requested_profile_id: Optional explicit organizer Agent Profile UUID.
         for_preflight: Whether failures should raise ScheduleBlockedPreflightError.
     Return:
@@ -184,7 +183,6 @@ def _find_ledger_organizer_seat(
                 entry
                 for entry in ledger["teams"]
                 if entry["team"]["teamId"] != target_team["team"]["teamId"]
-                and entry["team"]["state"] == TeamStateEnum.ACTIVE.value
             ),
         )
         for team_view in ordered_teams:
@@ -340,13 +338,6 @@ async def resolve_organization_schedule_organizer(
         raise _raise_organizer_failure(
             code="blocked_team_missing",
             detail=f"Native team '{team_id}' was not found in Organization ledger",
-            for_preflight=for_preflight,
-        )
-    team_name = target_team["team"]["name"]
-    if target_team["team"]["state"] != TeamStateEnum.ACTIVE.value:
-        raise _raise_organizer_failure(
-            code="blocked_team_retired",
-            detail=f"Native team '{team_name}' is {target_team['team']['state']}",
             for_preflight=for_preflight,
         )
 

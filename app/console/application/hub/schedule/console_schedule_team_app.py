@@ -48,7 +48,6 @@ from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamR
 from app.shared.ingredient_element.orchestration.organization_enums import (
     OrganizationBudgetEnum,
     TeamMembershipStateEnum,
-    TeamStateEnum,
 )
 from app.shared.ingredient_element.orchestration.profile_enums import ProfileLifecycleStateEnum
 from app.shared.utils.model_policy import is_retired_model, is_valid_effect_key
@@ -401,10 +400,6 @@ async def apply_live_team_roster_to_discussion_request(
         )
         raise ScheduleBlockedPreflightError(
             f"blocked_team_missing: assigned team '{team_uuid}' {reason}"
-        )
-    if str(team.state) == TeamStateEnum.RETIRED.value:
-        raise ScheduleBlockedPreflightError(
-            f"blocked_team_retired: assigned team '{team.name}' is retired"
         )
 
     members_out = await team_app.list_team_members(

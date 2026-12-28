@@ -43,7 +43,6 @@ from app.shared.api_calling_box.orchestration_calling import OrchestrationCallin
 from app.shared.ingredient_element.orchestration.organization_enums import (
     OrganizationStateEnum,
     TeamMembershipStateEnum,
-    TeamStateEnum,
 )
 from app.shared.types.base_types import JsonObject, JsonValue
 
@@ -177,7 +176,7 @@ async def delete_team_preset_and_list(
 
 
 def _collect_occupied_org_profile_ids(*, ledger: OrganizationLedgerResponse) -> set[str]:
-    """Collect all Agent Profile UUIDs already bound to the Organization Orchestrator or active Teams.
+    """Collect all Agent Profile UUIDs already bound to the Organization Orchestrator or its Teams.
 
     Args:
         ledger: Validated OrganizationLedgerResponse for the target Organization.
@@ -186,8 +185,6 @@ def _collect_occupied_org_profile_ids(*, ledger: OrganizationLedgerResponse) -> 
     """
     occupied: set[str] = {str(ledger.organization.orchestrator.profile_id)}
     for team_entry in ledger.teams:
-        if team_entry.team.state == TeamStateEnum.RETIRED:
-            continue
         for member in team_entry.members:
             if member.state == TeamMembershipStateEnum.JOINED and member.profile_id is not None:
                 occupied.add(str(member.profile_id))

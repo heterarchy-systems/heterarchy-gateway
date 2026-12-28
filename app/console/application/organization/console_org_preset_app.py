@@ -58,7 +58,6 @@ from app.shared.api_calling_box.orchestration_calling import OrchestrationCallin
 from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
 from app.shared.ingredient_element.orchestration.organization_enums import (
     OrganizationStateEnum,
-    TeamStateEnum,
 )
 from app.shared.types.base_types import JsonObject, JsonValue
 
@@ -291,7 +290,7 @@ async def _find_reusable_organization_id(
     return requested_id
 
 
-async def _delete_active_teams(
+async def _delete_teams(
     *,
     session: AsyncSession,
     orchestration_calling: OrchestrationCalling,
@@ -299,10 +298,8 @@ async def _delete_active_teams(
     organization_id: UUID,
     ledger: OrganizationLedgerResponse,
 ) -> OrganizationLedgerResponse:
-    """Delete every team that is not retired and return the refreshed ledger."""
+    """Delete every team and return the refreshed ledger."""
     for entry in ledger.teams:
-        if entry.team.state == TeamStateEnum.RETIRED:
-            continue
         outcome = await cascade_delete_organization_team(
             session=session,
             orchestration_calling=orchestration_calling,
@@ -382,7 +379,7 @@ async def apply_organization_preset(
         )
         reused_profile_ids.append(orchestrator_profile_id)
         if payload.replace_existing_teams:
-            ledger = await _delete_active_teams(
+            ledger = await _delete_teams(
                 session=session,
                 orchestration_calling=orchestration_calling,
                 org_app=org_app,
