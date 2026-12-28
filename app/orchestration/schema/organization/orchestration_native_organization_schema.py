@@ -1,6 +1,6 @@
 """Strict response contracts for native Organization routes (frozen slice-1 contract)."""
 
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 from uuid import UUID
 
 from pydantic import Field, JsonValue, model_validator
@@ -237,6 +237,20 @@ class OrganizationTeamMutationResponse(StrictSchemaModel):
         Field(description="Post-mutation Organization capacity usage."),
     ]
     replayed: Annotated[bool, Field(description="Whether a prior request was replayed.")]
+
+
+class OrganizationTeamAlreadyDeletedResponse(StrictSchemaModel):
+    """Receipt for a repeated delete: the Team is gone, so there is no Team record to return."""
+
+    organization_id: Annotated[
+        NonNilCanonicalOrganizationUUID,
+        Field(alias="organizationId", description="Organization that does not hold the Team."),
+    ]
+    team_id: Annotated[
+        NonNilCanonicalOrganizationUUID,
+        Field(alias="teamId", description="Team that is already deleted."),
+    ]
+    deleted: Annotated[Literal[True], Field(description="Always true: the Team does not exist.")]
 
 
 class OrganizationArchiveResponse(StrictSchemaModel):

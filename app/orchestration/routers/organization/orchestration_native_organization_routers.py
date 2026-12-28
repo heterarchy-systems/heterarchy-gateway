@@ -22,6 +22,7 @@ from app.orchestration.schema.organization.orchestration_native_organization_req
 )
 from app.orchestration.schema.organization.orchestration_native_organization_schema import (
     OrganizationLedgerResponse,
+    OrganizationTeamAlreadyDeletedResponse,
     OrganizationTeamMutationResponse,
 )
 from app.orchestration.schema.types.organization_types import NonNilCanonicalOrganizationUUID
@@ -143,7 +144,9 @@ async def remove_organization_team_member_route(
 
 @router.post(
     "/{organization_id}/teams/{team_id}/delete",
-    response_model=OrganizationTeamMutationResponse | OrchestrationBackendErrorResponse,
+    response_model=OrganizationTeamMutationResponse
+    | OrganizationTeamAlreadyDeletedResponse
+    | OrchestrationBackendErrorResponse,
     responses=ORCHESTRATION_ERROR_RESPONSES,
     status_code=status.HTTP_200_OK,
 )
@@ -154,7 +157,11 @@ async def delete_organization_team_route(
     response: Response,
     calling: FromDishka[OrchestrationCalling],
     session: FromDishka[AsyncSession],
-) -> OrganizationTeamMutationResponse | OrchestrationBackendErrorResponse:
+) -> (
+    OrganizationTeamMutationResponse
+    | OrganizationTeamAlreadyDeletedResponse
+    | OrchestrationBackendErrorResponse
+):
     """Abort active team DAGs, delete the Organization Team revision, and cascade-clean artifacts."""
     outcome = await cascade_delete_organization_team(
         session=session,
@@ -163,6 +170,10 @@ async def delete_organization_team_route(
         team_id=team_id,
         request=payload,
     )
+    if outcome is None:
+        return OrganizationTeamAlreadyDeletedResponse(
+            organizationId=organization_id, teamId=team_id, deleted=True
+        )
     result = orchestration_http_response(
         outcome=outcome,
         response=response,

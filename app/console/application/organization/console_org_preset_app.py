@@ -309,7 +309,8 @@ async def _delete_teams(
                 {"requestId": str(uuid4()), "expectedTeamRevision": entry.team.revision}
             ),
         )
-        _raise_on_upstream_rejection(outcome=outcome)
+        if outcome is not None:
+            _raise_on_upstream_rejection(outcome=outcome)
     refreshed = await org_app.fetch_ledger(organization_id=organization_id)
     _raise_on_upstream_rejection(outcome=refreshed)
     return OrganizationLedgerResponse.model_validate(refreshed.response)

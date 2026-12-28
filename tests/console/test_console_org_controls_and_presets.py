@@ -1,5 +1,6 @@
 """Contract tests for Organization stop controls, cascade team delete, CEO room, and org presets."""
 
+import asyncio
 import json
 from pathlib import Path
 from uuid import uuid4
@@ -7,11 +8,15 @@ from uuid import uuid4
 import httpx
 import pytest
 from fastapi import status
+from sqlalchemy import select, update
 
+from app.console.database.console_hub_orm import ScheduleORM
+from app.console.utils.time_utils import now_epoch_ms
 from app.shared.types.base_types import JsonObject, JsonValue
 from app.shared.types.json_contract import decode_json
 from tests.shared.console_test_helpers import call_mcp_tool
 from tests.shared.gateway_test_builder import GatewayTestClientBuilder
+from tests.shared.scheduled_test_builder import ScheduledTestBuilder
 
 _ORG_ID = "00000000-0000-7000-8000-000000000701"
 _WORKSPACE_ID = "00000000-0000-7000-8000-000000000702"
@@ -427,6 +432,182 @@ def test_org_stop_conflict_reads_back_once_without_reporting_a_prior_abort(
     assert response.json()["aborted_dag_run_ids"] == []
     assert abort_requests == [_DAG_RUN_ACTIVE_A]
     assert readback_requests == [f"/v1/workspaces/{_WORKSPACE_ID}/dag-runs/{_DAG_RUN_ACTIVE_A}"]
+
+
+def test_team_delete_passes_unreviewed_runs_and_a_repeat_cleans_up_after_a_lost_reply(
+    tmp_path: Path,
+) -> None:
+    """Stop spares a CANDIDATE_READY run, delete aborts each one, and a repeat ends the job."""
+    builder = ScheduledTestBuilder(root=tmp_path)
+    newest_run, old_run = _DAG_RUN_ACTIVE_A, _DAG_RUN_ACTIVE_B
+    aborted: list[str] = []
+    is_deleted = [False]
+    delete_path = f"/internal/v1/organizations/{_ORG_ID}/teams/{_TEAM_A_ID}/delete"
+
+    def run_wire(run_id: str) -> JsonObject:
+        state = "ABORTED" if run_id in aborted else "CANDIDATE_READY"
+        return _dag_run_wire(dag_run_id=run_id, state=state, team_id=_TEAM_A_ID, title="Result")
+
+    def refusal(status_code: int, code: str) -> httpx.Response:
+        return httpx.Response(status_code, json={"code": code, "message": code, "retryable": False})
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == f"/internal/v1/organizations/{_ORG_ID}/ledger":
+            return httpx.Response(200, json=_ledger_wire(include_teams=not is_deleted[0]))
+        if path.endswith("/ledger"):
+            return refusal(404, "ORGANIZATION_NOT_FOUND")
+        if path == f"/v1/workspaces/{_WORKSPACE_ID}/dag-runs":
+            # A full page: the Team's older run is no longer on it.
+            others = [
+                _dag_run_wire(
+                    dag_run_id=str(uuid4()), state="SETTLED", team_id=_TEAM_B_ID, title="Other"
+                )
+                for _ in range(127)
+            ]
+            return httpx.Response(200, json={"runs": [run_wire(newest_run), *others]})
+        if path == f"/internal/v1/workspaces/{_WORKSPACE_ID}/situation-board":
+            items = [
+                {
+                    "itemId": f"dag-run:{run_id}",
+                    "kind": "DAG_RUN",
+                    "bucket": "READY_FOR_REVIEW",
+                    "waitReason": "OWNER_SETTLEMENT",
+                    "title": "Result",
+                    "stateLabel": "CANDIDATE_READY",
+                    "statusDetail": None,
+                    "teamId": _TEAM_A_ID,
+                    "teamName": "7H 전술 알파 원팀",
+                    "organizationId": _ORG_ID,
+                    "subjectId": run_id,
+                    "artifactHint": None,
+                    "startedAtMs": 1_700_000_001_000,
+                    "waitingOwnerSinceMs": 1_700_000_002_000,
+                    "lastActivityAtMs": 1_700_000_002_000,
+                    "nextDeadlineAtMs": None,
+                    "drillDown": {
+                        "target": "DAG_RUN",
+                        "dagRunId": run_id,
+                        "organizationId": None,
+                        "teamId": None,
+                        "decisionId": None,
+                        "missionId": None,
+                        "discussionSessionId": None,
+                        "scheduleId": None,
+                    },
+                }
+                for run_id in (newest_run, old_run)
+            ]
+            return httpx.Response(
+                200,
+                json={
+                    "workspaceId": _WORKSPACE_ID,
+                    "organizationId": _ORG_ID,
+                    "organizationName": "sky-quant-firm",
+                    "generatedAtMs": 1_700_000_003_000,
+                    "counts": {
+                        "needsOwner": 0,
+                        "readyForReview": 2,
+                        "inProgress": 0,
+                        "blocked": 0,
+                        "completed": 0,
+                    },
+                    "items": items,
+                    "upcoming": [],
+                },
+            )
+        if request.method == "GET" and path.endswith(old_run):
+            return httpx.Response(
+                200,
+                json={
+                    "run": run_wire(old_run),
+                    "members": [],
+                    "verdicts": [],
+                    "acceptanceCriteria": [],
+                },
+            )
+        if path.endswith("/abort"):
+            aborted.append(path.split("/")[-2])
+            return httpx.Response(200, json=run_wire(aborted[-1]))
+        if path == delete_path:
+            if is_deleted[0]:
+                return refusal(404, "NOT_FOUND")
+            if set(aborted) != {newest_run, old_run}:
+                return refusal(409, "TEAM_BUSY")
+            is_deleted[0] = True
+            raise httpx.ReadTimeout("reply lost", request=request)
+        return refusal(404, "NOT_FOUND")
+
+    async def bind_schedules(owners: list[tuple[str, str]]) -> None:
+        database = builder.database()
+        try:
+            async with database.create_session() as session:
+                ids = list(await session.scalars(select(ScheduleORM.schedule_id)))
+                for schedule_id, (organization_id, team_id) in zip(ids, owners, strict=True):
+                    await session.execute(
+                        update(ScheduleORM)
+                        .where(ScheduleORM.schedule_id == schedule_id)
+                        .values(organization_id=organization_id, team_id=team_id)
+                    )
+                await session.commit()
+        finally:
+            await database.dispose()
+
+    async def stored_owners() -> set[tuple[str | None, str | None]]:
+        database = builder.database()
+        try:
+            async with database.create_session() as session:
+                rows = await session.execute(
+                    select(ScheduleORM.organization_id, ScheduleORM.team_id)
+                )
+                return {(organization_id, team_id) for organization_id, team_id in rows}
+        finally:
+            await database.dispose()
+
+    other_org_id = str(uuid4())
+    target = (_ORG_ID, _TEAM_A_ID)
+    kept = {(_ORG_ID, _TEAM_B_ID), (other_org_id, _TEAM_A_ID)}
+    body = {"requestId": str(uuid4()), "expectedTeamRevision": 1}
+    team_url = f"/orchestrations/organizations/{_ORG_ID}/teams/{_TEAM_A_ID}"
+    with (
+        GatewayTestClientBuilder()
+        .with_database_url(value=builder.database_url)
+        .with_handler(handle)
+        .build_client() as client
+    ):
+        for index in range(3):
+            created = client.post(
+                "/diagnostics/console/schedules",
+                json=builder.request(due_ms=now_epoch_ms() + 86_400_000, thread_id=f"t-{index}"),
+            )
+            assert created.status_code == status.HTTP_200_OK, created.text
+        asyncio.run(bind_schedules([target, *kept]))
+
+        stopped = client.post(
+            f"/diagnostics/console/organizations/{_ORG_ID}/teams/{_TEAM_A_ID}/stop",
+            json={"pause_schedules": False},
+        )
+        assert stopped.json()["aborted_dag_run_ids"] == []
+
+        lost = client.post(f"{team_url}/delete", json=body)
+        assert lost.status_code >= 500, lost.text
+        assert is_deleted[0]
+        assert asyncio.run(stored_owners()) == {target, *kept}
+
+        unknown = client.post(
+            f"/orchestrations/organizations/{other_org_id}/teams/{_TEAM_A_ID}/delete", json=body
+        )
+        assert unknown.status_code == status.HTTP_404_NOT_FOUND
+        assert asyncio.run(stored_owners()) == {target, *kept}
+
+        repeated = client.post(f"{team_url}/delete", json=body)
+        assert repeated.status_code == status.HTTP_200_OK, repeated.text
+        assert repeated.json() == {
+            "organizationId": _ORG_ID,
+            "teamId": _TEAM_A_ID,
+            "deleted": True,
+        }
+        assert asyncio.run(stored_owners()) == kept
 
 
 def test_org_stop_cascade_delete_ceo_room_and_org_presets(

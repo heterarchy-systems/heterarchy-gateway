@@ -43,6 +43,7 @@ from app.orchestration.schema.organization.orchestration_native_organization_req
 )
 from app.orchestration.schema.organization.orchestration_native_organization_schema import (
     OrganizationCreateResponse,
+    OrganizationTeamAlreadyDeletedResponse,
     OrganizationTeamMutationResponse,
 )
 from app.orchestration.utils.orchestration_route_utils import raise_on_orchestration_rejection
@@ -445,7 +446,8 @@ async def delete_organization_team_mcp_tool(
         session: Open async console database session.
         orchestration_calling: Request-scoped Orchestration caller.
     Return:
-        JSON text of OrganizationTeamMutationResponse.
+        JSON text of OrganizationTeamMutationResponse, or of
+        OrganizationTeamAlreadyDeletedResponse when the Team was already gone.
     """
     organization_id = canonical_uuid_argument(arguments=arguments, name="organization_id")
     team_id = canonical_uuid_argument(arguments=arguments, name="team_id")
@@ -465,6 +467,12 @@ async def delete_organization_team_mcp_tool(
         team_id=team_id,
         request=request,
     )
+    if outcome is None:
+        return render_mcp_json(
+            model=OrganizationTeamAlreadyDeletedResponse(
+                organizationId=organization_id, teamId=team_id, deleted=True
+            )
+        )
     raise_on_orchestration_rejection(outcome=outcome)
     result = render_mcp_json(
         model=OrganizationTeamMutationResponse.model_validate(outcome.response)
