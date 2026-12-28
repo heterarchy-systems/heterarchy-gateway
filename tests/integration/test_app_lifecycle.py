@@ -146,14 +146,12 @@ def test_access_logs_keep_failed_health_checks_and_other_requests(
                     ("GET", "/health/live", 200),
                     ("GET", "/health/ready", 200),
                     ("GET", "/healthz?probe=test", 200),
-                    ("GET", "/diagnostics/console/broker", 200),
                     ("GET", "/diagnostics/console/cli/quotas", 200),
                     ("GET", "/v1/discussion-completions?limit=200", 200),
                     ("GET", "/health/ready", 503),
-                    ("GET", "/diagnostics/console/broker", 403),
                     ("GET", "/diagnostics/console/cli/quotas", 502),
                     ("GET", "/v1/discussion-completions?limit=200", 401),
-                    ("POST", "/diagnostics/console/broker", 200),
+                    ("POST", "/diagnostics/console/cli/quotas", 200),
                     ("GET", "/diagnostics/daemon-logs", 200),
                 ):
                     logger.info('%s - "%s %s HTTP/%s" %d', "local", method, path, "1.1", code)
@@ -169,10 +167,9 @@ def test_access_logs_keep_failed_health_checks_and_other_requests(
             error_logger.removeHandler(stderr_handler)
         expected_access_tuples = [
             ("GET", "/health/ready", 503),
-            ("GET", "/diagnostics/console/broker", 403),
             ("GET", "/diagnostics/console/cli/quotas", 502),
             ("GET", "/v1/discussion-completions?limit=200", 401),
-            ("POST", "/diagnostics/console/broker", 200),
+            ("POST", "/diagnostics/console/cli/quotas", 200),
             ("GET", "/diagnostics/daemon-logs", 200),
         ]
         expected_messages = [

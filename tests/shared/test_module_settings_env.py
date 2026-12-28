@@ -149,7 +149,6 @@ def test_module_env_examples_cover_exact_schema_fields_and_load(
         for model in models:
             optional_settings_fields = (
                 {
-                    "broker_probe_loopback_host",
                     "runtime_log_dir",
                     "runtime_log_file",
                     "orchestration_log_filename",

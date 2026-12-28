@@ -152,10 +152,6 @@ class GatewayRuntimeSettings(GatewayBaseSettings):
         list[str],
         Field(description="Configured safe local plugin skill root directories."),
     ]
-    broker_probe_loopback_host: Annotated[
-        Literal["host.docker.internal"] | None,
-        Field(description="Compose-only probe host for configured loopback Broker endpoints."),
-    ] = None
     runtime_log_dir: Annotated[
         Path | None, Field(description="Directory of local daemon logs.")
     ] = None

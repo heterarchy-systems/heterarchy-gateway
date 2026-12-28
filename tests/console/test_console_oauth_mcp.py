@@ -43,7 +43,6 @@ _EXPECTED_TOOLS = [
     "heterarchy_update_schedule",
     "heterarchy_delete_schedule",
     "heterarchy_run_schedule_now",
-    "heterarchy_broker_status",
     "heterarchy_list_organizations",
     "heterarchy_get_organization_ledger",
     "heterarchy_list_team_missions",
@@ -83,7 +82,6 @@ _ZERO_ARG_READ_TOOLS = [
     "heterarchy_list_teams",
     "heterarchy_list_skill_packages",
     "heterarchy_list_schedules",
-    "heterarchy_broker_status",
     "heterarchy_list_installed_skills",
     "heterarchy_list_team_presets",
 ]

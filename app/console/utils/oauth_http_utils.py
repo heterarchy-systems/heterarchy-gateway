@@ -76,8 +76,7 @@ MCP_INSTRUCTIONS = (
     "heterarchy_delete_schedule / heterarchy_run_schedule_now to schedule recurring team "
     "discussions, CLI check-ins, and autonomous DAG runs (differential autonomy gate auto-approves "
     "routine meetings and >=60m DAGs while escalating full-access or <60m write DAGs to CEO "
-    "approval), heterarchy_list_skill_packages for Skill Packages, and heterarchy_broker_status "
-    "for Broker connectivity."
+    "approval), and heterarchy_list_skill_packages for Skill Packages."
 )
 
 

@@ -1,9 +1,8 @@
-"""SQLAlchemy ORM models for Console Hub metadata, skill packages, schedules, and Broker."""
+"""SQLAlchemy ORM models for Console Hub metadata, skill packages, and schedules."""
 
 from sqlalchemy import (
     BigInteger,
     Boolean,
-    CheckConstraint,
     Index,
     Integer,
     String,
@@ -196,22 +195,6 @@ class ConsoleItemFolderORM(ConsoleOrmBase):
     workspace_id: Mapped[str | None] = mapped_column(String(160), nullable=True)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     created_at_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
-    updated_at_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
-
-
-class BrokerSettingsORM(ConsoleOrmBase):
-    """Singleton row storing Console Broker topology settings."""
-
-    __tablename__ = "broker_settings"
-    __table_args__ = (CheckConstraint("settings_id = 1", name="ck_broker_settings_singleton"),)
-
-    settings_id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    mode: Mapped[str] = mapped_column(String(32), nullable=False)
-    broker_address: Mapped[str] = mapped_column(String(255), nullable=False)
-    operations_address: Mapped[str] = mapped_column(String(255), nullable=False)
-    cluster_nodes_json: Mapped[str] = mapped_column(Text, nullable=False)
-    quorum_size: Mapped[int] = mapped_column(Integer, nullable=False)
-    fencing_epoch: Mapped[int] = mapped_column(Integer, nullable=False)
     updated_at_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
 

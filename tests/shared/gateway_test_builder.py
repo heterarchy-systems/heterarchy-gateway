@@ -3,7 +3,7 @@
 import json
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
-from typing import Literal, Self
+from typing import Self
 from uuid import uuid4
 
 import httpx
@@ -178,7 +178,6 @@ class GatewaySettingsBuilder:
         self._trace_capacity = 50
         self._global_skill_roots: list[str] = []
         self._plugin_skill_roots: list[str] = []
-        self._broker_probe_loopback_host: Literal["host.docker.internal"] | None = None
         self._local_auth: LocalAuthConfig = LocalAuthDisabled(mode="disabled")
         self._public_origin: str | None = None
         self._excluded_build_root: str | None = None
@@ -226,13 +225,6 @@ class GatewaySettingsBuilder:
 
     def with_plugin_skill_roots(self, roots: tuple[str, ...]) -> Self:
         self._plugin_skill_roots = list(roots)
-        return self
-
-    def with_broker_probe_loopback_host(
-        self,
-        host: Literal["host.docker.internal"] | None,
-    ) -> Self:
-        self._broker_probe_loopback_host = host
         return self
 
     def with_local_auth(self, *, config: LocalAuthConfig) -> Self:
@@ -299,7 +291,6 @@ class GatewaySettingsBuilder:
             trace_capacity=self._trace_capacity,
             global_skill_roots=self._global_skill_roots,
             plugin_skill_roots=self._plugin_skill_roots,
-            broker_probe_loopback_host=self._broker_probe_loopback_host,
             local_auth=self._local_auth,
             public_origin=self._public_origin,
             excluded_build_root=self._excluded_build_root,
@@ -395,13 +386,6 @@ class GatewayTestClientBuilder:
 
     def with_plugin_skill_roots(self, roots: tuple[str, ...]) -> Self:
         self._settings_builder.with_plugin_skill_roots(roots)
-        return self
-
-    def with_broker_probe_loopback_host(
-        self,
-        host: Literal["host.docker.internal"] | None,
-    ) -> Self:
-        self._settings_builder.with_broker_probe_loopback_host(host)
         return self
 
     def with_local_auth_fallback_dir(self, *, path: Path | None) -> Self:

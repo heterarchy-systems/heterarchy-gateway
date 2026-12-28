@@ -8,7 +8,6 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.console.application.console_broker_app import ConsoleBrokerApplication
 from app.console.application.hub.console_hub_app import (
     build_console_live_status,
     load_skill_packages,
@@ -90,7 +89,6 @@ from app.shared.filter_module.organization_filter import TeamListFilter
 from app.shared.ingredient_element.gateway.oauth_mcp_enums import HeterarchyMcpToolNameEnum
 from app.shared.ingredient_element.gateway.upstream_reply_enums import UpstreamReplyKind
 from app.shared.ingredient_element.orchestration.organization_enums import OrganizationBudgetEnum
-from app.shared.redis.redis_store import RedisCacheStore
 from app.shared.types.base_types import JsonValue
 from app.shared.types.json_contract import validate_json_object
 
@@ -202,8 +200,6 @@ async def _status_tool(
             schedules_count=live.schedules_count,
             enabled_schedules_count=live.enabled_schedules_count,
             skill_packages=list(live.skill_package_ids),
-            broker_mode=live.broker_mode,
-            broker_address=live.broker_address,
         )
     )
     return result
@@ -276,33 +272,6 @@ async def _schedules_tool(
     return result
 
 
-async def _broker_tool(
-    *,
-    session: AsyncSession,
-    orchestration_calling: OrchestrationCalling,
-    cache_store: RedisCacheStore,
-    broker_probe_loopback_host: str | None,
-) -> str:
-    """Probe and report Broker connection status using the shared Redis cache.
-
-    Args:
-        session: Open async console database session.
-        orchestration_calling: Shared Orchestration caller carrying pool and authorization.
-        cache_store: Shared RedisCacheStore for Broker probe caching.
-        broker_probe_loopback_host: Compose-only alias for loopback TCP probes.
-    Return:
-        JSON text.
-    """
-    probed = await ConsoleBrokerApplication(
-        session=session,
-        orchestration_calling=orchestration_calling,
-        cache_store=cache_store,
-        broker_probe_loopback_host=broker_probe_loopback_host,
-    ).read_settings()
-    result = _dump(value=probed)
-    return result
-
-
 _TOOL_SCHEMAS: dict[HeterarchyMcpToolNameEnum, McpToolInputSchema] = {
     HeterarchyMcpToolNameEnum.STATUS: _workspace_schema(),
     HeterarchyMcpToolNameEnum.LIST_TEAMS: _workspace_schema(),
@@ -316,7 +285,6 @@ _TOOL_SCHEMAS: dict[HeterarchyMcpToolNameEnum, McpToolInputSchema] = {
     HeterarchyMcpToolNameEnum.RUN_SCHEDULE_NOW: schedule_id_only_input_schema(
         allow_request_id=True
     ),
-    HeterarchyMcpToolNameEnum.BROKER_STATUS: _empty_schema(),
     HeterarchyMcpToolNameEnum.LIST_ORGANIZATIONS: list_organizations_input_schema(),
     HeterarchyMcpToolNameEnum.GET_ORGANIZATION_LEDGER: organization_ledger_input_schema(),
     HeterarchyMcpToolNameEnum.LIST_TEAM_MISSIONS: list_team_missions_input_schema(),
@@ -331,7 +299,7 @@ _TOOL_SCHEMAS: dict[HeterarchyMcpToolNameEnum, McpToolInputSchema] = {
 _TOOLS: tuple[tuple[HeterarchyMcpToolNameEnum, str, ToolRunner | None], ...] = (
     (
         HeterarchyMcpToolNameEnum.STATUS,
-        "Live Heterarchy overview: schedules, Skill Packages and Broker topology.",
+        "Live Heterarchy overview: schedules and Skill Packages.",
         _status_tool,
     ),
     (
@@ -372,11 +340,6 @@ _TOOLS: tuple[tuple[HeterarchyMcpToolNameEnum, str, ToolRunner | None], ...] = (
     (
         HeterarchyMcpToolNameEnum.RUN_SCHEDULE_NOW,
         "Trigger immediate manual execution of an approved and enabled schedule by schedule_id.",
-        None,
-    ),
-    (
-        HeterarchyMcpToolNameEnum.BROKER_STATUS,
-        "Probe the configured Broker single-node or cluster topology for live reachability.",
         None,
     ),
     (
@@ -462,8 +425,6 @@ async def call_mcp_tool(
     schedule_runner: ConsoleScheduleRunner,
     database: ConsoleDatabase,
     lock_registry: KeyedProjectLockRegistry,
-    cache_store: RedisCacheStore,
-    broker_probe_loopback_host: str | None,
 ) -> McpToolCallResult:
     """Execute one Heterarchy MCP tool.
 
@@ -476,8 +437,6 @@ async def call_mcp_tool(
         schedule_runner: ConsoleScheduleRunner to wake after schedule mutations.
         database: Application-scoped ConsoleDatabase owner for Organization creation.
         lock_registry: Project/workspace lock registry for Organization creation.
-        cache_store: Shared RedisCacheStore for Broker probe caching.
-        broker_probe_loopback_host: Compose-only alias for loopback TCP probes.
     Return:
         McpToolCallResult; tool failures are reported with isError instead of raising.
     """
@@ -513,13 +472,6 @@ async def call_mcp_tool(
                 lock_registry=lock_registry,
                 forge_calling=forge_calling,
                 orchestration_calling=orchestration_calling,
-            )
-        elif tool_enum is HeterarchyMcpToolNameEnum.BROKER_STATUS:
-            text = await _broker_tool(
-                session=session,
-                orchestration_calling=orchestration_calling,
-                cache_store=cache_store,
-                broker_probe_loopback_host=broker_probe_loopback_host,
             )
         elif runner is not None:
             text = await runner(arguments, session, orchestration_calling)

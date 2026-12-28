@@ -11,7 +11,6 @@ _SUPPRESSED_POLLING_PATHS: tuple[str, ...] = (
     "/health/live",
     "/health/ready",
     "/health/heartbeat",
-    "/diagnostics/console/broker",
     "/diagnostics/console/cli/quotas",
     "/v1/discussion-completions",
 )

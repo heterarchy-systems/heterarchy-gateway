@@ -242,6 +242,7 @@ _OBSOLETE_DROP_TABLE_STATEMENTS: tuple[tuple[str, TextClause], ...] = (
     ("governance_proposals", text("DROP TABLE IF EXISTS governance_proposals")),
     ("leader_elections", text("DROP TABLE IF EXISTS leader_elections")),
     ("org_teams", text("DROP TABLE IF EXISTS org_teams")),
+    ("broker_settings", text("DROP TABLE IF EXISTS broker_settings")),
 )
 
 _CONSOLE_MCP_SERVERS_COLUMN_MIGRATIONS: tuple[tuple[str, TextClause], ...] = (
@@ -275,7 +276,7 @@ def _migrate_console_projects_and_schedules_sync(
     inspector: Inspector,
     existing_tables: set[str],
 ) -> None:
-    """Converge console_projects, schedules, schedule_configs, and broker_settings columns.
+    """Converge console_projects, schedules, and schedule_configs columns.
 
     Args:
         connection: Active synchronous SQLAlchemy connection.
@@ -379,12 +380,6 @@ def _migrate_console_projects_and_schedules_sync(
         )
         connection.execute(text("DROP TABLE IF EXISTS schedule_configs"))
 
-    existing_broker_cols = {col["name"] for col in inspector.get_columns("broker_settings")}
-    if "tls_enabled" in existing_broker_cols:
-        connection.execute(text("ALTER TABLE broker_settings DROP COLUMN IF EXISTS tls_enabled"))
-    if "probed_at_ms" in existing_broker_cols:
-        connection.execute(text("ALTER TABLE broker_settings DROP COLUMN IF EXISTS probed_at_ms"))
-
     if "console_mcp_servers" in existing_tables:
         existing_mcp_cols = {col["name"] for col in inspector.get_columns("console_mcp_servers")}
         for column_name, ddl_stmt in _CONSOLE_MCP_SERVERS_COLUMN_MIGRATIONS:
@@ -405,7 +400,7 @@ def _migrate_console_projects_and_schedules_sync(
 
 
 def _ensure_console_schema_sync(connection: Connection) -> None:
-    """Create missing Console ORM tables and converge legacy schemas idempotently to 0004.
+    """Create missing Console ORM tables and converge legacy schemas idempotently.
 
     Args:
         connection: Synchronous SQLAlchemy connection bridged from AsyncEngine.

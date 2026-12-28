@@ -56,7 +56,6 @@ from app.shared.ingredient_element.gateway.oauth_mcp_enums import (
     OAuthRedisKeyEnum,
 )
 from app.shared.redis.redis_coordination import RedisCoordinationStore
-from app.shared.redis.redis_store import RedisCacheStore
 from app.shared.settings_modules.gateway_settings import GatewayRuntimeSettings
 
 router = APIRouter(tags=["oauth-mcp"], route_class=DishkaRoute)
@@ -285,7 +284,6 @@ async def mcp_rpc_route(
     schedule_runner: FromDishka[ConsoleScheduleRunner],
     runtime_settings: FromDishka[GatewayRuntimeSettings],
     coordination_store: FromDishka[RedisCoordinationStore],
-    cache_store: FromDishka[RedisCacheStore],
 ) -> McpJsonRpcResponse | StreamingResponse:
     """Execute one Streamable HTTP MCP JSON-RPC 2.0 request."""
     scheme, _, raw_token = request.headers.get("authorization", "").partition(" ")
@@ -313,9 +311,7 @@ async def mcp_rpc_route(
         schedule_runner=schedule_runner,
         database=database,
         lock_registry=lock_registry,
-        cache_store=cache_store,
         mcp_require_oauth=runtime_settings.mcp_require_oauth,
-        broker_probe_loopback_host=runtime_settings.broker_probe_loopback_host,
     ).dispatch_rpc(context=context)
     result = build_mcp_rpc_http_response(outcome=outcome)
     return result

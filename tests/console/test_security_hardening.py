@@ -1,4 +1,4 @@
-"""Security hardening regression tests covering ingress, path confinement, MCP, OAuth, broker, and RESP2."""
+"""Security hardening regression tests covering ingress, path confinement, MCP, OAuth, and RESP2."""
 
 import asyncio
 import hashlib
@@ -30,8 +30,6 @@ from app.shared.ingredient_element.gateway.oauth_mcp_enums import (
     OAuthRateLimitBudgetEnum,
     OAuthRedisKeyEnum,
 )
-from app.shared.redis.redis_pool import RedisConnectionPool
-from app.shared.redis.redis_store import RedisCacheStore
 from app.shared.redis.resp_wire import (
     MAX_RESP_ARRAY_LEN,
     MAX_RESP_BULK_BYTES,
@@ -72,7 +70,6 @@ async def test_public_ingress_blocks_forwarded_non_loopback_and_fallback_token_i
     sample_ws = str(uuid4())
     local_only_probes: tuple[tuple[str, str], ...] = (
         ("GET", "/diagnostics/daemon-logs"),
-        ("GET", "/diagnostics/console/broker"),
         ("GET", "/diagnostics/console/projects"),
         ("GET", f"/orchestrations/workspaces/{sample_ws}/dag-runs"),
         ("GET", "/diagnostics/console/notifications"),
@@ -470,14 +467,6 @@ async def test_oauth_hardening_escalation_open_redirect_binding_rate_limit_and_t
             forge_caller_factory=lambda: forge_calling,
             orchestration_caller_factory=lambda: calling,
         )
-        redis_pool = RedisConnectionPool(
-            redis_url="redis://127.0.0.1:1/0",
-            key_prefix="test:sec:",
-            max_size=4,
-            connect_timeout_seconds=1.0,
-            command_timeout_seconds=1.0,
-        )
-        cache_store = RedisCacheStore(pool=redis_pool)
         try:
             tool_result = await call_mcp_tool(
                 name="heterarchy_list_skill_packages",
@@ -488,11 +477,8 @@ async def test_oauth_hardening_escalation_open_redirect_binding_rate_limit_and_t
                 schedule_runner=schedule_runner,
                 database=database,
                 lock_registry=lock_registry,
-                cache_store=cache_store,
-                broker_probe_loopback_host=None,
             )
         finally:
-            await redis_pool.aclose()
             await database.dispose()
         assert tool_result.is_error is True
         assert "secret-pg-password-leak" not in tool_result.content[0].text
@@ -501,27 +487,9 @@ async def test_oauth_hardening_escalation_open_redirect_binding_rate_limit_and_t
         )
 
 
-def test_broker_ssrf_and_public_domain_private_ip_rejection() -> None:
-    """Reject cloud-metadata/link-local/unspecified broker targets and non-global public_domain IPs."""
+def test_public_domain_private_ip_rejection() -> None:
+    """Reject non-global public_domain IPs."""
     with GatewayTestClientBuilder().build_client() as client:
-        for forbidden_addr in (
-            "169.254.169.254:80",
-            "0.0.0.0:8811",
-            "[fe80::1]:8811",
-            "metadata.google.internal:80",
-        ):
-            resp = client.post(
-                "/diagnostics/console/broker",
-                json={
-                    "mode": "single_node",
-                    "broker_address": forbidden_addr,
-                    "quorum_size": 1,
-                    "fencing_epoch": 1,
-                    "operations_address": "127.0.0.1:9811",
-                },
-            )
-            assert resp.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, forbidden_addr
-
         for private_domain in (
             "https://10.0.0.1",
             "https://192.168.1.5:8443",

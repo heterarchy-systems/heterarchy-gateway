@@ -29,7 +29,6 @@ MODULE_ENV_PAYLOADS: dict[SettingsModule, dict[str, str]] = {
         "GATEWAY_PLUGIN_SKILL_ROOTS": '["~/.gemini/config/plugins/*/skills"]',
         "GATEWAY_HOST": "127.0.0.1",
         "GATEWAY_PORT": "7979",
-        "GATEWAY_BROKER_PROBE_LOOPBACK_HOST": "null",
         "GATEWAY_LOCAL_AUTH": "null",
         "GATEWAY_PUBLIC_ORIGIN": "null",
         "GATEWAY_EXCLUDED_BUILD_ROOT": "null",

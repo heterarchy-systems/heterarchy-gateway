@@ -5,7 +5,6 @@ import asyncio
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.console.application.console_broker_app import load_broker_settings
 from app.console.application.hub.console_schedule_app import load_console_item_metadata
 from app.console.application.hub.schedule.console_schedule_projection_app import load_schedules
 from app.console.application.inner_dto.console_chat_dto import ConsoleLiveStatus
@@ -24,7 +23,6 @@ from app.console.utils.skill_scan_utils import (
     read_codex_skills,
 )
 from app.console.utils.time_utils import next_monotonic_epoch_ms, now_epoch_ms
-from app.shared.ingredient_element.gateway.console_hub_enums import BrokerTopologyModeEnum
 
 
 async def load_skill_packages(*, session: AsyncSession) -> list[SkillPackageItem]:
@@ -230,19 +228,11 @@ async def build_console_live_status(*, session: AsyncSession) -> ConsoleLiveStat
         ConsoleLiveStatus snapshot.
     """
     schedules = await load_schedules(session=session)
-    broker = await load_broker_settings(session=session)
     packages = await load_skill_packages(session=session)
-    broker_address = (
-        ", ".join(node.broker_address for node in broker.cluster_nodes)
-        if broker.mode == BrokerTopologyModeEnum.CLUSTER.value
-        else broker.broker_address
-    )
     result = ConsoleLiveStatus(
         schedules_count=len(schedules),
         enabled_schedules_count=sum(1 for item in schedules if item.enabled),
         skill_package_ids=tuple(pkg.package_id for pkg in packages),
-        broker_mode=broker.mode,
-        broker_address=broker_address,
     )
     return result
 

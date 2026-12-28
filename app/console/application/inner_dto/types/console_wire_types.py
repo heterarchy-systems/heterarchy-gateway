@@ -7,31 +7,6 @@ from typing_extensions import TypedDict
 from app.shared.types.base_types import JsonValue
 
 
-class OrchestrationBrokerNodeWireDict(TypedDict, total=True, closed=True):
-    """One Broker cluster node entry sent to Orchestration /internal/v1/broker-config."""
-
-    brokerAddress: str
-    operationsAddress: str
-
-
-class OrchestrationBrokerClusterWireDict(TypedDict, total=True, closed=True):
-    """Cluster-mode Broker payload sent to Orchestration /internal/v1/broker-config."""
-
-    nodes: list[OrchestrationBrokerNodeWireDict]
-
-
-class OrchestrationBrokerSingleNodeWireDict(TypedDict, total=True, closed=True):
-    """Single-node Broker payload sent to Orchestration /internal/v1/broker-config."""
-
-    brokerAddress: str
-    operationsAddress: str
-
-
-type OrchestrationBrokerConfigWireDict = (
-    OrchestrationBrokerClusterWireDict | OrchestrationBrokerSingleNodeWireDict
-)
-
-
 class OrchestrationCliConfigWireDict(TypedDict, total=True, closed=True):
     """CLI binary configuration payload sent to Orchestration /internal/v1/cli-config."""
 
@@ -146,8 +121,6 @@ class McpStatusSummaryWireDict(TypedDict, total=True, closed=True):
     schedules_count: int
     enabled_schedules_count: int
     skill_packages: list[str]
-    broker_mode: str
-    broker_address: str
 
 
 class OAuthAuthorizedReceiptWireDict(TypedDict, total=True, closed=True):

@@ -45,7 +45,6 @@ from app.shared.ingredient_element.gateway.oauth_mcp_enums import (
     McpJsonRpcErrorCodeEnum,
     McpRpcMethodEnum,
 )
-from app.shared.redis.redis_store import RedisCacheStore
 from app.shared.types.base_types import JsonValue
 from app.shared.types.json_contract import decode_json
 
@@ -125,8 +124,6 @@ async def _tools_call(
     schedule_runner: ConsoleScheduleRunner,
     database: ConsoleDatabase,
     lock_registry: KeyedProjectLockRegistry,
-    cache_store: RedisCacheStore,
-    broker_probe_loopback_host: str | None,
 ) -> McpJsonRpcResponse:
     """Execute tools/call over async ORM state and upstream callers.
 
@@ -139,8 +136,6 @@ async def _tools_call(
         schedule_runner: ConsoleScheduleRunner woken on schedule mutations.
         database: Application-scoped ConsoleDatabase owner for Organization creation.
         lock_registry: Project/workspace lock registry for Organization creation.
-        cache_store: Shared RedisCacheStore for Broker probe caching.
-        broker_probe_loopback_host: Compose-only alias for loopback Broker probes.
     Return:
         McpJsonRpcResponse.
     """
@@ -162,8 +157,6 @@ async def _tools_call(
         schedule_runner=schedule_runner,
         database=database,
         lock_registry=lock_registry,
-        cache_store=cache_store,
-        broker_probe_loopback_host=broker_probe_loopback_host,
     )
     result = rpc_result_response(request_id=request_id, result_payload=tool_output)
     return result
@@ -178,8 +171,6 @@ async def _dispatch_rpc(
     schedule_runner: ConsoleScheduleRunner,
     database: ConsoleDatabase,
     lock_registry: KeyedProjectLockRegistry,
-    cache_store: RedisCacheStore,
-    broker_probe_loopback_host: str | None,
 ) -> McpJsonRpcResponse:
     """Dispatch one JSON-RPC request to its MCP method handler.
 
@@ -191,8 +182,6 @@ async def _dispatch_rpc(
         schedule_runner: ConsoleScheduleRunner woken on schedule mutations.
         database: Application-scoped ConsoleDatabase owner for Organization creation.
         lock_registry: Project/workspace lock registry for Organization creation.
-        cache_store: Shared RedisCacheStore for Broker probe caching.
-        broker_probe_loopback_host: Compose-only alias for loopback Broker probes.
     Return:
         McpJsonRpcResponse.
     """
@@ -221,8 +210,6 @@ async def _dispatch_rpc(
             schedule_runner=schedule_runner,
             database=database,
             lock_registry=lock_registry,
-            cache_store=cache_store,
-            broker_probe_loopback_host=broker_probe_loopback_host,
         )
     result = rpc_error_response(
         request_id=request_id,
@@ -241,9 +228,7 @@ async def handle_mcp_rpc(
     schedule_runner: ConsoleScheduleRunner,
     database: ConsoleDatabase,
     lock_registry: KeyedProjectLockRegistry,
-    cache_store: RedisCacheStore,
     mcp_require_oauth: bool,
-    broker_probe_loopback_host: str | None,
 ) -> McpRpcOutcome:
     """Verify OAuth when required and execute one Streamable HTTP MCP JSON-RPC request.
 
@@ -255,9 +240,7 @@ async def handle_mcp_rpc(
         schedule_runner: ConsoleScheduleRunner woken on schedule mutations.
         database: Application-scoped ConsoleDatabase owner for Organization creation.
         lock_registry: Project/workspace lock registry for Organization creation.
-        cache_store: Shared RedisCacheStore for Broker probe caching.
         mcp_require_oauth: Explicit GatewayRuntimeSettings flag requiring OAuth on local requests.
-        broker_probe_loopback_host: Compose-only alias for loopback Broker probes.
     Return:
         McpRpcOutcome carrying JSON-RPC response or notification acceptance signal.
     """
@@ -298,8 +281,6 @@ async def handle_mcp_rpc(
         schedule_runner=schedule_runner,
         database=database,
         lock_registry=lock_registry,
-        cache_store=cache_store,
-        broker_probe_loopback_host=broker_probe_loopback_host,
     )
     result = McpRpcOutcome(response=response, accepted_notification=False)
     return result
@@ -332,11 +313,9 @@ class ConsoleMcpRpcApplication:
         schedule_runner: ConsoleScheduleRunner,
         database: ConsoleDatabase,
         lock_registry: KeyedProjectLockRegistry,
-        cache_store: RedisCacheStore,
         mcp_require_oauth: bool,
-        broker_probe_loopback_host: str | None,
     ) -> None:
-        """Bind required request-scoped session, upstream callers, cache, and auth policy.
+        """Bind required request-scoped session, upstream callers, and auth policy.
 
         Args:
             session: Open async console database session for POST /mcp.
@@ -345,9 +324,7 @@ class ConsoleMcpRpcApplication:
             schedule_runner: ConsoleScheduleRunner woken on schedule mutations.
             database: Application-scoped ConsoleDatabase owner for Organization creation.
             lock_registry: Project/workspace lock registry for Organization creation.
-            cache_store: Shared RedisCacheStore for Broker probe caching.
             mcp_require_oauth: Explicit GatewayRuntimeSettings flag requiring OAuth locally.
-            broker_probe_loopback_host: Compose-only alias for loopback Broker probes.
         Return:
             None.
         """
@@ -357,9 +334,7 @@ class ConsoleMcpRpcApplication:
         self._schedule_runner = schedule_runner
         self._database = database
         self._lock_registry = lock_registry
-        self._cache_store = cache_store
         self._mcp_require_oauth = mcp_require_oauth
-        self._broker_probe_loopback_host = broker_probe_loopback_host
 
     async def dispatch_rpc(self, *, context: McpHttpRequestContext) -> McpRpcOutcome:
         """Verify OAuth and execute one Streamable HTTP MCP JSON-RPC request.
@@ -377,8 +352,6 @@ class ConsoleMcpRpcApplication:
             schedule_runner=self._schedule_runner,
             database=self._database,
             lock_registry=self._lock_registry,
-            cache_store=self._cache_store,
             mcp_require_oauth=self._mcp_require_oauth,
-            broker_probe_loopback_host=self._broker_probe_loopback_host,
         )
         return result

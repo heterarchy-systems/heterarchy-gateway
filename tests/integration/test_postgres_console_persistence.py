@@ -12,7 +12,6 @@ from alembic.migration import MigrationContext
 from pydantic import ValidationError
 from sqlalchemy import inspect, select, text
 from sqlalchemy.engine import Connection, make_url
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import AsyncAdaptedQueuePool
 
@@ -20,7 +19,6 @@ from alembic import command
 from app.console.database.console_chat_orm import ChatMessageORM, ChatTurnReceiptORM
 from app.console.database.console_db_engine import ConsoleDatabase, _ensure_console_schema_sync
 from app.console.database.console_hub_orm import (
-    BrokerSettingsORM,
     ConsoleItemMetaORM,
     ConsoleProjectORM,
     ConsoleScopeIntentORM,
@@ -197,10 +195,8 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
         expected_tables = set(ConsoleOrmBase.metadata.tables.keys())
         assert tables - {"alembic_version"} == expected_tables
         assert set(_DROPPED_TABLES_0004).isdisjoint(tables)
-        assert current_rev == "0013_drop_item_metadata_soft_delete"
+        assert current_rev == "0014_drop_broker_settings"
         assert "is_deleted" not in col_types["console_item_metadata"]
-        assert "tls_enabled" not in col_types["broker_settings"]
-        assert "probed_at_ms" not in col_types["broker_settings"]
 
         for table_name, table in ConsoleOrmBase.metadata.tables.items():
             expected_cols = {col.name for col in table.columns}
@@ -261,7 +257,7 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
             current_rev = await conn.run_sync(
                 lambda sync_conn: MigrationContext.configure(sync_conn).get_current_revision()
             )
-            assert current_rev == "0013_drop_item_metadata_soft_delete"
+            assert current_rev == "0014_drop_broker_settings"
             await conn.run_sync(
                 lambda sync_conn: _run_alembic_with_connection(
                     connection=sync_conn,
@@ -512,24 +508,6 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
             assert mem_row is not None
             assert mem_row.disposition == "ADMITTED_AUTO"
 
-        # Verify singleton CHECK constraint on broker_settings enforces fail-closed behavior.
-        async with session_factory() as bad_session:
-            bad_session.add(
-                BrokerSettingsORM(
-                    settings_id=2,
-                    mode="single_node",
-                    broker_address="127.0.0.1:8811",
-                    operations_address="127.0.0.1:9811",
-                    cluster_nodes_json="[]",
-                    quorum_size=1,
-                    fencing_epoch=1,
-                    updated_at_ms=1,
-                )
-            )
-            with pytest.raises(IntegrityError):
-                await bad_session.commit()
-            await bad_session.rollback()
-
         # Verify clean downgrade to base drops every ORM table, then re-upgrade to head succeeds.
         async with isolated_engine.begin() as conn:
             await conn.run_sync(
@@ -559,7 +537,7 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
                 )
             )
             assert restored_tables - {"alembic_version"} == expected_tables
-            assert restored_rev == "0013_drop_item_metadata_soft_delete"
+            assert restored_rev == "0014_drop_broker_settings"
     finally:
         await isolated_engine.dispose()
         async with admin_engine.begin() as admin_conn:
@@ -716,8 +694,6 @@ async def test_postgres_0003_to_0004_alembic_and_ensure_schema_converge_identica
                     )
                     assert tables - {"alembic_version"} == expected_tables, mode
                     assert set(_DROPPED_TABLES_0004).isdisjoint(tables), mode
-                    assert "tls_enabled" not in col_types["broker_settings"], mode
-                    assert "probed_at_ms" not in col_types["broker_settings"], mode
                     assert (
                         "ix_console_projects_adopted_workspace_id" in idx_names["console_projects"]
                     )
@@ -801,16 +777,6 @@ async def test_postgres_0003_to_0004_alembic_and_ensure_schema_converge_identica
                         ("sched-active", None, None),
                         ("sched-legacy", None, None),
                     ], mode
-
-                    broker_row = (
-                        await conn.execute(
-                            text(
-                                "SELECT mode, broker_address, fencing_epoch "
-                                "FROM broker_settings WHERE settings_id = 1"
-                            )
-                        )
-                    ).one()
-                    assert tuple(broker_row) == ("single_node", "127.0.0.1:8811", 5), mode
             finally:
                 await isolated_engine.dispose()
                 async with admin_engine.begin() as admin_conn:

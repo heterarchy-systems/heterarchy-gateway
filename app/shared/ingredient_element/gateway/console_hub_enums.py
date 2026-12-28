@@ -1,26 +1,6 @@
-"""Closed vocabularies and budgets for Console Hub, Broker settings, and CLI registry."""
+"""Closed vocabularies and budgets for Console Hub and CLI registry."""
 
 from enum import IntEnum, StrEnum
-
-
-class ConsoleBrokerBudgetEnum(IntEnum):
-    """Time and node count budgets for Broker TCP probes and Orchestration sync."""
-
-    PROBE_TIMEOUT_MS = 500
-    SYNC_TIMEOUT_MS = 2_000
-    DEFAULT_FENCING_EPOCH = 1
-    REQUIRED_CLUSTER_NODES = 3
-    PROBE_CACHE_TTL_SECONDS = 10
-
-
-class BrokerTopologyModeEnum(StrEnum):
-    """Supported Broker connection topology modes."""
-
-    SINGLE_NODE = "single_node"
-    CLUSTER = "cluster"
-
-
-BROKER_MODES: tuple[str, ...] = tuple(mode.value for mode in BrokerTopologyModeEnum)
 
 
 class ConsoleCliBudgetEnum(IntEnum):
@@ -295,12 +275,6 @@ class ConsoleHubBudgetEnum(IntEnum):
     SCHEMA_PREVIEW_TOOL_COUNT = 4
     SCHEMA_COMPACT_TOOL_THRESHOLD = 3
     SCHEDULE_ID_HEX_LENGTH = 10
-
-
-class ConsoleCacheKeyPrefixEnum(StrEnum):
-    """Logical Redis cache key prefixes owned by Console probes and discovery."""
-
-    BROKER_READ = "console:broker:read:"
 
 
 class ConsoleRuntimeMetaKeyEnum(StrEnum):

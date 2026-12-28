@@ -3,7 +3,6 @@
 from dishka.integrations.fastapi import DishkaRoute
 from fastapi import APIRouter
 
-from app.console.routers.broker.console_broker_routers import router as broker_router
 from app.console.routers.chat.console_chat_routers import router as chat_router
 from app.console.routers.cli.console_cli_routers import router as cli_router
 from app.console.routers.dag_run.console_dag_run_routers import router as dag_run_router
@@ -43,7 +42,6 @@ router.include_router(team_preset_router)
 router.include_router(chat_router)
 router.include_router(media_router)
 router.include_router(model_catalog_router)
-router.include_router(broker_router)
 router.include_router(cli_router)
 router.include_router(discussion_router)
 router.include_router(discussion_persona_router)

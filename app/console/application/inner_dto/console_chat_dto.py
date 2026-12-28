@@ -21,8 +21,6 @@ class ConsoleLiveStatus:
     schedules_count: int
     enabled_schedules_count: int
     skill_package_ids: tuple[str, ...]
-    broker_mode: str
-    broker_address: str
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

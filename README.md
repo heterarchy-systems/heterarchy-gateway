@@ -6,7 +6,7 @@ Forge와 Orchestration의 HTTP 계약을 검증·전달하고 조회 결과를 �
 
 CPython **3.14.7t free-threaded**와 **uv**를 사용합니다.
 
-로컬 Compose는 Broker와 PostgreSQL을 실행합니다. Gateway는 Mac 사용자 계정에서 실행하며, 설치된 Codex와 Antigravity CLI의 로그인으로 할당량을 조회합니다.
+로컬 Compose는 PostgreSQL과 Redis를 실행합니다. Gateway는 Mac 사용자 계정에서 실행하며, 설치된 Codex와 Antigravity CLI의 로그인으로 할당량을 조회합니다.
 
 `module_setting_envs/`의 `*_settings.env.example`을 `.example` 없는 이름으로 복사하고 실행 환경에 맞게 설정합니다. PostgreSQL은 Compose가 게시한 `127.0.0.1:5433`과 기존 DB 자격증명을 사용합니다. 환경변수가 설정 파일보다 우선합니다. [설정 안내](module_setting_envs/README.md)
 
@@ -16,7 +16,7 @@ CPython **3.14.7t free-threaded**와 **uv**를 사용합니다.
 | `GATEWAY_ORCHESTRATION_BASE_URL` | `http://127.0.0.1:8798` |
 
 ```sh
-docker compose up -d postgres broker
+docker compose up -d postgres redis
 uv sync --locked --python 3.14.7t
 uv run --locked --python 3.14.7t alembic upgrade head
 make run
