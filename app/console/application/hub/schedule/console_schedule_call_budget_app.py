@@ -1,7 +1,6 @@
 """Ask Orchestration whether a schedule may start another tick."""
 
 from fastapi import status
-from pydantic import TypeAdapter
 from sqlalchemy import and_, or_, select
 
 from app.console.application.hub.schedule.console_schedule_dag_scope_app import (
@@ -11,8 +10,8 @@ from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.database.console_hub_orm import ScheduledOccurrenceORM, ScheduleORM
 from app.console.schema.hub.console_schedule_call_budget_schema import ScheduleCallBudgetResponse
 from app.console.schema.hub.console_schedule_schema import (
+    SCHEDULE_TRIGGER_ADAPTER,
     ScheduledOccurrenceItem,
-    ScheduleTrigger,
 )
 from app.console.utils.discussion_upstream_utils import forward_orchestration_json
 from app.console.utils.time_utils import now_epoch_ms
@@ -41,7 +40,7 @@ async def _retry_once_schedule_later(
             or not schedule.enabled
             or schedule.next_run_at_ms is not None
             or schedule.trigger_json is None
-            or TypeAdapter(ScheduleTrigger).validate_json(schedule.trigger_json).kind != "once"
+            or SCHEDULE_TRIGGER_ADAPTER.validate_json(schedule.trigger_json).kind != "once"
         ):
             return
         schedule.next_run_at_ms = now_epoch_ms() + int(

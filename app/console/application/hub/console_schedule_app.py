@@ -2,7 +2,6 @@
 
 from uuid import UUID, uuid4
 
-from pydantic import TypeAdapter
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -50,10 +49,10 @@ from app.console.schema.hub.console_hub_schema import (
     UpsertConsoleItemMetaRequest,
 )
 from app.console.schema.hub.console_schedule_schema import (
+    SCHEDULE_TRIGGER_ADAPTER,
     CreateScheduleRequest,
     RunScheduleNowRequest,
     SchedulesResponse,
-    ScheduleTrigger,
     ToggleScheduleRequest,
     UpdateScheduleRequest,
 )
@@ -234,7 +233,7 @@ async def toggle_schedule_entry(
         now_ms = now_epoch_ms()
         next_run_at_ms = row.next_run_at_ms
         if payload.enabled and row.trigger_json is not None:
-            trigger = TypeAdapter(ScheduleTrigger).validate_json(row.trigger_json)
+            trigger = SCHEDULE_TRIGGER_ADAPTER.validate_json(row.trigger_json)
             if trigger.kind == "cron" and (next_run_at_ms is None or next_run_at_ms <= now_ms):
                 next_run_at_ms = next_cron_run_at_ms(
                     expression=trigger.cron_expression,
@@ -315,18 +314,11 @@ async def delete_schedule_entry(
     Return:
         SchedulesResponse containing remaining schedules.
     """
-    row = await session.get(ScheduleORM, schedule_id)
-    deleted_occurrences = list(
-        await session.scalars(
-            delete(ScheduledOccurrenceORM)
-            .where(ScheduledOccurrenceORM.schedule_id == schedule_id)
-            .returning(ScheduledOccurrenceORM.occurrence_id)
-        )
+    await session.execute(delete(ScheduleORM).where(ScheduleORM.schedule_id == schedule_id))
+    await session.execute(
+        delete(ScheduledOccurrenceORM).where(ScheduledOccurrenceORM.schedule_id == schedule_id)
     )
-    if row is not None:
-        await session.delete(row)
-    if row is not None or deleted_occurrences:
-        await session.commit()
+    await session.commit()
     result = SchedulesResponse(schedules=await load_schedules(session=session))
     return result
 

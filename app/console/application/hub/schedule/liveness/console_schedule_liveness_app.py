@@ -9,14 +9,18 @@ import re
 from uuid import uuid4
 
 from fastapi import HTTPException, status
-from pydantic import TypeAdapter, ValidationError
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.database.console_hub_orm import OrganizationCeoMessageORM, ScheduleORM
 from app.console.exceptions.console_exceptions import console_invalid_error
-from app.console.schema.hub.console_schedule_schema import ScheduleCronTrigger, ScheduleTrigger
+from app.console.schema.hub.console_schedule_schema import (
+    SCHEDULE_TRIGGER_ADAPTER,
+    ScheduleCronTrigger,
+    ScheduleTrigger,
+)
 from app.console.utils.schedule_time_utils import next_cron_run_at_ms
 from app.shared.ingredient_element.gateway.console_hub_enums import (
     CeoChatMessageRoleEnum,
@@ -296,7 +300,7 @@ async def scan_deadman_switches(*, database: ConsoleDatabase, now_ms: int) -> in
             if schedule.trigger_json is None:
                 continue
             try:
-                trigger = TypeAdapter(ScheduleTrigger).validate_json(schedule.trigger_json)
+                trigger = SCHEDULE_TRIGGER_ADAPTER.validate_json(schedule.trigger_json)
             except ValidationError, ValueError:
                 continue
             if trigger.kind != "cron":

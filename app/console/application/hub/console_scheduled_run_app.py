@@ -7,13 +7,12 @@ from dataclasses import dataclass
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
-from pydantic import TypeAdapter, ValidationError
+from pydantic import ValidationError
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.hub.schedule.console_schedule_intent_app import (
     _preflight_schedule_skills,
-    _schedule_action,
 )
 from app.console.application.hub.schedule.liveness.console_schedule_tier0_triage_app import (
     build_forced_full_audit_prompt,
@@ -28,11 +27,11 @@ from app.console.exceptions.console_exceptions import (
     console_not_found_error,
 )
 from app.console.schema.hub.console_schedule_schema import (
+    SCHEDULE_TRIGGER_ADAPTER,
+    SCHEDULED_ACTION_ADAPTER,
     PendingScheduleRun,
     PendingScheduleRunsResponse,
-    ScheduledAction,
     ScheduledOccurrenceItem,
-    ScheduleTrigger,
 )
 from app.console.utils.result_summary_utils import cut_with_mark
 from app.console.utils.schedule_time_utils import next_cron_run_at_ms
@@ -183,7 +182,7 @@ async def load_pending_occurrences(
         try:
             run = PendingScheduleRun(
                 occurrence=_occurrence_item(row=row),
-                action=TypeAdapter(ScheduledAction).validate_json(row.action_json),
+                action=SCHEDULED_ACTION_ADAPTER.validate_json(row.action_json),
                 workspace_id=row.workspace_id,
                 workspace_name=row.workspace_name,
                 prompt_text=row.prompt_text,
@@ -294,6 +293,24 @@ def _plan_occurrence(
     )
 
 
+async def _prior_occurrence_state(*, session: AsyncSession, schedule_id: str) -> tuple[bool, bool]:
+    """Read unresolved and parked work in the same PostgreSQL snapshot."""
+    prior = select(ScheduledOccurrenceORM.occurrence_id).where(
+        ScheduledOccurrenceORM.schedule_id == schedule_id
+    )
+    unresolved, parked = (
+        await session.execute(
+            select(
+                prior.where(ScheduledOccurrenceORM.status.in_(_UNRESOLVED_STATUSES)).exists(),
+                prior.where(
+                    ScheduledOccurrenceORM.status == ScheduleOccurrenceStatusEnum.PARKED.value
+                ).exists(),
+            )
+        )
+    ).one()
+    return unresolved, parked
+
+
 async def admit_due_schedule_occurrences(
     *,
     session: AsyncSession,
@@ -323,13 +340,13 @@ async def admit_due_schedule_occurrences(
         .limit(limit)
     )
     admitted = 0
-    for schedule in list(due_schedules):
+    for schedule in due_schedules:
         due_at_ms = schedule.next_run_at_ms
         if due_at_ms is None or schedule.trigger_json is None or schedule.action_json is None:
             continue
         try:
-            trigger = TypeAdapter(ScheduleTrigger).validate_json(schedule.trigger_json)
-            action = _schedule_action(schedule=schedule)
+            trigger = SCHEDULE_TRIGGER_ADAPTER.validate_json(schedule.trigger_json)
+            action = SCHEDULED_ACTION_ADAPTER.validate_json(schedule.action_json)
             skill_ids, skill_error = await _preflight_schedule_skills(
                 session=session,
                 schedule=schedule,
@@ -370,26 +387,13 @@ async def admit_due_schedule_occurrences(
         )
         if changed_id is None:
             continue
-        unresolved_id = await session.scalar(
-            select(ScheduledOccurrenceORM.occurrence_id)
-            .where(
-                ScheduledOccurrenceORM.schedule_id == schedule.schedule_id,
-                ScheduledOccurrenceORM.status.in_(_UNRESOLVED_STATUSES),
-            )
-            .limit(1)
-        )
-        parked_id = await session.scalar(
-            select(ScheduledOccurrenceORM.occurrence_id)
-            .where(
-                ScheduledOccurrenceORM.schedule_id == schedule.schedule_id,
-                ScheduledOccurrenceORM.status == ScheduleOccurrenceStatusEnum.PARKED.value,
-            )
-            .limit(1)
+        unresolved, parked = await _prior_occurrence_state(
+            session=session, schedule_id=schedule.schedule_id
         )
         plan = _plan_occurrence(
             schedule=schedule,
-            has_unresolved=unresolved_id is not None,
-            has_parked=parked_id is not None,
+            has_unresolved=unresolved,
+            has_parked=parked,
             skill_error=skill_error,
         )
         occurrence = ScheduledOccurrenceORM(
@@ -481,35 +485,28 @@ async def clear_prelaunch_unresolved_occurrences(
     session: AsyncSession,
     schedule_id: str,
     now_ms: int,
-) -> int:
+) -> None:
     """Resolve stuck pre-launch dispatch_unknown occurrences that never created an upstream run.
 
     Args:
         session: Open async console database session.
         schedule_id: Target schedule identifier.
         now_ms: Current Unix epoch timestamp in milliseconds.
-    Return:
-        Number of pre-launch unresolved occurrence rows transitioned to failed.
     """
-    cleared_ids = list(
-        await session.scalars(
-            update(ScheduledOccurrenceORM)
-            .where(
-                ScheduledOccurrenceORM.schedule_id == schedule_id,
-                ScheduledOccurrenceORM.status
-                == ScheduleOccurrenceStatusEnum.DISPATCH_UNKNOWN.value,
-                ScheduledOccurrenceORM.execution_id.is_(None),
-            )
-            .values(
-                status=ScheduleOccurrenceStatusEnum.FAILED.value,
-                updated_at_ms=now_ms,
-                revision=ScheduledOccurrenceORM.revision + 1,
-            )
-            .returning(ScheduledOccurrenceORM.occurrence_id)
-            .execution_options(synchronize_session=False)
+    await session.execute(
+        update(ScheduledOccurrenceORM)
+        .where(
+            ScheduledOccurrenceORM.schedule_id == schedule_id,
+            ScheduledOccurrenceORM.status == ScheduleOccurrenceStatusEnum.DISPATCH_UNKNOWN.value,
+            ScheduledOccurrenceORM.execution_id.is_(None),
         )
+        .values(
+            status=ScheduleOccurrenceStatusEnum.FAILED.value,
+            updated_at_ms=now_ms,
+            revision=ScheduledOccurrenceORM.revision + 1,
+        )
+        .execution_options(synchronize_session=False)
     )
-    return len(cleared_ids)
 
 
 async def create_manual_occurrence(
@@ -529,23 +526,9 @@ async def create_manual_occurrence(
     Return:
         Admitted or replayed ScheduledOccurrenceItem.
     """
-    schedule = await session.get(ScheduleORM, schedule_id)
-    if schedule is None:
-        raise console_not_found_error(message=f"Schedule '{schedule_id}' was not found")
-    if schedule.trigger_json is None or schedule.action_json is None:
-        raise console_conflict_error(
-            message="Legacy schedule intent is inactive and must be recreated"
-        )
-    lock_id = await session.scalar(
-        update(ScheduleORM)
-        .where(ScheduleORM.schedule_id == schedule_id)
-        .values(admission_revision=ScheduleORM.admission_revision + 1)
-        .returning(ScheduleORM.schedule_id)
-        .execution_options(synchronize_session=False)
+    schedule = await session.get(
+        ScheduleORM, schedule_id, with_for_update=True, populate_existing=True
     )
-    if lock_id is None:
-        raise console_conflict_error(message="Schedule configuration changed; reload and retry")
-    schedule = await session.get(ScheduleORM, schedule_id, populate_existing=True)
     if schedule is None:
         raise console_not_found_error(message=f"Schedule '{schedule_id}' was not found")
     if schedule.trigger_json is None or schedule.action_json is None:
@@ -558,6 +541,7 @@ async def create_manual_occurrence(
         )
     if not schedule.enabled:
         raise console_conflict_error(message="Paused schedules cannot be run manually")
+    schedule.admission_revision += 1
     trigger_key = f"manual:{request_id}"
     existing = await session.scalar(
         select(ScheduledOccurrenceORM).where(
@@ -573,33 +557,17 @@ async def create_manual_occurrence(
         schedule_id=schedule_id,
         now_ms=now_ms,
     )
-    unresolved_id = await session.scalar(
-        select(ScheduledOccurrenceORM.occurrence_id)
-        .where(
-            ScheduledOccurrenceORM.schedule_id == schedule_id,
-            ScheduledOccurrenceORM.status.in_(_UNRESOLVED_STATUSES),
-        )
-        .limit(1)
-    )
     if schedule.circuit_open_at_ms is not None:
         raise console_conflict_error(
             message="Schedule circuit breaker is open; resolve an occurrence to resume"
         )
-    if unresolved_id is not None:
+    unresolved, parked = await _prior_occurrence_state(session=session, schedule_id=schedule_id)
+    if unresolved:
         raise console_conflict_error(message="A previous schedule occurrence is still unresolved")
-    parked_id = await session.scalar(
-        select(ScheduledOccurrenceORM.occurrence_id)
-        .where(
-            ScheduledOccurrenceORM.schedule_id == schedule_id,
-            ScheduledOccurrenceORM.status == ScheduleOccurrenceStatusEnum.PARKED.value,
-        )
-        .limit(1)
-    )
     safe_mode_tick = (
-        parked_id is not None
-        and schedule.on_parked == ScheduleOnParkedPolicyEnum.SAFE_MODE_TICK.value
+        parked and schedule.on_parked == ScheduleOnParkedPolicyEnum.SAFE_MODE_TICK.value
     )
-    action = _schedule_action(schedule=schedule)
+    action = SCHEDULED_ACTION_ADAPTER.validate_json(schedule.action_json)
     occurrence = ScheduledOccurrenceORM(
         occurrence_id=f"occ-{uuid4().hex}",
         schedule_id=schedule_id,

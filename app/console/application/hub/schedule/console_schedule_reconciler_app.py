@@ -29,12 +29,12 @@ from app.console.application.hub.schedule.console_schedule_dag_monitor_app impor
     report_running_once,
     scheduled_run_max_runtime_seconds,
 )
-from app.console.application.hub.schedule.console_schedule_source_app import _action_from_json
 from app.console.database.console_chat_orm import ChatTurnReceiptORM
 from app.console.database.console_db_engine import ConsoleDatabase
 from app.console.database.console_hub_orm import ScheduledOccurrenceORM, ScheduleORM
 from app.console.schema.discussion.console_discussion_schema import DiscussionSessionResponse
 from app.console.schema.hub.console_schedule_schema import (
+    SCHEDULED_ACTION_ADAPTER,
     ScheduledChatAction,
     ScheduledDagAction,
 )
@@ -498,7 +498,7 @@ async def _settle_or_reattach_occurrence(
     Return:
         False when the source gives no usable outcome.
     """
-    action = _action_from_json(action_json=row.action_json)
+    action = SCHEDULED_ACTION_ADAPTER.validate_json(row.action_json)
     if isinstance(action, ScheduledDagAction):
         if row.workspace_id is None:
             return False
@@ -666,7 +666,9 @@ async def reattach_orphaned_running_schedule_occurrences(
         if row.execution_id is None or row.claim_token is None or row.workspace_id is None:
             continue
         try:
-            if not isinstance(_action_from_json(action_json=row.action_json), ScheduledDagAction):
+            if not isinstance(
+                SCHEDULED_ACTION_ADAPTER.validate_json(row.action_json), ScheduledDagAction
+            ):
                 continue
             await _settle_or_reattach_dag(
                 database=database,

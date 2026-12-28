@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 
-from pydantic import TypeAdapter
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -42,7 +41,10 @@ from app.console.exceptions.console_exceptions import (
     console_invalid_error,
     console_not_found_error,
 )
-from app.console.schema.hub.console_schedule_schema import ScheduledAction, ScheduleTrigger
+from app.console.schema.hub.console_schedule_schema import (
+    SCHEDULE_TRIGGER_ADAPTER,
+    SCHEDULED_ACTION_ADAPTER,
+)
 from app.console.schema.types.console_oauth_mcp_types import ToolArguments
 from app.console.utils.json_field_utils import optional_non_empty_str, optional_strict_int
 from app.console.utils.time_utils import now_epoch_ms
@@ -121,8 +123,8 @@ async def update_schedule_mcp_tool(
         )
 
     now_ms = now_epoch_ms()
-    existing_trigger = TypeAdapter(ScheduleTrigger).validate_json(row.trigger_json)
-    existing_action = TypeAdapter(ScheduledAction).validate_json(row.action_json)
+    existing_trigger = SCHEDULE_TRIGGER_ADAPTER.validate_json(row.trigger_json)
+    existing_action = SCHEDULED_ACTION_ADAPTER.validate_json(row.action_json)
     new_trigger = synthesize_mcp_trigger(
         arguments=arguments,
         existing_trigger=existing_trigger,

@@ -620,7 +620,6 @@ def test_org_stop_cascade_delete_ceo_room_and_org_presets(
     monkeypatch.delenv("GATEWAY_LOCAL_AUTH_FALLBACK_DIR", raising=False)
 
     aborted_runs: list[str] = []
-    deleted_dag_runs: list[str] = []
     deleted_collabs: list[str] = []
     deleted_orgs: list[str] = []
     created_orgs: list[str] = []
@@ -822,12 +821,7 @@ def test_org_stop_cascade_delete_ceo_room_and_org_presets(
         if request.method == "DELETE" and path.startswith(
             f"/v1/workspaces/{_WORKSPACE_ID}/dag-runs/"
         ):
-            run_id = path.rsplit("/", 1)[-1]
-            deleted_dag_runs.append(run_id)
-            return httpx.Response(
-                status.HTTP_200_OK,
-                json={"workspaceId": _WORKSPACE_ID, "dagRunId": run_id, "deleted": True},
-            )
+            raise AssertionError("Team removal already purged these runs in Orchestration")
         if (
             request.method == "DELETE"
             and path == f"/v1/organizations/{_ORG_ID}/collaborations/{_COLLAB_ID}"
@@ -1257,7 +1251,6 @@ def test_org_stop_cascade_delete_ceo_room_and_org_presets(
         assert apply_data["orchestrator_profile_id"] == _CEO_PROFILE_ID
         assert _CEO_PROFILE_ID in updated_profiles
         assert _TEAM_A_ID in deleted_teams
-        assert _DAG_RUN_ACTIVE_A in deleted_dag_runs
         assert len(apply_data["created_team_ids"]) == 1
         assert len(created_teams) == 1
         seated = created_teams[0]["members"]

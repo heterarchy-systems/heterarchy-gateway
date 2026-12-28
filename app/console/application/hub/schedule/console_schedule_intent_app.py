@@ -8,7 +8,6 @@ from pathlib import Path
 from uuid import UUID
 
 from fastapi import status
-from pydantic import TypeAdapter
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.database.console_hub_orm import ScheduleORM, SkillPackageORM
@@ -305,20 +304,6 @@ def _trigger_values(*, trigger: ScheduleTrigger) -> tuple[str, str, int | None, 
         frequency_label = f"{trigger.cron_expression} ({trigger.timezone})"
         timezone = trigger.timezone
     return (trigger_json, cron_expression, due_at_ms, timezone, frequency_label)
-
-
-def _schedule_action(*, schedule: ScheduleORM) -> ScheduledAction:
-    """Re-validate the persisted action snapshot before exposing it to the executor.
-
-    Args:
-        schedule: ScheduleORM row containing serialized action_json.
-    Return:
-        Validated ScheduledAction union instance.
-    """
-    if schedule.action_json is None:
-        raise ValueError("Schedule is missing action_json configuration")
-    result = TypeAdapter(ScheduledAction).validate_json(schedule.action_json)
-    return result
 
 
 async def prepare_schedule_intent(

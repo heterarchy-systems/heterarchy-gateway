@@ -1,9 +1,10 @@
 """Organization/Team emergency stop controls and cascade team deletion orchestration."""
 
+from itertools import batched
 from uuid import UUID
 
 from fastapi import status
-from sqlalchemy import and_, delete, or_, select, update
+from sqlalchemy import ColumnElement, and_, delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.console.application.console_discussion_app import ConsoleDiscussionApplication
@@ -65,6 +66,8 @@ from app.shared.ingredient_element.orchestration.situation_board_enums import (
     SituationBoardBucketEnum,
 )
 
+# Each DAG expands to six bound metadata values. asyncpg accepts at most 32,767 per query.
+_DELETE_BATCH_SIZE = 4_096
 _OPEN_DAG_STATES: tuple[str, ...] = (
     DagRunStateEnum.ACTIVE.value,
     DagRunStateEnum.CONVERGING.value,
@@ -411,58 +414,33 @@ async def _clean_deleted_team_rows(
     *,
     session: AsyncSession,
     orchestration_calling: OrchestrationCalling,
-    workspace_id: UUID,
-    team_schedules: list[ScheduleORM],
+    schedule_condition: ColumnElement[bool],
     team_dag_runs: list[DagRunSchema],
 ) -> None:
-    """Delete the schedules of a deleted Team with their occurrences, runs and meetings.
+    """Clean Console references after Orchestration has deleted the Team and its staffed runs.
 
     Args:
         session: Open async console database session.
         orchestration_calling: Request-scoped Orchestration caller.
-        workspace_id: Workspace of the Team's Organization.
-        team_schedules: Schedules bound to the deleted Team.
-        team_dag_runs: DAG runs of the Team known before the delete.
+        schedule_condition: Verified Team scope, restricted to the Organization on replay.
+        team_dag_runs: Team runs observed before deletion.
     """
-    schedule_ids = [row.schedule_id for row in team_schedules]
-    dag_run_ids: set[str] = {str(run.dag_run_id) for run in team_dag_runs}
-    discussion_ids: set[str] = {
-        row.source_session_id for row in team_schedules if row.source_session_id
-    }
-    if schedule_ids:
-        occ_rows = list(
-            await session.scalars(
-                select(ScheduledOccurrenceORM).where(
-                    ScheduledOccurrenceORM.schedule_id.in_(schedule_ids)
-                )
+    schedules = select(ScheduleORM.schedule_id).where(schedule_condition)
+    meetings = (
+        select(ScheduleORM.source_session_id)
+        .where(schedule_condition, ScheduleORM.source_session_id.is_not(None))
+        .union(
+            select(ScheduledOccurrenceORM.execution_id).where(
+                ScheduledOccurrenceORM.schedule_id.in_(schedules),
+                ScheduledOccurrenceORM.execution_kind == ScheduleExecutionKindEnum.DISCUSSION.value,
+                ScheduledOccurrenceORM.execution_id.is_not(None),
             )
         )
-        for occ in occ_rows:
-            if not occ.execution_id:
-                continue
-            if occ.execution_kind == ScheduleExecutionKindEnum.DISCUSSION.value:
-                discussion_ids.add(occ.execution_id)
-            elif occ.execution_kind == ScheduleExecutionKindEnum.DAG.value:
-                dag_run_ids.add(occ.execution_id)
-        await session.execute(
-            delete(ScheduledOccurrenceORM).where(
-                ScheduledOccurrenceORM.schedule_id.in_(schedule_ids)
-            )
-        )
-        await session.execute(delete(ScheduleORM).where(ScheduleORM.schedule_id.in_(schedule_ids)))
-
-    dag_run_app = DagRunApplication(calling=orchestration_calling)
-    for run in team_dag_runs:
-        try:
-            await dag_run_app.delete_dag_run(
-                workspace_id=workspace_id,
-                dag_run_id=run.dag_run_id,
-                session=session,
-            )
-        except BaseExcept, OrchestrationExcept:
-            continue
-
+    )
+    discussion_ids = [key for key in await session.scalars(meetings) if key]
     if discussion_ids:
+        # Keep retry evidence without holding a database connection during network waits.
+        await session.commit()
         discussion_app = ConsoleDiscussionApplication(orchestration_calling=orchestration_calling)
         for disc_id in discussion_ids:
             try:
@@ -470,11 +448,32 @@ async def _clean_deleted_team_rows(
             except BaseExcept, OrchestrationExcept:
                 continue
 
-    await hard_delete_console_dag_run_rows(session=session, dag_run_ids=sorted(dag_run_ids))
-    await hard_delete_console_discussion_rows(
-        session=session,
-        session_ids=sorted(discussion_ids),
+    # Admission locks the schedule before inserting its occurrence. Take locks in the same order.
+    schedule_ids = list(
+        await session.scalars(
+            delete(ScheduleORM).where(schedule_condition).returning(ScheduleORM.schedule_id)
+        )
     )
+    dag_run_ids = {str(run.dag_run_id) for run in team_dag_runs}
+    for batch in batched(schedule_ids, _DELETE_BATCH_SIZE, strict=False):
+        removed = (
+            delete(ScheduledOccurrenceORM)
+            .where(ScheduledOccurrenceORM.schedule_id.in_(batch))
+            .returning(ScheduledOccurrenceORM.execution_kind, ScheduledOccurrenceORM.execution_id)
+            .cte()
+        )
+        dag_run_ids.update(
+            await session.scalars(
+                select(removed.c.execution_id).where(
+                    removed.c.execution_kind == ScheduleExecutionKindEnum.DAG.value,
+                    removed.c.execution_id.is_not(None),
+                )
+            )
+        )
+    for batch in batched(sorted(dag_run_ids), _DELETE_BATCH_SIZE, strict=False):
+        await hard_delete_console_dag_run_rows(session=session, dag_run_ids=batch)
+    for batch in batched(discussion_ids, _DELETE_BATCH_SIZE, strict=False):
+        await hard_delete_console_discussion_rows(session=session, session_ids=batch)
     await session.commit()
 
 
@@ -543,8 +542,7 @@ async def cascade_delete_organization_team(
     await _clean_deleted_team_rows(
         session=session,
         orchestration_calling=orchestration_calling,
-        workspace_id=workspace_id,
-        team_schedules=list(await session.scalars(select(ScheduleORM).where(schedule_condition))),
+        schedule_condition=schedule_condition,
         team_dag_runs=team_dag_runs,
     )
     return None if is_already_gone else outcome

@@ -18,7 +18,6 @@ from app.console.application.hub.schedule.console_schedule_intent_app import (
     _preflight_schedule_skills,
 )
 from app.console.application.hub.schedule.console_schedule_source_app import (
-    _action_from_json,
     _resolve_failure_report,
     _verify_source_execution,
 )
@@ -39,6 +38,7 @@ from app.console.exceptions.console_exceptions import (
     console_not_found_error,
 )
 from app.console.schema.hub.console_schedule_schema import (
+    SCHEDULED_ACTION_ADAPTER,
     ClaimScheduleOccurrenceRequest,
     ClaimScheduleOccurrenceResponse,
     ReportScheduleOccurrenceRequest,
@@ -133,7 +133,7 @@ async def claim_schedule_occurrence(
         or schedule.action_json is None
     ):
         return _claim_result(row=row, claimed=False, claim_token=None, action=None)
-    action = _action_from_json(action_json=row.action_json)
+    action = SCHEDULED_ACTION_ADAPTER.validate_json(row.action_json)
     _resolved_skill_ids, skill_error = await _preflight_schedule_skills(
         session=session,
         schedule=schedule,
@@ -326,7 +326,7 @@ async def report_schedule_occurrence(
         row=row, requested_status=requested_status, execution_id=execution_id, error=error
     )
     observed_revision = row.revision
-    action = _action_from_json(action_json=row.action_json)
+    action = SCHEDULED_ACTION_ADAPTER.validate_json(row.action_json)
     target_status = requested_status
     if requested_status in _SOURCE_VERIFIED_STATUSES:
         await _verify_source_execution(

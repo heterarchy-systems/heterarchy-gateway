@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from uuid import UUID
 
-from pydantic import TypeAdapter
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -40,6 +39,7 @@ from app.console.exceptions.console_exceptions import (
     console_not_found_error,
 )
 from app.console.schema.hub.console_schedule_schema import (
+    SCHEDULE_TRIGGER_ADAPTER,
     DecideScheduleApprovalRequest,
     ResolveScheduleOccurrenceRequest,
     ScheduledAction,
@@ -396,7 +396,7 @@ async def decide_schedule_approval_entry(
         )
     now_ms = now_epoch_ms()
     if payload.decision == ScheduleApprovalDecisionEnum.APPROVE:
-        trigger = TypeAdapter(ScheduleTrigger).validate_json(row.trigger_json)
+        trigger = SCHEDULE_TRIGGER_ADAPTER.validate_json(row.trigger_json)
         next_run_at_ms: int | None = _approved_next_run_at_ms(trigger=trigger, now_ms=now_ms)
         target_state = ScheduleApprovalStateEnum.APPROVED.value
         enabled = True

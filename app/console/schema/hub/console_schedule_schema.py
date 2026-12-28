@@ -4,7 +4,7 @@ from typing import Annotated, Literal, Self
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import AfterValidator, Field, JsonValue, field_validator, model_validator
+from pydantic import AfterValidator, Field, JsonValue, TypeAdapter, field_validator, model_validator
 
 from app.console.schema.chat.console_chat_schema import ConsoleChatRequest
 from app.console.schema.common.console_input_schema import ConsoleInputModel
@@ -285,6 +285,10 @@ type ScheduledAction = Annotated[
     ScheduledChatAction | ScheduledDiscussionAction | ScheduledDagAction,
     Field(discriminator="kind"),
 ]
+
+
+SCHEDULE_TRIGGER_ADAPTER = TypeAdapter(ScheduleTrigger)
+SCHEDULED_ACTION_ADAPTER = TypeAdapter(ScheduledAction)
 
 
 class ScheduledOccurrenceItem(StrictSchemaModel):

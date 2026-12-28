@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 
-from pydantic import TypeAdapter
 from sqlalchemy import select, true, union
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,12 +14,13 @@ from app.console.application.hub.console_scheduled_run_app import (
     _occurrence_item,
     _validation_reason,
 )
-from app.console.application.hub.schedule.console_schedule_source_app import _action_from_json
 from app.console.database.console_hub_orm import (
     ScheduledOccurrenceORM,
     ScheduleORM,
 )
 from app.console.schema.hub.console_schedule_schema import (
+    SCHEDULE_TRIGGER_ADAPTER,
+    SCHEDULED_ACTION_ADAPTER,
     ScheduledAction,
     ScheduledJobItem,
     ScheduleLivenessProjection,
@@ -70,8 +70,8 @@ def _schedule_item(
     trigger: ScheduleTrigger | None = None
     action: ScheduledAction | None = None
     if schedule.trigger_json is not None and schedule.action_json is not None:
-        trigger = TypeAdapter(ScheduleTrigger).validate_json(schedule.trigger_json)
-        action = _action_from_json(action_json=schedule.action_json)
+        trigger = SCHEDULE_TRIGGER_ADAPTER.validate_json(schedule.trigger_json)
+        action = SCHEDULED_ACTION_ADAPTER.validate_json(schedule.action_json)
     has_intent = action is not None
     has_team = schedule.team_id is not None
     return ScheduledJobItem(

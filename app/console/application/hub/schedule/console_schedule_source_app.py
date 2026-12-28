@@ -16,6 +16,7 @@ from app.console.exceptions.console_exceptions import (
     console_invalid_error,
 )
 from app.console.schema.hub.console_schedule_schema import (
+    SCHEDULED_ACTION_ADAPTER,
     ScheduledAction,
     ScheduledChatAction,
     ScheduledDagAction,
@@ -60,18 +61,6 @@ _TERMINAL_CHAT_FAILURES = {
     ConsoleChatErrorCodeEnum.CLI_NOT_FOUND.value,
     ConsoleChatErrorCodeEnum.CLI_BUSY.value,
 }
-
-
-def _action_from_json(*, action_json: str) -> ScheduledAction:
-    """Revalidate one immutable action snapshot from storage.
-
-    Args:
-        action_json: Persisted JSON string representing a ScheduledAction.
-    Return:
-        Validated ScheduledAction union member.
-    """
-    result = TypeAdapter(ScheduledAction).validate_json(action_json)
-    return result
 
 
 def _allowed_chat_thread_ids(
@@ -430,7 +419,7 @@ async def _verify_completed_receipt(
     """
     from app.console.database.console_chat_orm import ChatTurnReceiptORM
 
-    action = _action_from_json(action_json=row.action_json)
+    action = SCHEDULED_ACTION_ADAPTER.validate_json(row.action_json)
     if not isinstance(action, ScheduledChatAction):
         raise console_conflict_error("Chat receipt cannot complete a non-chat schedule")
     schedule = await session.get(ScheduleORM, row.schedule_id)
