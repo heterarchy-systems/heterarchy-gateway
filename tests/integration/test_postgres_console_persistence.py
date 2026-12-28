@@ -28,7 +28,6 @@ from app.console.database.console_hub_orm import (
 )
 from app.console.database.console_item_cleanup_db import hard_delete_console_dag_run_rows
 from app.console.database.console_mcp_registry_orm import ConsoleMcpServerORM
-from app.console.database.console_memory_orm import DagMemoryAdmissionORM
 from app.console.database.console_oauth_mcp_orm import OAuthClientORM
 from app.console.database.console_orm_base import ConsoleOrmBase
 from app.shared.settings_modules.database_settings import DatabaseSettings
@@ -196,7 +195,7 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
         expected_tables = set(ConsoleOrmBase.metadata.tables.keys())
         assert tables - {"alembic_version"} == expected_tables
         assert set(_DROPPED_TABLES_0004).isdisjoint(tables)
-        assert current_rev == "0014_drop_broker_settings"
+        assert current_rev == "0015_drop_empty_dag_memory"
         assert "is_deleted" not in col_types["console_item_metadata"]
 
         for table_name, table in ConsoleOrmBase.metadata.tables.items():
@@ -225,6 +224,16 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
                 lambda sync_conn: _inspect_schema_parity(
                     connection=sync_conn,
                     schema_name=schema_name,
+                )
+            )
+            assert "dag_memory_admissions" in tables
+            await conn.execute(
+                text(
+                    "INSERT INTO dag_memory_admissions (dag_run_id, candidate_slug, workspace_id, "
+                    "disposition, idempotency_key, content_fingerprint_sha256, rationale, "
+                    "provenance_json, candidate_json, created_at_ms, updated_at_ms) "
+                    "VALUES ('run', 'candidate', 'ws', 'ADMITTED_AUTO', 'key', 'hash', "
+                    "'historical record', '{}', '{}', 1, 1)"
                 )
             )
             assert current_rev == "0010_schedule_liveness_and_deadman"
@@ -258,7 +267,15 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
             current_rev = await conn.run_sync(
                 lambda sync_conn: MigrationContext.configure(sync_conn).get_current_revision()
             )
-            assert current_rev == "0014_drop_broker_settings"
+            assert current_rev == "0015_drop_empty_dag_memory"
+            assert await conn.scalar(text("SELECT count(*) FROM dag_memory_admissions")) == 1
+            await conn.execute(text("DELETE FROM dag_memory_admissions WHERE dag_run_id = 'run'"))
+            await conn.execute(text("CREATE VIEW history AS SELECT * FROM dag_memory_admissions"))
+            await conn.run_sync(_ensure_console_schema_sync)
+            assert await conn.scalar(text("SELECT count(*) FROM history")) == 0
+            await conn.execute(text("DROP VIEW history"))
+            await conn.run_sync(_ensure_console_schema_sync)
+            assert await conn.scalar(text("SELECT to_regclass('dag_memory_admissions')")) is None
             await conn.run_sync(
                 lambda sync_conn: _run_alembic_with_connection(
                     connection=sync_conn,
@@ -455,24 +472,6 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
                     updated_at_ms=1_700_000_000_007,
                 )
             )
-            session.add(
-                DagMemoryAdmissionORM(
-                    dag_run_id="33333333-3333-4333-8333-333333333333",
-                    candidate_slug="pg-memory-1",
-                    workspace_id="11111111-1111-4111-8111-111111111111",
-                    disposition="ADMITTED_AUTO",
-                    idempotency_key="dag-memory:33333333-3333-4333-8333-333333333333:pg-memory-1",
-                    content_fingerprint_sha256="e" * 64,
-                    deferred_decision_id=None,
-                    deferred_status=None,
-                    rationale="Verified Postgres CRUD parity",
-                    provenance_json="{}",
-                    candidate_json="{}",
-                    alexandria_receipt_json=None,
-                    created_at_ms=1_700_000_000_008,
-                    updated_at_ms=1_700_000_000_008,
-                )
-            )
             await session.commit()
 
         async with session_factory() as verify_session:
@@ -502,12 +501,6 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
             ]
             assert mcp_srv.scope == "global"
             assert mcp_srv.workspace_ids_json == []
-            mem_row = await verify_session.get(
-                DagMemoryAdmissionORM,
-                ("33333333-3333-4333-8333-333333333333", "pg-memory-1"),
-            )
-            assert mem_row is not None
-            assert mem_row.disposition == "ADMITTED_AUTO"
 
         # A long Team history used to exhaust PostgreSQL's stack on composite IN predicates.
         async with session_factory() as cleanup:
@@ -554,7 +547,7 @@ async def test_postgres_alembic_schema_parity_jsonb_pooling_and_crud() -> None:
                 )
             )
             assert restored_tables - {"alembic_version"} == expected_tables
-            assert restored_rev == "0014_drop_broker_settings"
+            assert restored_rev == "0015_drop_empty_dag_memory"
     finally:
         await isolated_engine.dispose()
         async with admin_engine.begin() as admin_conn:

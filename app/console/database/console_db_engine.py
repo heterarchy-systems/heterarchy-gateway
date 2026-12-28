@@ -16,7 +16,6 @@ from app.console.database import (  # noqa: F401 - register ORM tables on Consol
     console_chat_orm,
     console_hub_orm,
     console_mcp_registry_orm,
-    console_memory_orm,
     console_oauth_mcp_orm,
 )
 from app.console.database.console_orm_base import ConsoleOrmBase
@@ -237,12 +236,33 @@ _SCHEDULE_MERGED_COLUMN_MIGRATIONS: tuple[tuple[str, tuple[TextClause, ...]], ..
     ),
 )
 
+# Keep historical admissions and dependent objects, even if a writer races startup.
+DROP_EMPTY_DAG_MEMORY_ADMISSIONS = text("""
+    DO $migration$
+    BEGIN
+        IF EXISTS (
+            SELECT FROM pg_class
+            WHERE oid = to_regclass(format('%I.dag_memory_admissions', current_schema()))
+              AND relkind = 'r' AND NOT relispartition AND NOT relrowsecurity
+        ) THEN
+            LOCK TABLE dag_memory_admissions IN ACCESS EXCLUSIVE MODE NOWAIT;
+            IF NOT EXISTS (SELECT FROM dag_memory_admissions) THEN
+                DROP TABLE dag_memory_admissions RESTRICT;
+            END IF;
+        END IF;
+    EXCEPTION
+        WHEN dependent_objects_still_exist OR lock_not_available OR undefined_table THEN NULL;
+    END
+    $migration$
+""")
+
 _OBSOLETE_DROP_TABLE_STATEMENTS: tuple[tuple[str, TextClause], ...] = (
     ("oauth_codes", text("DROP TABLE IF EXISTS oauth_codes")),
     ("governance_proposals", text("DROP TABLE IF EXISTS governance_proposals")),
     ("leader_elections", text("DROP TABLE IF EXISTS leader_elections")),
     ("org_teams", text("DROP TABLE IF EXISTS org_teams")),
     ("broker_settings", text("DROP TABLE IF EXISTS broker_settings")),
+    ("dag_memory_admissions", DROP_EMPTY_DAG_MEMORY_ADMISSIONS),
 )
 
 _CONSOLE_MCP_SERVERS_COLUMN_MIGRATIONS: tuple[tuple[str, TextClause], ...] = (
